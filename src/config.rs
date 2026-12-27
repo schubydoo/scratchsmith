@@ -158,6 +158,19 @@ pub struct Fetch {
     pub asset_member: Option<String>,
     /// The SHA-256 of the release file (`--sha256`). `github` only.
     pub sha256: Option<String>,
+    /// The exact identity of the release file's signer (`--asset-certificate-identity`).
+    /// `github` only.
+    #[serde(rename = "asset-certificate-identity")]
+    pub asset_certificate_identity: Option<String>,
+    /// A pattern for that identity (`--asset-certificate-identity-regexp`). `github` only.
+    #[serde(rename = "asset-certificate-identity-regexp")]
+    pub asset_certificate_identity_regexp: Option<String>,
+    /// The issuer of the signer's certificate (`--asset-certificate-oidc-issuer`). `github` only.
+    #[serde(rename = "asset-certificate-oidc-issuer")]
+    pub asset_certificate_oidc_issuer: Option<String>,
+    /// The release file that holds the signature (`--asset-bundle`). `github` only.
+    #[serde(rename = "asset-bundle")]
+    pub asset_bundle: Option<String>,
 }
 
 /// The `[hooks]` table: the user's own commands, each an argv run with no shell.
@@ -849,6 +862,7 @@ mod tests {
             "[fetch]\necosystem = \"cargo\"\nsource = \"x\"",
             "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = \"yes\"",
             "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nsha256 = 1",
+            "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nasset-bundle = true",
         ] {
             assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
         }

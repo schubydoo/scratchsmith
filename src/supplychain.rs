@@ -119,6 +119,17 @@ pub fn check_cosign_to_verify() -> Result<()> {
     cosign_runs().context("verify needs cosign")
 }
 
+/// Check that cosign runs, before `pack github` downloads a file whose signature it must check.
+///
+/// # Errors
+///
+/// As [`check_cosign`].
+pub fn check_cosign_to_verify_a_file() -> Result<()> {
+    cosign_runs().context(
+        "the check of the release file's signature needs cosign, so nothing was downloaded",
+    )
+}
+
 fn cosign_runs() -> Result<()> {
     run_cosign(&["version".into()], &[], Io::Captured, Reads::Nothing).map(|_| ())
 }
@@ -138,6 +149,18 @@ const NOT_FOR_VERIFY: [&str; 8] = [
     "key",
     "local-image",
     "sk",
+];
+// Another signer, or another signature or certificate than those in the bundle. The last one can turn
+// off the reader of the bundle.
+const NOT_FOR_VERIFY_BLOB: [&str; 8] = [
+    "certificate",
+    "certificate-identity",
+    "certificate-identity-regexp",
+    "certificate-oidc-issuer-regexp",
+    "key",
+    "signature",
+    "sk",
+    "new-bundle-format",
 ];
 // A signature for something else than the pushed digest, or one that stays out of the registry.
 const NOT_FOR_SIGN: [&str; 3] = ["attachment", "payload", "upload"];
@@ -365,6 +388,26 @@ fn cosign_verify_attestation_args(
     ];
     args.extend(identity_args(identity, issuer));
     args
+}
+
+/// Check the keyless signature on the file `blob` with cosign. `bundle` is a Sigstore bundle with a
+/// signature of a file: see [`crate::fetch::github::require_file_signature`]. On a pass, `cosign
+/// verify-blob` only exits 0 and prints "Verified OK", with no signer or digest to compare.
+///
+/// # Errors
+///
+/// Fails when the signature is not good for `blob`, `identity` and `issuer`, and when cosign is
+/// missing, fails for another reason, or runs past its time limit.
+pub fn cosign_verify_blob(
+    blob: &Path,
+    bundle: &Path,
+    identity: &CertificateIdentity,
+    issuer: &str,
+) -> Result<()> {
+    let mut args: Vec<OsString> = vec!["verify-blob".into(), "--bundle".into(), bundle.into()];
+    args.extend(identity_args(identity, issuer));
+    args.push(blob.into());
+    run_cosign(&args, &NOT_FOR_VERIFY_BLOB, Io::Captured, Reads::Nothing).map(|_| ())
 }
 
 fn identity_args(identity: &CertificateIdentity, issuer: &str) -> [OsString; 4] {

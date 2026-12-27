@@ -1,7 +1,11 @@
 //! `pack github <owner>/<repo>@<tag>`: download one file of a GitHub release, prove its SHA-256
 //! against the hash the user gave, and take the program out of it. The hash is compared before
 //! anything reads the file's content. The spec, the release's JSON and the archive are untrusted
-//! input, so each has a fuzz target.
+//! input, so each has a fuzz target. With a signer named, cosign checks the file too, in `signature`.
+
+mod signature;
+
+pub use signature::{require_file_signature, Signer};
 
 use super::{is_safe_name, size_of, Ecosystem, Fetched, PackedSource, SourceReport, IMAGE_BIN_DIR};
 use crate::display::{escape_if_line_breaking, printable, quoted, quoted_char};
@@ -112,13 +116,17 @@ pub fn release_url(api: &Url, spec: &ReleaseSpec) -> Url {
     url
 }
 
-/// What names the file and its hash: the `--asset`, `--asset-member` and `--sha256` flags, or
-/// the `[fetch]` keys.
+/// What names the file, its hash and its signer: the `--asset`, `--asset-*` and `--sha256` flags,
+/// or the `[fetch]` keys.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Options {
     pub asset: Option<String>,
     pub member: Option<String>,
     pub sha256: Option<String>,
+    pub certificate_identity: Option<String>,
+    pub certificate_identity_regexp: Option<String>,
+    pub certificate_oidc_issuer: Option<String>,
+    pub bundle: Option<String>,
 }
 
 impl Options {
@@ -127,11 +135,24 @@ impl Options {
     }
 
     /// These options over `base`, such as the flags over the config's keys.
-    pub(crate) fn or(self, base: Self) -> Self {
+    pub(crate) fn or(self, mut base: Self) -> Self {
+        // Two forms of one value, so either flag replaces both keys.
+        if self.certificate_identity.is_some() || self.certificate_identity_regexp.is_some() {
+            base.certificate_identity = None;
+            base.certificate_identity_regexp = None;
+        }
         Self {
             asset: self.asset.or(base.asset),
             member: self.member.or(base.member),
             sha256: self.sha256.or(base.sha256),
+            certificate_identity: self.certificate_identity.or(base.certificate_identity),
+            certificate_identity_regexp: self
+                .certificate_identity_regexp
+                .or(base.certificate_identity_regexp),
+            certificate_oidc_issuer: self
+                .certificate_oidc_issuer
+                .or(base.certificate_oidc_issuer),
+            bundle: self.bundle.or(base.bundle),
         }
     }
 }
@@ -171,6 +192,7 @@ pub struct Request {
     member: Option<String>,
     /// 64 lower-case hex digits.
     sha256: String,
+    signature: Option<signature::Check>,
 }
 
 impl Request {
@@ -185,6 +207,7 @@ impl Request {
         named_in: NamedIn,
     ) -> std::result::Result<Self, String> {
         let spec = parse_release_spec(spec)?;
+        let signature = signature::Check::new(&options, named_in)?;
         let asset = options.asset.ok_or_else(|| {
             format!(
                 "a GitHub source needs the name of the release file. Pass --asset <NAME>{}",
@@ -238,6 +261,7 @@ impl Request {
             asset,
             member: options.member,
             sha256: hex.to_ascii_lowercase(),
+            signature,
         })
     }
 }
@@ -341,6 +365,8 @@ struct Server {
     release_max: u64,
     /// The most a release file may hold.
     asset_max: u64,
+    /// The most a signature bundle may hold.
+    bundle_max: u64,
     /// The most an archive may unpack to.
     unpacked_max: u64,
     /// How long all requests together may take.
@@ -354,6 +380,7 @@ impl Server {
             may_follow: is_asset_host,
             release_max: 16_000_000,
             asset_max: 500_000_000,
+            bundle_max: 1_000_000,
             unpacked_max: 2_000_000_000,
             limit: Duration::from_mins(30),
         }
@@ -377,7 +404,8 @@ fn is_asset_host(url: &Url) -> bool {
 /// # Errors
 ///
 /// Fails when the release or the file is missing, when a limit is passed, when the hash is not the
-/// one in `request`, and when the file holds no program that can be picked. Nothing stays on disk.
+/// one in `request`, when the file has no signature by the signer in `request`, and when it holds
+/// no program that can be picked. Nothing stays on disk.
 pub fn fetch(request: &Request) -> Result<Fetched> {
     fetch_from(&Server::github(), request, |key| std::env::var(key).ok())
 }
@@ -389,6 +417,9 @@ fn fetch_from(
 ) -> Result<Fetched> {
     let started = Instant::now();
     let Request { spec, asset, .. } = request;
+    if request.signature.is_some() {
+        crate::supplychain::check_cosign_to_verify_a_file()?;
+    }
     let (token, warnings) = token(var)?;
     let client = client()?;
     // It has no name, so nothing stays behind however this process ends.
@@ -414,14 +445,14 @@ fn fetch_from(
                 crate::proc::limit_text(server.limit)
             )
         })
-        .and_then(|digest| digest);
+        .and_then(|downloaded| downloaded);
     if downloaded.is_err() {
         // A failed run has no report to carry them, and a token kept back can be the reason.
         for warning in &warnings {
             crate::stderr::line(format_args!("warning: {warning}"));
         }
     }
-    let digest = downloaded?;
+    let (digest, bundle) = downloaded?;
     if digest != request.sha256 {
         bail!(
             "the SHA-256 of {} is {digest}, not the {} you gave. The file was not opened. Check \
@@ -431,6 +462,15 @@ fn fetch_from(
             request.sha256
         );
     }
+    let mut verified = vec!["user-sha256".to_string()];
+    let signer = match request.signature.as_ref().zip(bundle) {
+        Some((check, bundle)) => {
+            let signer = check.run(asset, &mut file, &bundle)?;
+            verified.push("cosign-identity".to_string());
+            Some(signer)
+        }
+        None => None,
+    };
 
     let dir = crate::tempdir::private_tempdir("scratchsmith-github-")
         .context("creating a directory for the program")?;
@@ -456,7 +496,8 @@ fn fetch_from(
                 asset_member: member,
                 digest: Some(format!("sha256:{digest}")),
                 builder: "none".to_string(),
-                verified: vec!["user-sha256".to_string()],
+                verified,
+                signer,
                 cgo: None,
                 confinement: None,
             },
@@ -537,14 +578,15 @@ fn client() -> Result<reqwest::Client> {
     Ok(client)
 }
 
-// Write the release file to `out` and return its SHA-256.
+// Write the release file to `out`, and return its SHA-256 and the signature bundle, if one is asked
+// for.
 async fn download(
     server: &Server,
     client: &reqwest::Client,
     request: &Request,
     token: Option<&HeaderValue>,
     out: &mut File,
-) -> Result<String> {
+) -> Result<(String, Option<Vec<u8>>)> {
     let spec = &request.spec;
     let url = release_url(&server.api, spec);
     let json = get(client, url, "application/vnd.github+json", token).await?;
@@ -574,7 +616,38 @@ async fn download(
     let asset = release.asset(&request.asset)?;
     let what = format!("the release file {}", quoted(&request.asset));
     check_size(asset.size, server.asset_max, &what)?;
+    // First, so that a release with no good bundle fails before the larger download.
+    let bundle = match &request.signature {
+        Some(check) => {
+            let asset = release.asset(&check.bundle)?;
+            let what = format!("the signature bundle {}", quoted(&check.bundle));
+            let response = open(server, client, spec, asset, &what, token).await?;
+            let mut body = Vec::new();
+            save(response, &mut body, server.bundle_max, &what).await?;
+            require_file_signature(&body).with_context(|| format!("reading {what}"))?;
+            Some(body)
+        }
+        None => None,
+    };
 
+    let response = open(server, client, spec, asset, &what, token).await?;
+    let mut hashed = Hashed {
+        out,
+        hash: sha2::Sha256::new(),
+    };
+    save(response, &mut hashed, server.asset_max, &what).await?;
+    Ok((crate::image::hex(hashed.hash.finalize()), bundle))
+}
+
+// Ask for one file of a release, `what` in an error.
+async fn open(
+    server: &Server,
+    client: &reqwest::Client,
+    spec: &ReleaseSpec,
+    asset: &Asset,
+    what: &str,
+    token: Option<&HeaderValue>,
+) -> Result<Response> {
     let mut url = server.api.clone();
     url.path_segments_mut()
         .expect("the API address has a path")
@@ -583,7 +656,9 @@ async fn download(
         .push(&asset.id.to_string());
     let binary = "application/octet-stream";
     let mut response = get(client, url.clone(), binary, token).await?;
-    let mut asked = api;
+    let mut asked = Asked::Api {
+        with_token: token.is_some(),
+    };
     if response.status().is_redirection() {
         let to = response
             .headers()
@@ -606,13 +681,7 @@ async fn download(
             bail!("the server of {what} sent it on again, which scratchsmith does not follow");
         }
     }
-    let response = accepted(response, &what, asked).await?;
-    let mut hashed = Hashed {
-        out,
-        hash: sha2::Sha256::new(),
-    };
-    save(response, &mut hashed, server.asset_max, &what).await?;
-    Ok(crate::image::hex(hashed.hash.finalize()))
+    accepted(response, what, asked).await
 }
 
 struct Hashed<W> {

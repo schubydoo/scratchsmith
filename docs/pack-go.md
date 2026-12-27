@@ -340,3 +340,39 @@ sha256 = "785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"
 ```sh
 scratchsmith pack --config scratchsmith.toml --profile arm64
 ```
+
+### Check who signed the file
+
+From 2.8, `pack github` can also check who signed the release file, if the release has a signature for
+that same file. You need [cosign](https://github.com/sigstore/cosign) 2.6 or later:
+
+```sh
+scratchsmith pack github sigstore/gitsign@v0.18.0 \
+  --asset gitsign_0.18.0_linux_amd64 \
+  --sha256 2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483 \
+  --asset-bundle gitsign_0.18.0_linux_amd64.bundle \
+  --asset-certificate-identity https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0 \
+  --asset-certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+- `--asset-certificate-identity` is the exact signer: an email, or the URL of a workflow. For a pattern,
+  use `--asset-certificate-identity-regexp` instead. It must start with `^`, and it matches only from the
+  start of the identity. End it with `$` if nothing may follow.
+- `--asset-certificate-oidc-issuer` is the issuer that the signer's certificate must name.
+- `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
+  `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`). A bundle of up to
+  1 MB is read.
+
+These three go together, and `--sha256` is still required. If one is missing, the pack exits `2`. If the
+check fails or cannot run, it exits `1`, and nothing is unpacked or packed. That includes a missing cosign,
+which the pack looks for before the download, and a bundle that is not in the release.
+
+The signature must be of the `--asset` file itself. A signature of a checksum file, an attestation, such as
+one from GitHub, and the older bundle form of cosign 2 all exit `1`.
+
+The check proves who signed these bytes, not who built them or that they are safe. In the
+[JSON report](reference.md#the-pack-json-report), `source.verified` then has `cosign-identity`, and
+`source.signer` names the signer that you asked for.
+
+The `COSIGN_*` variables that would replace the signer, the certificate, the signature or the key do not
+apply. Those for cosign's trusted roots and its transparency log do.

@@ -33,7 +33,7 @@ impl SourceFlags {
         }
         if !self.github.is_empty() && ecosystem != Some(Ecosystem::Github) {
             bail!(UsageError(format!(
-                "--asset, --asset-member and --sha256 name a file of a GitHub release, and \
+                "--asset, the --asset-* flags and --sha256 are for a file of a GitHub release, and \
                  {what}. Drop them, or pack the release file: pack github <owner>/<repo>@<tag> \
                  --asset <NAME> --sha256 <HEX>"
             )));
@@ -199,12 +199,16 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
         asset: fetch.asset,
         member: fetch.asset_member,
         sha256: fetch.sha256,
+        certificate_identity: fetch.asset_certificate_identity,
+        certificate_identity_regexp: fetch.asset_certificate_identity_regexp,
+        certificate_oidc_issuer: fetch.asset_certificate_oidc_issuer,
+        bundle: fetch.asset_bundle,
     };
     match fetch.ecosystem {
         Ecosystem::Go => {
             if !keys.is_empty() {
                 bail!(UsageError(format!(
-                    "{this}, and `asset`, `asset-member` and `sha256` are for `github`. Remove \
+                    "{this}, and `asset`, the `asset-*` keys and `sha256` are for `github`. Remove \
                      them"
                 )));
             }
@@ -504,6 +508,22 @@ pub struct PackArgs {
     /// front. Always needed with it: the file is not opened before its hash is checked.
     #[arg(long, value_name = "HEX")]
     pub sha256: Option<String>,
+    /// Check with cosign that this exact identity (an email, or a workflow URL) signed the --asset
+    /// file. Needs --asset-certificate-oidc-issuer and --asset-bundle.
+    #[arg(long, value_name = "ID")]
+    pub asset_certificate_identity: Option<String>,
+    /// As --asset-certificate-identity, with a pattern that the identity must match. It must start
+    /// with `^`, and the whole pattern matches only from the start of the identity.
+    #[arg(long, value_name = "REGEX")]
+    pub asset_certificate_identity_regexp: Option<String>,
+    /// The OIDC issuer that the signer's certificate must name, e.g.
+    /// `https://token.actions.githubusercontent.com`.
+    #[arg(long, value_name = "URL")]
+    pub asset_certificate_oidc_issuer: Option<String>,
+    /// The file of the same release that holds the signature of the --asset file, by its exact
+    /// name: a Sigstore bundle, as `cosign sign-blob --bundle` writes it.
+    #[arg(long, value_name = "NAME")]
+    pub asset_bundle: Option<String>,
     /// Skip the `[hooks]` commands of the config file for this pack.
     #[arg(long)]
     pub no_hooks: bool,
@@ -974,6 +994,10 @@ fn resolve_target(
                 asset: args.asset.take(),
                 member: args.asset_member.take(),
                 sha256: args.sha256.take(),
+                certificate_identity: args.asset_certificate_identity.take(),
+                certificate_identity_regexp: args.asset_certificate_identity_regexp.take(),
+                certificate_oidc_issuer: args.asset_certificate_oidc_issuer.take(),
+                bundle: args.asset_bundle.take(),
             },
         },
         file.binary.take(),

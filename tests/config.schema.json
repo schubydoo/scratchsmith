@@ -16,6 +16,30 @@
             "null"
           ]
         },
+        "asset-bundle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset-certificate-identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset-certificate-identity-regexp": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset-certificate-oidc-issuer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "asset-member": {
           "type": [
             "string",

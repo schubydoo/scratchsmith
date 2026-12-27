@@ -168,6 +168,10 @@ fn every_documented_pack_github_command_parses() {
             asset: pack.asset,
             member: pack.asset_member,
             sha256: pack.sha256,
+            certificate_identity: pack.asset_certificate_identity,
+            certificate_identity_regexp: pack.asset_certificate_identity_regexp,
+            certificate_oidc_issuer: pack.asset_certificate_oidc_issuer,
+            bundle: pack.asset_bundle,
         };
         Request::new(&pack.source.unwrap(), options, NamedIn::CommandLine)
             .unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -206,6 +210,10 @@ fetch.cgo-confine = true
 fetch.asset = "tool.tar.gz"
 fetch.asset-member = "bin/tool"
 fetch.sha256 = "00"
+fetch.asset-certificate-identity = "me@example.com"
+fetch.asset-certificate-identity-regexp = "^me@"
+fetch.asset-certificate-oidc-issuer = "https://accounts.example.com"
+fetch.asset-bundle = "tool.sigstore.json"
 entrypoint = "/usr/bin/tool"
 cmd = ["--serve"]
 env = ["FOO=bar"]
