@@ -1836,7 +1836,12 @@ can then still hold the start of a last line that has no line break. That text i
 container, the kernel drops that signal. There, scratchsmith exits <code>128</code> plus the signal number, such as
 <code>143</code> for SIGTERM, once a tool or hook has started. This is outside the <code>0</code>/<code>1</code>/<code>2</code> contract.</p>
 <p>A crash of scratchsmith's own, such as an abort by SIGABRT, is not such a run. It is not an exit code
-that the contract promises.</p>
+that the contract promises. From 2.8.0, a release binary also aborts if a calculation overflows an
+integer, so that it does not go on with the wrapped number. A shell reports the abort as <code>134</code>. In a
+container where scratchsmith is the main process, the code can be another one, such as <code>139</code>. An overflow
+is a bug in scratchsmith, so please <a href="https://github.com/schubydoo/scratchsmith/issues">report it</a>, or
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md">privately</a> if a file that you do not trust
+causes it.</p>
 <p><a href="#how-scratchsmith-passes-a-signal-on-to-a-running-tool">How scratchsmith passes a signal on to a running tool</a>
 says what the running tool gets.</p>
 <h3 id="a-smoke-run-whose-container-never-started">A smoke run whose container never started<a class="headerlink" href="#a-smoke-run-whose-container-never-started" title="Permanent link">&para;</a></h3>
