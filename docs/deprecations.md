@@ -11,7 +11,7 @@ version can break that promise, with two exceptions: a
 |---|---|
 | An upgrade from one 2.x release to a newer one | [Upgrade within 2.x](#upgrade-within-2x) |
 | A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes). [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
-| A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](reference.md#history-of-the-exit-codes) for a wrong exit `0` that became `1` |
+| A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](reference.md#history-of-the-exit-codes) for a wrong exit `0` that became `1`. For a gate such as `--max-size` or `--scan-fail-on`, also the [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md) |
 | An upgrade from 1.x | [Removed in 2.0.0](#removed-in-200), then the upgrade table |
 
 Some sections are closed at first. Select the title of a section to open it. The full text of each
