@@ -50,7 +50,7 @@ the same between releases. Four of its rules matter for a script:
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
-  (`verify`), and `source.ecosystem` and `source.verified` (`pack`).
+  (`verify`), `source.ecosystem` and `source.verified` (`pack`), and `field` in `escaped_paths` (`diff`).
 - If you use a flag value that a later release added, such as a new `--fail-on` gate, the report can name it,
   as in `violations`.
 

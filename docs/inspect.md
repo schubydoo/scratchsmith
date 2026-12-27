@@ -166,7 +166,8 @@ not report them.
 
 A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become `\xNN`, and a backslash, a quote or a control character in it is
-escaped too.
+escaped too. Another file can have the escaped text as its real name. The two then look the same in
+the text output, and the JSON report tells them apart in `escaped_paths`.
 
 <details markdown="1">
 <summary markdown="block">
@@ -183,6 +184,7 @@ escaped too.
 | `changed` | A list of the changed paths |
 | `mode_changed` | The files whose mode changed, each with `path`, and `before` and `after` as four octal digits |
 | `dirs_added`, `dirs_removed` | The empty directories |
+| `escaped_paths` | From 2.8. An entry for each path in the lists above that is escaped because the name is not valid UTF-8. `field` is the name of the list, **[open to new values](reference.md#for-scripts)**, and `index` is the place in it, from 0. Any other path is the name itself |
 | `size_before`, `size_after` | The total file bytes of each tree. A total past 18446744073709551615 (2^64 - 1) shows as that number |
 
 </details>

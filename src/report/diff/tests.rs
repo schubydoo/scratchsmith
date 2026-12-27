@@ -143,6 +143,7 @@ fn diff_report_schema_is_stable() {
             "changed",
             "dirs_added",
             "dirs_removed",
+            "escaped_paths",
             "mode_changed",
             "removed",
             "size_after",
@@ -164,6 +165,16 @@ fn diff_report_schema_is_stable() {
         sorted_keys(&json["mode_changed"][0]),
         ["after", "before", "path"]
     );
+    let with_escaped = DiffReport {
+        escaped_paths: vec![EscapedPath {
+            field: DiffList::ModeChanged,
+            index: 0,
+        }],
+        ..Default::default()
+    };
+    let json = serde_json::to_value(&with_escaped).unwrap();
+    let entry = serde_json::json!({"field": "mode_changed", "index": 0});
+    assert_eq!(json["escaped_paths"], serde_json::json!([entry]));
 }
 
 #[test]
