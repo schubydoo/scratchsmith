@@ -75,7 +75,7 @@ To try the gates with no registry, replace the whole `--push ... --sign \` line 
 | [`lint --fail-on`](#check-the-hardening-of-a-binary) | the program lacks a hardening feature that you name |
 | [`pack --scan-fail-on high`](#scan-for-vulnerabilities) | grype finds a vulnerability of severity high or critical |
 | [`pack --deny`](#gate-on-libraries) | the image holds that library, under any of its names |
-| [`pack --require`](#gate-on-libraries) | the image does not hold that library |
+| [`pack --require`](#gate-on-libraries) | the image does not hold that library, or only a dynamic tini needs it |
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
 | [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
 
@@ -698,8 +698,9 @@ scratchsmith pack --require libseccomp.so.2 ./app  # fail if seccomp is missing
 ```
 
 Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
-shared libraries added with `--add-binary` are all in scope. A library matches by every name it
-has in the image:
+shared libraries added with `--add-binary` are all in scope. `--deny` also covers the files that come
+with [a dynamic tini](configure-image.md#add-an-init), and `--require` does not. A library matches by
+every name it has in the image:
 
 - each soname it was asked for
 - the last part of a soname that is a path

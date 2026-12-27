@@ -219,7 +219,8 @@ impl<'a> LibPolicy<'a> {
 // Enforce the library allow/deny policy (`--require` / `--deny`) against everything that
 // actually ships as a shared object: the resolved libraries, the loader, the staged NSS
 // modules (which are copied in outside the dependency graph), and the shared libraries added
-// with `--add-binary`. A library counts by every name it has in the image (TASK-336): each
+// with `--add-binary`. A second call, in `init_libs`, checks only `--deny`, on the files that come
+// with a dynamic tini. A library counts by every name it has in the image (TASK-336): each
 // DT_NEEDED name that reached it, and the last part of one that holds a slash, its own
 // DT_SONAME, and its real file name. The image can lack a link by one of them. A denied library
 // present, or a required one absent, fails the pack.
@@ -1329,8 +1330,8 @@ fn finish_staging(
     if let Some(why) = &opts.project_error {
         bail!("{why}");
     }
-    // Everything a package can own is in the tree now, so this is where the owners are
-    // asked for: the files the flags above copied in, on top of the binary and its libraries.
+    // With what tini loads, everything a package can own is in the tree, so this is where the owners
+    // are asked for: the files the flags above copied in, on top of the binary and its libraries.
     let mut bundled = owned_files(dest, opts, &extras, &added, bundled);
     let init_libs = add_init_libs(dest, opts, &added.packed, &extras, &mut bundled, warnings)?;
     // Copied, so close them: the SBOM, the scan and the delivery can take minutes.
@@ -1365,12 +1366,8 @@ fn finish_staging(
         warnings,
     )?;
     // A record must never land on a file the user added in this pack.
-    let added: Vec<PathBuf> = opts
-        .add_files
-        .iter()
-        .chain(&opts.add_binaries)
-        .map(|f| f.dst.clone())
-        .collect();
+    let files = opts.add_files.iter().chain(&opts.add_binaries);
+    let added: Vec<PathBuf> = files.map(|f| f.dst.clone()).collect();
     let stage_records =
         |owners: &Owners| packages::stage_records_in(dest, owners, &added, &db_root);
     // `--packages image`: the records are image content, so they land before the size gate.

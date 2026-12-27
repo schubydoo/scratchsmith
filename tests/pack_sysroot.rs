@@ -18,7 +18,7 @@ use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, glibc_fixture, landlock_available,
     musl_gcc, refuse_system_call, skip_optional, skip_required, small_fixture, small_program,
-    strip_available, tool_available, with_small_tmpdir, FAKE_SYFT,
+    static_cc_available, strip_available, tool_available, with_small_tmpdir, FAKE_SYFT,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -4045,8 +4045,8 @@ impl TiniRoot {
             skip_required("no glibc /usr/bin/id to pack");
             return None;
         };
-        if !cc_available() {
-            skip_required("no C compiler");
+        if !static_cc_available() {
+            skip_required("no C compiler with a static libc");
             return None;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -4189,14 +4189,16 @@ fn init_adds_the_loader_and_the_libraries_of_a_dynamic_tini() {
     assert!(archive("one.tar") == archive("two.tar"), "not reproducible");
 
     // The gates see the new files.
+    let loader_name = root.libs[0].rsplit('/').next().unwrap();
     for (gate, value, said) in [
         ("--deny", "libown.so", "denied library present: libown.so"),
+        ("--deny", loader_name, "denied library present: ld-"),
         ("--max-size", "1200000", "over the --max-size limit"),
     ] {
-        let without = format!("without{gate}");
+        let without = format!("without{gate}-{value}");
         let run = root.pack("app/prog", &["-n", "-o", &without, gate, value]);
         assert_eq!(run.status.code(), Some(0), "{}", text(&run));
-        let with = format!("with{gate}");
+        let with = format!("with{gate}-{value}");
         let run = root.pack("app/prog", &["--init", "-n", "-o", &with, gate, value]);
         assert_eq!(run.status.code(), Some(1), "{}", text(&run));
         assert!(text(&run).contains(said), "{}", text(&run));
@@ -4270,6 +4272,14 @@ fn init_adds_nothing_over_the_files_of_the_image() {
         root.adds_nothing(name, "app/prog", &args, why);
     }
 
+    // `/lib64` of the user leads to a directory that the image does not have, and does not get.
+    let link = root.base.join("link");
+    std::os::unix::fs::symlink("/srv/deep/lib64", &link).unwrap();
+    let link = format!("{}:{loader_dir}", link.display());
+    let args = ["--symlinks", "preserve", "--add-file", &link];
+    let why = format!("{loader_dir} leads to a missing directory");
+    root.adds_nothing("dangling", "app/prog", &args, &why);
+
     // The loader and libc fit in, but no `libown.so` leads to the user's copy, so they go again.
     let real = ["--add-file", &add(own)];
     root.adds_nothing(
@@ -4288,6 +4298,44 @@ fn init_adds_nothing_over_the_files_of_the_image() {
     assert!(staged.join("opt/own/libown.so").exists());
 }
 
+// TASK-706. A bit of a source that the staged library lacks is named, as for the libraries of the
+// program.
+#[test]
+fn init_names_the_cleared_bits_of_a_library() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    chmod(Path::new(&root.at(&root.libs[2])), 0o4755);
+    let (staged, report, _) = root.rootfs("cleared", "app/prog", &["--init"]);
+    assert_eq!(mode(&staged.join("opt/own/libown.so.1")), 0o755);
+    let line = "cleared the setuid bit of /opt/own/libown.so.1 (its source has mode 4755)";
+    let warnings = report["warnings"].as_array().unwrap().iter();
+    let named = warnings.filter(|w| w.as_str().unwrap().contains(line));
+    assert_eq!(named.count(), 1, "{report:#}");
+}
+
+// TASK-706. The pack stages in the output directory then, and the tini files need `$TMPDIR`.
+#[test]
+fn init_names_an_unusable_tmpdir() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(&root.base)
+        .env("TMPDIR", root.base.join("missing"))
+        .args(["pack", "--sysroot", "root", "--init", "-n", "-o", "out"])
+        .arg(root.at("app/prog"))
+        .output()
+        .unwrap();
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("`pack` did not add them: no private folder in TMPDIR ("),
+        "{said}"
+    );
+    assert!(!root.base.join("out/opt").exists());
+}
+
 // TASK-706. The warning stays, with the reason, and the pack still works.
 #[test]
 fn init_warns_of_a_dynamic_tini_that_it_cannot_complete() {
@@ -4304,6 +4352,25 @@ fn init_warns_of_a_dynamic_tini_that_it_cannot_complete() {
     root.own_library(&[&map("GLIBC_2.98")]);
     root.adds_nothing("version", "app/prog", &[], "GLIBC_2.99");
 
+    // tini needs the library by a second name, which another file of the image has.
+    root.own_library(&[]);
+    std::os::unix::fs::symlink("libown.so.1", root.at("opt/own/libsecond.so")).unwrap();
+    let stub = root.base.join("libsecond.so").display().to_string();
+    let empty = root.source("empty.c", "");
+    cc(&["-shared", "-Wl,-soname,libsecond.so", "-o", &stub, &empty]);
+    root.tini("cc", &["-Wl,--no-as-needed,-rpath,/opt/own", &stub]);
+    let (.., warning) = root.rootfs("second", "app/prog", &["--init"]);
+    assert_eq!(warning, "");
+    let other = root.source("other", "not a library");
+    let other = ["--add-file", &format!("{other}:/srv/libsecond.so")];
+    root.adds_nothing(
+        "second-taken",
+        "app/prog",
+        &other,
+        "file named libsecond.so",
+    );
+
+    root.tini("cc", &["-Wl,-rpath,/opt/own"]);
     std::fs::remove_file(&own).unwrap();
     root.adds_nothing("missing", "app/prog", &[], "\"libown.so\" not found");
 
@@ -4344,6 +4411,18 @@ fn init_adds_what_a_musl_tini_loads() {
         "app/prog",
         &hidden,
         "does not search the directory of",
+    );
+
+    // The loader answers to musl's names for libc, and the image has it only because of tini.
+    let run = root.pack(
+        "app/prog",
+        &["--init", "-n", "-o", "denied", "--deny", "libc.so"],
+    );
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+    assert!(
+        text(&run).contains("denied library present: libc.so"),
+        "{}",
+        text(&run)
     );
 
     let (staged, _, warning) = root.rootfs("static", "app/prog", &["--init"]);

@@ -92,6 +92,7 @@ The command then prints one line on standard error for each decision, each start
 - for `pack`: each link it makes
 - for `pack`: the directories in the image's `/etc/ld.so.cache` (for musl, the search path file
   it writes), or that a static program needs no cache
+- for `pack --init` with a dynamic tini: the files that it adds for tini
 - for `pack --push`: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded
 - for `pack --push`, `index` and `verify`: that the stored username and password are not used,

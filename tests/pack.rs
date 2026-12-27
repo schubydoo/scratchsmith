@@ -22,8 +22,9 @@ mod common;
 use common::differential::{chroot_available, in_rootfs, run, text};
 use common::{
     cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
-    skip_optional, skip_required, small_fixture, small_program, strip_available, syft_available,
-    tool_available, unique_name, upx_available, walk_contains, DockerCleanup, FAKE_SYFT,
+    skip_optional, skip_required, small_fixture, small_program, static_cc_available,
+    strip_available, syft_available, tool_available, unique_name, upx_available, walk_contains,
+    DockerCleanup, FAKE_SYFT,
 };
 
 // One Docker test of a process at a time: they share the daemon, and the smoke runs have time
@@ -1649,8 +1650,8 @@ fn a_static_program_starts_under_a_dynamic_tini() {
     if !docker_available() {
         return skip_required("no Docker daemon");
     }
-    if !cc_available() {
-        return skip_required("no C compiler");
+    if !static_cc_available() {
+        return skip_required("no C compiler with a static libc");
     }
     let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();

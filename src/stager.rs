@@ -2074,47 +2074,57 @@ fn stage_loader_and_libs(resolution: &Resolution, dest: &Path) -> Result<Option<
     Ok(loader)
 }
 
-/// Stage what `resolution` loads and the loader's configuration under `dest`, an empty directory,
-/// but not the program itself, and strip it with the program `strip`. Returns the sizes, by the paths
-/// that the report shows.
+/// Stage what `resolution`, for `machine`, loads and the loader's configuration under `dest`, an empty
+/// directory, but not the program itself, and strip it with the program `strip`. The image `image`
+/// keeps an `ld.so.cache` that it has. Returns the sizes, by the paths that the report shows.
 pub(crate) fn stage_without_program(
     resolution: &Resolution,
+    machine: u16,
     dest: &Path,
+    image: &Path,
     strip: Option<&str>,
 ) -> Result<Vec<SizeEntry>> {
     let loader = stage_loader_and_libs(resolution, dest)?;
-    configure_loader(dest, resolution)?;
+    if resolution.musl.is_some() {
+        configure_loader(dest, resolution)?;
+    } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
+        // `resolution` has no loader if the image has it, so that cannot name the machine.
+        let foreign = (machine != crate::resolver::host_machine()).then_some(machine);
+        generate_ld_cache_for(dest, resolution, foreign)?;
+    }
     let targets = lib_targets(dest, loader.as_deref(), resolution)?;
     let sizes_before = measure_and_strip(&targets, strip)?;
     size_entries(targets, sizes_before)
 }
 
 /// Put each entry of the tree `from` in the tree `dest`, if `dest` has nothing at its path. `made` gets
-/// the host path of each one, also of those made before an error. An image with an `ld.so.cache`
-/// keeps it, and gets no `ld.so.conf`.
+/// the host path of each one, also of those made before an error.
 pub(crate) fn stage_absent(from: &Path, dest: &Path, made: &mut Vec<PathBuf>) -> Result<()> {
-    let has_cache = is_staged(dest, Path::new("/etc/ld.so.cache"));
-    let is_kept = |image: &Path| {
-        let configures = ["/etc/ld.so.cache", "/etc/ld.so.conf"];
-        has_cache && configures.iter().any(|at| image == Path::new(at))
-    };
     let mut links = Vec::new();
     for entry in crate::walk(from).min_depth(1) {
         let entry = entry.map_err(crate::walk_error)?;
         let image = Path::new("/").join(entry.path().strip_prefix(from)?);
-        if is_staged(dest, &image) || is_kept(&image) {
+        if is_staged(dest, &image) {
             continue;
+        }
+        let at = staged_path(dest, &image, false)?;
+        // A link of the user can lead to a missing directory, which a copy would make.
+        if !at.parent().is_some_and(Path::is_dir) {
+            let dir = image.parent().unwrap_or(&image);
+            bail!("{} leads to a missing directory", printable(dir));
         }
         let kind = entry.file_type();
         if kind.is_symlink() {
             links.push(image);
             continue;
         }
-        let at = staged_path(dest, &image, false)?;
         if kind.is_dir() {
             std::fs::create_dir(&at).with_context(|| format!("creating {}", printable(&at)))?;
         } else {
             copy_into(entry.path(), from, dest, &image)?;
+            // This copy has the cleared mode. The first one, in `from`, read the source.
+            let cleared = CLEARED.with_borrow(|modes| modes.get(entry.path()).copied());
+            note_cleared(&at, cleared.unwrap_or(0));
         }
         made.push(at);
     }
@@ -2484,6 +2494,15 @@ fn write_musl_path_file(
 // architecture the cache is built in Rust instead (`ldcache`). The dirs are sorted, unless the
 // loader would then take another copy of a library than the resolver (`ldcache::search_order`).
 fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
+    generate_ld_cache_for(dest, resolution, foreign_loader(resolution))
+}
+
+// The same with the loader's machine given, if it is not this host's.
+fn generate_ld_cache_for(
+    dest: &Path,
+    resolution: &Resolution,
+    foreign: Option<u16>,
+) -> Result<Vec<String>> {
     let mut dirs = BTreeSet::new();
     for lib in &resolution.libs {
         if let Some(dir) = resolution.image_path(&lib.path).parent() {
@@ -2500,7 +2519,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
     let wishes = needs.iter().map(|(e, dir)| (&e.soname[..], dir.as_path()));
     let conf = Path::new("/etc/ld.so.conf");
     let cache = Path::new("/etc/ld.so.cache");
-    let (cached, warnings) = if let Some(machine) = foreign_loader(resolution) {
+    let (cached, warnings) = if let Some(machine) = foreign {
         let all: Vec<PathBuf> = dirs.into_iter().collect();
         let mut entries = crate::ldcache::scan(dest, &all, machine)?;
         let ordered = crate::ldcache::search_order(&all, &entries, machine, wishes);

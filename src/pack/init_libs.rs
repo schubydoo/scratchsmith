@@ -1,17 +1,19 @@
 //! What a dynamic tini of `--init` loads: `pack` adds the loader and the libraries that the image
 //! lacks (TASK-706, decision-250). It adds all of them or none, and only where the image has nothing.
-//! A pack never fails here, except by `--deny`. If tini would still not start, its warning says why.
+//! A pack fails here only by `--deny`, or if it cannot remove what it added. If tini would still not
+//! start, its warning says why.
 
 use super::add_binary::added_binary_fits;
 use super::glibc::symbol_version_warnings;
+use super::output::shown_temp_dir;
 use super::{
-    check_lib_policy, library_warnings, loader_warning, object_of, relative_needs, token_needs,
-    token_warnings, workdir_warnings, LibPolicy, Loads, PackOptions,
+    check_lib_policy, library_names, library_warnings, loader_warning, object_of, relative_needs,
+    token_needs, token_warnings, workdir_warnings, LibPolicy, Loads, PackOptions,
 };
 use crate::display::{escape_if_line_breaking, printable};
 use crate::resolver::{self, ElfInfo, Resolution, ResolvedLib, StartFile};
 use crate::stager::{self, SizeEntry};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -40,13 +42,13 @@ pub(super) fn add_init_libs(
     };
     let mut made = Vec::new();
     match add(dest, opts, packed, bundled, &mut made) {
-        Ok((absent, sizes)) => {
+        Ok((absent, loader_names, sizes)) => {
             // `--deny` judges what ships. The files that were there passed it or are the user's.
             let deny = LibPolicy {
                 require: &[],
                 deny: &opts.deny,
             };
-            check_lib_policy(&absent, &[], &[], deny)?;
+            check_lib_policy(&absent, &[], &loader_names, deny)?;
             bundled.extend(sources(&absent));
             Ok(sizes)
         }
@@ -60,21 +62,25 @@ pub(super) fn add_init_libs(
     }
 }
 
-// Returns what it added. An error is the reason why tini does not start.
+// Returns what it added, with the names of an added loader. An error is the reason why tini does not start.
 fn add(
     dest: &Path,
     opts: &PackOptions,
     packed: &Packed,
     bundled: &[(PathBuf, PathBuf)],
     made: &mut Vec<PathBuf>,
-) -> Result<(Resolution, Vec<SizeEntry>)> {
+) -> Result<(Resolution, Vec<String>, Vec<SizeEntry>)> {
     let (tini, walk) = resolve_tini(dest, opts, packed)?;
     let absent = absent_from(dest, &walk, bundled)?;
     let mut sizes = Vec::new();
     if absent.interpreter.is_some() || !absent.libs.is_empty() {
         // In a tree of its own, so ldconfig and strip see no file of the image.
-        let work = crate::tempdir::private_tempdir(".tmp")?;
-        sizes = stager::stage_without_program(&absent, work.path(), packed.strip.as_deref())?;
+        let work = crate::tempdir::private_tempdir(".tmp").with_context(|| {
+            let temp = shown_temp_dir();
+            format!("no private folder in TMPDIR ({temp}), set it to a writable directory")
+        })?;
+        let (strip, machine) = (packed.strip.as_deref(), tini.object.info.machine);
+        sizes = stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
         stager::stage_absent(work.path(), dest, made)?;
     }
     check_starts(dest, opts, &tini, &walk)?;
@@ -85,7 +91,9 @@ fn add(
             added.collect::<Vec<_>>().join(", ")
         )
     });
-    Ok((absent, sizes))
+    let loader = absent.interpreter.as_ref();
+    let names = loader.map_or_else(Vec::new, |loader| loader_names(&walk, &loader.source));
+    Ok((absent, names, sizes))
 }
 
 // The staged tini and what it loads. Read from the image, so it is the file that ships.
@@ -157,9 +165,13 @@ fn absent_from(
         let own = object_of(walk, &lib.path).and_then(|object| object.info.soname.as_deref());
         let file = lib.path.file_name();
         let known = [Some(lib.soname.as_ref()), own.map(str::as_ref), file];
+        let edges = walk.edges.iter();
+        let edges = edges.filter(|edge| edge.to.as_ref() == Some(&lib.path));
+        let asked = edges.filter_map(|edge| Path::new(&edge.soname).file_name());
         if let Some(name) = known
             .into_iter()
             .flatten()
+            .chain(asked)
             .find(|name| names.contains(*name))
         {
             bail!(
@@ -214,6 +226,19 @@ fn check_starts(
 fn is_loader(walk: &Resolution, lib: &ResolvedLib) -> bool {
     let mut loader = walk.interpreter.iter();
     loader.any(|loader| loader.source == lib.path)
+}
+
+// Every name of the loader at `source`, also those by which a library of `walk` needs it.
+fn loader_names(walk: &Resolution, source: &Path) -> Vec<String> {
+    let mut loader = walk.clone();
+    loader
+        .edges
+        .retain(|edge| edge.to.as_deref() == Some(source));
+    loader.libs = vec![ResolvedLib {
+        soname: source.to_string_lossy().into_owned(),
+        path: source.to_path_buf(),
+    }];
+    library_names(&loader).into_iter().collect()
 }
 
 // The files of `resolution`, as `(host path, image path)`.
