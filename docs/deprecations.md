@@ -378,7 +378,9 @@ although they have known vulnerabilities. The warning comes for a dpkg or rpm da
 - `rpm` finds a package in a damaged database but names none for the bundled files, also with an
   explicit `sbom` or `image`. Restore the database, or pack on another host.
   [Other damage](check-image.md#hosts-with-no-package-database) can give no such warning.
-- An `--add-file` or a kept link is at the path of the records. Give it another path in the image.
+- An `--add-file` or a kept link is at the path of the records. Give it another path in the image. At a
+  directory that leads to them, it [fails most of these packs](check-image.md#when-the-package-records-cannot-be-written)
+  already.
 
 The warning names any other cause.
 
