@@ -59,7 +59,7 @@
 ///   and the resolver tests that compare `walk_in_root` with it). No `AppArmor` profile, such as a
 ///   Docker container has, refuses a directory whose full path is past 8192 bytes (the deep-path
 ///   tests of `unpack`). That kernel (7.0 in CI run 51131136514) has Landlock with TCP rules, for
-///   the `--cgo-confine` tests.
+///   the `--cgo-confine` and `--packages-confine` tests.
 /// - `/proc/<pid>/wchan` on `ubuntu-latest` names what a process of the same user waits on, which
 ///   two tests in `tests/actions.rs` read. In CI run 50881673872 the first of them took 8.5 s,
 ///   and a skip there takes 2 s.

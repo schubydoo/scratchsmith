@@ -18,8 +18,9 @@ use self::add_binary::{
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::output::Output;
+pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
-    database_root, drop_unread_sbom, lookup_owners, report_packages, Readers,
+    database_root, drop_unread_sbom, limits_tool_writes, lookup_owners, report_packages, Readers,
 };
 use self::readable::Readable;
 use self::tag::image_tag;
@@ -969,6 +970,9 @@ pub struct PackOptions {
     pub runtime: crate::image::Runtime,
     /// Where the owning-package data for the bundled files goes (`--packages`).
     pub packages: PackagesSelection,
+    /// Whether the kernel limits where the tools behind `packages` write, with a `sysroot` other
+    /// than the host's `/` (`--packages-confine`).
+    pub packages_confine: packages::PackagesConfine,
     /// Warnings the caller found before the pack, such as a flag that has no effect. They lead
     /// the report's warnings.
     pub notes: Vec<String>,
@@ -1311,6 +1315,7 @@ fn finish_staging(
     let conventions = ca_convention(dest, opts, &extras, &db_root);
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
+    let confined = limits_tool_writes(opts, selection)?;
     match goes {
         Goes::To(_) if reads_tree || selection.image => output::room_for_tools(dest)?,
         Goes::Stays { warned: false, .. } if reads_tree => {
@@ -1330,7 +1335,7 @@ fn finish_staging(
         &conventions,
         selection,
         &db_root,
-        || packages::database_in(&db_root, &output::spare_dirs(near)),
+        || packages::database_in(&db_root, &output::spare_dirs(near), confined),
         readers,
         warnings,
     )?;

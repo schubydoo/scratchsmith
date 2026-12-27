@@ -3,7 +3,7 @@
 
 use super::{PackOptions, WILL_FAIL};
 use crate::display;
-use crate::packages::{self, Owners, Package, PackagesSelection};
+use crate::packages::{self, Owners, Package, PackagesConfine, PackagesSelection};
 use crate::resolver;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -321,6 +321,26 @@ pub(super) fn drop_unread_sbom(
     }
 }
 
+/// Fail if this pack will look packages up with `--packages-confine on` and this host cannot give
+/// the limit. For a caller with slow work before the pack. The pack checks it too.
+pub(crate) fn check_packages_confine(opts: &PackOptions) -> Result<()> {
+    if opts.packages_confine == PackagesConfine::On {
+        let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
+        let selection = drop_unread_sbom(opts.packages, reads_tree, &mut Vec::new());
+        limits_tool_writes(opts, selection)?;
+    }
+    Ok(())
+}
+
+// Whether the tools of this lookup can write only in their private directory. Only a lookup in a
+// `--sysroot` root has one.
+pub(super) fn limits_tool_writes(opts: &PackOptions, selection: PackagesSelection) -> Result<bool> {
+    if opts.sysroot.is_host() || !selection.any() {
+        return Ok(false);
+    }
+    packages::tool::limits_writes(opts.packages_confine)
+}
+
 // The report's `packages` field. `None` (JSON `null`) is "not reported": the output is off,
 // or the host could not answer. An empty list is a real answer: dpkg was asked, and no
 // package owns any bundled file. A gate must be able to tell the two apart.
@@ -403,7 +423,7 @@ mod tests {
         let root = dir.join("root");
         let files = [(root.join("usr/lib/libc.so.6"), PathBuf::from("/x"))];
         let ask = |selection, warnings: &mut Vec<String>| {
-            let database = || packages::database_in(&root, &[]);
+            let database = || packages::database_in(&root, &[], false);
             let readers = SBOM_AND_SCAN;
             lookup_owners(&files, &[], selection, &root, database, readers, warnings)
         };

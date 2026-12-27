@@ -10,14 +10,15 @@
 use scratchsmith::pack::PackOptions;
 use scratchsmith::resolver::{resolve, Root, Sysroot};
 use scratchsmith::stager::{AddFile, SymlinkMode};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, glibc_fixture, skip_optional, skip_required,
-    small_fixture, small_program, with_small_tmpdir, FAKE_SYFT,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, glibc_fixture, landlock_available,
+    refuse_system_call, skip_optional, skip_required, small_fixture, small_program,
+    with_small_tmpdir, FAKE_SYFT,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -830,6 +831,266 @@ fn a_trap_in_a_root_s_rpm_database_makes_no_file_outside_the_root() {
         roots.iter().all(|c| !Path::new(&c[3]).starts_with(&base)),
         "rpm was given the root itself: {roots:#?}"
     );
+}
+
+// The shell line of a fake tool that tries to write the file `name` beside the root.
+fn writes_beside(base: &Path, name: &str) -> String {
+    format!(
+        "{{ echo x > '{}/beside/{name}'; }} 2> /dev/null",
+        base.display()
+    )
+}
+
+// A root under `base` with the package database file `db`, and packs of a small program against it
+// with the fake tools in `tools`.
+struct Confined<'a> {
+    base: &'a Path,
+    tools: &'a Path,
+    bin: PathBuf,
+}
+
+impl<'a> Confined<'a> {
+    fn new(base: &'a Path, tools: &'a Path, db: &str) -> Option<Self> {
+        if !landlock_available() {
+            skip_required("no Landlock with TCP rules");
+            return None;
+        }
+        let Some(bin) = small_program(base) else {
+            skip_required("no program to pack");
+            return None;
+        };
+        let root = base.join("root");
+        mirror_libraries(&bin, &root);
+        for (path, bytes) in [(db, "x"), ("etc/os-release", "ID=root\n")] {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), bytes).unwrap();
+        }
+        Some(Self { base, tools, bin })
+    }
+
+    // The outcome of a pack with `args`, the files that the tools made beside the root, and the
+    // staged tree. `change` sets up the command first.
+    fn pack(
+        &self,
+        args: &[&str],
+        change: impl FnOnce(&mut Command),
+    ) -> (std::process::Output, Vec<String>, tempfile::TempDir) {
+        let beside = self.base.join("beside");
+        std::fs::create_dir(&beside).unwrap();
+        let out = tempfile::tempdir_in(self.base).unwrap();
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.env("PATH", self.tools)
+            .env("FAKE_DB", "/var/lib/rpm")
+            .env("FAKE_HEADERS", self.base.join("headers"))
+            .env("FAKE_LOG", self.base.join("log"))
+            .env_remove("LD_PRELOAD")
+            .args(["pack", "--no-build", "--format", "json", "--sysroot"])
+            .args([&self.base.join("root"), Path::new("-o")])
+            .args([&out.path().join("out"), &self.bin])
+            .args(args);
+        change(&mut pack);
+        let packed = pack.output().unwrap();
+        let mut made: Vec<_> = std::fs::read_dir(&beside)
+            .unwrap()
+            .map(|made| made.unwrap().file_name().into_string().unwrap())
+            .collect();
+        made.sort();
+        std::fs::remove_dir_all(&beside).unwrap();
+        (packed, made, out)
+    }
+}
+
+const IMAGE: [&str; 4] = ["--packages", "report", "--packages", "image"];
+
+// The fake `tools` each try to write one of the files `tried` beside the root, whose database is the
+// file `db`. With `auto` and `on` they cannot. The packages, their record at `record` and the messages
+// are the same for each value.
+fn tools_write_only_in_the_copy(base: &Path, tools: &Path, tried: &[&str], db: &str, record: &str) {
+    let Some(confined) = Confined::new(base, tools, db) else {
+        return;
+    };
+    for (mode, expected) in [
+        (&[][..], tried),
+        (&["--packages-confine", "off"], tried),
+        (&["--packages-confine", "auto"], &[]),
+        (&["--packages-confine", "on"], &[]),
+    ] {
+        let (packed, made, out) = confined.pack(&[&IMAGE[..], mode].concat(), |_| ());
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert!(packed.status.success(), "{mode:?}: {stderr}");
+        assert_eq!(stderr, "", "{mode:?}");
+        assert_eq!(made, expected, "{mode:?}: files outside the copy");
+        let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+        assert_eq!(report["packages"][0]["name"], "a", "{mode:?}: {report}");
+        assert_eq!(report["warnings"], serde_json::json!([]), "{mode:?}");
+        assert!(out.path().join("out").join(record).is_file(), "{mode:?}");
+    }
+}
+
+const RPM_DB: &str = "var/lib/rpm/rpmdb.sqlite";
+
+// A fake rpm that tries to write beside the root in each of its two queries.
+fn rpm_that_writes(base: &Path) -> common::FakeRpm {
+    let rpm = fake_rpm(base);
+    let (provider, owner) = (writes_beside(base, "rpm-q"), writes_beside(base, "rpm-qf"));
+    rpm.answer(&format!(
+        r#"  "--root "*" --whatprovides rpm") {provider}; echo rpm ;;
+  "--root "*" -qf "*) {owner}; printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;"#
+    ));
+    // For a root, the call starts with `--root`.
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    rpm
+}
+
+#[test]
+fn rpm_on_a_root_s_database_writes_only_in_the_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = rpm_that_writes(&base);
+    tools_write_only_in_the_copy(&base, &rpm.tools, &["rpm-q", "rpm-qf"], RPM_DB, RPM_DB);
+}
+
+#[test]
+fn rpmdb_on_a_root_s_headers_writes_only_in_its_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    let (export, import) = (
+        writes_beside(&base, "export"),
+        writes_beside(&base, "import"),
+    );
+    let rpmdb = format!(
+        r#"case "$*" in
+  "--root "*" --exportdb") {export}; /bin/cat "$FAKE_HEADERS" ;;
+  "--importdb --root "*) {import}; /bin/mkdir -p "$3$FAKE_DB"; /bin/cat > "$3$FAKE_DB/rpmdb.sqlite" ;;
+esac"#
+    );
+    fake_tools_dir(&base, &[("rpmdb", &rpmdb)]);
+    tools_write_only_in_the_copy(&base, &rpm.tools, &["export", "import"], RPM_DB, RPM_DB);
+}
+
+#[test]
+fn dpkg_query_on_a_root_s_database_writes_only_in_the_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let write = writes_beside(&base, "dpkg-query");
+    let dpkg = format!(
+        r#"case " $* " in
+  *" -S "*) {write}; echo "a: ${{*##* }}" ;;
+  *" -W "*) printf 'a\ta\t1\tall\ta\n' ;;
+  *" -s "*) printf 'Package: a\nStatus: install ok installed\nVersion: 1\n' ;;
+esac"#
+    );
+    let tools = fake_tools_dir(&base, &[("dpkg-query", &dpkg)]);
+    let (db, record) = ("var/lib/dpkg/status", "var/lib/dpkg/status.d/a");
+    tools_write_only_in_the_copy(&base, &tools, &["dpkg-query"], db, record);
+}
+
+// What keeps the limit from working: a seccomp filter in place of a kernel or container that refuses
+// one of its system calls, and a preloaded library, here none.
+#[test]
+fn where_the_write_limit_is_not_possible_auto_warns_and_on_fails() {
+    type Change = Box<dyn Fn(&mut Command)>;
+    let refused = |call| -> Change {
+        Box::new(move |pack: &mut Command| refuse_system_call(pack, call, libc::EPERM))
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = rpm_that_writes(&base);
+    let Some(confined) = Confined::new(&base, &rpm.tools, RPM_DB) else {
+        return;
+    };
+    let no_rules = "this kernel or container refuses the Landlock rules: Operation not permitted \
+                   (os error 1)";
+    for (change, why) in [
+        (
+            refused(libc::SYS_landlock_create_ruleset),
+            "it needs Landlock version 4, from Linux 6.7, and this kernel or container offers none: \
+             Operation not permitted (os error 1)",
+        ),
+        (refused(libc::SYS_close_range), no_rules),
+        (refused(libc::SYS_landlock_restrict_self), no_rules),
+        (
+            Box::new(|pack: &mut Command| {
+                pack.env("LD_PRELOAD", " ");
+            }),
+            "LD_PRELOAD is set, and the library that it names can need more",
+        ),
+    ] {
+        let pack = |args: &[&str]| {
+            let (packed, made, _) = confined.pack(args, &change);
+            let stderr = String::from_utf8(packed.stderr).unwrap();
+            (packed.status.code(), stderr, made)
+        };
+        let both = vec!["rpm-q".to_string(), "rpm-qf".to_string()];
+        let mode = |mode| [&IMAGE[..], &["--packages-confine", mode]].concat();
+        assert_eq!(pack(&mode("off")), (Some(0), String::new(), both.clone()));
+        let warning = format!(
+            "warning: --packages-confine auto does not limit where the package tools write: {why}\n"
+        );
+        assert_eq!(pack(&mode("auto")), (Some(0), warning, both));
+        let error = format!(
+            "error: --packages-confine on cannot limit where the package tools write: {why}. To run \
+             them without that limit, use --packages-confine off\n"
+        );
+        // No tool ran, and the default selection fails too.
+        assert_eq!(pack(&mode("on")), (Some(1), error.clone(), Vec::new()));
+        let default = pack(&["--packages-confine", "on"]);
+        assert_eq!(default, (Some(1), error, Vec::new()));
+        // Nothing to limit.
+        for mode in ["auto", "on"] {
+            let none = pack(&["--packages", "none", "--packages-confine", mode]);
+            assert_eq!(none, (Some(0), String::new(), Vec::new()), "{mode}");
+        }
+    }
+}
+
+// `off` is accepted, because it is how a command line turns the value of a config file off.
+#[test]
+fn a_write_limit_with_no_root_to_limit_is_a_usage_error() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no program to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("scratchsmith.toml");
+    std::fs::write(
+        &config,
+        "packages-confine = \"on\"\n[profile.auto]\npackages-confine = \"auto\"\n\
+         [profile.off]\npackages-confine = \"off\"\n",
+    )
+    .unwrap();
+    let config = config.to_str().unwrap();
+    let mut made = 0;
+    for (args, code) in [
+        (&["--packages-confine", "auto"][..], 2),
+        (&["--packages-confine", "on"], 2),
+        (&["--packages-confine", "on", "--sysroot", "/"], 2),
+        (&["--packages-confine", "auto", "--sysroot", "/"], 2),
+        (&["--config", config], 2),
+        (&["--config", config, "--profile", "auto"], 2),
+        (&["--config", config, "--profile", "off"], 0),
+        (&["--config", config, "--packages-confine", "off"], 0),
+        (&["--packages-confine", "off"], 0),
+        (&["--packages-confine", "off", "--sysroot", "/"], 0),
+    ] {
+        made += 1;
+        let out = tmp.path().join(made.to_string());
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--packages", "none", "-o"])
+            .args([&out, bin])
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert_eq!(packed.status.code(), Some(code), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr.contains("Name another root with --sysroot"),
+            code == 2
+        );
+        assert_eq!(out.exists(), code == 0, "{args:?}");
+    }
 }
 
 // A root with the libraries of `bin` and, for each of `files`, a file of an rpm database.

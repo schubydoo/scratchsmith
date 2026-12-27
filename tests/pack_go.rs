@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
-use common::{cc_available, fake_tools, room_of, skip_required, small_fixture, with_small_tmpdir};
+use common::{
+    cc_available, fake_tools, landlock_available, refuse_system_call, room_of, skip_required,
+    small_fixture, with_small_tmpdir,
+};
 
 fn scratchsmith() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -787,16 +790,7 @@ fn can_confine() -> bool {
         skip_required("no go or no C compiler for a cgo build");
         return false;
     }
-    // SAFETY: with a null attribute, a size of 0 and flag 1, the call only returns the version.
-    let landlock = unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
-            std::ptr::null::<libc::c_void>(),
-            0_usize,
-            1 as libc::c_uint,
-        )
-    };
-    if landlock < 4 {
+    if !landlock_available() {
         skip_required("no Landlock with TCP rules (Linux 6.7)");
         return false;
     }
@@ -1522,39 +1516,6 @@ fn a_confined_build_without_a_go_in_the_go_root_fails_before_the_download() {
     assert!(!ran.exists(), "go ran past `go env`");
 }
 
-// A seccomp filter for `command` that fails one system call.
-fn refuse_system_call(command: &mut Command, call: libc::c_long, errno: libc::c_int) {
-    let filter = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
-    // Load the system call's number, and answer `errno` to `call`.
-    let mut filter = [
-        filter(0x20, 0, 0),
-        filter(0x15, 1, u32::try_from(call).unwrap()),
-        filter(0x06, 0, libc::SECCOMP_RET_ERRNO | errno.cast_unsigned()),
-        filter(0x06, 0, libc::SECCOMP_RET_ALLOW),
-    ];
-    let load = move || {
-        let program = libc::sock_fprog {
-            len: 4,
-            filter: filter.as_mut_ptr(),
-        };
-        // SAFETY: two system calls on a filter that outlives them.
-        let failed = unsafe {
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                || libc::prctl(
-                    libc::PR_SET_SECCOMP,
-                    libc::SECCOMP_MODE_FILTER,
-                    &raw const program,
-                ) != 0
-        };
-        if failed {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
-    };
-    // SAFETY: the closure makes only system calls between fork and exec.
-    unsafe { command.pre_exec(load) };
-}
-
 // TASK-391. Without Landlock the pack fails before any download, and nothing builds unconfined.
 // A seccomp filter stands in for a kernel without it, and a fake `go` logs each call.
 #[test]
@@ -1580,6 +1541,32 @@ fn a_confined_build_without_landlock_fails_before_the_download() {
         "{said}"
     );
     assert!(!ran.exists(), "go ran past `go env`");
+}
+
+// The same for `--packages-confine on`, whose limit the pack would find missing only after the build.
+#[test]
+fn a_write_limit_that_is_not_possible_fails_before_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ran = tmp.path().join("ran");
+    let go = format!("echo \"$1\" >> {}; exit 1", ran.display());
+    let path = fake_tools(tmp.path(), &[("go", &go)]);
+    for (mode, reaches_go) in [("on", false), ("auto", true)] {
+        let mut pack = scratchsmith();
+        pack.args(["pack", "go", "example.com/m@v1.0.0", "--format", "json"])
+            .args(["--packages-confine", mode, "--sysroot"])
+            .arg(tmp.path())
+            .env("PATH", &path);
+        refuse_system_call(&mut pack, libc::SYS_landlock_create_ruleset, libc::ENOSYS);
+        let out = pack.output().unwrap();
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        let names_it = said.contains("--packages-confine on cannot limit");
+        assert_eq!(
+            (names_it, ran.exists()),
+            (!reaches_go, reaches_go),
+            "{said}"
+        );
+    }
 }
 
 // `pack go example.com/m@v1.0.0 --cgo` with a Go root whose `go` is this shell script. The `go` on
