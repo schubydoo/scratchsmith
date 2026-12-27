@@ -946,6 +946,9 @@ pub struct Resolution {
     /// refuses while another copy of the name ships, and each search path entry through a file
     /// (`GapKind::ThroughFile`) that leads to a library.
     pub arch_warnings: Vec<String>,
+    /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
+    /// standard error too.
+    pub deprecated: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
     pub musl: Option<MuslSearch>,
@@ -1383,7 +1386,7 @@ impl Resolution {
             } else {
                 "Copy the file into the --sysroot root and write its absolute path instead"
             };
-            crate::stderr::line(format_args!(
+            crate::stderr::once(format_args!(
                 "warning: the --include (or `include` key) path {} is relative, so it was read from \
                  the temporary directory of the Go build, as {}. This is deprecated, and 3.0 will \
                  read it from /usr/local/bin, the program's directory in the image. {fix}",
@@ -1392,7 +1395,7 @@ impl Resolution {
             ));
         }
         if let (Some((interp, dir)), Some(_)) = (&self.relative_loader, &self.interpreter) {
-            crate::stderr::line(format_args!(
+            crate::stderr::once(format_args!(
                 "warning: the loader path (PT_INTERP) `{}` is relative, so it was read from the \
                  current directory, {}. This is deprecated, and 3.0 will refuse such a program. \
                  Link it with an absolute loader path",
@@ -1409,10 +1412,11 @@ impl Resolution {
         }
     }
 
-    /// Print each of `arch_warnings` as one stderr line. `graph` has them in its report instead.
+    /// Print each of `arch_warnings` as one stderr line. `graph` has them in its report instead, and
+    /// prints only `deprecated`.
     pub fn print_arch_warnings(&self) {
         for w in &self.arch_warnings {
-            crate::stderr::line(format_args!("warning: {w}"));
+            crate::stderr::once(format_args!("warning: {w}"));
         }
     }
 
@@ -1421,7 +1425,7 @@ impl Resolution {
     /// always gives one.
     pub fn print_other_loads(&self) {
         for warning in self.other_load_warnings() {
-            crate::stderr::line(format_args!("warning: {warning}"));
+            crate::stderr::once(format_args!("warning: {warning}"));
         }
     }
 
@@ -1478,6 +1482,8 @@ impl Resolution {
             hints,
             notes,
             arch_warnings,
+            // `graph` merges no walks.
+            deprecated: _,
             musl,
             // Both walks read under the same root, which `pack` passes to each.
             sysroot: _,
@@ -2686,18 +2692,26 @@ fn walk_in_order(
     let Some(mut merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
         return resolution;
     };
+    // Each with whether 3.0 refuses the pack.
     let warnings = match &resolution {
-        Err(e) => vec![refused_in_order(e)],
+        Err(e) => vec![(refused_in_order(e), true)],
         Ok(r) if opens_only_files_of(r, &merged) => {
             missing_in_order(r, |name| cached(&merged, name), root_path)
         }
         Ok(r) => {
             let missed = r.edges.iter().filter(|e| e.to.is_none());
-            missed.map(lost_in_order).collect()
+            missed.map(|miss| (lost_in_order(miss), true)).collect()
         }
     };
-    merged.arch_warnings.extend(warnings);
-    keep_new(&mut merged.arch_warnings, 0, &mut HashSet::new());
+    for (warning, deprecated) in warnings {
+        if deprecated {
+            merged.deprecated.push(warning.clone());
+        }
+        merged.arch_warnings.push(warning);
+    }
+    for warnings in [&mut merged.arch_warnings, &mut merged.deprecated] {
+        keep_new(warnings, 0, &mut HashSet::new());
+    }
     Ok(merged)
 }
 
@@ -2708,11 +2722,15 @@ fn refused_in_order(error: &anyhow::Error) -> String {
     format!(
         "only a search for the program and all --include libraries together leads past a file that \
          Scratchsmith refuses: {}. The program can load another copy of a library than the loader's \
-         search leads to, or fail to start or to open an --include library. Replace or remove that \
-         file",
+         search leads to, or fail to start or to open an --include library. {NO_START} Replace or \
+         remove that file",
         error.trim_end_matches('.')
     )
 }
+
+// For a warning that cannot tell whether the program starts.
+const NO_START: &str = "A pack of a program that cannot start for this reason is deprecated, and \
+                        3.0 will refuse it.";
 
 // Whether the image of `merged` has each file that `resolution` found, at each path where the loader
 // opens it. Only then is the effect of a missing name known.
@@ -2734,29 +2752,33 @@ fn lost_in_order(miss: &DepEdge) -> String {
         "{from} needs `{name}`, which the loader's search can fail to find. So the image holds the \
          libraries that a search for the program and all --include libraries together finds. The \
          program can load another copy of a library than the loader's search leads to, or fail to \
-         start or to open an --include library. Put a copy of `{name}` in a directory that the \
-         loader searches for what {from} needs"
+         start or to open an --include library. {NO_START} Put a copy of `{name}` in a directory \
+         that the loader searches for what {from} needs"
     )
 }
 
 // A warning for each name that the walk in the loader's order did not find, with what that costs in
 // the image. An --include library that finds it can be opened first, and then the object is loaded
 // with it, so only a name that the start needs stops the program. What else can answer the name is not
-// known here: an added file, an NSS module, LD_LIBRARY_PATH, or a DT_SONAME of the program.
+// known here: an added file, an NSS module, LD_LIBRARY_PATH, or a DT_SONAME of the program. The flag
+// says whether 3.0 refuses the pack, as when the program cannot start.
 fn missing_in_order(
     resolution: &Resolution,
     cached: impl Fn(&str) -> bool,
     root_path: &Path,
-) -> Vec<String> {
+) -> Vec<(String, bool)> {
     let at_start = loaded_at_start(&resolution.edges, root_path);
     let missed = resolution.edges.iter().filter(|e| e.to.is_none());
     let warn = |miss: &DepEdge| {
         let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
-        let effect = if cached(&miss.soname) {
+        let cached = cached(&miss.soname);
+        let starts = miss.from != root_path && !at_start.contains(miss.from.as_path());
+        let deprecated = !cached && !starts;
+        let effect = if cached {
             "The loader finds a copy only through the image's /etc/ld.so.cache".to_owned()
         } else {
-            let fails = if miss.from == root_path || at_start.contains(miss.from.as_path()) {
-                "start".to_owned()
+            let fails = if deprecated {
+                "start. This is deprecated, and 3.0 will refuse such a pack".to_owned()
             } else {
                 format!(
                     "open an --include library that loads {from}, unless another one has loaded \
@@ -2768,10 +2790,11 @@ fn missing_in_order(
                  program cannot {fails}"
             )
         };
-        format!(
+        let warning = format!(
             "{from} needs `{name}`, which only an --include library leads to. {effect}. \
              Put a copy in a directory that the loader searches for what {from} needs"
-        )
+        );
+        (warning, deprecated)
     };
     missed.map(warn).collect()
 }
@@ -5058,9 +5081,9 @@ impl<'a> GlibcWalk<'a> {
         });
     }
 
-    // The warning for each library of another arch. A root with no loader is a static program, which
-    // loads only an `--include` library, or a library that a program opens after its start, such as
-    // an `--add-binary` one. So nothing it needs stops the start.
+    // The warning for each library of another arch, which 3.0 refuses. A root with no loader is a
+    // static program, which loads only an `--include` library, or a library that a program opens after
+    // its start, such as an `--add-binary` one. So nothing it needs stops the start.
     fn arch_warnings(&self) -> Vec<String> {
         if self.misfits.is_empty() {
             return Vec::new();
@@ -5078,7 +5101,7 @@ impl<'a> GlibcWalk<'a> {
                 "cannot open it"
             };
             let warning = format!(
-                "{}, so the loader will not load it and the program {effect}. {}",
+                "{}, so the loader will not load it and the program {effect}. {REFUSED_LIBRARY} {}",
                 misfit.found, misfit.advice
             );
             push_unique(&mut warnings, warning);
@@ -5369,9 +5392,11 @@ impl<'a> GlibcWalk<'a> {
     // then the glibc-hwcaps notes.
     fn finish(self) -> Resolution {
         let mut arch_warnings = self.arch_warnings();
+        let deprecated = arch_warnings.clone();
         arch_warnings.extend(self.passed_warnings());
         let mut resolution = self.resolution;
         keep_new(&mut resolution.missing, 0, &mut HashSet::new());
+        resolution.deprecated = deprecated;
         resolution.arch_warnings = arch_warnings;
         resolution.needs_host_dir = self.gaps.iter().any(|(gap, libs)| {
             gap.kind == GapKind::HostOrigin
@@ -6948,6 +6973,9 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     }
     Some(read)
 }
+
+// In the warning for a library of another arch than the binary (TASK-247).
+const REFUSED_LIBRARY: &str = "This is deprecated, and 3.0 will refuse the library.";
 
 /// Append `item` to `v` unless already present.
 pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {

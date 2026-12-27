@@ -8,7 +8,7 @@ use super::{
     locate, lookups_max, names_of, names_token, open_dir, open_flags_in, open_in, push_unique,
     refuse_unless_library, refuse_unless_regular, reroot, started, with_start, DepEdge, ElfInfo,
     GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, RpathView,
-    StartFile, Sysroot, WalkItem,
+    StartFile, Sysroot, WalkItem, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -1469,7 +1469,8 @@ impl<'a> MuslWalk<'a> {
         };
         let warning = format!(
             "{} needs `{}`, found in {}{how}, but musl's loader {reads}. So the program can fail to \
-             load it. {fix} in the search path that has it.",
+             load it. This is deprecated, and 3.0 will fail if musl's own search finds no copy. \
+             {fix} in the search path that has it.",
             printable(&object.obj_path),
             escape_for_display(name),
             printable(dir),
@@ -1674,7 +1675,10 @@ impl<'a> MuslWalk<'a> {
                      open it, or crash"
                 }
             };
-            format!("{}{effect}. {}", misfit.found, misfit.advice)
+            format!(
+                "{}{effect}. {REFUSED_LIBRARY} {}",
+                misfit.found, misfit.advice
+            )
         };
         self.misfits.iter().map(warning).collect()
     }
@@ -1691,6 +1695,10 @@ impl<'a> MuslWalk<'a> {
         let misread = self.misread.iter().filter(|held| !is_found(held));
         let warnings = misread.map(|held| held.warning.clone());
         self.resolution.arch_warnings.extend(warnings);
+        // 3.0 refuses both kinds: a library of another arch, and one that musl does not find.
+        self.resolution
+            .deprecated
+            .clone_from(&self.resolution.arch_warnings);
         self.resolution.musl = Some(self.search);
         (self.resolution, self.loaded)
     }

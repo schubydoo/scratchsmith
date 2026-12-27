@@ -6628,13 +6628,15 @@ fn a_wrong_arch_library_warns_by_who_needs_it_and_how_it_is_named() {
             };
             let want = format!(
                 "`{}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit X86_64, so \
-                 the loader will not load it and the program {}. Put a 64-bit X86_64 copy {place}.",
+                 the loader will not load it and the program {}. This is deprecated, and 3.0 will \
+                 refuse the library. Put a 64-bit X86_64 copy {place}.",
                 case.name,
                 dep.display(),
                 exe.display(),
                 case.effect
             );
             assert_eq!(res.arch_warnings, [want], "{}", case.who);
+            assert_eq!(res.deprecated, res.arch_warnings, "{}", case.who);
         }
     }
 }
@@ -6753,13 +6755,16 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
     };
     let plugins = ["/one/plugin.so", "/two/plugin.so"];
     let from_cache = "The loader finds a copy only through the image's /etc/ld.so.cache";
-    let no_start = "If nothing else supplies that library, such as --add-file or LD_LIBRARY_PATH, the program cannot start";
+    let no_start = "If nothing else supplies that library, such as --add-file or LD_LIBRARY_PATH, the program cannot start. This is deprecated, and 3.0 will refuse such a pack";
     for interp in BOTH_LOADERS {
         let warnings = |tree: Tree| {
             let (_, res) = staged_from(interp, tree, &plugins).unwrap();
             // The root is a temporary directory, so the paths are shown without it.
             let root = res.root().display().to_string();
             let shown = res.arch_warnings.iter().map(|w| w.replace(&root, ""));
+            // Only a warning that names 3.0 is a deprecation.
+            let named = res.arch_warnings.iter().filter(|w| w.contains("3.0"));
+            assert!(named.eq(&res.deprecated), "{res:?}");
             shown.collect::<Vec<_>>()
         };
         for x in ["libx.so", "x.so"] {
@@ -6797,6 +6802,7 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
             "/own/libx.so",
             "a real library. The program can load another copy of a library",
             "or fail to start or to open",
+            "A pack of a program that cannot start for this reason is deprecated, and 3.0 will refuse it",
         ] {
             assert!(refused[0].contains(part), "{interp} {part}: {refused:?}");
         }
@@ -6830,9 +6836,14 @@ fn a_library_found_the_old_way_keeps_the_old_image() {
         ];
         assert_eq!(staged, old, "{interp}");
         assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
-        for part in ["`libonly.so`", "can load another copy of a library"] {
+        for part in [
+            "`libonly.so`",
+            "can load another copy of a library",
+            "A pack of a program that cannot start for this reason is deprecated, and 3.0 will refuse it",
+        ] {
             assert!(res.arch_warnings[0].contains(part), "{res:?}");
         }
+        assert_eq!(res.deprecated, res.arch_warnings);
     }
 }
 
