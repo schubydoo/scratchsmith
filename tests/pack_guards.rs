@@ -148,19 +148,19 @@ fn every_temporary_directory_is_owner_only_whatever_the_umask() {
     let rpm = fake_rpm(&base);
     // The fake answers `-qf` as a first argument, and `--root` comes before it here.
     rpm.answer(r#"*" -qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;"#);
-    // Each tool runs while the directory it logs is in use.
+    // Each tool runs while the directory it logs is in use. rpmdb can write only in its directory, so
+    // its line is the database that it makes, which docker finds in the stage.
     let log = r#"mode() { echo "$1 $(/bin/ls -ld "$2")" >> "$MODES"; }"#;
     let docker = format!(
         r#"{log}
+/bin/cat "$TMPDIR"/.tmp*/rootfs/var/lib/rpm/rpmdb.sqlite >> "$MODES"
 mode archive "$3"; mode engine "${{3%/*}}"; mode stage "$TMPDIR"/.tmp*/rootfs/.."#
     );
-    let rpmdb = format!(
-        r#"{log}
-case "$*" in
+    let rpmdb = r#"case "$*" in
   *--exportdb*) /bin/cat "$FAKE_HEADERS" ;;
-  *) mode rpm "$3"; /bin/cat > /dev/null; /bin/mkdir -p "$3$FAKE_DB"; echo x > "$3$FAKE_DB/rpmdb.sqlite" ;;
-esac"#
-    );
+  *) /bin/cat > /dev/null; /bin/mkdir -p "$3$FAKE_DB"
+    echo "rpm $(/bin/ls -ld "$3")" > "$3$FAKE_DB/rpmdb.sqlite" ;;
+esac"#;
     let go = format!(
         r#"{log}
 case "$1" in
@@ -168,10 +168,7 @@ case "$1" in
   install) mode go "$GOBIN/.."; exit 1 ;;
 esac"#
     );
-    fake_tools_dir(
-        &base,
-        &[("docker", &docker), ("rpmdb", &rpmdb), ("go", &go)],
-    );
+    fake_tools_dir(&base, &[("docker", &docker), ("rpmdb", rpmdb), ("go", &go)]);
     let run = |args: &[&str]| {
         Command::new("/bin/sh")
             .args(["-c", r#"umask 000; exec "$0" "$@""#])
@@ -279,6 +276,9 @@ fn pack(base: &Path, root: &Path, app: &Path, args: &[&str]) -> Output {
         .arg(app)
         .env("PATH", tools)
         .env("LDCONFIG_LOG", base.join("ldconfig.log"))
+        // A fake dpkg-query or rpm logs outside the copy of the root's database. With a preloaded
+        // library, here none, it is not confined to that copy.
+        .env("LD_PRELOAD", " ")
         .output()
         .unwrap()
 }

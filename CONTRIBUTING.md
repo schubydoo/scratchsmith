@@ -84,6 +84,8 @@ On your own machine, the tools in this list are optional. If one is absent, its 
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` ones also need `cc`, and the
   confined ones and `src/confine.rs` need Landlock from Linux 6.7), and the comparisons with Go
   in `src/fetch.rs`, which also read Go's source
+- Landlock (Linux 6.7 or later): the tests that `rpm`, `rpmdb` and `dpkg-query` write only in the
+  copy of a `--sysroot` root's database
 - a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp): the `unpack`
   fast-path tests, and the resolver tests that compare its in-root walk with `openat2`
 

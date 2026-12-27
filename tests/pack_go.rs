@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
-use common::{cc_available, fake_tools, room_of, skip_required, small_fixture, with_small_tmpdir};
+use common::{
+    cc_available, fake_tools, landlock_available, refuse_system_call, room_of, skip_required,
+    small_fixture, with_small_tmpdir,
+};
 
 fn scratchsmith() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -783,16 +786,7 @@ fn can_confine() -> bool {
         skip_required("no go or no C compiler for a cgo build");
         return false;
     }
-    // SAFETY: with a null attribute, a size of 0 and flag 1, the call only returns the version.
-    let landlock = unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
-            std::ptr::null::<libc::c_void>(),
-            0_usize,
-            1 as libc::c_uint,
-        )
-    };
-    if landlock < 4 {
+    if !landlock_available() {
         skip_required("no Landlock with TCP rules (Linux 6.7)");
         return false;
     }
@@ -1499,39 +1493,6 @@ fn a_confined_build_without_a_go_in_the_go_root_fails_before_the_download() {
     assert!(said.contains("--cgo-confine (or"), "{said}");
     assert!(said.contains("there is no /no/go/bin/go"), "{said}");
     assert!(!ran.exists(), "go ran past `go env`");
-}
-
-// A seccomp filter for `command` that fails one system call.
-fn refuse_system_call(command: &mut Command, call: libc::c_long, errno: libc::c_int) {
-    let filter = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
-    // Load the system call's number, and answer `errno` to `call`.
-    let mut filter = [
-        filter(0x20, 0, 0),
-        filter(0x15, 1, u32::try_from(call).unwrap()),
-        filter(0x06, 0, libc::SECCOMP_RET_ERRNO | errno.cast_unsigned()),
-        filter(0x06, 0, libc::SECCOMP_RET_ALLOW),
-    ];
-    let load = move || {
-        let program = libc::sock_fprog {
-            len: 4,
-            filter: filter.as_mut_ptr(),
-        };
-        // SAFETY: two system calls on a filter that outlives them.
-        let failed = unsafe {
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                || libc::prctl(
-                    libc::PR_SET_SECCOMP,
-                    libc::SECCOMP_MODE_FILTER,
-                    &raw const program,
-                ) != 0
-        };
-        if failed {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
-    };
-    // SAFETY: the closure makes only system calls between fork and exec.
-    unsafe { command.pre_exec(load) };
 }
 
 // TASK-391. Without Landlock the pack fails before any download, and nothing builds unconfined.

@@ -2,8 +2,9 @@
 //! connection out over plain TCP. Landlock version 4, which this uses, has no rule for `listen`,
 //! Multipath TCP, UDP or Unix sockets, and a kernel without "landlock: Fix TCP Fast Open
 //! connection bypass" lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler
-//! runs on code from other people's modules. `libc` has the numbers of these system calls but no
-//! wrappers for them.
+//! runs on code from other people's modules, and which fails without it. And, if the kernel can, for
+//! the package tools on the database of a `--sysroot` root (`packages::tool`). `libc` has the numbers
+//! of these system calls but no wrappers for them.
 
 use anyhow::{bail, Context, Result};
 use std::io::ErrorKind;
@@ -67,21 +68,31 @@ struct PathBeneathAttr {
 
 /// Fail unless this kernel can give the whole confinement.
 pub(crate) fn check() -> Result<()> {
+    check_version(version())
+}
+
+fn version() -> std::io::Result<libc::c_long> {
+    #[cfg(test)]
+    if let Some(version) = std::env::var_os(TEST_VERSION) {
+        return match version.to_str().unwrap().parse().unwrap() {
+            0 => Err(std::io::Error::from_raw_os_error(libc::ENOSYS)),
+            version => Ok(version),
+        };
+    }
     // SAFETY: with a null attribute, a size of 0 and this flag, the call only returns a number.
-    let version = unsafe {
+    checked(unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
             std::ptr::null::<RulesetAttr>(),
             0_usize,
             CREATE_RULESET_VERSION,
         )
-    };
-    check_version(if version < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(version)
     })
 }
+
+// The Landlock version that a test gives this process, 0 for a kernel without Landlock.
+#[cfg(test)]
+pub(crate) const TEST_VERSION: &str = "SCRATCHSMITH_TEST_LANDLOCK_VERSION";
 
 fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
     let found = match version {
@@ -101,6 +112,33 @@ fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
 /// open file but its standard streams. It can read what a pipe or a memfd there holds, so give it
 /// streams of its own (`proc::Output::Step`). A path that does not exist gets no rule.
 pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) -> Result<()> {
+    let ruleset = rules(read, write)?;
+    // SAFETY: the closure runs in the child between fork and exec, and `restrict` makes only system
+    // calls, which allocate nothing and take no lock.
+    unsafe { command.pre_exec(move || restrict(&ruleset)) };
+    Ok(())
+}
+
+/// [`confine`] if this kernel can give the whole confinement. If not, or if the kernel refuses it in
+/// the child, `command` runs without it. True if the child will ask for it.
+pub(crate) fn confine_if_able(command: &mut Command, read: &[&Path], write: &[&Path]) -> bool {
+    if !version().is_ok_and(|version| version >= NEEDED_VERSION) {
+        return false;
+    }
+    let Ok(ruleset) = rules(read, write) else {
+        return false;
+    };
+    // SAFETY: as in `confine`. The error that is dropped here holds no allocation.
+    unsafe {
+        command.pre_exec(move || {
+            let _ = restrict(&ruleset);
+            Ok(())
+        });
+    }
+    true
+}
+
+fn rules(read: &[&Path], write: &[&Path]) -> Result<OwnedFd> {
     let attr = RulesetAttr {
         handled_access_fs: HANDLED,
         handled_access_net: NET_BIND_TCP | NET_CONNECT_TCP,
@@ -122,27 +160,28 @@ pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) ->
         add_rule(&ruleset, path, access)
             .with_context(|| format!("allowing {}", crate::display::printable(path)))?;
     }
-    // SAFETY: the closure runs in the child between fork and exec, and makes only three system
-    // calls, which allocate nothing and take no lock.
+    Ok(ruleset)
+}
+
+// Put this process, a child before its exec, under `ruleset`.
+fn restrict(ruleset: &OwnedFd) -> std::io::Result<()> {
+    // SAFETY: three system calls with integer arguments only.
     unsafe {
-        command.pre_exec(move || {
-            // Landlock asks for this from a process without CAP_SYS_ADMIN.
-            checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0).into())?;
-            // Landlock lets a child read an inherited pipe through /proc/self/fd, so the exec
-            // closes all but the standard streams.
-            checked(libc::syscall(
-                libc::SYS_close_range,
-                3 as libc::c_uint,
-                libc::c_uint::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            ))?;
-            checked(libc::syscall(
-                libc::SYS_landlock_restrict_self,
-                ruleset.as_raw_fd(),
-                0 as libc::c_uint,
-            ))?;
-            Ok(())
-        });
+        // Landlock asks for this from a process without CAP_SYS_ADMIN.
+        checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0).into())?;
+        // Landlock lets a child read an inherited pipe through /proc/self/fd, so the exec
+        // closes all but the standard streams.
+        checked(libc::syscall(
+            libc::SYS_close_range,
+            3 as libc::c_uint,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        ))?;
+        checked(libc::syscall(
+            libc::SYS_landlock_restrict_self,
+            ruleset.as_raw_fd(),
+            0 as libc::c_uint,
+        ))?;
     }
     Ok(())
 }

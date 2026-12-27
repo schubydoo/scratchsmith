@@ -1,6 +1,7 @@
 //! Runs of dpkg-query, rpm and rpmdb for a lookup. The database of a `--sysroot` root can come
 //! from anywhere, so a tool that reads its private copy, or imports its headers, gets a time limit
-//! and a memory limit, and ends with scratchsmith. The host's own database has no such limit, and
+//! and a memory limit, writes only in its private directory if the kernel can hold it to that
+//! (`crate::confine`), and ends with scratchsmith. The host's own database has no such limit, and
 //! its `rpm` and `dpkg-query` get no SIGKILL: one can leave stale Berkeley DB locks (see
 //! `crate::rpm`). In a private directory those harm nobody.
 
@@ -140,7 +141,8 @@ fn limit() -> Duration {
     LIMIT
 }
 
-/// Where the tools read a database: the host's `/`, or a private copy with a deadline.
+/// Where the tools read or make a database: the host's `/`, or a private directory. That one has a
+/// deadline if what they read comes from a `--sysroot` root.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Source<'a> {
     pub(crate) root: &'a Path,
@@ -156,10 +158,29 @@ impl Source<'static> {
     }
 }
 
-/// Put `command` in a group of its own that ends with scratchsmith, and cap its memory.
-pub(crate) fn confine(command: &mut Command) {
+/// Put `command` in a group of its own that ends with scratchsmith, cap its memory, and let it write
+/// only in `root`, its private directory.
+pub(crate) fn confine(command: &mut Command, root: &Path) {
     crate::proc::own_group(command);
     cap_memory(command);
+    write_only_in(command, root);
+}
+
+// Best effort: without Landlock, `command` runs as it is.
+fn write_only_in(command: &mut Command, root: &Path) {
+    // A library that the user preloads into each program, such as that of fakeroot or faketime, can
+    // need a connection or a file of its own, and ends the tool without it.
+    if std::env::var_os("LD_PRELOAD").is_some_and(|libraries| !libraries.is_empty()) {
+        return;
+    }
+    // It can read everything. rpm's macros can name a file at any path, and so can a tool that is a
+    // script or is installed outside /usr. A macro file that rpm cannot read gives no error, only
+    // another answer, such as another place of the database.
+    let read = Path::new("/");
+    if crate::confine::confine_if_able(command, &[read], &[root, Path::new("/dev/null")]) {
+        // SQLite, and a tool that is a shell script, can need a temporary file.
+        command.env("TMPDIR", root).env_remove("SQLITE_TMPDIR");
+    }
 }
 
 fn cap_memory(command: &mut Command) {
@@ -190,11 +211,11 @@ fn cap_memory(command: &mut Command) {
     }
 }
 
-/// `command`'s output, as `Command::output` gives it. With a `deadline`, a run past it, or one that
-/// prints more than `MAX_OUTPUT`, is stopped and is an error.
-pub(crate) fn output(command: &mut Command, deadline: Option<Deadline>) -> Result<Ran> {
+/// The output of `command`, which reads the database in `from`, as `Command::output` gives it. With a
+/// deadline, a run past it, or one that prints more than `MAX_OUTPUT`, is stopped and is an error.
+pub(crate) fn output(command: &mut Command, from: Source) -> Result<Ran> {
     let tool = command.get_program().to_string_lossy().into_owned();
-    match deadline {
+    match from.deadline {
         None => {
             let out = command.output();
             let out = out.with_context(|| format!("running {tool}"))?;
@@ -205,30 +226,30 @@ pub(crate) fn output(command: &mut Command, deadline: Option<Deadline>) -> Resul
                 cap: Cap(None),
             })
         }
-        Some(_) => match run(command, &tool, None, deadline) {
+        Some(_) => match run(command, &tool, None, from) {
             Err(e) if e.is::<PastLimit>() => bail!("{e:#}{WAY_OUT}"),
             ran => ran.map(|(out, _)| out),
         },
     }
 }
 
-/// Run a command that reads `input` and works in a private directory: it ends with scratchsmith,
-/// and only a `deadline` gives it the limits of [`output`]. The inner `Result` is that of the
-/// write to it.
+/// Run a command that reads `input` and works in a private directory, the root of `to`: it ends with
+/// scratchsmith, and only a deadline gives it the limits of [`output`]. The inner `Result` is that of
+/// the write to it.
 pub(crate) fn feed(
     command: &mut Command,
     tool: &str,
     input: &[u8],
-    deadline: Option<Deadline>,
+    to: Source,
 ) -> Result<(Ran, std::io::Result<()>)> {
-    run(command, tool, Some(input.to_vec()), deadline)
+    run(command, tool, Some(input.to_vec()), to)
 }
 
 fn run(
     command: &mut Command,
     tool: &str,
     input: Option<Vec<u8>>,
-    deadline: Option<Deadline>,
+    Source { root, deadline }: Source,
 ) -> Result<(Ran, std::io::Result<()>)> {
     let late = |deadline: Deadline| -> anyhow::Error {
         PastLimit(format!("{tool} was stopped, because {}", deadline.error())).into()
@@ -236,9 +257,10 @@ fn run(
     if let Some(deadline) = deadline.filter(|d| d.passed()) {
         return Err(late(deadline));
     }
-    crate::proc::own_group(command);
     if deadline.is_some() {
-        cap_memory(command);
+        confine(command, root);
+    } else {
+        crate::proc::own_group(command);
     }
     command.stdin(if input.is_some() {
         Stdio::piped()
@@ -354,7 +376,7 @@ fn on_thread<T: Send + 'static>(
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::test_support::ended;
+    use crate::test_support::{ended, required, rerun};
 
     fn sh(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
@@ -366,6 +388,12 @@ mod tests {
         Deadline::after(Duration::from_millis(500))
     }
 
+    // A private directory as the root of a run with the limits.
+    fn limited(root: &Path, deadline: Deadline) -> Source<'_> {
+        let deadline = Some(deadline);
+        Source { root, deadline }
+    }
+
     // The tool and what it started, which both would run on, are gone at the deadline. After it,
     // no tool starts.
     #[test]
@@ -373,9 +401,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pids = dir.path().join("pids");
         let script = "/bin/sleep 60 & echo $$ $! > \"$PIDS\"; echo row; wait";
-        let deadline = Some(soon());
+        let to = limited(dir.path(), soon());
         let started = Instant::now();
-        let err = output(sh(script).env("PIDS", &pids), deadline).unwrap_err();
+        let err = output(sh(script).env("PIDS", &pids), to).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(20));
         assert_eq!(
             err.to_string(),
@@ -386,28 +414,30 @@ mod tests {
             assert!(ended(pid.parse().unwrap()), "{pid} runs on");
         }
         std::fs::remove_file(&pids).unwrap();
-        output(sh(script).env("PIDS", &pids), deadline).unwrap_err();
+        output(sh(script).env("PIDS", &pids), to).unwrap_err();
         assert!(!pids.exists(), "a tool started after the deadline");
         // A tool that does not read its input cannot hold the pack either.
         let input = vec![0; 1 << 20];
-        let err = feed(&mut sh("exec /bin/sleep 60"), "it", &input, Some(soon())).unwrap_err();
+        let to = limited(dir.path(), soon());
+        let err = feed(&mut sh("exec /bin/sleep 60"), "it", &input, to).unwrap_err();
         assert!(err.to_string().starts_with("it was stopped"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(40));
     }
 
     #[test]
     fn a_run_in_time_gives_its_output_and_status() {
-        let limit = Deadline::after(Duration::from_mins(1));
-        let out = output(&mut sh("echo row; echo why >&2; exit 3"), Some(limit)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let limit = limited(dir.path(), Deadline::after(Duration::from_mins(1)));
+        let out = output(&mut sh("echo row; echo why >&2; exit 3"), limit).unwrap();
         assert_eq!(
             (&out.stdout[..], &out.stderr[..]),
             (&b"row\n"[..], &b"why\n"[..])
         );
         assert_eq!(out.status.code(), Some(3));
-        let (out, fed) = feed(&mut sh("/bin/cat"), "cat", b"headers", Some(limit)).unwrap();
+        let (out, fed) = feed(&mut sh("/bin/cat"), "cat", b"headers", limit).unwrap();
         assert_eq!(out.stdout, b"headers");
         fed.unwrap();
-        let err = output(&mut sh("exec /usr/bin/yes"), Some(limit)).unwrap_err();
+        let err = output(&mut sh("exec /usr/bin/yes"), limit).unwrap_err();
         assert_eq!(
             err.to_string(),
             "/bin/sh printed more than 32 MiB, so it was stopped. To pack without the lookup, use \
@@ -421,15 +451,17 @@ mod tests {
     fn only_a_run_with_a_deadline_is_confined() {
         let script = "ulimit -d; ulimit -c; read -r _ _ _ _ group _ < /proc/$$/stat; \
                       [ \"$group\" = $$ ] && echo own || echo shared";
-        let told = |deadline| {
-            let out = output(&mut sh(script), deadline).unwrap();
+        let told = |from| {
+            let out = output(&mut sh(script), from).unwrap();
             String::from_utf8(out.stdout).unwrap()
         };
-        let confined = told(Some(Deadline::after(Duration::from_mins(1))));
+        let dir = tempfile::tempdir().unwrap();
+        let limit = Deadline::after(Duration::from_mins(1));
+        let confined = told(limited(dir.path(), limit));
         assert_eq!(confined, format!("{}\n0\nown\n", RPM_MEMORY >> 10));
         let plain = sh(script).output().unwrap();
         let plain = String::from_utf8(plain.stdout).unwrap();
-        assert_eq!(told(None), plain);
+        assert_eq!(told(Source::host()), plain);
         assert!(
             plain.ends_with("\nshared\n") && plain != confined,
             "{plain}"
@@ -443,8 +475,9 @@ mod tests {
         use rustix::process::{setrlimit, Resource, Rlimit};
         use std::os::unix::process::CommandExt;
         let named = "exit status: 3, with its memory limited to 256 MiB by scratchsmith";
-        let limit = Some(Deadline::after(Duration::from_mins(1)));
-        let failed = |lower: bool, deadline| {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = limited(dir.path(), Deadline::after(Duration::from_mins(1)));
+        let failed = |lower: bool, from| {
             let mut command = sh("ulimit -d; exit 3");
             if lower {
                 let own = Rlimit {
@@ -454,10 +487,10 @@ mod tests {
                 // SAFETY: one system call between fork and exec.
                 unsafe { command.pre_exec(move || Ok(setrlimit(Resource::Data, own)?)) };
             }
-            output(&mut command, deadline).unwrap()
+            output(&mut command, from).unwrap()
         };
         assert_eq!(failed(false, limit).ended(), named);
-        assert_eq!(failed(false, None).ended(), "exit status: 3");
+        assert_eq!(failed(false, Source::host()).ended(), "exit status: 3");
         let refused = failed(true, limit);
         if refused.stdout == b"262144\n" {
             assert_eq!(refused.ended(), named);
@@ -471,7 +504,7 @@ mod tests {
     #[test]
     fn a_fed_run_without_a_deadline_has_no_limits() {
         let script = "/bin/cat; ulimit -d; ulimit -c; /usr/bin/yes | /usr/bin/head -c 40000000";
-        let (out, fed) = feed(&mut sh(script), "it", b"in\n", None).unwrap();
+        let (out, fed) = feed(&mut sh(script), "it", b"in\n", Source::host()).unwrap();
         fed.unwrap();
         assert!(out.status.success() && out.stdout.len() > 40_000_000);
         let plain = sh("echo in; ulimit -d; ulimit -c").output().unwrap();
@@ -481,10 +514,77 @@ mod tests {
     // It holds the pipes, so without the kill the run would fail, and the process would run on.
     #[test]
     fn a_process_that_a_tool_left_in_its_group_is_killed() {
-        let limit = Some(Deadline::after(Duration::from_mins(1)));
+        let dir = tempfile::tempdir().unwrap();
+        let limit = limited(dir.path(), Deadline::after(Duration::from_mins(1)));
         let out = output(&mut sh("/bin/sleep 60 & echo $!"), limit).unwrap();
         let pid = String::from_utf8(out.stdout).unwrap();
         assert!(ended(pid.trim().parse().unwrap()), "{pid} runs on");
+    }
+
+    // Says whether a tool could write in its private directory and beside it, and names its TMPDIR.
+    const WRITES: &str = r#"echo x 2> /dev/null > "$DIR/private/f" && echo in
+        { echo x > "$DIR/beside"; } 2> /dev/null && echo out
+        read -r x < "$DIR/readable" && echo "$x ${TMPDIR-none} ${SQLITE_TMPDIR-none}""#;
+
+    // The answer of `WRITES`, run in `dir`, with a deadline or on the host's own database.
+    fn writes(dir: &Path, with_limit: bool, change: impl FnOnce(&mut Command)) -> String {
+        let private = dir.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(dir.join("readable"), "read\n").unwrap();
+        let mut command = sh(WRITES);
+        command.env("DIR", dir).env("TMPDIR", "/t");
+        command.env("SQLITE_TMPDIR", "/s");
+        change(&mut command);
+        let minute = Deadline::after(Duration::from_mins(1));
+        let from = if with_limit {
+            limited(&private, minute)
+        } else {
+            Source::host()
+        };
+        let out = output(&mut command, from).unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(said.contains("out\n"), dir.join("beside").exists());
+        said
+    }
+
+    const ANYWHERE: &str = "in\nout\nread /t /s\n";
+
+    #[test]
+    fn a_run_on_a_private_copy_writes_only_there() {
+        required!(crate::confine::check().ok(), "no Landlock with TCP rules");
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("private");
+        assert_eq!(
+            writes(dir.path(), true, |_| ()),
+            format!("in\nread {} none\n", private.display())
+        );
+        assert_eq!(writes(dir.path(), false, |_| ()), ANYWHERE);
+    }
+
+    const WITHOUT: &str = "SCRATCHSMITH_TEST_WITHOUT_LANDLOCK";
+
+    // The child half of the test below.
+    #[test]
+    fn a_run_that_nothing_confines() {
+        if std::env::var_os(WITHOUT).is_some() {
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(writes(dir.path(), true, |_| ()), ANYWHERE);
+        }
+    }
+
+    // A kernel without Landlock, one with an older version, and a library that the user preloads.
+    #[test]
+    fn a_run_goes_on_where_it_cannot_be_confined() {
+        use crate::confine::TEST_VERSION;
+        for (name, value) in [
+            (TEST_VERSION, "0"),
+            (TEST_VERSION, "3"),
+            ("LD_PRELOAD", " "),
+        ] {
+            let test = "packages::tool::tests::a_run_that_nothing_confines";
+            rerun(test, [(WITHOUT, "1"), (name, value)])
+                .unwrap_or_else(|out| panic!("{name}={value}: {out:?}"));
+        }
     }
 
     #[test]

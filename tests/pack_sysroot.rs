@@ -16,8 +16,9 @@ use std::process::Command;
 mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, glibc_fixture, skip_optional, skip_required,
-    small_fixture, small_program, with_small_tmpdir, FAKE_SYFT,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, glibc_fixture, landlock_available,
+    refuse_system_call, skip_optional, skip_required, small_fixture, small_program,
+    with_small_tmpdir, FAKE_SYFT,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -750,7 +751,8 @@ fn a_root_unpacked_from_an_image_packs_like_the_host() {
 
 // TASK-802. rpm creates a missing database file through a dangling link, and Berkeley DB makes its
 // files where a `DB_CONFIG` file says. The fake rpm does both in the root it is given, so with a
-// trap in the root's database, a file outside the root shows that rpm was run on it in place.
+// trap in the root's database, a file outside the root shows that rpm was run on it in place. It gives
+// that root as the version of the package.
 #[test]
 fn a_trap_in_a_root_s_rpm_database_makes_no_file_outside_the_root() {
     let tmp = tempfile::tempdir().unwrap();
@@ -765,7 +767,7 @@ fn a_trap_in_a_root_s_rpm_database_makes_no_file_outside_the_root() {
     if [ -f "$db/DB_CONFIG" ]; then read -r _ dir < "$db/DB_CONFIG"; : > "$dir/Packages"; fi
     case "$*" in
       *"--whatprovides rpm") echo rpm ;;
-      *" -qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
+      *" -qf "*) printf 'a\t0\t%s\t1\tx\ta-1-1.src.rpm\n' "$2" ;;
       *) echo "package is not installed"; exit 1 ;;
     esac ;;"#,
     );
@@ -803,15 +805,133 @@ fn a_trap_in_a_root_s_rpm_database_makes_no_file_outside_the_root() {
         assert_eq!(tree(&planted), [], "{trap}: a file outside the root");
         assert_eq!(tree(&root), before, "{trap}: the root changed");
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(report["packages"][0]["name"], "a", "{trap}: {report}");
+        let read = report["packages"][0]["version"].as_str().unwrap();
+        assert!(
+            read.starts_with('/') && !Path::new(read).starts_with(&base),
+            "{trap}: rpm was given the root itself: {report}"
+        );
     }
-    let calls = rpm.calls();
-    let roots: Vec<_> = calls.iter().filter(|c| c[2] == "--root").collect();
-    assert!(roots.len() > 3, "{calls:#?}");
-    assert!(
-        roots.iter().all(|c| !Path::new(&c[3]).starts_with(&base)),
-        "rpm was given the root itself: {roots:#?}"
+}
+
+// The shell line of a fake tool that tries to write the file `name` beside the root.
+fn writes_beside(base: &Path, name: &str) -> String {
+    format!(
+        "{{ echo x > '{}/beside/{name}'; }} 2> /dev/null",
+        base.display()
+    )
+}
+
+// A pack with `tools`, fakes that each try to write one of the files `tried` beside the root, whose
+// database is the file `db`. They can write only in the copy of the database. If the kernel or a
+// container refuses a call of the confinement, they run without it. The packages and their record,
+// the file `record` of the tree, are the same.
+fn tools_write_only_in_the_copy(base: &Path, tools: &Path, tried: &[&str], db: &str, record: &str) {
+    if !landlock_available() {
+        skip_required("no Landlock with TCP rules");
+        return;
+    }
+    let Some(bin) = small_program(base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let (root, beside) = (base.join("root"), base.join("beside"));
+    mirror_libraries(&bin, &root);
+    for (path, bytes) in [(db, "x"), ("etc/os-release", "ID=root\n")] {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), bytes).unwrap();
+    }
+    for refused in [
+        None,
+        Some(libc::SYS_landlock_create_ruleset),
+        Some(libc::SYS_close_range),
+        Some(libc::SYS_landlock_restrict_self),
+    ] {
+        std::fs::create_dir(&beside).unwrap();
+        let out = tempfile::tempdir_in(base).unwrap();
+        let out = out.path().join("out");
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.env("PATH", tools)
+            .env("FAKE_DB", "/var/lib/rpm")
+            .env("FAKE_HEADERS", base.join("headers"))
+            .env_remove("LD_PRELOAD")
+            .args(["pack", "--no-build", "--format", "json"])
+            .args(["--packages", "report", "--packages", "image", "--sysroot"])
+            .args([&root, Path::new("-o"), &out, &bin]);
+        if let Some(call) = refused {
+            refuse_system_call(&mut pack, call, libc::EPERM);
+        }
+        let packed = pack.output().unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert!(packed.status.success(), "{refused:?}: {stderr}");
+        let made = std::fs::read_dir(&beside).unwrap();
+        let mut made: Vec<_> = made
+            .map(|made| made.unwrap().file_name().into_string().unwrap())
+            .collect();
+        made.sort();
+        let expected = if refused.is_some() { tried } else { &[] };
+        assert_eq!(made, expected, "{refused:?}: files outside the copy");
+        let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+        assert_eq!(report["packages"][0]["name"], "a", "{refused:?}: {report}");
+        assert!(out.join(record).is_file(), "{refused:?}: no record");
+        std::fs::remove_dir_all(&beside).unwrap();
+    }
+}
+
+#[test]
+fn rpm_on_a_root_s_database_writes_only_in_the_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = fake_rpm(&base);
+    let (provider, owner) = (
+        writes_beside(&base, "rpm-q"),
+        writes_beside(&base, "rpm-qf"),
     );
+    rpm.answer(&format!(
+        r#"  "--root "*" --whatprovides rpm") {provider}; echo rpm ;;
+  "--root "*" -qf "*) {owner}; printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;"#
+    ));
+    // For a root, the call starts with `--root`.
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    let db = "var/lib/rpm/rpmdb.sqlite";
+    tools_write_only_in_the_copy(&base, &rpm.tools, &["rpm-q", "rpm-qf"], db, db);
+}
+
+#[test]
+fn rpmdb_on_a_root_s_headers_writes_only_in_its_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    let (export, import) = (
+        writes_beside(&base, "export"),
+        writes_beside(&base, "import"),
+    );
+    let rpmdb = format!(
+        r#"case "$*" in
+  "--root "*" --exportdb") {export}; /bin/cat "$FAKE_HEADERS" ;;
+  "--importdb --root "*) {import}; /bin/mkdir -p "$3$FAKE_DB"; /bin/cat > "$3$FAKE_DB/rpmdb.sqlite" ;;
+esac"#
+    );
+    fake_tools_dir(&base, &[("rpmdb", &rpmdb)]);
+    let db = "var/lib/rpm/rpmdb.sqlite";
+    tools_write_only_in_the_copy(&base, &rpm.tools, &["export", "import"], db, db);
+}
+
+#[test]
+fn dpkg_query_on_a_root_s_database_writes_only_in_the_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let write = writes_beside(&base, "dpkg-query");
+    let dpkg = format!(
+        r#"case " $* " in
+  *" -S "*) {write}; echo "a: ${{*##* }}" ;;
+  *" -W "*) printf 'a\ta\t1\tall\ta\n' ;;
+  *" -s "*) printf 'Package: a\nStatus: install ok installed\nVersion: 1\n' ;;
+esac"#
+    );
+    let tools = fake_tools_dir(&base, &[("dpkg-query", &dpkg)]);
+    let (db, record) = ("var/lib/dpkg/status", "var/lib/dpkg/status.d/a");
+    tools_write_only_in_the_copy(&base, &tools, &["dpkg-query"], db, record);
 }
 
 // A root with the libraries of `bin` and, for each of `files`, a file of an rpm database.
@@ -840,7 +960,11 @@ fn a_root_s_package_database_needs_no_tmpdir() {
         return;
     };
     let rpm = fake_rpm(&base);
-    rpm.answer(RPM_IN_ROOT);
+    // The package has the root that rpm was given as its version.
+    rpm.answer(&RPM_IN_ROOT.replace(
+        r"\t1\t1\tx\ta-1-1.src.rpm\n'",
+        r#"\t%s\t1\tx\ta-1-1.src.rpm\n' "$2""#,
+    ));
     let root = base.join("root");
     rpm_root(&bin, &root, &[("rpmdb.sqlite", &vec![b'x'; 12 << 20])]);
     let out = base.join("out");
@@ -862,12 +986,11 @@ fn a_root_s_package_database_needs_no_tmpdir() {
     assert!(packed.status.success(), "{stderr}");
     let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
     assert_eq!(report["packages"][0]["name"], "a", "{report}");
-    let calls = rpm.calls();
-    let asked = calls.iter().filter(|c| c[2] == "--root");
-    let roots: Vec<_> = asked.map(|c| Path::new(&c[3])).collect();
-    assert!(!roots.is_empty(), "{calls:#?}");
-    assert!(roots.iter().all(|r| r.parent() == Some(&*out)), "{roots:?}");
-    assert!(roots.iter().all(|r| !r.exists()), "a copy stayed behind");
+    let version = report["packages"][0]["version"].as_str().unwrap();
+    // The version ends with the release.
+    let copy = Path::new(version.strip_suffix("-1").unwrap());
+    assert_eq!(copy.parent(), Some(&*out), "{report}");
+    assert!(!copy.exists(), "a copy stayed behind");
 
     // An image: `$TMPDIR` has room for the tree and not for the database too. The mount gives the
     // namespace a `/var/tmp` of its own root, because the host's root is another user there.
@@ -1342,27 +1465,27 @@ fn a_signal_during_a_lookup_in_a_root_leaves_no_rpm_and_no_copy() {
         return;
     };
     let rpm = fake_rpm(&base);
-    let (root, pids, copies) = (base.join("root"), base.join("pids"), base.join("copies"));
+    let (root, copies) = (base.join("root"), base.join("copies"));
     rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
     std::fs::create_dir(&copies).unwrap();
     // Beside the tree that the pack stages there.
-    let left = || {
+    let left = || -> Vec<_> {
         let made = std::fs::read_dir(&copies).unwrap();
-        made.filter(|made| {
-            let name = made.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("scratchsmith-db-")
-        })
-        .count()
+        made.map(|made| made.unwrap().path())
+            .filter(|made| {
+                let name = made.file_name().unwrap().to_string_lossy();
+                name.starts_with("scratchsmith-db-")
+            })
+            .collect()
     };
-    // An rpm that ignores the signal.
+    // An rpm that ignores the signal. It can write only in the copy.
     rpm.answer(
-        r#"  "--root "*" --whatprovides rpm") trap '' TERM; echo $$ > "$PIDS.new"
-    /bin/mv "$PIDS.new" "$PIDS"; while :; do /bin/sleep 1; done ;;"#,
+        r#"  "--root "*" --whatprovides rpm") trap '' TERM; echo $$ > "$2/pid.new"
+    /bin/mv "$2/pid.new" "$2/pid"; while :; do /bin/sleep 1; done ;;"#,
     );
     let mut pack = rpm
         .command()
         .env("FAKE_DB", "/var/lib/rpm")
-        .env("PIDS", &pids)
         .env("TMPDIR", &copies)
         .args(["pack", "--no-build", "--format", "json", "--sysroot"])
         .args([&root, Path::new("-o"), &base.join("out"), &bin])
@@ -1370,15 +1493,12 @@ fn a_signal_during_a_lookup_in_a_root_leaves_no_rpm_and_no_copy() {
         .spawn()
         .unwrap();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !pids.exists() && std::time::Instant::now() < until {
+    let pid = || std::fs::read_to_string(left().first()?.join("pid")).ok();
+    while pid().is_none() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let asked: i32 = std::fs::read_to_string(&pids)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_eq!(left(), 1, "no copy to remove");
+    let asked: i32 = pid().unwrap().trim().parse().unwrap();
+    assert_eq!(left().len(), 1, "no copy to remove");
     // SAFETY: a plain system call on a child that is not reaped yet.
     assert_eq!(
         unsafe { libc::kill(pack.id().cast_signed(), libc::SIGTERM) },
@@ -1389,7 +1509,7 @@ fn a_signal_during_a_lookup_in_a_root_leaves_no_rpm_and_no_copy() {
         std::os::unix::process::ExitStatusExt::signal(&status),
         Some(libc::SIGTERM)
     );
-    assert_eq!(left(), 0, "the copy stayed");
+    assert!(left().is_empty(), "the copy stayed");
     // SAFETY: as above. Signal 0 only checks, and ESRCH is "no such process".
     while unsafe { libc::kill(asked, 0) } == 0 && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));

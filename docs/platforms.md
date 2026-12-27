@@ -160,8 +160,15 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
   to a private directory in `$TMPDIR`, and the tool reads that copy. So the lookup does not change
   `DIR`. The copy has no link that leads out of it and no `DB_CONFIG` file of Berkeley DB, so neither
-  can send the tool to another file. A link that leads nowhere is left out. The copy protects only
-  this: the tool still runs as your user, and reads the data of the database.
+  can send the tool to another file. A link that leads nowhere is left out. The tool still runs as
+  your user, and reads the data of the database.
+- On Linux 6.7 or later with Landlock on, `dpkg-query`, `rpm` and `rpmdb` can write only in that private
+  directory, which is also their `TMPDIR`, and to `/dev/null`. They can still read every file that you
+  can, and they cannot connect over plain TCP. If your `rpm` is a script, it cannot use `sudo` or mount
+  anything here. The tools run without this limit, and the lookup gives the same packages:
+    - on an older kernel, or one without Landlock
+    - in a container that refuses it
+    - if `LD_PRELOAD` is set, as under `fakeroot` or `faketime`, whose library needs more
 - The lookup and the root's `os-release` have
   [limits](security-changes.md#sysroot-package-lookup-past-its-limit), such as 5 minutes for the lookup. Past a
   limit, the lookup or the records fail.

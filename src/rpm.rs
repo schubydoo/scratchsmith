@@ -51,7 +51,7 @@ pub(crate) enum Contents {
 pub(crate) fn contents(from: Source) -> Result<Contents> {
     let ask = |args: &[&str]| {
         let mut command = rpm_in(from.root, "rpm");
-        tool::output(command.args(args), from.deadline)
+        tool::output(command.args(args), from)
     };
     let provider = ask(&["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])?;
     let known = provider.status.success();
@@ -455,7 +455,7 @@ fn spawn_export(from: Source) -> Result<(std::process::Child, tool::Cap)> {
     // Ctrl-C, which no longer reaches a group of its own, is passed on to the group. A private copy
     // has no lock that matters.
     if from.deadline.is_some() {
-        tool::confine(&mut command);
+        tool::confine(&mut command, from.root);
     } else {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
     }
@@ -751,7 +751,7 @@ fn rpm_query(
     no_answer: &str,
 ) -> Result<Option<Answer>> {
     let mut command = rpm_in(from.root, "rpm");
-    let out = tool::output(command.args(args).arg(subject), from.deadline)?;
+    let out = tool::output(command.args(args).arg(subject), from)?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
     match out.status.code() {
@@ -1102,7 +1102,11 @@ pub(crate) fn build_database(
     command.arg("--importdb").arg("--root").arg(&root);
     // If rpmdb exits early the write fails with a broken pipe, which is held in `fed` so that
     // rpm's own words are reported first.
-    let (out, fed) = tool::feed(&mut command, "rpmdb --importdb", headers, deadline)?;
+    let to = Source {
+        root: &root,
+        deadline,
+    };
+    let (out, fed) = tool::feed(&mut command, "rpmdb --importdb", headers, to)?;
     if !out.status.success() {
         bail!(
             "rpmdb --importdb failed ({}):{}",

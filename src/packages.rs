@@ -912,7 +912,7 @@ fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result
         // The output is parsed, and `DbCopy::explain` reads the messages, so the text must not
         // depend on the user's locale.
         .env("LC_ALL", "C");
-    let out = tool::output(&mut command, from.deadline)?;
+    let out = tool::output(&mut command, from)?;
     if !out.status.code().is_some_and(|code| ok.contains(&code)) {
         bail!(
             "dpkg-query {} failed ({}):{}",

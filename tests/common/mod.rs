@@ -217,6 +217,53 @@ pub fn without_settings(command: &mut Command) -> &mut Command {
 /// The `--qf` format scratchsmith passes to `rpm -qf` and `rpm -q`, as rpm sees it.
 pub const RPM_ROW: &str = r"%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n";
 
+/// Whether this kernel has the Landlock version that scratchsmith confines a child with.
+pub fn landlock_available() -> bool {
+    // SAFETY: with a null attribute, a size of 0 and flag 1, the call only returns the version.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0_usize,
+            1 as libc::c_uint,
+        )
+    };
+    version >= 4
+}
+
+/// A seccomp filter for `command` that fails one system call.
+pub fn refuse_system_call(command: &mut Command, call: libc::c_long, errno: libc::c_int) {
+    let filter = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
+    // Load the system call's number, and answer `errno` to `call`.
+    let mut filter = [
+        filter(0x20, 0, 0),
+        filter(0x15, 1, u32::try_from(call).unwrap()),
+        filter(0x06, 0, libc::SECCOMP_RET_ERRNO | errno.cast_unsigned()),
+        filter(0x06, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let load = move || {
+        let program = libc::sock_fprog {
+            len: 4,
+            filter: filter.as_mut_ptr(),
+        };
+        // SAFETY: two system calls on a filter that outlives them.
+        let failed = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const program,
+                ) != 0
+        };
+        if failed {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // SAFETY: the closure makes only system calls between fork and exec.
+    unsafe { std::os::unix::process::CommandExt::pre_exec(command, load) };
+}
+
 /// A fake rpm host under `dir`: `rpm` and `rpmdb` scripts whose database knows one package,
 /// `a`, owning every file, with no other package installed. Each call is logged, so a test can
 /// count the spawns and check their argv and locale.
@@ -228,9 +275,11 @@ pub struct FakeRpm {
 }
 
 // One `<field>` per value, so a merged or split argument logs a different line. The line is
-// appended in one write: rpm queries run side by side, and two writes could interleave.
+// appended in one write: rpm queries run side by side, and two writes could interleave. A call on the
+// copy of a `--sysroot` root's database can write only in that copy, so it logs nothing if this kernel
+// has Landlock.
 const LOG: &str = r#"line=$(printf '<%s>' "$LC_ALL" "${0##*/}" "$@")
-printf '%s\n' "$line" >> "$FAKE_LOG""#;
+{ printf '%s\n' "$line" >> "$FAKE_LOG"; } 2> /dev/null"#;
 
 // The fake `rpm`, with `arms` (shell `case` arms on "$*") tried before its own.
 fn rpm_script(arms: &str) -> String {
@@ -319,7 +368,7 @@ impl FakeRpm {
         fake_tools_dir(self.tools.parent().unwrap(), &[(name, body)]);
     }
 
-    /// Every rpm and rpmdb call so far, each as `[LC_ALL value, program, args...]`.
+    /// Every rpm and rpmdb call on this host's own database so far, each as `[LC_ALL value, program, args...]`.
     pub fn calls(&self) -> Vec<Vec<String>> {
         std::fs::read_to_string(&self.log)
             .unwrap()
