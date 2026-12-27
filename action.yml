@@ -152,10 +152,10 @@ inputs:
     default: ""
   packages-confine:
     description: >-
-      With `sysroot`, let the tools that read the root's package database write only in their
-      private copy of it: `on` fails if the runner cannot do that, `auto` warns and goes on without
-      the limit. Fails the pack without a `sysroot`. Empty keeps the default (`off`). Needs
-      scratchsmith v2.8.0 or later.
+      With `sysroot`, let the tools that read the root's package database write only in a private
+      directory (`off`, `auto`, or `on`). If the runner cannot do that, `on` fails the pack, and
+      `auto` warns and goes on without the limit. Both fail the pack without a `sysroot` other than
+      `/`. Empty keeps the default (`off`). Needs scratchsmith v2.8.0 or later.
     required: false
     default: ""
   entrypoint:

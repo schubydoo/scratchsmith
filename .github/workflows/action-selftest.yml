@@ -570,7 +570,8 @@ jobs:
           binary: ${{ runner.temp }}/hello-arm64
           output: ./staged-sysroot
           sysroot: ${{ runner.temp }}/arm64 root
-          # auto and not on, because the limit needs Landlock on the runner.
+          # Needs 2.8.0, which the latest release has. auto and not on, because the limit needs
+          # Landlock on the runner.
           packages-confine: auto
       - name: Assert the pack read the arm64 root
         if: steps.sysroot-gate.outputs.run == 'true'
