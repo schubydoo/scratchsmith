@@ -528,8 +528,8 @@ signature as the [verifying docs](verifying.md#the-toolbox-image) show for the t
 ### Run it with as few rights as possible
 
 A pack with `--oci-archive` or `--push` needs no root user, no capability and no container engine. Run
-these steps as a normal user, in an empty folder. They pack the host's `id`. For your own program, put its
-name in place of `id`.
+these steps as a normal user, in an empty folder. They pack the host's `id`. For your own program, change
+the paths `/usr/bin/id`, `$PWD/id` and `/id`, but not `$(id -u)` and `$(id -g)`.
 
 ```sh
 mkdir out cache
@@ -567,8 +567,9 @@ docker stop test-registry
 | `:ro` on a mount | Writes to that part of the host. |
 
 - The three `/host` mounts replace the mount of the whole host above, so your home and `/etc` stay out.
-  If the host has no `/lib64`, leave that mount out, because Docker would create the folder. If the pack
-  misses a library, mount its folder too. A static program needs no `/host` mount and no `--sysroot`.
+  If the host has no `/lib64`, leave that mount out, because Docker would create the folder. If the
+  program's `RPATH` or `RUNPATH` names another folder, such as `/opt/foo`, add `-v /opt/foo:/host/opt/foo:ro`.
+  A static program needs no `/host` mount and no `--sysroot`.
 - `cache/` keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.
 - The toolbox has no `dpkg-query` or `rpm`, so the SBOM and the scan name only what syft and grype find in
   the files themselves. For `id` that is nothing on Debian. Read
@@ -589,6 +590,5 @@ limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro --net
 
 ⚠️ **The socket gives away all that the options took.** A process that can reach it can start a
 privileged container with the host's disk mounted, so with a normal (not rootless) engine it is root on
-the host. The engine also runs the
-smoke test with its own default rights, not with these limits. With `--oci-archive` or
-`--push`, and without `--smoke`, you need no socket.
+the host. The engine also runs the smoke test with its own default rights, not with these limits. With
+`--oci-archive` or `--push`, and without `--smoke`, you need no socket.
