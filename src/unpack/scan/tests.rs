@@ -1153,6 +1153,88 @@ fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+// The layers below lack that directory, or have a file at it or above it (TASK-1081). podman with overlay
+// storage shows these trees where it can load the layer, mostly in one of the two orders. Its vfs storage
+// keeps the directory if the marker that deletes it comes first.
+#[test]
+fn a_marker_deletes_a_directory_that_only_other_markers_make() {
+    let mut wrong = Vec::new();
+    for (markers, want) in [
+        (
+            &["n/.wh.m", "n/m/k/.wh.q"][..],
+            &["d/", "d/f", "low", "n/"][..],
+        ),
+        (&["low/.wh.m", "low/m/k/.wh.q"], &["d/", "d/f", "low/"]),
+        (
+            &["low/m/.wh.k", "low/m/k/i/.wh.q"],
+            &["d/", "d/f", "low/", "low/m/"],
+        ),
+        (&["d/.wh.f", "d/f/k/.wh.q"], &["d/", "low"]),
+        (&["d/.wh.m", "d/m/k/.wh.q"], &["d/", "d/f", "low"]),
+        (
+            &["n/.wh.m", "n/m/k/.wh..wh..opq"],
+            &["d/", "d/f", "low", "n/"],
+        ),
+        // One deleted directory in another, and others beside them, whose names sort on both sides.
+        (
+            &[
+                "n/.wh.m",
+                "n/m/.wh.k",
+                "n/m/k/.wh.q",
+                "n/m/z/.wh.q",
+                "n/a/.wh.q",
+                "n/m-/.wh.q",
+                "n/z/.wh.q",
+            ],
+            &["d/", "d/f", "low", "n/", "n/a/", "n/m-/", "n/z/"],
+        ),
+        (
+            &["n/m/.wh.k", "n/m/k/.wh.q", "n/m/z/.wh.q"],
+            &["d/", "d/f", "low", "n/", "n/m/", "n/m/z/"],
+        ),
+        // The name of an opaque marker is no directory that it deletes.
+        (
+            &["n/.wh..wh..opq", "n/.wh..opq/.wh.q"],
+            &["d/", "d/f", "low", "n/", "n/.wh..opq/"],
+        ),
+        // The path of another marker is no such directory either. No runtime was checked with this layer or
+        // those after it.
+        (&["n/.wh.-x", "n/.wh..wh.-x"], &["d/", "d/f", "low", "n/"]),
+        (
+            &["n/.wh.-x", "n/.wh.-x", "n/.wh..wh.-x"],
+            &["d/", "d/f", "low", "n/"],
+        ),
+        (
+            &["n/.wh..wh..opq", "n/.wh..wh..wh..opq"],
+            &["d/", "d/f", "low", "n/"],
+        ),
+        (&["low/.wh.-x", "low/.wh..wh.-x"], &["d/", "d/f", "low/"]),
+        (
+            &["n/a/.wh.-x", "n/a/.wh..wh.-x", "n/.wh.z"],
+            &["d/", "d/f", "low", "n/", "n/a/"],
+        ),
+        // A directory can have the name of a marker, with another marker of that path beside it.
+        (
+            &["n/.wh.x", "n/.wh.x", "n/.wh.x/k/.wh.q", "n/.wh..wh.x"],
+            &["d/", "d/f", "low", "n/"],
+        ),
+    ] {
+        let mut markers: Vec<String> = markers.iter().map(ToString::to_string).collect();
+        for _ in 0..2 {
+            let (tmp, _) = over_a_lower_tree(&tar_raw(vec![]));
+            let mut applied = Applied::default();
+            let layer = layer_of(&markers);
+            let done = apply_layer(Cursor::new(&layer), tmp.path(), &mut applied);
+            let tree = tree_of(tmp.path());
+            if done.is_err() || tree != want {
+                wrong.push(format!("{markers:?}: {done:?} {tree:?}"));
+            }
+            markers.reverse();
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn an_opaque_marker_keeps_the_lower_directory_of_another_marker() {
     let file = |path| (path, None, 0o644, "");
@@ -1198,6 +1280,13 @@ fn the_directory_of_a_marker_counts_and_drops_the_record_of_a_file() {
     apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
     assert!(applied.setid.is_empty());
     assert_eq!(tree_of(tmp.path()), ["n/", "n/a/", "n/b/", "n/b/f", "s/"]);
+
+    // One that another marker deletes counts too, but is not made.
+    let layer = layer_of(&["n/.wh.m", "n/m/k/.wh.q"].map(String::from));
+    let scan = scan_layer(Cursor::new(&layer)).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = read_paths_two_ways(tmp.path(), &scan, &scan.markers).unwrap();
+    assert_eq!((plan.marker_dirs_new, plan.marker_dirs.len()), (3, 1));
 }
 
 // 101 whiteouts, each beneath 1,000 directories of its own. 2.7.6 unpacked such an image.
