@@ -1,7 +1,7 @@
 //! Apply one layer to the target directory: its whiteouts, then its entries, with the records of
-//! setuid and setgid bits, modes, devices and links that `unpack` keeps across layers.
+//! setuid and setgid bits, file capabilities, modes, devices and links that `unpack` keeps across layers.
 
-use super::headers::{device_number, fuse_origin, go_owner};
+use super::headers::{device_number, file_capability, fuse_origin, go_owner, Capability};
 use super::limits::{
     escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_MARKER_DIRS, MAX_RECORD_BYTES, SHOWN_MAX,
 };
@@ -93,7 +93,29 @@ impl Node {
 // About what a header takes in `Applied::header_dirs` beside its name and directory.
 const HEADER_COST: u64 = 160;
 
+// About what a file takes in the report's `file_capabilities` beside its path, and what each capability
+// of its two sets adds.
+const CAPABILITY_COST: u64 = 128;
+const CAPABILITY_NAME_COST: u64 = 32;
+
+fn capability_cost(image: &Path, capability: Capability) -> u64 {
+    let names = match capability {
+        Capability::Sets(sets) => sets.permitted.count_ones() + sets.inheritable.count_ones(),
+        Capability::Unreadable => 0,
+    };
+    image.as_os_str().len() as u64 + CAPABILITY_COST + CAPABILITY_NAME_COST * u64::from(names)
+}
+
+// What the last entry of a hard-linked file gave it.
+struct Linked {
+    setid: Option<SetId>,
+    capability: Option<Capability>,
+    // The first layer that linked it.
+    layer: usize,
+}
+
 // What extraction remembers across layers, keyed by image path.
+#[allow(clippy::struct_excessive_bools)] // each bool is for a warning of its own
 #[derive(Default)]
 pub(super) struct Applied {
     // The paths whose setuid or setgid bit this extraction cleared, with the mode and owner the
@@ -116,6 +138,17 @@ pub(super) struct Applied {
     linked_origins: HashMap<DirId, PathBuf>,
     origin_bytes: usize,
     origins_lost: bool,
+    // The files with a `security.capability` attribute in the final image, which `linked` holds for the
+    // hard-linked ones. `capability_bytes` counts about what they take in the report. An
+    // image with more than MAX_RECORD_BYTES unpacked before `unpack` read the attribute, so past it no
+    // more are added, and `capabilities_lost` is set. `capabilities_unsure` is the first file, as a message
+    // shows it, for which runtimes can disagree.
+    pub(super) capabilities: std::collections::BTreeMap<PathBuf, Capability>,
+    capability_bytes: u64,
+    capabilities_lost: bool,
+    capabilities_unsure: Option<String>,
+    // The number of the layer that is applied, from 1.
+    layer: usize,
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
     // The path bytes ever added to `setid`, `dir_modes`, `nodes` and `header_dirs`, to `linked_names`
@@ -123,13 +156,13 @@ pub(super) struct Applied {
     recorded: u64,
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
     // and its target share, so whether that file is setuid or setgid is the last such entry's
-    // word, for every name of it. `linked_names` holds each target and link name with the
-    // file that it last named as one, and `linked` the setuid or setgid state that the last entry
-    // gave each file, by its identity. `settle_links` puts the files that still have a name in
-    // `linked_left`.
+    // word, for every name of it. So are its capabilities, as the kernel drops them when the owner is
+    // set. `linked_names` holds each target and link name with the file that it last named as one, and
+    // `linked` the setuid or setgid state and the capabilities that the last entry gave each file, by its
+    // identity. `settle_links` puts the files that still have a name in `linked_left`.
     linked_names: std::collections::BTreeMap<PathBuf, DirId>,
     linked_left: HashSet<DirId>,
-    linked: HashMap<DirId, Option<SetId>>,
+    linked: HashMap<DirId, Linked>,
     // The files that a layer stored in the AUFS link directory (see `Kept`), by identity. Later
     // layers count too, since they can link to another name of such a file.
     aufs_files: HashSet<DirId>,
@@ -278,6 +311,70 @@ impl Applied {
         Ok(())
     }
 
+    // Record the `capability` attribute of the file at `image`.
+    fn mark_capability(&mut self, image: &Path, capability: Option<Capability>) {
+        if self.capabilities.get(image) == capability.as_ref() {
+            return;
+        }
+        if let Some(old) = self.capabilities.remove(image) {
+            self.capability_bytes -= capability_cost(image, old);
+        }
+        let Some(capability) = capability else {
+            return;
+        };
+        let bytes = capability_cost(image, capability);
+        if self.capability_bytes + bytes > MAX_RECORD_BYTES {
+            self.capabilities_lost = true;
+            return;
+        }
+        self.capability_bytes += bytes;
+        self.capabilities.insert(image.to_path_buf(), capability);
+    }
+
+    // Note that runtimes can give the file at `image`, or another name of it, other capabilities.
+    fn doubt_capability(&mut self, image: &Path) {
+        self.capabilities_unsure
+            .get_or_insert_with(|| shown(image.display(), SHOWN_MAX));
+    }
+
+    // Whether the report names every file of the final image that has file capabilities.
+    pub(super) fn capabilities_complete(&self) -> bool {
+        let mut held = self.capabilities.values();
+        !self.capabilities_lost
+            && self.capabilities_unsure.is_none()
+            && held.all(|held| *held != Capability::Unreadable)
+    }
+
+    // The warnings about file capabilities that the report lacks or can lack, at most one line for each cause.
+    fn capability_warnings(&self) -> impl Iterator<Item = String> {
+        let mut unread = self
+            .capabilities
+            .iter()
+            .filter(|(_, capability)| **capability == Capability::Unreadable);
+        let first = unread.next().map(|(image, _)| {
+            let more = match unread.count() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            format!(
+                "unpack cannot decode the file capabilities (security.capability) of {}{more}, so \
+                 the report lacks them",
+                shown(image.display(), SHOWN_MAX)
+            )
+        });
+        let lost = self.capabilities_lost.then(|| {
+            "the image has more file capabilities than unpack can record, so the report lacks some"
+                .to_owned()
+        });
+        let unsure = self.capabilities_unsure.as_deref().map(|file| {
+            format!(
+                "container runtimes can disagree about the file capabilities of {file} or of another \
+                 name of that file, so the report can lack some"
+            )
+        });
+        first.into_iter().chain(lost).chain(unsure)
+    }
+
     // Record the `origin` of the entry at `image`, if it names another path. An entry that names
     // its own leads on to the same path in a lower layer, so that one's record stays. Below an entry
     // without an origin, that one's does nothing.
@@ -375,7 +472,8 @@ impl Applied {
             .chain(origin)
             .chain(differs)
             .chain(lost)
-            .chain(refused))
+            .chain(refused)
+            .chain(self.capability_warnings()))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -409,7 +507,7 @@ struct Place<'a> {
     image: &'a Path,
 }
 
-// Drop everything under `path` from the `setid`, `dir_modes`, `nodes` and `origins` records, and `path`
+// Drop everything under `path` from the records by path that `Applied` keeps of the final image, and `path`
 // itself unless `keep_self`: a whiteout removed them. `Path` orders by component, so the descendants sit
 // right after `path`, and a range walk touches only them. A `retain` over the whole record per
 // whiteout would let a hostile layer make this quadratic.
@@ -418,7 +516,7 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
         record: &mut std::collections::BTreeMap<PathBuf, V>,
         path: &Path,
         keep_self: bool,
-    ) {
+    ) -> Vec<(PathBuf, V)> {
         let gone: Vec<PathBuf> = record
             .range(path.to_path_buf()..)
             .map(|(p, _)| p)
@@ -426,14 +524,15 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
             .filter(|p| !(keep_self && p.as_path() == path))
             .cloned()
             .collect();
-        for p in gone {
-            record.remove(&p);
-        }
+        gone.iter().filter_map(|p| record.remove_entry(p)).collect()
     }
     drop_under(&mut applied.setid, path, keep_self);
     drop_under(&mut applied.dir_modes, path, keep_self);
     drop_under(&mut applied.nodes, path, keep_self);
     drop_under(&mut applied.origins, path, keep_self);
+    for (path, capability) in drop_under(&mut applied.capabilities, path, keep_self) {
+        applied.capability_bytes -= capability_cost(&path, capability);
+    }
 }
 
 // Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers) and make
@@ -492,6 +591,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
     make_marker_dirs(dest, &marker_dirs, applied)?;
     apply_whiteouts(dest, &plain, applied)?;
     applied.differs = applied.differs.take().or(differs);
+    applied.layer += 1;
 
     // Pass 2: real files (skip the whiteout markers themselves).
     let mut count = 0usize;
@@ -705,6 +805,7 @@ struct Kept {
     // Where `unpack` wrote it.
     image: PathBuf,
     given: ModeAndOwner,
+    capability: Option<Capability>,
     // Another entry wrote to the same place, or the layer keeps a second file of this name. Docker
     // writes that one over the first and does not cut it to length.
     replaced: bool,
@@ -802,14 +903,20 @@ impl Extraction<'_> {
         // The mask clears the bits on disk; remember where, so the report can say so.
         let setid = SetId::of(e.header(), &self.described);
         applied.mark_setid(&image, setid)?;
+        // On anything else, capabilities do nothing.
+        let capability = (kind.is_file() || kind.is_hard_link())
+            .then(|| file_capability(&self.described.borrow()))
+            .flatten();
+        applied.mark_capability(&image, capability);
         // Linux keeps no `user.` attribute on a symlink, device or FIFO.
         let has = kind.is_file() || kind.is_dir() || kind.is_hard_link();
         let origin = has.then(|| fuse_origin(&self.described.borrow())).flatten();
         applied.mark_origin(&image, origin.clone());
         if kind.is_hard_link() {
             let (target, file) = hard_link_in_root(root, e, path, at)?;
-            self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;
-            link_mode(e, &image, &target, &file, (setid, origin), applied)?;
+            self.check_aufs_link(e, path, at, &target, capability, applied)?;
+            let given = (setid, capability, origin);
+            link_mode(e, &image, &target, &file, given, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else if kind.is_dir() {
             put_dir(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
@@ -837,6 +944,7 @@ impl Extraction<'_> {
             let kept = Kept {
                 image,
                 given: mode_and_owner(e.header(), &self.described),
+                capability,
                 replaced: self.kept.contains_key(&name),
             };
             self.kept.insert(name, kept);
@@ -872,21 +980,23 @@ impl Extraction<'_> {
     // Refuse the hard link `e`, made at `at` to the file at `target` in the image, where a runtime
     // makes another file of it (see `Kept`). An honest AUFS layer passes: the link and the kept file
     // are one inode there, so their entries agree, and each link names the kept file itself. Without
-    // a kept file such a runtime fails, so no image runs that differs from this tree.
+    // a kept file such a runtime fails, so no image runs that differs from this tree. The link's
+    // `capability` can differ from the kept file's, as such an image unpacked before `unpack` read it.
     fn check_aufs_link<R: Read>(
         &self,
         e: &mut tar::Entry<'_, R>,
         path: &Path,
         at: Place<'_>,
         target: &Path,
-        aufs_files: &HashSet<DirId>,
+        capability: Option<Capability>,
+        applied: &mut Applied,
     ) -> Result<()> {
         let (src, parent, name) = hard_link_rel(e, path)?;
         if src.has_root() || !in_aufs_links(&parent) {
-            if aufs_files.is_empty() {
+            if applied.aufs_files.is_empty() {
                 return Ok(());
             }
-            if aufs_files.contains(&inode_at(at)?) {
+            if applied.aufs_files.contains(&inode_at(at)?) {
                 bail!(
                     "refusing hard link {} to {}: that is another name of an AUFS file, and some \
                      container runtimes make a file of its own for each name",
@@ -910,6 +1020,9 @@ impl Extraction<'_> {
                 shown(src.display(), SHOWN_MAX),
                 shown(kept.image.display(), SHOWN_MAX)
             );
+        }
+        if kept.capability != capability {
+            applied.doubt_capability(at.image);
         }
         Ok(())
     }
@@ -1029,14 +1142,14 @@ fn hard_link_in_root<R: Read>(
 
 // Docker sets a hard-link entry's mode on the file that the link and its target share, unless
 // that file is a symlink (TASK-375). Do the same, with the setuid and setgid bits cleared as
-// for any entry, and note the bits and the origin for that file, which `settle_links` gives every
-// name of it.
+// for any entry, and note the bits, the capabilities and the origin for that file, which
+// `settle_links` gives every name of it.
 fn link_mode<R: Read>(
     e: &mut tar::Entry<'_, R>,
     image: &Path,
     target: &Path,
     file: &OwnedFd,
-    (setid, origin): (Option<SetId>, Option<PathBuf>),
+    (setid, capability, origin): (Option<SetId>, Option<Capability>, Option<PathBuf>),
     applied: &mut Applied,
 ) -> Result<()> {
     use rustix::fs::FileType;
@@ -1047,6 +1160,7 @@ fn link_mode<R: Read>(
             setid.symlink = true;
         }
         applied.origins.remove(image);
+        applied.mark_capability(image, None);
         return Ok(());
     }
     let stored = e.header().mode().map_err(escape_tar_err)?;
@@ -1062,13 +1176,26 @@ fn link_mode<R: Read>(
             applied.record(path)?;
         }
     }
-    applied.linked.insert(id, setid);
+    let capability = capability.filter(|_| !applied.nodes.contains_key(target));
+    let before = applied.linked.get(&id);
+    let layer = before.map_or(applied.layer, |file| file.layer);
+    // On a mounted overlay, the link and its target become a new file, and any other name that a lower
+    // layer gave the old one keeps that.
+    if layer != applied.layer && before.is_some_and(|file| file.capability != capability) {
+        applied.doubt_capability(image);
+    }
+    let linked = Linked {
+        setid,
+        capability,
+        layer,
+    };
+    applied.linked.insert(id, linked);
     applied.link_origin(id, target, origin);
     Ok(())
 }
 
-// Give every name of a hard-linked file the setuid or setgid state and the origin that the last entry
-// set on that file. A name that a later entry replaced or a whiteout deleted is another file now, or
+// Give every name of a hard-linked file the setuid or setgid state, the capabilities and the origin that
+// the last entry set on that file. A name that a later entry replaced or a whiteout deleted is another file now, or
 // none, and keeps what its own entry said. So does a name whose parent now resolves through a
 // symlink to another directory, as it names the file only by that path, and a name that is a
 // directory now: a hard-linked file never is, but a new directory can reuse its inode.
@@ -1102,8 +1229,10 @@ pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<(
             continue;
         }
         let id = DirId::of(&stat);
-        if let Some(&setid) = applied.linked.get(&id) {
+        if let Some(file) = applied.linked.get(&id) {
+            let (setid, capability) = (file.setid, file.capability);
             applied.mark_setid(image, setid)?;
+            applied.mark_capability(image, capability);
             applied.linked_left.insert(id);
         }
         if let Some(origin) = applied.linked_origins.get(&id).cloned() {
