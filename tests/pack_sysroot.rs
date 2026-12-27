@@ -2205,6 +2205,47 @@ fn a_sysroot_pack_warns_of_a_library_that_the_images_loader_does_not_find() {
     assert_eq!(unfound(&base, &args, bin).0, Vec::<String>::new());
 }
 
+// TASK-950. A bare SRC under the root lands at its host path, and its own line says that 3.0 moves it.
+// The smoke-run names 3.0 too only if the program misses its library at the new place as well.
+#[test]
+fn a_smoke_run_names_3_0_for_a_moved_program_only_if_it_cannot_start_there() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    let engine = [("docker", "[ \"$1\" != load ] || cat >/dev/null")];
+    let path = fake_tools(&base, &engine);
+    let prefixed = format!("{}/opt/entry", root.display());
+    for (dir, search, smoke_line) in [
+        ("origin", "$ORIGIN/lib", false),
+        ("entry", prefixed.as_str(), true),
+    ] {
+        let prog = root.join("opt").join(dir).join("prog");
+        let file = if smoke_line { "f.so" } else { "lib/f.so" };
+        let link = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        link_with(&prog, &prog.with_file_name(file), "f.so", &link);
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .env("PATH", &path)
+            .args(["pack", "--smoke", "--packages", "none", "--sysroot"])
+            .args([&root, Path::new("--add-binary"), &prog, Path::new(bin)])
+            .output()
+            .unwrap();
+        let said = text(&packed);
+        assert_eq!(packed.status.code(), Some(0), "{dir}: {said}");
+        let cannot_start = format!("{} cannot start", prog.display());
+        assert!(said.contains(&cannot_start), "{dir}: {said}");
+        assert!(said.contains("3.0 will put the file at"), "{dir}: {said}");
+        let smoked = said.contains("3.0 will fail the pack");
+        assert_eq!(smoked, smoke_line, "{dir}: {said}");
+    }
+}
+
 // Two programs, each with its own copy of a library in the directory that `search` names. If the
 // image's loader searches neither directory, both programs get the first copy from the cache, and the
 // pack says so. If only the second one needs the cache, that leads to its copy.
