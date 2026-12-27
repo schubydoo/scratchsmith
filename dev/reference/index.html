@@ -1640,6 +1640,8 @@ report. With exit <code>1</code>, it depends on the command:</p>
 <li><code>pack --oci-archive /dev/stdout</code> writes the archive to standard output, and then the report.</li>
 <li>The reports of <code>pack</code>, <code>graph</code> and <code>index</code> have a list <code>warnings</code>. The other commands print warnings
   only to standard error. A warning is text for people, so do not compare it with a fixed text.</li>
+<li>The report of <code>graph</code> also has a list <a href="../inspect/#the-graph-json-report"><code>notes</code></a> (from 2.8). A note is
+  no warning, so a job that fails on any warning can leave the notes out.</li>
 <li>A hook gets its data in <a href="../ci/#the-variables-that-a-hook-gets">two variables</a>.</li>
 </ul>
 <p>This section describes what the commands do now.
@@ -1655,7 +1657,7 @@ the same between releases. Four of its rules matter for a script:</p>
 <li>A minor release can add a field to a report. Ignore a field that you do not know.</li>
 <li>A minor release can add a new value to a field that these pages mark as <strong>open to new values</strong>. There,
   expect a value that you do not know. The marked fields are <code>libc</code> (<code>pack</code>, <code>graph</code> and <code>lint</code>), <code>kind</code>
-  (<code>verify</code>), and <code>source.ecosystem</code> and <code>source.verified</code> (<code>pack</code>).</li>
+  (<code>verify</code>), <code>source.ecosystem</code> and <code>source.verified</code> (<code>pack</code>), and <code>field</code> in <code>escaped_paths</code> (<code>diff</code>).</li>
 <li>If you use a flag value that a later release added, such as a new <code>--fail-on</code> gate, the report can name it,
   as in <code>violations</code>.</li>
 </ul>
@@ -1701,7 +1703,9 @@ the same between releases. Four of its rules matter for a script:</p>
   module's <code>h1:</code> hash or null, or the release file's <code>sha256:</code> hash), <code>builder</code> (<code>host:</code> and the
   Go version that built it, or <code>none</code>) and <code>verified</code> (<code>["user-sha256"]</code> for <code>github</code>,
   <code>["go-sumdb"]</code> when the Go checksum database checked the module you named, else empty,
-  <strong><a href="#for-scripts">open to new values</a></strong>).</li>
+  <strong><a href="#for-scripts">open to new values</a></strong>). From 2.8 also <code>cgo</code> (<code>true</code> or <code>false</code>, whether the build had cgo
+  on, or null for <code>github</code>) and <code>confinement</code>: null, or with <code>--cgo-confine</code> an object with <code>landlock</code>,
+  the version of the Landlock rules that confined the build, such as <code>4</code>.</li>
 <li><code>timings</code>: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
   pack in CI, or to turn the phases into the spans of a build trace.</li>
 </ul>

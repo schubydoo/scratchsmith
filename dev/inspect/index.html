@@ -1289,7 +1289,7 @@ does not resolve is shown as <code>(missing)</code>, and <code>graph</code> then
 tree. If the binary has a loader (<code>PT_INTERP</code>) and <code>graph</code> finds it, a line after the tree names it.
 Any <code>warning:</code> lines on standard output come last. The <code>note:</code> lines that <code>pack</code> prints about the
 search, such as one for an entry that the loader does not search, are on standard error, also with
-<code>--format json</code>.</p>
+<code>--format json</code>. The JSON report has them too, in <code>notes</code>.</p>
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules
@@ -1335,8 +1335,15 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 <td><code>warnings</code></td>
 <td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written, and with <code>--sysroot</code>, one for each of the first 16 files outside the root that <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">a library in the root may not take</a> while another copy is found, and one for each search path entry <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">through a file</a> that a library is found by. For a musl program, also one for each library that its loader can miss, because it reads <code>$ORIGIN</code> as another directory, or cannot read it in a program whose path is too long, or skips an entry that is too long</td>
 </tr>
+<tr>
+<td><code>notes</code></td>
+<td>From 2.8. The notes about the search, without the <code>note:</code> in front. Empty when there are none. A note is text for people, and its wording can change</td>
+</tr>
 </tbody>
 </table>
+<p>Some lines are only on standard error, and in no field: the <code>note:</code> lines that are only about a
+missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
+a <code>DT_AUDIT</code>, <code>DT_DEPAUDIT</code>, <code>DT_FILTER</code> or <code>DT_AUXILIARY</code> entry.</p>
 <p>Each node has these fields:</p>
 <table>
 <thead>
@@ -1447,7 +1454,8 @@ and <code>tool</code> was setuid already but now belongs to root:</p>
 not report them.</p>
 <p>A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become <code>\xNN</code>, and a backslash, a quote or a control character in it is
-escaped too.</p>
+escaped too. Another file can have the escaped text as its real name. The two then look the same in
+the text output, and the JSON report tells them apart in <code>escaped_paths</code>.</p>
 <details>
 <summary>
 <h3 id="the-diff-json-report">The <code>diff</code> JSON report<a class="headerlink" href="#the-diff-json-report" title="Permanent link">&para;</a></h3>
@@ -1476,6 +1484,10 @@ escaped too.</p>
 <tr>
 <td><code>dirs_added</code>, <code>dirs_removed</code></td>
 <td>The empty directories</td>
+</tr>
+<tr>
+<td><code>escaped_paths</code></td>
+<td>From 2.8. An entry for each path in the lists above that is escaped because the name is not valid UTF-8. <code>field</code> is the name of the list, <strong><a href="../reference/#for-scripts">open to new values</a></strong>, and <code>index</code> is the place in it, from 0. Any other path is the name itself</td>
 </tr>
 <tr>
 <td><code>size_before</code>, <code>size_after</code></td>
