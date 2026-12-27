@@ -255,4 +255,5 @@ The signature says who packed the image, not who wrote the module or made the re
 [what the packer recorded](pack-go.md#fetch-and-pack-a-go-module). Go's checksum
 database checks the module's contents when it applies (the report's `source.verified`). The SHA-256 that
 the packer gave to `pack github` proves which file was packed. Neither proves that the publisher signed
-off on the build.
+off on the build. The packer can also have cosign
+[check who signed the release file](pack-go.md#check-who-signed-the-file).

@@ -95,9 +95,13 @@ the same between releases. Four of its rules matter for a script:
   **[open to new values](#for-scripts)**), `spec` (the source as given), `name` (the module or repository),
   `version`, `asset` and `asset_member` (for `github`), `digest` (the
   module's `h1:` hash or null, or the release file's `sha256:` hash), `builder` (`host:` and the
-  Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`,
+  Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`, from
+  2.8 with `"cosign-identity"` after it if cosign checked [the signer](pack-go.md#check-who-signed-the-file),
   `["go-sumdb"]` when the Go checksum database checked the module you named, else empty,
-  **[open to new values](#for-scripts)**). From 2.8 also `cgo` (`true` or `false`, whether the build had cgo
+  **[open to new values](#for-scripts)**). Test if `verified` has a value, and do not compare the whole
+  list. From 2.8 also `signer`: null, or after that check of the signer an object
+  with `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave
+  them. Also from 2.8: `cgo` (`true` or `false`, whether the build had cgo
   on, or null for `github`) and `confinement`: null, or with `--cgo-confine` an object with `landlock`,
   the version of the Landlock rules that confined the build, such as `4`.
 - `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
@@ -136,7 +140,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 
 | Field | Phase |
 |---|---|
-| `fetch_ms` | From 2.5: build or download the program (`pack go`, `pack github` or `[fetch]`) |
+| `fetch_ms` | From 2.5: build or download the program (`pack go`, `pack github` or `[fetch]`), with the check of its signer |
 | `resolve_ms` | Read the binary and resolve its libraries |
 | `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, the package lookup, and the copy into `--output` |
 | `sbom_ms` | Generate the SBOM (`--sbom`) |
@@ -428,6 +432,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
 | `--sign`, `verify` | cosign |
+| `pack github` with [a check of the signer](pack-go.md#check-who-signed-the-file) | cosign 2.6 or later |
 | `--strip` | `strip`. For a program of another architecture, its own, such as `aarch64-linux-gnu-strip`, or `llvm-strip` |
 | `--upx` | upx |
 | `--init` | [tini](configure-image.md#add-an-init) |
@@ -448,8 +453,8 @@ Landlock, a `strip` for another architecture or a compiler that `CC` names.
 syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
 10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For syft, grype, ldconfig and the cosign checks of
-`verify` (`cosign verify` and `cosign verify-attestation`), the stop also ends every process in the
-tool's process group.
+`verify` and `pack github` (`cosign verify`, `cosign verify-attestation` and `cosign verify-blob`), the
+stop also ends every process in the tool's process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
@@ -474,9 +479,9 @@ names and that configuration, which can include a secret, such as a database URL
 </summary>
 
 If scratchsmith ends early, most running tools end too. syft, grype, ldconfig, the cosign checks of
-`verify`, `rpmdb` (for the rpm package records), `rpm` and `dpkg-query` on the copy of a `--sysroot`
-root's database, the `go install` of `pack go` and each hook run in a process group of their own. So a
-terminal's Ctrl-C does not reach them directly.
+`verify` and `pack github`, `rpmdb` (for the rpm package records), `rpm` and `dpkg-query` on the copy
+of a `--sysroot` root's database, the `go install` of `pack go` and each hook run in a process group of
+their own. So a terminal's Ctrl-C does not reach them directly.
 
 The following runs do not end with scratchsmith: `strip`, `upx`, `localedef`, the engine's load without
 `--smoke`, `rpm` and `dpkg-query` on the host's own database, a registry's credential helper, and short checks such as
@@ -537,7 +542,7 @@ does nothing there.
 
 These tools quote their messages in the error when they fail:
 
-- syft, grype, `cosign version`, `cosign verify` and `cosign verify-attestation`
+- syft, grype, `cosign version`, `cosign verify`, `cosign verify-attestation` and `cosign verify-blob`
 - `strip`, `upx`, `ldconfig` and `localedef`
 - `dpkg-query`, `rpm` and `rpmdb`
 - the engine's `load`
@@ -549,8 +554,8 @@ rules:
 
 - It holds the last 20 lines of the messages. For syft and grype, these are the
   [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
-- For syft, grype, `ldconfig`, `cosign version`, `cosign verify`, `cosign verify-attestation` or
-  `go install -n` stopped at its time limit, it holds the last 10 lines.
+- For syft, grype, `ldconfig`, `cosign version`, `cosign verify`, `cosign verify-attestation`,
+  `cosign verify-blob` or `go install -n` stopped at its time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -686,9 +691,10 @@ fails.
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
-database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
-`pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
-umask. If there is no room for the rootfs, a `--no-build` pack
+database under `--sysroot`, what syft and grype unpack or copy, the release file and its signature
+while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
+user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for
+the rootfs, a `--no-build` pack
 [stages it in the output directory](usage.md#stage-a-rootfs-directory-and-build-no-image). If `$TMPDIR`
 cannot take the copy of the package database, that copy goes to
 [another place](platforms.md#packages-from-the-database-of-the-root). The program of
@@ -706,11 +712,14 @@ remove it, which is a warning. You can remove it.
 `pack github` also keeps the release file there, up to 500 MB, until it has taken the program out,
 so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
+With [the check of the signer](pack-go.md#check-who-signed-the-file), there must also be room for a second
+copy of the release file while cosign runs. That copy has a name, in `scratchsmith-signature-*`, and it is
+gone before the program is taken out.
 
-If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the two directories of the
-`--packages` lookup: the copy of the package database, `scratchsmith-db-*`, and the rpm database of the
-records. They stay if that takes more than 2 seconds, or after another signal. The other directories can
-stay behind after any signal, and so can an `--output` directory
+If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes `scratchsmith-signature-*` and
+the two directories of the `--packages` lookup: the copy of the package database, `scratchsmith-db-*`,
+and the rpm database of the records. They stay if that takes more than 2 seconds, or after another
+signal. The other directories can stay behind after any signal, and so can an `--output` directory
 that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
 default `sbom.json`. Remove the output directory before you pack again. The directory of the program
 is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. A copy of a package

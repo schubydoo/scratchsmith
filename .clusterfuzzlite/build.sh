@@ -174,18 +174,26 @@ printf 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository
 printf 'Basic realm="registry", Bearer realm="https://auth.example/token",service="example"' > "$auth_seed/basic-bearer.txt"
 printf 'Bearer REALM = tok, realm="a\\"b",Service = "s"' > "$auth_seed/forms.txt" # key case, spaces, escape
 
-# Text seeds for github_spec: NULs split the source, the release file, the program in it and the
-# hash. A file that is the program itself, an archive with every part, and a tag with a slash.
+# Text seeds for github_spec: NULs split the source, the release file, the program in it, the hash,
+# the signer's pattern and the bundle. A file that is the program itself, an archive with a hash, a
+# tag with a slash, and a file with a signer.
 github_spec_seed="$(mktemp -d)"
 printf 'owner/repo@v1.2.3\000tool-linux-amd64' > "$github_spec_seed/raw.bin"
 printf 'owner/repo@v1.2.3\000tool.tar.gz\000./tool-1.2.3/bin/tool\000sha256:%s' "$zero" > "$github_spec_seed/archive.bin"
 printf 'owner/repo@tool/v1.2.3\000tool.tgz' > "$github_spec_seed/slash-tag.bin"
+printf 'owner/repo@v1.2.3\000tool\000\000\000^https://github\\.com/owner/repo/\000tool.sigstore.json' > "$github_spec_seed/signer.bin"
 
 # JSON seeds for github_release: a release with the file `tool` that the target asks for, and one
 # with other files, which reaches the error that lists them.
 release_seed="$(mktemp -d)"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"tool","size":1}]}' > "$release_seed/tool.json"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"a.tar.gz","size":1,"digest":"sha256:%s"},{"id":8,"name":"b.txt","size":2,"digest":null}]}' "$zero" > "$release_seed/others.json"
+
+# JSON seeds for github_bundle: a signature of a file, an attestation, and cosign's older form.
+bundle_seed="$(mktemp -d)"
+printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","verificationMaterial":{"certificate":{"rawBytes":"AA=="}},"messageSignature":{"messageDigest":{"algorithm":"SHA2_256","digest":"AA=="},"signature":"AA=="}}' > "$bundle_seed/signature.json"
+printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","verificationMaterial":{},"dsseEnvelope":{"payload":"AA==","payloadType":"application/vnd.in-toto+json","signatures":[{"sig":"AA=="}]}}' > "$bundle_seed/attestation.json"
+printf '{"base64Signature":"AA==","cert":"AA==","rekorBundle":{}}' > "$bundle_seed/older.json"
 
 # Text seeds for registry_text: NULs split the text before a URL, the URL and the text after it. A
 # JSON answer, and reqwest's error with a port and a user.
@@ -219,6 +227,7 @@ seed_dir_for() {
   bearer_realm) printf '%s' "$auth_seed" ;;
   github_spec) printf '%s' "$github_spec_seed" ;;
   github_release) printf '%s' "$release_seed" ;;
+  github_bundle) printf '%s' "$bundle_seed" ;;
   registry_text) printf '%s' "$text_seed" ;;
   trace_log) printf '%s' "$trace_seed" ;;
   grype_config) printf '%s' "$config_seed" ;;
@@ -233,4 +242,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$text_seed" "$trace_seed" "$config_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$bundle_seed" "$text_seed" "$trace_seed" "$config_seed"

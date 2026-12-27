@@ -1767,6 +1767,7 @@ dependencies = [
  "libc",
  "oci-client",
  "olpc-cjson",
+ "regex-syntax",
  "reqwest",
  "rustix",
  "schemars",

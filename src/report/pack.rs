@@ -95,8 +95,8 @@ pub struct PackReport {
     pub source: Option<crate::fetch::SourceReport>,
 }
 
-// What a fetched program is and where it came from, as one line.
-fn source_line(source: &crate::fetch::SourceReport) -> String {
+// What a fetched program is, where it came from and who signed it.
+fn source_lines(source: &crate::fetch::SourceReport) -> String {
     let spec = shown(&source.spec);
     if let Some(asset) = &source.asset {
         let member = source
@@ -104,11 +104,24 @@ fn source_line(source: &crate::fetch::SourceReport) -> String {
             .as_ref()
             .map_or_else(String::new, |member| format!("{} in ", shown(member)));
         let digest = source.digest.as_deref().unwrap_or_default();
-        return format!(
+        let mut out = format!(
             "downloaded {member}{} from {spec} ({})\n",
             shown(asset),
             shown(digest)
         );
+        if let Some(signer) = &source.signer {
+            let by = if signer.identity_is_regexp {
+                "an identity that matches"
+            } else {
+                "the identity"
+            };
+            let _ = writeln!(out, "  signed by {by} {}", shown(&signer.identity));
+            let _ = writeln!(out, "  issued by {}", shown(&signer.issuer));
+            out.push_str(
+                "note: this proves who signed the release file. It does not prove who built it.\n",
+            );
+        }
+        return out;
     }
     let builder = match source.builder.strip_prefix("host:") {
         Some(go) => format!("{go} on this host"),
@@ -142,7 +155,7 @@ impl TextReport for PackReport {
         // The paths below can hold any character. The checks on the source spec, the tag and the
         // references keep a line break out of those, but nothing here enforces that.
         if let Some(source) = &self.source {
-            out.push_str(&source_line(source));
+            out.push_str(&source_lines(source));
         }
         out.push_str("payload size:\n");
         let _ = writeln!(out, "{}", self.size);
