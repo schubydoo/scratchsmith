@@ -1,8 +1,8 @@
 //! Landlock confinement of a child process: which files it can read, which it can write, and no
-//! connection out over plain TCP. A kernel with a later Landlock version than 4 also stops UDP, and
-//! Unix sockets and signals to other processes (`RIGHTS`). No version has a rule for `listen` or
-//! Multipath TCP, and a kernel without "landlock: Fix TCP Fast Open connection bypass" lets
-//! `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
+//! connection out over plain TCP. Later Landlock versions than 4 each stop more: device ioctls,
+//! signals and Unix sockets to other processes, and UDP (`RIGHTS`). No version has a rule for
+//! `listen` or Multipath TCP, and a kernel without "landlock: Fix TCP Fast Open connection bypass"
+//! lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
 //! people's modules, and for `pack --packages-confine`, whose package tools read the database of a
 //! `--sysroot` root (`packages::tool`). `libc` has the numbers of these system calls but no wrappers
 //! for them.
