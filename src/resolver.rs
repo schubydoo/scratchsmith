@@ -7043,7 +7043,7 @@ impl Folders {
 }
 
 // The directory `dir`, to list, opened as a file in the root is.
-fn open_dir(root: &Path, dir: &Path) -> rustix::io::Result<std::fs::File> {
+pub(crate) fn open_dir(root: &Path, dir: &Path) -> rustix::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let host = |path: &Path| Ok(rustix::fs::open(path, flags, Mode::empty())?.into());

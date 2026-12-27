@@ -205,7 +205,7 @@ inputs:
     required: false
     default: ""
   require:
-    description: Fail the pack if a listed library does NOT ship (same scope as `deny`), one per line.
+    description: Fail the pack if a listed library does NOT ship, one per line.
     required: false
     default: ""
   args:
