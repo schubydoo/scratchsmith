@@ -731,9 +731,9 @@ pub(crate) fn limit_text(limit: Duration) -> String {
     }
 }
 
-/// How much of a child's stderr scratchsmith returns: the last 64 KiB. While it reads, it holds
-/// about twice that per pipe. A tool, or a packed binary in a smoke run, can print without end,
-/// and only the tail is quoted.
+/// How much of a child's stderr scratchsmith returns: the last 64 KiB (more of dpkg-query's, in
+/// `packages::tool`). While it reads, it holds about twice that per pipe. A tool, or a packed
+/// binary in a smoke run, can print without end, and only the tail is quoted.
 pub(crate) const STDERR_KEPT: usize = 64 * 1024;
 
 /// Read `pipe` to its end, keeping only its last `max` bytes.
