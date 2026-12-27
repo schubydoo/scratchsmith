@@ -1,5 +1,9 @@
-//! The check that cosign will be able to read an identity pattern. cosign has Go's `regexp`, and
-//! reads the pattern only after the download, which is too late for a usage error.
+//! The check that cosign can read an identity pattern, and matches what the pattern says. cosign has
+//! Go's `regexp`, and reads the pattern only after the download, which is too late for a usage error.
+//!
+//! Go 1.24 can also match something else than a valid pattern says. It takes a common first
+//! character out of the branches of an alternation, and does not look if only one of them ignores
+//! case. So `(?i:b)c|B` and `[Bb]c|B` match `b`.
 
 use regex_syntax::ast::parse::Parser;
 use regex_syntax::ast::{
@@ -13,9 +17,11 @@ const MAX_REPEAT: u32 = 1000;
 /// many bytes stays below that.
 const MAX_LENGTH: usize = 1000;
 
-/// Check that Go reads `pattern`, and in the same way as the Rust parser that this uses. It refuses
-/// what it is not sure of, so a few patterns that Go takes too: `\Q`, `\pL` and `(?P<name>a)`. The
-/// error is the reason to show, not escaped.
+/// Check that Go takes `pattern`, which starts with `^`, that it splits the pattern into the same
+/// parts as the Rust parser here, and that its fault with alternations does not apply. The classes
+/// can still differ from Rust's: Go's `\d`, `\s`, `\w` and `\b` know only ASCII, and its `\s` has no
+/// vertical tab. This refuses what it is not sure of, so a few good patterns too, such as one with
+/// `\Q`, `\pL`, `(?P<name>a)` or `(?i:a)`. The error is the reason to show, not escaped.
 pub(super) fn check(pattern: &str) -> Result<(), String> {
     if pattern.len() > MAX_LENGTH {
         return Err(format!("it is longer than {MAX_LENGTH} bytes"));
@@ -23,9 +29,15 @@ pub(super) fn check(pattern: &str) -> Result<(), String> {
     let ast = Parser::new()
         .parse(pattern)
         .map_err(|e| e.kind().to_string())?;
-    walk(pattern, &ast, MAX_REPEAT).map_err(|span| {
+    let flags = pattern.strip_prefix("^(?").unwrap_or_default();
+    let mut set = flags.chars().take_while(char::is_ascii_alphabetic);
+    let walker = Walker {
+        pattern,
+        ignores_case: set.any(|flag| flag == 'i'),
+    };
+    walker.walk(&ast, MAX_REPEAT, false).map_err(|span| {
         format!(
-            "cosign may not read {} there, or may read it in another way",
+            "cosign may refuse {} there, or match something else with it",
             text(pattern, &span)
         )
     })
@@ -35,55 +47,133 @@ fn text<'p>(pattern: &'p str, span: &Span) -> &'p str {
     &pattern[span.start.offset..span.end.offset]
 }
 
-// The error is the first part that Go may not take. `repeats` is what the repeats around `ast`
-// leave of `MAX_REPEAT`. The parser limits the depth.
-fn walk(pattern: &str, ast: &Ast, repeats: u32) -> Result<(), Span> {
-    let known = match ast {
-        Ast::Empty(_) | Ast::Dot(_) | Ast::ClassPerl(_) => true,
-        Ast::Flags(set) => known_flags(&set.flags.items),
-        Ast::Literal(literal) => known_literal(literal),
-        // `\<` and `\b{start}` are not in Go: the first is a plain `<` there.
-        Ast::Assertion(assertion) => matches!(
-            assertion.kind,
-            AssertionKind::StartLine
-                | AssertionKind::EndLine
-                | AssertionKind::StartText
-                | AssertionKind::EndText
-                | AssertionKind::WordBoundary
-                | AssertionKind::NotWordBoundary
-        ),
-        // Go knows fewer names, and which ones depends on its version.
-        Ast::ClassUnicode(_) => false,
-        Ast::ClassBracketed(class) => return bracketed(pattern, class),
-        Ast::Repetition(repeat) => {
-            // Go refuses `a**`.
-            let twice = matches!(*repeat.ast, Ast::Repetition(_));
-            let op = text(pattern, &repeat.op.span);
-            match repeats_left(&repeat.op.kind, op, repeats) {
-                Some(left) if !twice => return walk(pattern, &repeat.ast, left),
-                _ => return Err(repeat.op.span),
-            }
-        }
-        Ast::Group(group) => {
-            let known = match &group.kind {
-                GroupKind::CaptureIndex(_) => true,
-                // Go takes fewer names, and `(?<` only from Go 1.22 on.
-                GroupKind::CaptureName { .. } => false,
-                GroupKind::NonCapturing(flags) => known_flags(&flags.items),
-            };
-            if known {
-                return walk(pattern, &group.ast, repeats);
-            }
-            false
-        }
-        Ast::Alternation(any) => return walk_all(pattern, &any.asts, repeats),
-        Ast::Concat(all) => return walk_all(pattern, &all.asts, repeats),
-    };
-    known.then_some(()).ok_or(*ast.span())
+struct Walker<'p> {
+    pattern: &'p str,
+    /// Whether the pattern starts with `^(?i)`, so the whole of it ignores case.
+    ignores_case: bool,
 }
 
-fn walk_all(pattern: &str, asts: &[Ast], repeats: u32) -> Result<(), Span> {
-    asts.iter().try_for_each(|ast| walk(pattern, ast, repeats))
+impl Walker<'_> {
+    // The error is the first part that is refused. `repeats` is what the repeats around `ast` leave
+    // of `MAX_REPEAT`, and `in_branch` is whether an alternation is around it. The parser limits the
+    // depth.
+    fn walk(&self, ast: &Ast, repeats: u32, in_branch: bool) -> Result<(), Span> {
+        if in_branch && !self.ignores_case && is_one_letter_in_both_cases(ast) {
+            return Err(*ast.span());
+        }
+        let known = match ast {
+            Ast::Empty(_) | Ast::Dot(_) | Ast::ClassPerl(_) => true,
+            // Only directly after the first `^`, so they hold for each character of the pattern,
+            // also in the group of `anchor_whole`.
+            Ast::Flags(set) => set.span.start.offset == 1 && known_flags(&set.flags.items),
+            Ast::Literal(literal) => known_literal(literal),
+            // `\<` and `\b{start}` are not in Go: the first is a plain `<` there.
+            Ast::Assertion(assertion) => matches!(
+                assertion.kind,
+                AssertionKind::StartLine
+                    | AssertionKind::EndLine
+                    | AssertionKind::StartText
+                    | AssertionKind::EndText
+                    | AssertionKind::WordBoundary
+                    | AssertionKind::NotWordBoundary
+            ),
+            // Go knows fewer names, and which ones depends on its version.
+            Ast::ClassUnicode(_) => false,
+            Ast::ClassBracketed(class) => return bracketed(self.pattern, class),
+            Ast::Repetition(repeat) => {
+                // Go refuses `a**`.
+                let twice = matches!(*repeat.ast, Ast::Repetition(_));
+                let op = text(self.pattern, &repeat.op.span);
+                match repeats_left(&repeat.op.kind, op, repeats) {
+                    Some(left) if !twice => return self.walk(&repeat.ast, left, in_branch),
+                    _ => return Err(repeat.op.span),
+                }
+            }
+            Ast::Group(group) => {
+                let known = match &group.kind {
+                    GroupKind::CaptureIndex(_) => true,
+                    // Go takes fewer names, and `(?<` only from Go 1.22 on.
+                    GroupKind::CaptureName { .. } => false,
+                    GroupKind::NonCapturing(flags) => flags.items.is_empty(),
+                };
+                if known {
+                    return self.walk(&group.ast, repeats, in_branch);
+                }
+                false
+            }
+            Ast::Alternation(any) => return self.walk_all(&any.asts, repeats, true),
+            Ast::Concat(all) => return self.walk_all(&all.asts, repeats, in_branch),
+        };
+        known.then_some(()).ok_or(*ast.span())
+    }
+
+    fn walk_all(&self, asts: &[Ast], repeats: u32, in_branch: bool) -> Result<(), Span> {
+        asts.iter()
+            .try_for_each(|ast| self.walk(ast, repeats, in_branch))
+    }
+}
+
+// Go turns `[Bb]` and `(?:B|b)` into a `B` that ignores case. This is also true for some classes that
+// only might come to that.
+fn is_one_letter_in_both_cases(ast: &Ast) -> bool {
+    if let Ast::ClassBracketed(class) = ast {
+        if class.negated {
+            return leaves_little(&class.kind);
+        }
+    }
+    let Some(mut chars) = few_chars(ast) else {
+        return false;
+    };
+    chars.sort_unstable();
+    chars.dedup();
+    matches!(chars[..], [a, b] if a.eq_ignore_ascii_case(&b) || !b.is_ascii())
+}
+
+// The characters of `ast`, if it is one character out of a few.
+fn few_chars(ast: &Ast) -> Option<Vec<char>> {
+    match ast {
+        Ast::Literal(literal) => Some(vec![literal.c]),
+        Ast::Group(group) => few_chars(&group.ast),
+        Ast::Alternation(any) => any
+            .asts
+            .iter()
+            .map(few_chars)
+            .collect::<Option<Vec<_>>>()
+            .map(|chars| chars.concat()),
+        Ast::ClassBracketed(class) if !class.negated => items(&class.kind)?
+            .iter()
+            .map(|item| match item {
+                ClassSetItem::Literal(literal) => Some(vec![literal.c]),
+                ClassSetItem::Range(range) => {
+                    let (start, end) = (range.start.c, range.end.c);
+                    (u32::from(end) - u32::from(start) < 2).then(|| vec![start, end])
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|chars| chars.concat()),
+        _ => None,
+    }
+}
+
+// Whether a negated class of these can match only a few characters: not `[^/]` or `[^\s]`.
+fn leaves_little(class: &ClassSet) -> bool {
+    items(class).is_none_or(|items| {
+        items.iter().any(|item| match item {
+            ClassSetItem::Range(range) => range.end.c == char::MAX,
+            ClassSetItem::Perl(perl) => perl.negated,
+            ClassSetItem::Ascii(ascii) => ascii.negated,
+            _ => false,
+        })
+    })
+}
+
+fn items(class: &ClassSet) -> Option<&[ClassSetItem]> {
+    match class {
+        ClassSet::Item(ClassSetItem::Union(union)) => Some(&union.items),
+        ClassSet::Item(item) => Some(std::slice::from_ref(item)),
+        ClassSet::BinaryOp(_) => None,
+    }
 }
 
 // What `op` leaves of `repeats`, or `None` if Go does not take it.

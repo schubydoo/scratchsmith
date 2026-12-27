@@ -122,7 +122,7 @@ impl Check {
     /// `asset`. `bundle` is the content of the bundle, which passed `require_file_signature`.
     pub(super) fn run(&self, asset: &str, file: &mut File, bundle: &[u8]) -> Result<Signer> {
         // cosign gets copies under names of our own, which are gone before anything is unpacked, and
-        // also when a signal ends scratchsmith.
+        // which a signal that ends scratchsmith removes too.
         let dir = crate::proc::DirAtSignal::new(|| {
             crate::tempdir::private_tempdir("scratchsmith-signature-")
         })

@@ -140,7 +140,8 @@ fn cosign_runs() -> Result<()> {
 // registries stay the user's, and for a signature its key too.
 //
 // Another signer than the identity and issuer on the command line (a pattern wins over an exact value),
-// another image, or no comparison with the digest.
+// another image, or no comparison with the digest. `certificate` can stay: cosign checks the identity
+// and the chain of that certificate too, or refuses it (2.6.1 and 3.1.7).
 const NOT_FOR_VERIFY: [&str; 8] = [
     "attachment",
     "certificate-identity",

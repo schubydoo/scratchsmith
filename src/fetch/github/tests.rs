@@ -1346,7 +1346,7 @@ fn a_missing_cosign_fails_before_the_download() {
 }
 
 // cosign has Go's regexp. Go 1.24 refuses each pattern of the first list but the marked ones, which
-// it reads in another way than Rust does. The parser alone takes them all.
+// it reads in another way, or which an older Go refuses. The parser alone takes them all.
 #[test]
 fn only_a_pattern_that_cosign_can_read_is_taken() {
     let checked = |pattern: &str| {
@@ -1368,7 +1368,7 @@ fn only_a_pattern_that_cosign_can_read_is_taken() {
         ("^a{02}", "{02}"),     // Go: plain text
         ("^a{2, 3}", "{2, 3}"), // Go: plain text
         ("^(?x)", "(?x)"),
-        ("^(?i-u:a)", "(?i-u:a)"),
+        ("^(?i-u)a", "(?i-u)"),
         ("^(?R)a", "(?R)"),
         (r"^https\p{Foo}", r"\p{Foo}"),
         (r"^\PX", r"\PX"),
@@ -1386,8 +1386,29 @@ fn only_a_pattern_that_cosign_can_read_is_taken() {
         ("^[^]-a]", "[^]-a]"), // Go: a range
         ("^(?P<n.m>a)", "(?P<n.m>a)"),
         ("^(?<n>a)", "(?<n>a)"), // Go: from 1.22 on
+        // Go: `b` matches the first four, and not the fifth.
+        ("^(?:(?i:b)c|B)", "(?i:b)"),
+        ("^(?:[Bb]c|B)", "[Bb]"),
+        (r"^(?:[\x62B]c|B)", r"[\x62B]"),
+        ("^(?:(?:b|B)c|B)", "(?:b|B)"),
+        (r"^(?:B\d|(?i)b)", "(?i)"),
+        // More of these forms. Go is not wrong for each of them.
+        ("^a(?i)b", "(?i)"),
+        ("^(?i)(?s)a", "(?s)"),
+        ("^(?-i:a)", "(?-i:a)"),
+        ("^(?-i)([Bb]{2}c|B{2})", "[Bb]"),
+        ("^(?:[A-Aa]c|A)", "[A-Aa]"),
+        ("^(?:[BbB]c|B)", "[BbB]"),
+        ("^(?:[Ā-ā]c|Ā)", "[Ā-ā]"),
+        ("^(?:[éÉ]a|É)", "[éÉ]"),
+        (
+            r"^(?:[^\x00-AC-ac-\x{10FFFF}]c|B)",
+            r"[^\x00-AC-ac-\x{10FFFF}]",
+        ),
+        (r"^(?:[^\Wac-zAC-Z\d_]c|B)", r"[^\Wac-zAC-Z\d_]"),
+        ("^(?:[^[:^alpha:]ac-zAC-Z]c|B)", "[^[:^alpha:]ac-zAC-Z]"),
     ] {
-        let want = format!("cosign may not read {part} there, or may read it in another way");
+        let want = format!("cosign may refuse {part} there, or match something else with it");
         let err = checked(pattern).unwrap_err();
         assert!(err.ends_with(&want), "{pattern}: {err}");
     }
@@ -1398,7 +1419,9 @@ fn only_a_pattern_that_cosign_can_read_is_taken() {
     for pattern in [
         &long(1000),
         r"^[\w.%+-]+@example\.(com|org)$",
-        r"^(?i)https://(?:a|b)/[^/]*?/\x41\x{42}\t(?ms-U:.)",
+        r"^(?i)https://(?:a|b)/[^/]*?/\x41\x{42}\t(?:[Bb]c|B)",
+        "^(?ms-U)a.",
+        r"^[Oo]wner/(?:[Oo])(a|A)(?:[a-c]|[A-a]|[ab]|[aB]|[a-z]|[^/]|[^\s]|x|)",
         "^((a{10}){10}){10}(a{0}){1000}b{2,}?c{2,3}",
         "^(a*)*",
         r"\A?\b\B[[:alpha:]\d-][]a][-a][a-z\n]\/|\z",

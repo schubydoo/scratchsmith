@@ -313,9 +313,9 @@ lists a command, are refused in the same way.
 Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
 If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
-The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download. The download fails
-sooner if a server does not accept the connection within 30 seconds, or then sends nothing for 60
-seconds.
+The limits are 500 MB for the file, 1 MB for [its signature file](#check-who-signed-the-file), 2 GB
+unpacked and 30 minutes for the download. The download fails sooner if a server does not accept the
+connection within 30 seconds, or then sends nothing for 60 seconds.
 
 The [`[fetch]` table](configuration.md) can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a [profile](configuration.md#profiles). A profile's
@@ -358,7 +358,8 @@ scratchsmith pack github sigstore/gitsign@v0.18.0 \
 - `--asset-certificate-identity` is the exact signer: an email, or the URL of a workflow. For a pattern,
   use `--asset-certificate-identity-regexp` instead. It must start with `^`, and it matches only from the
   start of the identity. End it with `$` if nothing may follow. An invalid pattern, or one without `^`,
-  exits `2`, and `\Q...\E` is not taken.
+  exits `2`, and a few valid patterns are not taken, such as one with `\Q...\E`, `\p{L}`, a named group
+  or `(?i:...)`. To ignore case, start the whole pattern with `^(?i)`.
 - `--asset-certificate-oidc-issuer` is the issuer that the signer's certificate must name.
 - `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
   `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`).
