@@ -1,7 +1,8 @@
 //! The login and the transport of a registry command: the credential from the Docker config, the
-//! token exchange at a checked realm, and the HTTP clients that follow redirects themselves. A
-//! username and password and an identity token are both exchanged here for a bearer token. A Basic
-//! login goes to oci-client only through its token cache.
+//! token exchange at a checked realm, and the HTTP clients. The clients follow no redirect. `follow`
+//! and `probe_v2` do that, and an exchange that sends a login refuses one. A username and password
+//! and an identity token are both exchanged here for a bearer token. A Basic login goes to oci-client
+//! only through its token cache.
 
 use super::{LastPut, CONTENT_DIGEST};
 use anyhow::{bail, Context, Result};
