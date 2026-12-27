@@ -1,6 +1,7 @@
 //! Command-line surface and dispatch.
 
 use crate::config::OrBase;
+use crate::confine::Folder;
 use crate::display::{escape_if_line_breaking, printable};
 use crate::fetch::github::{NamedIn, Request};
 use crate::fetch::{Cgo, Ecosystem};
@@ -16,7 +17,7 @@ pub use crate::error::{is_usage, usage, UsageError};
 /// What a pack packs: a file, or a program to build or download first.
 enum Target {
     Path(PathBuf),
-    Fetch(crate::fetch::SourceSpec, Cgo),
+    Fetch(crate::fetch::SourceSpec, Cgo, Vec<Folder>),
     Github(Request),
 }
 
@@ -44,16 +45,41 @@ impl SourceFlags {
 }
 
 // The cgo flags as given, or as the flags and `[fetch]` set them together.
-#[derive(Clone, Copy)]
 struct CgoFlags {
     cgo: bool,
     confine: bool,
+    read: Vec<PathBuf>,
 }
 
 impl CgoFlags {
     // `replaces_table` says that the source is from the command line, which drops any `[fetch]`
     // table.
-    fn build(self, replaces_table: bool) -> Result<Cgo> {
+    fn build(&self, replaces_table: bool) -> Result<(Cgo, Vec<Folder>)> {
+        if !self.read.is_empty() && !self.confine {
+            let (option, why) = if replaces_table {
+                (
+                    "--cgo-confine-read",
+                    ": a source on the command line replaces the whole [fetch] table, a \
+                     `cgo-confine = true` in it included",
+                )
+            } else {
+                ("--cgo-confine-read (or `cgo-confine-read` in [fetch])", "")
+            };
+            bail!(UsageError(format!(
+                "{option} names a folder for a confined cgo build to read, and --cgo-confine is \
+                 off{why}. Add --cgo and --cgo-confine, or drop it"
+            )));
+        }
+        let cgo = self.mode(replaces_table)?;
+        let home = std::env::var_os("HOME");
+        let folders = self
+            .read
+            .iter()
+            .map(|path| Folder::open(path, home.as_deref()));
+        Ok((cgo, folders.collect::<Result<_>>()?))
+    }
+
+    fn mode(&self, replaces_table: bool) -> Result<Cgo> {
         match (self.cgo, self.confine) {
             (true, true) => Ok(Cgo::Confined),
             (true, false) => Ok(Cgo::On),
@@ -75,20 +101,27 @@ impl CgoFlags {
     }
 
     // Refuse the flags for a target that is no Go source. `what` is the target.
-    fn refuse(self, what: &str) -> Result<()> {
-        let (given, does, build) = match (self.cgo, self.confine) {
-            (false, false) => return Ok(()),
-            (true, false) => ("--cgo", "builds a Go program with cgo on", "--cgo"),
-            (false, true) => (
-                "--cgo-confine",
+    fn refuse(&self, what: &str) -> Result<()> {
+        let read = !self.read.is_empty();
+        let given = [
+            (self.cgo, "--cgo"),
+            (self.confine, "--cgo-confine"),
+            (read, "--cgo-confine-read"),
+        ];
+        let given: Vec<_> = given.iter().filter(|(on, _)| *on).map(|f| f.1).collect();
+        let given = given.join(" ");
+        let (does, build) = match (self.cgo, self.confine, read) {
+            (false, false, false) => return Ok(()),
+            (_, _, true) => (
+                "is for the cgo build of a Go program",
+                "--cgo --cgo-confine --cgo-confine-read <DIR>",
+            ),
+            (true, false, _) => ("builds a Go program with cgo on", "--cgo"),
+            (false, true, _) => (
                 "confines the cgo build of a Go program",
                 "--cgo --cgo-confine",
             ),
-            (true, true) => (
-                "--cgo --cgo-confine",
-                "builds a Go program with cgo on",
-                "--cgo --cgo-confine",
-            ),
+            (true, true, _) => ("builds a Go program with cgo on", "--cgo --cgo-confine"),
         };
         bail!(UsageError(format!(
             "{given} {does}, and {what}. Drop {given}, or build from the module: pack go \
@@ -142,7 +175,7 @@ fn pack_target(
             match ecosystem {
                 Ecosystem::Go => {
                     let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
-                    let cgo = flags.cgo.build(true)?;
+                    let (cgo, folders) = flags.cgo.build(true)?;
                     if cgo == Cgo::On && file_fetch.is_some_and(|fetch| fetch.cgo_confine) {
                         crate::stderr::line(format_args!(
                             "warning: `cgo-confine = true` in {} does not apply, because a source \
@@ -151,7 +184,7 @@ fn pack_target(
                             at()
                         ));
                     }
-                    Ok(Target::Fetch(spec, cgo))
+                    Ok(Target::Fetch(spec, cgo, folders))
                 }
                 Ecosystem::Github => {
                     let request = Request::new(&spec, flags.github, NamedIn::CommandLine);
@@ -227,13 +260,16 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
             let cgo = CgoFlags {
                 cgo: flags.cgo.cgo || fetch.cgo,
                 confine: flags.cgo.confine || fetch.cgo_confine,
+                read: flags.cgo.read.or_base(fetch.cgo_confine_read),
             };
-            Ok(Target::Fetch(spec, cgo.build(false)?))
+            let (cgo, folders) = cgo.build(false)?;
+            Ok(Target::Fetch(spec, cgo, folders))
         }
         Ecosystem::Github => {
-            if fetch.cgo || fetch.cgo_confine {
+            if fetch.cgo || fetch.cgo_confine || !fetch.cgo_confine_read.is_empty() {
                 bail!(UsageError(format!(
-                    "{this}, and `cgo` and `cgo-confine` are for `go`. Remove them"
+                    "{this}, and `cgo`, `cgo-confine` and `cgo-confine-read` are for `go`. \
+                     Remove them"
                 )));
             }
             let options = flags.github.or(keys);
@@ -502,6 +538,12 @@ pub struct PackArgs {
     /// Needs Linux 6.7 or later, and fails without it.
     #[arg(long)]
     pub cgo_confine: bool,
+    /// Let the --cgo-confine build also read this folder, and run programs from it, e.g. for a
+    /// compiler in /opt; repeatable. The code that is built can copy any file in it into the image,
+    /// so name the smallest folder. Not `/`, /dev, /proc or a folder of its file system, or your
+    /// home folder or one above it.
+    #[arg(long, value_name = "DIR")]
+    pub cgo_confine_read: Vec<PathBuf>,
     /// The release file to download, by its exact name: the program itself, or a .tar.gz or
     /// .tgz archive that holds it (pack github or `[fetch]` only).
     #[arg(long, value_name = "NAME")]
@@ -998,6 +1040,7 @@ fn resolve_target(
             cgo: CgoFlags {
                 cgo: args.cgo,
                 confine: args.cgo_confine,
+                read: std::mem::take(&mut args.cgo_confine_read),
             },
             github: crate::fetch::github::Options {
                 asset: args.asset.take(),
@@ -1014,7 +1057,7 @@ fn resolve_target(
         trace.config.as_deref(),
         trace.profile.as_deref(),
     )?;
-    if matches!(target, Target::Fetch(_, Cgo::On | Cgo::Confined))
+    if matches!(target, Target::Fetch(_, Cgo::On | Cgo::Confined, _))
         && (args.sysroot.is_some() || file.sysroot.is_some())
     {
         bail!(UsageError(
@@ -1477,8 +1520,8 @@ fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
     // The checks that read the binary or files under the --sysroot root come after the build.
     let (binary, _fetched) = match target {
         Target::Path(path) => (path, None),
-        Target::Fetch(spec, cgo) => {
-            let fetched = crate::fetch::fetch_go(&spec, cgo)?;
+        Target::Fetch(spec, cgo, folders) => {
+            let fetched = crate::fetch::fetch_go(&spec, cgo, &folders)?;
             opts.apply_fetched(&fetched);
             (fetched.binary.clone(), Some(fetched))
         }
