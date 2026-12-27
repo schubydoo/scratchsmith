@@ -16,7 +16,6 @@ version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
-| 2.8.0 | `pack` | A `--sysroot` package database behind [an absolute link that stays in the root](#sysroot-package-database) is now read | `0` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir) that grype could not copy to `$TMPDIR`, or did not read | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a grype configuration that is added to the project during the scan](#a-project-entry-that-grype-reads-in-place-of-the-image) | `1` |
@@ -421,7 +420,7 @@ These cases are about the root that you name with `--sysroot`.
 
 </summary>
 
-- **Changed in:** 2.6.0, 2.7.1 and 2.8.0
+- **Changed in:** 2.6.0 and 2.7.1
 - **Before:** through 2.5.0, a link in the root's package database could lead `--packages` to the host's
   database. Through 2.7.0, the database could make the host's rpm create files outside the root, or hold
   the pack forever.
