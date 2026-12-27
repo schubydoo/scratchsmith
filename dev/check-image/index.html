@@ -1685,7 +1685,7 @@ is left out. Only one value of it still counts: the <code>fail-on-severity</code
 <td>yes</td>
 </tr>
 <tr>
-<td><code>GRYPE_FAIL_ON_SEVERITY</code>, a file named in <code>GRYPE_CONFIG</code>, or your own <code>~/.grype.yaml</code></td>
+<td><code>GRYPE_FAIL_ON_SEVERITY</code>, a file named in <code>GRYPE_CONFIG</code>, or your own configuration, such as <code>~/.grype.yaml</code></td>
 <td>yes</td>
 <td>no, <code>pack</code> only warns</td>
 </tr>
@@ -1700,6 +1700,9 @@ is left out. Only one value of it still counts: the <code>fail-on-severity</code
   written with escapes.</li>
 <li>If grype started in that directory and can read a configuration that is new there when it ends, the gate
   <a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">fails</a>.</li>
+<li>If the scan <a href="#what-the-scan-gate-can-miss">cannot see the packages</a>, each of these limits counts as a scan
+  gate, and gives the same warning or <a href="../deprecations/#gate-without-package-records">deprecation</a>. A limit
+  of grype's own does so only if grype reports it.</li>
 <li>The last column also holds for a file that grype could miss
   <a href="#links-in-the-sbom-and-the-scan">behind a kept link</a>. To fail on such a file too, pass <code>--scan-fail-on</code>.</li>
 </ul>
@@ -1931,7 +1934,7 @@ Without it, a scanner cannot match a package to an advisory.</p>
   same warning. But if the scan has a <a href="#the-configuration-of-syft-and-grype">limit</a>, also one of grype's own,
   the pack exits <code>1</code>. It also does if grype does not report whether it has a limit. To scan without the
   packages, set <code>--packages report</code>.</li>
-<li>With <code>--sysroot</code>, a scan with a limit goes on in some of these cases, and <code>--scan-fail-on</code> prints the
+<li>With <code>--sysroot</code>, a scan with a limit goes on in some of these cases, and prints the
   <a href="../deprecations/#gate-without-package-records">deprecation</a>. It does if the root's rpm database is at another
   path than this host's <code>rpm</code> uses. For the rpm records, it also does if the host's path is neither
   <code>/var/lib/rpm</code> nor <code>/usr/lib/sysimage/rpm</code>, as on Ubuntu.</li>
