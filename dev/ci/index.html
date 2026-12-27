@@ -757,6 +757,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#run-it-with-as-few-rights-as-possible" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run it with as few rights as possible
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1272,6 +1283,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#run-it-with-as-few-rights-as-possible" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run it with as few rights as possible
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1737,7 +1759,8 @@ read-only and pack against it with <a href="../platforms/#pack-against-a-sysroot
 <p>The image then gets the host's loader and libraries. To pack a program that is on the host but
 not under <code>/w</code>, name it under the mount, such as <code>/host/usr/bin/curl</code>. <code>--packages</code> still names no
 packages here, because the toolbox has no <code>dpkg-query</code> or <code>rpm</code> to read the host's database. The
-mount lets the container read every file on the host, so run only an image that you trust this way.</p>
+mount lets the container read every file on the host, so run only an image that you trust this way, or
+mount less, as in <a href="#run-it-with-as-few-rights-as-possible">Run it with as few rights as possible</a>.</p>
 <p><code>--push</code> reads the registry login from the Docker config, so mount one that holds the
 credentials themselves. A credential helper on the host is not available inside the container.</p>
 <p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The default sink loads into
@@ -1748,6 +1771,98 @@ host</strong>, so use it only where you trust the workflow:</p>
 </code></pre></div>
 <p>Tags: <code>:toolbox</code> (the latest <code>vX.Y.Z</code> release), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its
 signature as the <a href="../verifying/#the-toolbox-image">verifying docs</a> show for the toolbox tags.</p>
+<h3 id="run-it-with-as-few-rights-as-possible">Run it with as few rights as possible<a class="headerlink" href="#run-it-with-as-few-rights-as-possible" title="Permanent link">&para;</a></h3>
+<p>A pack with <code>--oci-archive</code> or <code>--push</code> needs no root user, no capability and no container engine. Run
+these steps as a normal user, in an empty folder. They pack the host's <code>id</code>. For your own program, change
+the first line, and read the notes on libraries below.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nv">program</span><span class="o">=</span>/usr/bin/id
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="nv">name</span><span class="o">=</span><span class="k">$(</span>basename<span class="w"> </span><span class="s2">"</span><span class="nv">$program</span><span class="s2">"</span><span class="k">)</span>
+<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>mkdir<span class="w"> </span>out<span class="w"> </span>cache
+<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>cp<span class="w"> </span><span class="s2">"</span><span class="nv">$program</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a>limited<span class="o">()</span><span class="w"> </span><span class="o">{</span>
+<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">  </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--read-only<span class="w"> </span>--cap-drop<span class="w"> </span>ALL<span class="w"> </span>--security-opt<span class="w"> </span>no-new-privileges<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a><span class="w">    </span>--user<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>id<span class="w"> </span>-u<span class="k">)</span><span class="s2">:</span><span class="k">$(</span>id<span class="w"> </span>-g<span class="k">)</span><span class="s2">"</span><span class="w"> </span>--tmpfs<span class="w"> </span>/tmp<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/</span><span class="nv">$name</span><span class="s2">:/</span><span class="nv">$name</span><span class="s2">:ro"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
+<a id="__codelineno-13-8" name="__codelineno-13-8" href="#__codelineno-13-8"></a><span class="o">}</span>
+<a id="__codelineno-13-9" name="__codelineno-13-9" href="#__codelineno-13-9"></a>
+<a id="__codelineno-13-10" name="__codelineno-13-10" href="#__codelineno-13-10"></a><span class="c1"># Lint. The small release image has all that this needs.</span>
+<a id="__codelineno-13-11" name="__codelineno-13-11" href="#__codelineno-13-11"></a>limited<span class="w"> </span>--network<span class="w"> </span>none<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:latest<span class="w"> </span>lint<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-13-12" name="__codelineno-13-12" href="#__codelineno-13-12"></a>
+<a id="__codelineno-13-13" name="__codelineno-13-13" href="#__codelineno-13-13"></a><span class="c1"># Pack, write an SBOM and scan. The results are in out/.</span>
+<a id="__codelineno-13-14" name="__codelineno-13-14" href="#__codelineno-13-14"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-15" name="__codelineno-13-15" href="#__codelineno-13-15"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/out:/out"</span><span class="w"> </span>-w<span class="w"> </span>/out<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/cache:/cache"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">XDG_CACHE_HOME</span><span class="o">=</span>/cache<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-16" name="__codelineno-13-16" href="#__codelineno-13-16"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-17" name="__codelineno-13-17" href="#__codelineno-13-17"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>--sbom<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-13-18" name="__codelineno-13-18" href="#__codelineno-13-18"></a>
+<a id="__codelineno-13-19" name="__codelineno-13-19" href="#__codelineno-13-19"></a><span class="c1"># Push to a test registry on this host, and run the result.</span>
+<a id="__codelineno-13-20" name="__codelineno-13-20" href="#__codelineno-13-20"></a>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--rm<span class="w"> </span>--name<span class="w"> </span>test-registry<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:5000:5000<span class="w"> </span>registry:3
+<a id="__codelineno-13-21" name="__codelineno-13-21" href="#__codelineno-13-21"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-22" name="__codelineno-13-22" href="#__codelineno-13-22"></a><span class="w">  </span>--network<span class="w"> </span>container:test-registry<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-23" name="__codelineno-13-23" href="#__codelineno-13-23"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-24" name="__codelineno-13-24" href="#__codelineno-13-24"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--push<span class="w"> </span>localhost:5000/app:1.0<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-13-25" name="__codelineno-13-25" href="#__codelineno-13-25"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--pull<span class="w"> </span>always<span class="w"> </span>localhost:5000/app:1.0
+<a id="__codelineno-13-26" name="__codelineno-13-26" href="#__codelineno-13-26"></a>docker<span class="w"> </span>stop<span class="w"> </span>test-registry
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>What it takes away</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--read-only</code></td>
+<td>Writes to the container's own files. <code>--tmpfs /tmp</code> gives back a <code>/tmp</code> in memory, which <code>pack</code> needs.</td>
+</tr>
+<tr>
+<td><code>--cap-drop ALL</code></td>
+<td>Every root capability, such as the one to change the owner of any file.</td>
+</tr>
+<tr>
+<td><code>--security-opt no-new-privileges</code></td>
+<td>New rights through a setuid program.</td>
+</tr>
+<tr>
+<td><code>--user</code></td>
+<td>Root in the container, which is the toolbox's default. The files in <code>out/</code> belong to you.</td>
+</tr>
+<tr>
+<td><code>--network none</code></td>
+<td>The network. The scan needs it to download grype's database, and a push needs it too.</td>
+</tr>
+<tr>
+<td><code>:ro</code> on a mount</td>
+<td>Writes to that part of the host.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>The three <code>/host</code> mounts replace the mount of the whole host above, so your home and <code>/etc</code> stay out.
+  If the host has no <code>/lib64</code>, leave that mount out, because Docker would create the folder. If the
+  program's <code>RPATH</code> or <code>RUNPATH</code> names another absolute folder, such as <code>/opt/foo</code>, add
+  <code>-v /opt/foo:/host/opt/foo:ro</code>. If it uses <code>$ORIGIN</code>, add that mount too, and pack the program from there:
+  <code>/host/opt/foo/bin/app</code> in place of <code>"/$name"</code>. Otherwise the pack can fail, or take a library of the
+  toolbox. If a library is a link through <code>/etc/alternatives</code>, mount that folder too.
+  A static program needs no <code>/host</code> mount and no <code>--sysroot</code>.</li>
+<li><code>cache/</code> keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.</li>
+<li>The toolbox has no <code>dpkg-query</code> or <code>rpm</code>, so the SBOM and the scan name only what syft and grype find in
+  the files themselves. For <code>id</code> that is nothing on Debian. Read
+  <a href="../check-image/#what-the-scan-gate-can-miss">what the scan gate can miss</a> before you trust the gate.</li>
+<li>The push packs again and does not scan. To gate it, add <code>--scan-fail-on high</code>, the cache mount and
+  <code>-e XDG_CACHE_HOME=/cache</code> there too.</li>
+<li><code>--network container:test-registry</code> makes <code>localhost</code> the registry's own. For a real registry, leave it
+  out and mount a login as in the example above.</li>
+</ul>
+<p><code>--smoke</code> runs the packed image, so it needs a container engine. Give it the socket and the socket's group.
+This command also leaves the image in the engine, here <code>scratchsmith/id:packed</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span>--network<span class="w"> </span>none<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>--group-add<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>stat<span class="w"> </span>-c<span class="w"> </span>%g<span class="w"> </span>/var/run/docker.sock<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--smoke<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+</code></pre></div>
+<p>⚠️ <strong>The socket gives away all that the options took.</strong> A process that can reach it can start a
+privileged container with the host's disk mounted, so with a normal (not rootless) engine it is root on
+the host. The engine also runs the smoke test with its own default rights, not with these limits. With
+<code>--oci-archive</code> or <code>--push</code>, and without <code>--smoke</code>, you need no socket.</p>
 
 
 
