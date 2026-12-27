@@ -327,7 +327,7 @@ error for each one in the final image, with its path and type. It also warns abo
       before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that. The entry stays.
     - a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.
     - an opaque whiteout above the directory of an earlier whiteout that has no entry. That directory stays,
-      empty.
+      empty, unless another whiteout of the layer deletes it.
     - an opaque whiteout beneath a file of a lower layer. A directory replaces that file.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
@@ -619,7 +619,8 @@ These cases are fine or need care:
   entry of the layer lies beneath a file or link of the layer itself.
 - A whiteout whose directory the image lacks makes that directory, up to
   [the limit](#the-limits-of-unpack), unless another whiteout of the layer deletes it. If a lower layer has
-  a file there, the directory replaces it. All of this is as in overlay storage.
+  a file there, the directory replaces it. All of this is as in overlay storage, if that
+  can load the layer.
 - A directory over a lower directory, such as `var/` above `var/run`, merges with it and
   replaces nothing.
 - A symlink that the same layer adds is followed only while it leads through no symlink from a
