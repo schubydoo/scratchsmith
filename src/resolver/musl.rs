@@ -8,12 +8,12 @@ use super::{
     loaded_at_start, locate, lookups_max, names_of, names_token, open_dir, open_flags_in, open_in,
     push_unique, refuse_unless_library, refuse_unless_regular, reroot, started, surely_lacks,
     walk_real, with_start, DepEdge, ElfInfo, Folders, GoblinSource, Hit, Libc, LinkInfoSource,
-    NamedDirs, OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView, StartFile, Sysroot,
-    WalkItem, Way, REFUSED_LIBRARY,
+    OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
+    Way, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -335,7 +335,7 @@ impl Origin {
 struct Dirs<P> {
     // Each with its real path, if `Folders` gives it.
     places: Vec<(P, Option<Rc<Path>>)>,
-    // The `known_real` of each other one, made for the second name.
+    // The `known_real` of each other one, made once there were as many look-ups as directories.
     real: OnceCell<Vec<Option<Rc<Path>>>>,
     lookups: Cell<usize>,
     names: OnceCell<Names>,
@@ -1074,7 +1074,7 @@ pub(super) fn resolve_musl(
         dlopened,
         order,
         queue: VecDeque::new(),
-        named: NamedDirs::default(),
+        named: RefCell::default(),
     };
     walk.program(WalkItem {
         obj_path: root_path.to_path_buf(),
@@ -1137,7 +1137,7 @@ struct MuslWalk<'a> {
     order: Order,
     // Each with `opened` as in `musl_object_dirs`.
     queue: VecDeque<(WalkItem<MuslView>, PathBuf)>,
-    named: NamedDirs,
+    named: RefCell<Folders>,
 }
 
 // The search path that an object's children inherit.

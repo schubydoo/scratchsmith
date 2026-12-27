@@ -2426,12 +2426,12 @@ fn a_cached_copy_is_found_and_read_in_the_root() {
             &[root.join("d")],
             &root,
             &root,
-            &NamedDirs::default()
+            &RefCell::default()
         ),
         lib
     );
     assert_eq!(
-        find_lib("/d/libfoo.so.1", &[], &root, &root, &NamedDirs::default()),
+        find_lib("/d/libfoo.so.1", &[], &root, &root, &RefCell::default()),
         lib
     );
 }
@@ -2815,8 +2815,8 @@ fn a_short_search_path_is_listed_early() {
     }
 }
 
-// The look-up in the real directory of an entry answers as one by the path as written does, and only the
-// first name is looked up by that path.
+// The look-up in the real directory of an entry answers as one by the path as written does. Many names that
+// are not there need few look-ups by that path.
 #[test]
 fn a_directory_behind_links_is_searched_as_its_path_says() {
     use std::os::unix::fs::symlink;
@@ -3020,7 +3020,8 @@ fn a_missing_name_with_a_slash_is_looked_up_once() {
     let (before, _) = run(&[]);
     let names = ["/no/b.so", "/no/a.so", "/no/b.so"];
     let (after, missing) = run(&names);
-    assert_eq!(after - before, names.len());
+    // Then the folder, which does not exist, answers for each name in it.
+    assert!(after - before <= names.len(), "{before} {after}");
     // Each name once, in the order of the walk.
     assert_eq!(missing, names[..2]);
 }
@@ -5698,6 +5699,41 @@ fn a_library_found_only_as_a_glibc_hwcaps_copy_is_missing_with_a_hint() {
     assert_eq!(res.hints, [want]);
 }
 
+// ld.so stops at the directory that it loads the library from. A copy in a later one is never read, also if
+// the directory with the library has no `glibc-hwcaps` and is behind a link.
+#[test]
+fn a_glibc_hwcaps_copy_in_a_later_directory_gets_no_note() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let exe = root.join("exe");
+    let shipped = root.join("usr/lib64/libfoo.so.1");
+    let copy = root.join("usr/lib/glibc-hwcaps/x86-64-v3/libfoo.so.1");
+    for f in [&exe, &shipped, &copy] {
+        touch(f);
+    }
+    for (link, to) in [
+        ("lib64", "usr/lib64"),
+        ("lib", "usr/lib"),
+        ("own", "usr/lib64"),
+    ] {
+        symlink(to, root.join(link)).unwrap();
+    }
+    let nothing = || elf(&[], &[], &[], None);
+    // By a default directory, and by an own entry.
+    for runpaths in [&[][..], &["/own:/lib"]] {
+        let infos = HashMap::from([
+            (exe.clone(), elf(&["libfoo.so.1"], &[], runpaths, None)),
+            (shipped.clone(), nothing()),
+            (copy.clone(), nothing()),
+        ]);
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        let found: Vec<_> = res.libs.iter().map(|lib| &lib.path).collect();
+        assert_eq!(found, [&shipped], "{runpaths:?}");
+        assert!(res.notes.is_empty(), "{:?}", res.notes);
+    }
+}
+
 #[test]
 fn a_glibc_hwcaps_copy_that_is_the_shipped_file_or_another_arch_gets_no_note() {
     let tmp = tempfile::tempdir().unwrap();
@@ -7937,7 +7973,7 @@ fn find_lib_resolves_slash_sonames_and_search_dirs() {
             std::slice::from_ref(&libdir),
             Path::new("/"),
             Path::new("/"),
-            &NamedDirs::default()
+            &RefCell::default()
         ),
         Some(lib.clone())
     );
@@ -7948,7 +7984,7 @@ fn find_lib_resolves_slash_sonames_and_search_dirs() {
             std::slice::from_ref(&libdir),
             Path::new("/"),
             Path::new("/"),
-            &NamedDirs::default()
+            &RefCell::default()
         ),
         None
     );
@@ -7959,7 +7995,7 @@ fn find_lib_resolves_slash_sonames_and_search_dirs() {
             &[],
             Path::new("/"),
             Path::new("/"),
-            &NamedDirs::default()
+            &RefCell::default()
         ),
         Some(lib.clone())
     );
@@ -7970,7 +8006,7 @@ fn find_lib_resolves_slash_sonames_and_search_dirs() {
             &[],
             &libdir,
             Path::new("/"),
-            &NamedDirs::default()
+            &RefCell::default()
         ),
         Some(libdir.join("./libx.so.1"))
     );

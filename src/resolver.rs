@@ -2942,7 +2942,7 @@ struct Looked {
     // For the walks of the directories.
     way: Way,
     folders: Folders,
-    // The bytes of `Found::real`.
+    // What `is_kept` counts of `Found::real`.
     real_bytes: usize,
     // The lookups of a name since `names` last grew.
     lookups: usize,
@@ -2956,7 +2956,8 @@ struct Found {
     first: bool,
     // See `GapKind::ThroughFile`.
     through_file: bool,
-    // As `known_real` gives it. Not for a `$PLATFORM` entry, which can stand for other directories too.
+    // As `known_real` gives it. `None` too for one that is not `first`, over the limit of `is_kept`, and
+    // for a `$PLATFORM` entry, which can stand for other directories too.
     real: Option<std::rc::Rc<Path>>,
 }
 
@@ -3379,6 +3380,7 @@ impl SearchPath {
                 looked.count = 0;
                 looked.shortest = HashMap::new();
                 looked.way = Way::default();
+                looked.folders = Folders::default();
                 places.all.take();
                 return None;
             };
@@ -4148,7 +4150,7 @@ fn walk_glibc_once(
         held: None,
         passed_file: Cell::new(false),
         lines: RefCell::default(),
-        named: NamedDirs::default(),
+        named: RefCell::default(),
         default_dirs: OnceCell::new(),
     };
     walk.log(|| {
@@ -4232,8 +4234,10 @@ struct GlibcWalk<'a> {
     // As in `Round`.
     passed_file: Cell<bool>,
     lines: RefCell<Vec<String>>,
-    named: NamedDirs,
-    // The default directories of a `--sysroot` root that exist, each with its `known_real`.
+    // The folders of the needed names with a slash.
+    named: RefCell<Folders>,
+    // The default directories: for a `--sysroot` root those that exist, each with its `known_real`, and
+    // for the host all of them, with `None`.
     default_dirs: OnceCell<Vec<(PathBuf, Option<std::rc::Rc<Path>>)>>,
 }
 
@@ -4616,9 +4620,9 @@ impl<'a> GlibcWalk<'a> {
     fn searched<'o>(
         &'o self,
         object: &'o GlibcObject,
-        which: Which<'o>,
+        names: &'o [&'o str],
     ) -> impl Iterator<Item = PathBuf> + 'o {
-        let own = object.dirs(self.expand(which)).filter(|dir| {
+        let own = object.dirs(self.expand(Which::Once(names))).filter(|dir| {
             let list = dir.list;
             let opens = |root| {
                 self.outside
@@ -4627,11 +4631,11 @@ impl<'a> GlibcWalk<'a> {
             dir.gap.is_none() && opens(self.root())
         });
         let own = own.map(|dir| dir.path);
-        own.chain(self.default_dirs(GLIBC_HWCAPS))
+        own.chain(self.default_dirs(names))
     }
 
-    // The default directories that can have a file with the bare `name`.
-    fn default_dirs<'o>(&'o self, name: &'o str) -> impl Iterator<Item = PathBuf> + 'o {
+    // The default directories that can have a file with one of the bare `names`.
+    fn default_dirs<'o>(&'o self, names: &'o [&'o str]) -> impl Iterator<Item = PathBuf> + 'o {
         let (root, all) = (self.root(), &self.sysroot.default_dirs);
         let known = self.default_dirs.get_or_init(|| {
             // Those of the host lead through a link or two at most.
@@ -4641,7 +4645,10 @@ impl<'a> GlibcWalk<'a> {
             let dirs = all.iter().filter(there);
             dirs.map(|dir| (dir.clone(), real(dir))).collect()
         });
-        let lacks = move |real: &std::rc::Rc<Path>| surely_lacks(root, real, name);
+        let lacks = move |real: &std::rc::Rc<Path>| {
+            let mut names = names.iter();
+            names.all(|name| surely_lacks(root, real, name))
+        };
         let known = known
             .iter()
             .filter(move |(_, real)| !real.as_ref().is_some_and(lacks));
@@ -4907,7 +4914,8 @@ impl<'a> GlibcWalk<'a> {
         let mut refused = Vec::new();
         let found = find_lib(soname, &[], object.obj_dir(), root, &self.named).or_else(|| {
             let (owner, origin_dir) = (&object.obj_path, &object.origin_dir);
-            let at = at_origin(soname, origin_dir).filter(|at| self.named.has(root, at))?;
+            let at =
+                at_origin(soname, origin_dir).filter(|at| self.named.borrow_mut().has(root, at))?;
             let Some(folder) = self.outside.refuses(root, owner, origin_dir, &at) else {
                 return Some(at);
             };
@@ -4987,7 +4995,7 @@ impl<'a> GlibcWalk<'a> {
                 self.in_whole_dirs(declared, soname, dirs, &mut not_taken)
             })
             .or_else(|| {
-                let dirs = self.default_dirs(soname);
+                let dirs = self.default_dirs(&names);
                 find_fitting(soname, dirs, root, &fits, &mut skipped)
             })
             .or_else(|| {
@@ -5190,7 +5198,7 @@ impl<'a> GlibcWalk<'a> {
             self.expand(Which::Existing(&names)),
             &self.outside,
         ));
-        let searched = self.searched(object, Which::Once(&[GLIBC_HWCAPS]));
+        let searched = self.searched(object, &[GLIBC_HWCAPS]);
         hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
         let opened = at_origin(soname, &object.origin_dir);
         if opened.is_none() && names_token(soname) {
@@ -5295,7 +5303,7 @@ impl<'a> GlibcWalk<'a> {
                 root_info,
                 root,
             };
-            let searched = self.searched(object, Which::Once(&names));
+            let searched = self.searched(object, &names);
             if let Some(note) = hwcaps_note(soname, hit, searched, &at) {
                 push_unique(&mut self.hwcaps_notes, note);
             }
@@ -6350,11 +6358,14 @@ fn find_lib(
     search: &[PathBuf],
     origin_dir: &Path,
     root: &Path,
-    named: &NamedDirs,
+    named: &RefCell<Folders>,
 ) -> Option<PathBuf> {
     if !is_bare(soname) {
         let candidate = named_path(soname, origin_dir, root);
-        return named.has(root, &candidate).then_some(candidate);
+        return named
+            .borrow_mut()
+            .has(root, &candidate)
+            .then_some(candidate);
     }
     search
         .iter()
@@ -6873,7 +6884,7 @@ fn goes_through_file(root: &Path, path: &Path) -> bool {
     way.through_file
 }
 
-// The most bytes of real paths that one search path keeps, without those that `is_kept` does not count.
+// The limit of `is_kept` for one count of bytes. A `Looked` has one, and a `Dirs` of musl has two.
 const REAL_BYTES_MAX: usize = 1 << 16;
 
 // Whether there is room for `real`, the real path of `dir`. One of a usual length that is no longer than
@@ -6941,35 +6952,6 @@ fn surely_lacks(root: &Path, real: &Path, name: impl AsRef<Path>) -> bool {
     std::fs::metadata(&at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-// The directories of the missing names with a slash, each with its `known_real`. A library can need many
-// names in one directory.
-#[derive(Default)]
-struct NamedDirs(RefCell<HashMap<PathBuf, Option<std::rc::Rc<Path>>>>);
-
-impl NamedDirs {
-    // `exists_in` for the path that such a name gives.
-    fn has(&self, root: &Path, path: &Path) -> bool {
-        const DIRS_MAX: usize = 16;
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return exists_in(root, path);
-        };
-        let mut dirs = self.0.borrow_mut();
-        let known = dirs.get(dir);
-        if matches!(known, Some(Some(real)) if surely_lacks(root, real, name)) {
-            return false;
-        }
-        let found = exists_in(root, path);
-        if !found && known.is_none() {
-            if dirs.len() >= DIRS_MAX {
-                dirs.clear();
-            }
-            let real = walk_real(root, dir, &mut Way::default(), &mut 0);
-            dirs.insert(dir.to_path_buf(), real);
-        }
-        found
-    }
-}
-
 // Where a directory is.
 #[derive(Clone)]
 enum RealDir {
@@ -6980,8 +6962,8 @@ enum RealDir {
     Unsure,
 }
 
-// The folders that hold the directories of a search path, each walked when it comes again. A long path
-// often has many directories in one folder.
+// The folders of the directories of a search path, or of the needed names with a slash, each walked when
+// it comes again. Many of them are often in one folder.
 #[derive(Clone, Default)]
 struct Folders {
     known: HashMap<PathBuf, OnceCell<RealDir>>,
@@ -6991,7 +6973,6 @@ struct Folders {
 impl Folders {
     // Where the directory `dir` is, by its real folder.
     fn dir(&mut self, root: &Path, dir: &Path) -> RealDir {
-        const FOLDERS_MAX: usize = 16;
         // An ordinary search path has no more.
         const FEW: usize = 8;
         self.asked += 1;
@@ -7001,7 +6982,36 @@ impl Folders {
         let bytes = dir.as_os_str().as_bytes();
         // Not `name/` or `name/.`, which need more than the name.
         let plain = bytes.len() < PATH_MAX && bytes.ends_with(name.as_bytes());
-        if self.asked <= FEW || !plain || !folder.starts_with(root) {
+        if self.asked <= FEW || !plain {
+            return RealDir::Unsure;
+        }
+        let folder = match self.folder(root, folder) {
+            RealDir::At(folder) => folder,
+            other => return other,
+        };
+        let at = folder.join(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => RealDir::At(at.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => RealDir::Missing,
+            _ => RealDir::Unsure,
+        }
+    }
+
+    // `exists_in` for the path that a needed name with a slash gives.
+    fn has(&mut self, root: &Path, path: &Path) -> bool {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return exists_in(root, path);
+        };
+        match self.folder(root, folder) {
+            RealDir::Missing => false,
+            RealDir::At(real) if surely_lacks(root, &real, name) => false,
+            _ => exists_in(root, path),
+        }
+    }
+
+    fn folder(&mut self, root: &Path, folder: &Path) -> RealDir {
+        const FOLDERS_MAX: usize = 16;
+        if !folder.starts_with(root) {
             return RealDir::Unsure;
         }
         let Some(known) = self.known.get(folder) else {
@@ -7027,15 +7037,7 @@ impl Folders {
             });
             real.map_or(RealDir::Unsure, RealDir::At)
         });
-        let RealDir::At(folder) = known else {
-            return known.clone();
-        };
-        let at = folder.join(name);
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.is_dir() => RealDir::At(at.into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => RealDir::Missing,
-            _ => RealDir::Unsure,
-        }
+        known.clone()
     }
 }
 
