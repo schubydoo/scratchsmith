@@ -4502,6 +4502,22 @@ fn graph_and_lint_name_musl() {
     );
     // The other gates still apply.
     assert!(run(&["lint", "--fail-on", "no-nx"]).status.success());
+
+    // A symbol of its own passes the gate until 3.0, so the line above would be false (TASK-822).
+    let src = tmp.path().join("own.c");
+    let body = "int my_own_chk(void){return 0;}int main(void){return my_own_chk();}";
+    std::fs::write(&src, body).unwrap();
+    let own = tmp.path().join("own");
+    let paths = [&own, &src].map(|p| p.to_str().unwrap());
+    musl_gcc(&["-rdynamic", "-o", paths[0], paths[1]]);
+    let gate = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["lint", "--fail-on", "no-fortify", paths[0]])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&gate.stderr);
+    assert_eq!(gate.status.code(), Some(0), "{err}");
+    let want = "so the gate will fail. Drop no-fortify for musl binaries, which it cannot check\n";
+    assert!(err.ends_with(want) && err.lines().count() == 1, "{err}");
 }
 
 // A refusal of the command line comes before a project's grype configuration that cannot be read.

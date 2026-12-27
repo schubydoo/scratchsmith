@@ -160,7 +160,8 @@ fn a_gate_that_only_an_own_symbol_passes_warns_of_3_0() {
         let want = format!(
             "warning: {} passes --fail-on {named} only through a symbol that it defines itself. This \
              is deprecated, and 3.0 will count only a symbol that it takes from a library, so the \
-             gate will fail. Build it with that protection, or drop the gate",
+             gate will fail. Rename or remove that symbol and build with the \
+             protection, or drop the gate",
             own.display()
         );
         assert_eq!(lint(&own, gates, violations), [want]);

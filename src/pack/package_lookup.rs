@@ -84,7 +84,7 @@ impl Readers {
     /// (decision-184). An explicit `sbom` or `image` fails there already.
     pub(super) fn warn_of_blind_gate(self, why: &str) {
         if self.gate {
-            crate::stderr::line(format_args!(
+            crate::stderr::once(format_args!(
                 "warning: the scan gate does not see the packages: {}. {WILL_FAIL}. Fix the cause, or \
                  set --packages report to scan without them",
                 why.trim_end_matches('.')
@@ -122,14 +122,14 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // How a host that cannot answer is treated depends on what was asked:
 // - the default selection stays quiet. It is on for every pack with a JSON report, `--sbom` or
 //   `--scan`, so it must not turn a pack that worked into one that fails, or nag on a host with
-//   neither dpkg nor rpm. With a scan gate, each case that leaves the scan without records prints
-//   a deprecation, but not a host with no database that these tools read;
+//   neither dpkg nor rpm. With a scan gate, a missing tool, a failed lookup and failed or blocked
+//   records print a deprecation. An apk host and an rpm database that names no package do not;
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
-//   rpm 4.11 goes quietly; any other cause warns, since the SBOM and the scan see no packages.
+//   rpm 4.11 goes quietly, if there is no scan gate; any other cause warns, since the SBOM and the scan see no packages.
 //   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
 //   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
 //   same reason. A write error in the output tree still fails the pack.
@@ -194,7 +194,7 @@ pub(super) fn lookup_owners(
     // the records, also when the text report has no `report`. When only the rpm records failed,
     // the owners are kept. Any other failure, dpkg's failed `-s` included, retries once without
     // the records. Both warn, also for a `-S` that fails only the first time, and only rpm 4.11
-    // stays quiet. A failure that repeats warns below.
+    // stays out of the report. A failure that repeats warns below.
     let (selection, found) = match found {
         Err(err) if selection.sbom && !selection.explicit => {
             let without = PackagesSelection {

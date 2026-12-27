@@ -105,7 +105,7 @@ impl View {
             bail!("--scan-fail-on cannot pass this pack: {why}");
         }
         // A deprecation, so on standard error like every other.
-        crate::stderr::line(format_args!("warning: {why}. {}", super::WILL_FAIL));
+        crate::stderr::once(format_args!("warning: {why}. {}", super::WILL_FAIL));
         warnings.push(why);
         Ok(None)
     }

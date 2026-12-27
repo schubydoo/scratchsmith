@@ -351,7 +351,12 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
         .ok()
         .and_then(|info| info.uses_libc());
     let report = report(binary, hardening, libc, gates);
-    if !report.fortify_detectable && gates.contains(&Gate::NoFortify) {
+    let next: Vec<String> = next.violations(gates).into_iter().map(gate_name).collect();
+    let mut turned = report.fail_on.clone();
+    turned.retain(|gate| next.contains(gate) && !report.violations.contains(gate));
+    // A symbol of its own passes that gate on musl too, so the line below would be false.
+    let musl_passes = !report.fortify_detectable && turned.contains(&gate_name(Gate::NoFortify));
+    if !report.fortify_detectable && gates.contains(&Gate::NoFortify) && !musl_passes {
         // The gate fails every musl binary, fortified or not. It kept 2.2.0's report and exit
         // `1` rather than become a usage error, which would change an exit code in a minor.
         crate::stderr::line(format_args!(
@@ -361,16 +366,23 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
             crate::display::printable(binary)
         ));
     }
-    let next: Vec<String> = next.violations(gates).into_iter().map(gate_name).collect();
-    let mut turned = report.fail_on.clone();
-    turned.retain(|gate| next.contains(gate) && !report.violations.contains(gate));
     if !turned.is_empty() {
+        let mut advice = Vec::new();
+        if !musl_passes || turned.len() > 1 {
+            advice.push(
+                "Rename or remove that symbol and build with the protection, or drop the gate",
+            );
+        }
+        if musl_passes {
+            advice.push("Drop no-fortify for musl binaries, which it cannot check");
+        }
         crate::stderr::line(format_args!(
             "warning: {} passes --fail-on {} only through a symbol that it defines itself. This is \
              deprecated, and 3.0 will count only a symbol that it takes from a library, so the gate \
-             will fail. Build it with that protection, or drop the gate",
+             will fail. {}",
             crate::display::printable(binary),
-            turned.join(" and ")
+            turned.join(" and "),
+            advice.join(". ")
         ));
     }
     Ok(report)

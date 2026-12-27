@@ -2319,7 +2319,7 @@ fn listable(dirs: impl IntoIterator<Item = PathBuf>) -> (Vec<PathBuf>, Vec<PathB
 fn left_out_warnings(left_out: &[PathBuf], list: &Path) -> Vec<String> {
     let warning = |dir: &PathBuf| {
         let dir = printable(dir);
-        crate::stderr::line(format_args!(
+        crate::stderr::once(format_args!(
             "warning: a library directory whose name holds a line break is deprecated, and 3.0 will \
              refuse it. Rename the directory {dir}"
         ));

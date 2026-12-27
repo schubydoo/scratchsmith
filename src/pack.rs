@@ -1100,6 +1100,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::error::UsageError(conflict.to_string()));
     }
+    crate::stderr::new_run();
     // Here and not at the stage, which can run twice.
     if let Some(line) = opts.image.user.as_deref().and_then(uid_deprecation) {
         crate::stderr::line(format_args!("warning: {line}"));
@@ -1405,7 +1406,7 @@ fn accept_unread(why: String, readers: Readers) -> Result<String> {
     if readers.gate {
         bail!("--scan-fail-on cannot pass this pack: {why}");
     }
-    crate::stderr::line(format_args!(
+    crate::stderr::once(format_args!(
         "warning: {why}. {WILL_FAIL}. Give the owner read access to the source of that file"
     ));
     Ok(why)

@@ -184,7 +184,7 @@ scratchsmith step. For the gates alone, leave out the `args` line:
   `:toolbox` image, or with `--packages report` or `none`. The scan does not see glibc or OpenSSL as
   packages then, so the gate can pass. See
   [Name the packages behind the bundled files](#name-the-packages-behind-the-bundled-files).
-- Those packages too, if the host has a database but scratchsmith cannot read it or write the records.
+- Those packages too, if the host has a database but no tool to read it, or the lookup or the records fail.
   That is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
 - A library that no package of the host owns, if grype does not know its file.
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
@@ -253,7 +253,7 @@ killed while a tool runs, the file keeps the added read access.
 
 If `pack` cannot make a file readable, as without a mounted `/proc`, a pack with `--scan-fail-on`
 fails with exit code 1. Without that gate, the report has a warning that names the first such file and
-counts the others. That is [deprecated](deprecations.md#sbom-of-an-unreadable-file): 3.0 fails the pack.
+counts the others. That is deprecated since 2.8.0: 3.0 fails the pack.
 
 An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
 such a file when it builds the layer, so give the owner of the source file read access.
@@ -271,8 +271,8 @@ If no place can hold each file and link, because a path is too long or there is 
 tools read the staged files as they are. The report then warns that the SBOM and the scan can list
 files that the image does not hold. It names the first file or link that did not fit, or the directory
 that `pack` could not use, if there is one. A pack with `--scan-fail-on` goes on too, and its gate can
-count findings of the host. That is [deprecated](deprecations.md#sbom-without-the-link-tree): 3.0 fails the
-pack, with or without a gate.
+count findings of the host. That is deprecated since 2.8.0: 3.0 fails the pack, with or
+without a gate.
 
 If the value of a kept link has a `..` part, the tools can also miss files of the image, such as one
 behind `/x/l/../dpkg` where `/x/l` is another kept link. So a pack with `--scan-fail-on` then fails with
@@ -496,9 +496,9 @@ The records depend on the package manager of the build host, or of the root with
 - The records need an rpm that has `rpmdb --exportdb`. rpm 4.11, on CentOS 7 and Amazon
   Linux 2, does not have it. On those hosts `report` works and the `image` output fails. If
   `--sbom` or `--scan` is on, a `sbom` that you set fails too. The default `sbom` turns off
-  quietly there. The report still names the packages, and the SBOM and the scan see none.
-- If the default `sbom` has no records, also with rpm 4.11, a pack with a scan gate prints a
-  [deprecation](deprecations.md#gate-without-package-records).
+  quietly there, but with a scan gate it prints a
+  [deprecation](deprecations.md#gate-without-package-records), as for any other failure of the records. The
+  report still names the packages, and the SBOM and the scan see none.
 - If `rpmdb --exportdb` ends its output but has not exited 5 seconds later, scratchsmith stops
   it, and the records fail.
 - If `rpmdb --exportdb` exits but a process that it started keeps its output or its messages

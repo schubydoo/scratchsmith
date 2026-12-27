@@ -467,7 +467,7 @@ mod tests {
             let said = report.warnings.join("\n");
             let so = "so the SBOM does not cover all files";
             let left_out = format!("{LEFT_OUT} syft ({why}), {so}");
-            assert!(said.contains(&left_out), "{said}");
+            assert!(said.contains(&left_out) && !said.contains("3.0"), "{said}");
             let fail_on = Some(Severity::Critical);
             let err = packed(
                 base,
@@ -504,15 +504,13 @@ mod tests {
                 ],
             );
             // TASK-905: the pack that goes on names 3.0, and only on standard error.
-            let child = child.unwrap();
-            let [out, err] = [child.stdout, child.stderr].map(|b| String::from_utf8(b).unwrap());
+            let err = String::from_utf8(child.unwrap().stderr).unwrap();
             let start = format!("warning: {LEFT_OUT} syft (");
             let named: Vec<_> = err.lines().filter(|l| l.contains(LEFT_OUT)).collect();
             assert!(named.len() == 1 && named[0].starts_with(&start), "{err}");
             let notice =
                 "This is deprecated, and 3.0 will fail the pack. Give the owner read access";
             assert!(named[0].contains(notice), "{err}");
-            assert!(!out.contains("3.0"), "{out}");
         }
     }
 

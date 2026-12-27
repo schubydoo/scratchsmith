@@ -1416,7 +1416,7 @@ impl Resolution {
     /// prints only `deprecated`.
     pub fn print_arch_warnings(&self) {
         for w in &self.arch_warnings {
-            crate::stderr::line(format_args!("warning: {w}"));
+            crate::stderr::once(format_args!("warning: {w}"));
         }
     }
 
@@ -2729,9 +2729,8 @@ fn refused_in_order(error: &anyhow::Error) -> String {
 }
 
 // For a warning that cannot tell whether the program starts.
-const NO_START: &str =
-    "A pack of a program that cannot start for this reason is deprecated, and 3.0 \
-                        will refuse it.";
+const NO_START: &str = "A pack of a program that cannot start for this reason is deprecated, and \
+                        3.0 will refuse it.";
 
 // Whether the image of `merged` has each file that `resolution` found, at each path where the loader
 // opens it. Only then is the effect of a missing name known.

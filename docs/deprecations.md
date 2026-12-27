@@ -121,15 +121,15 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 | [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`. The limit in a project's grype file counts too | 2.8.0 | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
-| [`--sbom` or `--scan` with a file that `pack` cannot make readable](#sbom-of-an-unreadable-file) | 2.8.0 | Fails the pack | Give the owner read access to the source file |
-| [`--sbom` or `--scan` with a kept link, when `pack` cannot make the tree that syft and grype read](#sbom-without-the-link-tree) | 2.8.0 | Fails the pack | A shorter path for the file that the warning names, `TMPDIR` set to a writable directory with room for two copies of the image, or no kept link |
-| [A library directory whose name holds a line break](#line-break-in-a-library-directory) | 2.8.0 | Refused, but not for an image of another architecture | A directory name without a line break |
+| [`--sbom` or `--scan` with a file that `pack` cannot make readable](check-image.md#files-without-owner-read-access). The SBOM leaves the file out | 2.8.0 | Fails the pack, as a scan gate does already | Give the owner read access to the source file |
+| [`--sbom` or `--scan` with a kept link, when `pack` cannot make the tree that syft and grype read](check-image.md#links-in-the-sbom-and-the-scan) | 2.8.0 | Fails the pack | A shorter path for the file that the warning names, `TMPDIR` set to a writable directory with room for two copies of the image, or no kept link |
+| [A library directory whose name holds a line break](security-changes.md#library-directory-with-a-line-break), which `pack` leaves out of the image's list | 2.8.0 | Refused, but not for an image of another architecture | A directory name without a line break, also in the `RPATH` or `RUNPATH` that names it |
 | [A library that the program needs to start and that only an `--include` library finds](#start-library-of-an-include) | 2.8.0 | Refused if the program cannot start | A copy in a directory that the loader searches for the object that needs it |
-| [A library that musl's loader can miss](#library-that-musl-misses), because it reads the search path in another way | 2.8.0 | Fails if musl's own search finds no copy | An absolute directory in place of `$ORIGIN`, or a shorter path |
+| [A library that musl's loader can miss](architecture.md#the-search-rules-of-musls-loader), because it reads the search path in another way | 2.8.0 | Fails if musl's own search finds no copy | What the warning says: an absolute directory in place of `$ORIGIN`, or a shorter path |
 | [A library of another architecture](#library-of-another-architecture) than the program | 2.8.0 | Refused by `pack` and `graph` | A copy for the program's architecture where the warning says |
-| [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection, or no such gate |
+| [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection and without that symbol, or no such gate |
 
-Each row has a section below that explains the problem with the input.
+Each row links to the text that explains the problem with the input.
 
 <details markdown="1" id="push-digest">
 <summary markdown="block">
@@ -368,44 +368,11 @@ Without the package records, the scan does not see glibc or OpenSSL as packages,
 although they have known vulnerabilities. The warning comes for a dpkg or rpm database if:
 
 - This host has no `dpkg-query` or `rpm` that works, as in the `:toolbox` image. Pack on a host that has it.
-- The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set `--packages report`.
+- The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
+  `--packages report` to scan without the packages.
 - An `--add-file` or a kept link is at the path of the records. Give it another path in the image.
 
-</details>
-
-<details markdown="1" id="sbom-of-an-unreadable-file">
-<summary markdown="block">
-
-### A file that `pack` cannot make readable: the SBOM and the scan leave it out
-
-</summary>
-
-syft and grype leave the file out, and the SBOM looks complete. A scan gate fails the pack already. See
-[Files without owner read access](check-image.md#files-without-owner-read-access).
-
-</details>
-
-<details markdown="1" id="sbom-without-the-link-tree">
-<summary markdown="block">
-
-### A kept link and no tree for syft and grype: they can read files of the host
-
-</summary>
-
-The SBOM and the scan can then list files that the image does not hold, or miss some that it holds. See
-[Links in the SBOM and the scan](check-image.md#links-in-the-sbom-and-the-scan).
-
-</details>
-
-<details markdown="1" id="line-break-in-a-library-directory">
-<summary markdown="block">
-
-### A line break in the name of a library directory: the loader may not find the library
-
-</summary>
-
-The image lists its library directories one per line, so `pack` leaves such a directory out. If you rename
-it, change the `RPATH` or `RUNPATH` that names it too.
+The warning names any other cause.
 
 </details>
 
@@ -419,19 +386,6 @@ it, change the `RPATH` or `RUNPATH` that names it too.
 A program loads all that it needs before it opens an `--include` library, so it cannot use the search path
 of that library. [An example](configure-image.md#library-only-an-include-finds) is with `--include`. 3.0
 still packs a program that starts, as when the image's `/etc/ld.so.cache` leads to the library.
-
-</details>
-
-<details markdown="1" id="library-that-musl-misses">
-<summary markdown="block">
-
-### A search path that musl reads in another way: the program can fail to load the library
-
-</summary>
-
-musl reads some entries of a search path in another way than scratchsmith 2.x does. For example,
-`$ORIGIN` is empty for a program at the top of `/`, and musl skips an entry that is too long. The warning
-names the entry and what to change.
 
 </details>
 
@@ -451,13 +405,15 @@ leave it out.
 <details markdown="1" id="lint-gate-own-symbol">
 <summary markdown="block">
 
-### A `lint` gate and a symbol of the program itself: the gate passes without the protection
+### A `lint` gate and a symbol of the program itself: the gate can pass without the protection
 
 </summary>
 
 `lint` looks for names such as `__stack_chk_fail` and `__printf_chk`. A function of the program itself with
-such a name, for example `my_own_chk`, does not show that the compiler added the protection. For that,
-build with `-fstack-protector-strong`, or with `-O2 -D_FORTIFY_SOURCE=2`.
+such a name, for example `my_own_chk`, does not show that the compiler added the protection. The
+program also calls its own function in place of the one of libc. So rename or remove it, and build with
+`-fstack-protector-strong`, or with `-O2 -D_FORTIFY_SOURCE=2`. On musl, drop `no-fortify`, which cannot be
+checked there.
 
 </details>
 

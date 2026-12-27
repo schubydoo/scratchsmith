@@ -442,7 +442,7 @@ When `pack` warns, and the loader first finds a file that scratchsmith refuses, 
 warning names that file. The image can also hold another copy of a library than the loader's search leads
 to, and the warning does not always say so.
 
-A pack of a program that cannot start for this reason is
+A pack of a program that cannot start because only an `--include` library leads to a library is
 [deprecated](deprecations.md#start-library-of-an-include), and 3.0 refuses it.
 
 </details>

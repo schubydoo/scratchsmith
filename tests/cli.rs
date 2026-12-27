@@ -7941,6 +7941,38 @@ esac"#;
     check_blind_gate(tmp.path(), &tools, &[], why);
 }
 
+// grype fails on the private tree, so the pack stages again in the output directory. Each deprecation
+// is still a single line.
+#[test]
+fn a_pack_that_stages_twice_warns_of_3_0_once() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let grype = format!(
+        "case \"$*\" in *{}/out*) {NO_FINDINGS} ;; *) echo 'error: no' >&2; exit 1 ;; esac",
+        tmp.path().display()
+    );
+    let tools = fake_tools_dir(tmp.path(), &[("grype", &grype)]);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--no-build", "--scan-fail-on", "high", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(small_fixture().unwrap())
+        .current_dir(tmp.path())
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("grype failed"), "one stage only: {stderr}");
+    assert_eq!(stderr.matches(BLIND_GATE).count(), 1, "{stderr}");
+}
+
 // The database of a root that no tool on this host reads. An empty directory is no database.
 #[test]
 fn a_scan_gate_names_a_root_whose_rpm_database_has_no_tool() {
