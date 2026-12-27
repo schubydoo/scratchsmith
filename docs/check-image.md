@@ -542,7 +542,7 @@ A dpkg lookup can fail too. The default and `report` then warn, and `packages` i
 with code 2 for a fatal error. But a wrapper script, or another program named `dpkg-query`, can exit with
 code 1 for an error of its own. So at code 1, scratchsmith reads the messages:
 
-- If dpkg says for at least one file that no package owns it, and names an owner for each other one, the
+- If dpkg itself says that it found nothing for some of what was asked, and answers for the rest, the
   lookup goes on, also with other messages beside it.
 - Otherwise the lookup fails, and the warning or the error quotes the messages.
 - With no message at all, as from a wrapper that hides them, the lookup goes on.
