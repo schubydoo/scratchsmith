@@ -526,7 +526,8 @@ impl AddFile {
 ///
 /// `mode` decides what a symlinked SOURCE becomes. The default (`CopyAll`) follows it and
 /// copies the content, which is what every release before this one did. Returns the
-/// warnings of skipped entries. `dangling_links` gives those of the kept links.
+/// warnings of skipped entries, and of copies that could not become their link. `dangling_links`
+/// gives those of the kept links.
 ///
 /// Entries are processed in order, and "is the target in the image" is asked at that moment,
 /// so `CopyUnsafe` and `SkipUnsafe` see an earlier `--add-file` as a target but not a later one.
@@ -573,7 +574,8 @@ type Links = std::collections::BTreeMap<PathBuf, PathBuf>;
 /// # Errors
 ///
 /// As [`stage_added_files`]. A link that is followed in `root` to a target not in `root` counts as a
-/// source that cannot be read. A source link that `mode` keeps or skips is not followed.
+/// source that cannot be read. With `CopyUnsafe`, a source that cannot be copied is no error if its link
+/// leads to something in the image: the link is placed. `Preserve` and `SkipUnsafe` follow no source link.
 pub fn stage_added_files_in(
     dest: &Path,
     files: &[AddFile],
