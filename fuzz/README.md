@@ -70,7 +70,7 @@ carries a character that breaks a line.
 
 - `Config::load`: a config file is trusted like a script (see [SECURITY.md](../SECURITY.md)),
   and the `toml` crate limits its nesting.
-- `supplychain::parse_grype`: `serde_json` reads the JSON, and the code only counts severities.
+- `supplychain::parse_grype`: `serde_json` reads the JSON, and the code only counts severities and checks if one setting is empty.
 - `SmokeOutcome::exec_format_failed`, `exec_refused` and `loader_failed`: they search the run's
   stderr for fixed phrases, and the last two look at the exit code too. `exec_refused` counts only
   a runtime's own line about the entrypoint. In `loader_failed`, two phrases have a condition.

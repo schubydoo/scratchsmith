@@ -449,8 +449,9 @@ impl ScanSummary {
 }
 
 /// Scan the staged `rootfs` with grype and return the severity breakdown, whether grype can have a
-/// limit of its own (`parse_grype`), and what it could not write or read. A missing grype is a clear error, never a silent skip. Gating is the caller's job
-/// (see `at_or_above`); grype is run without `--fail-on`, so a non-zero exit is a real tool failure.
+/// limit of its own (`parse_grype`), and what it could not write or read. A missing grype is a clear
+/// error, never a silent skip. Gating is the caller's job (see `at_or_above`); grype is run without
+/// `--fail-on`, so a non-zero exit is a real tool failure.
 ///
 /// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
 /// reads which functions each Go program links and drops a Go finding whose functions are not
