@@ -3,7 +3,7 @@
 //! plus the total size delta. An image-drift regression gate.
 //! Pairs with `unpack` — an OCI image extracted to a directory is diffed the same way.
 
-use crate::report::{DiffFile, DiffMode, DiffReport};
+use crate::report::{DiffFile, DiffList, DiffMode, DiffReport, EscapedPath};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -244,18 +244,27 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
     let new_tree = scan(b)?;
     let (old, new) = (&old_tree.files, &new_tree.files);
 
+    // The text of the path that goes to `index` of the list `field`.
+    let mut escaped_paths = Vec::new();
+    let mut text = |field: DiffList, index: usize, path: &OsStr| {
+        if path.to_str().is_none() {
+            escaped_paths.push(EscapedPath { field, index });
+        }
+        report_path(path)
+    };
+
     let mut added = Vec::new();
     let mut changed = Vec::new();
     let mut bufs = [vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]];
     for (path, entry) in new {
         match old.get(path) {
             None => added.push(DiffFile {
-                path: report_path(path),
+                path: text(DiffList::Added, added.len(), path),
                 size: entry.size,
             }),
             Some(prev) => {
                 if differs((a, b), path, prev, entry, &mut bufs)? {
-                    changed.push(report_path(path));
+                    changed.push(text(DiffList::Changed, changed.len(), path));
                 }
             }
         }
@@ -263,8 +272,9 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
     let removed: Vec<DiffFile> = old
         .iter()
         .filter(|(path, _)| !new.contains_key(*path))
-        .map(|(path, entry)| DiffFile {
-            path: report_path(path),
+        .enumerate()
+        .map(|(i, (path, entry))| DiffFile {
+            path: text(DiffList::Removed, i, path),
             size: entry.size,
         })
         .collect();
@@ -286,29 +296,36 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
     mode_changed.sort_by(|x, y| x.0.cmp(y.0));
     let mode_changed = mode_changed
         .into_iter()
-        .map(|(path, before, after)| DiffMode {
-            path: report_path(path),
+        .enumerate()
+        .map(|(i, (path, before, after))| DiffMode {
+            path: text(DiffList::ModeChanged, i, path),
             before: mode(before),
             after: mode(after),
         })
         .collect();
     // An empty directory in only one tree. A directory that holds anything shows through what
     // it holds.
-    let lone_empty_dirs = |tree: &Tree, other: &Tree| -> Vec<String> {
+    let mut lone_empty_dirs = |field: DiffList, tree: &Tree, other: &Tree| -> Vec<String> {
         tree.dirs
             .keys()
             .filter(|path| !other.dirs.contains_key(*path) && tree.is_empty_dir(path))
-            .map(|path| report_path(path))
+            .enumerate()
+            .map(|(i, path)| text(field, i, path))
             .collect()
     };
+    let dirs_added = lone_empty_dirs(DiffList::DirsAdded, &new_tree, &old_tree);
+    let dirs_removed = lone_empty_dirs(DiffList::DirsRemoved, &old_tree, &new_tree);
+    // In the order of the lists, not in the order in which they were filled.
+    escaped_paths.sort_unstable();
 
     Ok(DiffReport {
         added,
         removed,
         changed,
         mode_changed,
-        dirs_added: lone_empty_dirs(&new_tree, &old_tree),
-        dirs_removed: lone_empty_dirs(&old_tree, &new_tree),
+        dirs_added,
+        dirs_removed,
+        escaped_paths,
         size_before: total_size(old),
         size_after: total_size(new),
     })
@@ -511,6 +528,83 @@ mod tests {
         assert!(report.removed.is_empty() && report.changed.is_empty());
         assert!(report.has_changes());
         assert_eq!(report.size_after, ("same".len() + "payload".len()) as u64);
+    }
+
+    // TASK-828. `x` + the byte 0xff reads as `x\xff`, and so does a file that is named that.
+    #[test]
+    fn escaped_paths_tells_apart_two_names_that_read_the_same() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        // In byte order: a name that needs no escape, another one, and the one that is escaped.
+        let names = |stem: &str| {
+            [&br"\xff"[..], "\u{10ffff}".as_bytes(), b"\xff"]
+                .map(|end| OsString::from_vec([stem.as_bytes(), end].concat()))
+        };
+        let file = |root: &Path, name: &OsStr, body: &[u8], mode: u32| {
+            fs::write(root.join(name), body).unwrap();
+            chmod(&root.join(name), mode);
+        };
+        for root in [&a, &b] {
+            fs::create_dir(root).unwrap();
+        }
+        for name in names("add") {
+            file(&b, &name, b"", 0o644);
+        }
+        for name in names("rem") {
+            file(&a, &name, b"", 0o644);
+        }
+        // The escaped one changes in its content and its mode, so it is in two lists.
+        for (name, mode) in names("chg").iter().zip([0o644, 0o644, 0o600]) {
+            file(&a, name, b"1", 0o644);
+            file(&b, name, b"2", mode);
+        }
+        // `mode_changed` sorts files and directories together: here the escaped one is a directory.
+        let [literal, other, raw] = names("mod");
+        for (root, mode) in [(&a, 0o755), (&b, 0o700)] {
+            file(root, &literal, b"", mode);
+            fs::create_dir(root.join(&raw)).unwrap();
+            chmod(&root.join(&raw), mode);
+            file(root, &other, b"", mode);
+        }
+        for (root, stem) in [(&b, "diradd"), (&a, "dirrem")] {
+            for name in names(stem) {
+                fs::create_dir(root.join(name)).unwrap();
+            }
+        }
+
+        let json = serde_json::to_value(build(&a, &b).unwrap()).unwrap();
+        // `mode_changed` starts with the entry of `chg`.
+        let lists = [
+            ("added", 0),
+            ("removed", 0),
+            ("changed", 0),
+            ("mode_changed", 1),
+            ("dirs_added", 0),
+            ("dirs_removed", 0),
+        ];
+        let expected = lists.map(|(field, first)| {
+            let list = json[field].as_array().unwrap();
+            assert_eq!(list.len(), first + 3, "{field}: {json}");
+            let text = |i: usize| list[i].get("path").unwrap_or(&list[i]);
+            assert_eq!(text(first), text(first + 2), "{field}: {json}");
+            serde_json::json!({"field": field, "index": first + 2})
+        });
+        let mut expected = expected.to_vec();
+        expected.insert(3, serde_json::json!({"field": "mode_changed", "index": 0}));
+        assert_eq!(json["escaped_paths"], serde_json::json!(expected));
+    }
+
+    #[test]
+    fn a_name_that_only_looks_escaped_is_not_in_escaped_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::create_dir(&a).unwrap();
+        write(&b, r"x\xff", b"1");
+        write(&b, "\u{e9}t\u{e9}\n", b"2");
+        let report = build(&a, &b).unwrap();
+        assert_eq!(report.added.len(), 2);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["escaped_paths"], serde_json::json!([]));
     }
 
     #[test]

@@ -67,6 +67,12 @@
       },
       "type": "array"
     },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "root": {
       "type": "string"
     },
@@ -85,6 +91,7 @@
     "libc",
     "missing",
     "nodes",
+    "notes",
     "root",
     "sysroot",
     "warnings"

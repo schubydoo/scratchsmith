@@ -218,6 +218,11 @@ through Go's own resolver.
     cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
     conda, fails the build.
 
+    With `--format json`, `source.confinement` is then `{"landlock": 4}`, the version of the
+    Landlock rules that it used, also on a kernel with a later one. It is null for a build that was not
+    confined, for example because a source on the command line replaced a `[fetch]` table with
+    `cgo-confine = true`. `source.cgo` says whether cgo was on.
+
 - **What the confinement does not stop.** The C code can still copy what the build reads, such
   as a private module in your module cache. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:

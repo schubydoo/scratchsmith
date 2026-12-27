@@ -593,6 +593,8 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
     assert!(source["builder"].as_str().unwrap().starts_with("host:go1."));
     // GOSUMDB=off: nothing checked the module, and the report says so.
     assert_eq!(source["verified"], serde_json::json!([]));
+    assert_eq!(source["cgo"], false);
+    assert!(source["confinement"].is_null(), "{source}");
     let warnings = report["warnings"].to_string();
     for said in [
         "GOFLAGS=-tags=ignored is ignored",
@@ -742,6 +744,8 @@ fn cgo_builds_a_dynamic_program_and_packs_its_libraries() {
     // cgo on: a dynamic glibc program, staged with its loader and libc.
     assert!(report["interpreter"].is_string(), "{report}");
     assert_eq!(report["libc"], "glibc", "{report}");
+    assert_eq!(report["source"]["cgo"], true, "{report}");
+    assert!(report["source"]["confinement"].is_null(), "{report}");
     let warnings = report["warnings"].to_string();
     assert!(
         warnings.contains(
@@ -1206,6 +1210,8 @@ fn a_confined_cgo_build_cannot_read_an_inherited_pipe() {
 
 // TASK-391. The confined build runs in two steps. The first, `go install -n`, must download all
 // that the second needs, since the second can read no proxy. It gets the user's CGO_CFLAGS.
+// TASK-764. The report tells the two builds apart, also when a config that the source on the command
+// line replaces asks to confine.
 #[test]
 fn a_confined_cgo_build_gives_the_same_program() {
     if !can_confine() {
@@ -1216,12 +1222,27 @@ fn a_confined_cgo_build_gives_the_same_program() {
     let goenv = format!("GOPROXY={proxy}\nCGO_CFLAGS=-O2 -DANSWER=7\n");
     std::fs::write(tmp.path().join("goenv"), goenv).unwrap();
     let package = "example.com/hello/hellocgo";
-    let (confined, program) = pack_cgo(tmp.path(), package, &["--cgo-confine"], "confined");
+    let flags = ["--cgo-confine", "--format", "json"];
+    let (confined, program) = pack_cgo(tmp.path(), package, &flags, "confined");
     assert!(confined.status.success(), "{}", stderr(&confined));
+    let source = |out: &Output| {
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (
+            report["source"]["cgo"].clone(),
+            report["source"]["confinement"].clone(),
+        )
+    };
+    let landlock = serde_json::json!({"landlock": 4});
+    assert_eq!(source(&confined), (true.into(), landlock));
     let ran = Command::new(&program).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 7\n");
-    let (free, plain) = pack_cgo(tmp.path(), package, &[], "free");
+    let config = tmp.path().join("c.toml");
+    let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = true\n";
+    std::fs::write(&config, format!("{fetch}cgo-confine = true\n")).unwrap();
+    let flags = ["--config", config.to_str().unwrap(), "--format", "json"];
+    let (free, plain) = pack_cgo(tmp.path(), package, &flags, "free");
     assert!(free.status.success(), "{}", stderr(&free));
+    assert_eq!(source(&free), (true.into(), serde_json::Value::Null));
     assert!(std::fs::read(&program).unwrap() == std::fs::read(&plain).unwrap());
 }
 
