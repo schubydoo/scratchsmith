@@ -122,7 +122,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
 | [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
-| [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for a damaged rpm database also with `sbom` or `image`. The limit in a project's grype file counts too | 2.8.0 | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
+| [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for a damaged rpm database also with `sbom` or `image`. A limit in a project's grype file or in [grype's own configuration](check-image.md#the-configuration-of-syft-and-grype) counts too | 2.8.0 | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
 | [`--sbom` or `--scan` with a file that `pack` cannot make readable](check-image.md#files-without-owner-read-access). The SBOM leaves the file out | 2.8.0 | Fails the pack, as a scan gate does already | Give the owner read access to the source file |
 | [`--sbom` or `--scan` with a kept link, when `pack` cannot make the tree that syft and grype read](check-image.md#links-in-the-sbom-and-the-scan) | 2.8.0 | Fails the pack | A shorter path for the file that the warning names, `TMPDIR` set to a writable directory with room for two copies of the image, or no kept link |
 | [A library directory whose name holds a line break](security-changes.md#library-directory-with-a-line-break), which `pack` leaves out of the image's list | 2.8.0 | Refused, but not for an image of another architecture | A directory name without a line break, also in the `RPATH` or `RUNPATH` that names it |
@@ -371,7 +371,9 @@ choose another `DST` or leave the entry out.
 </summary>
 
 Without the package records, the scan does not see glibc or OpenSSL as packages, so the gate can pass
-although they have known vulnerabilities. The warning comes for a dpkg or rpm database if:
+although they have known vulnerabilities. A limit of grype's own, such as `GRYPE_FAIL_ON_SEVERITY`, is a
+gate here too, if grype reports it: it gives the same warning, and 3.0 fails the pack. The warning comes
+for a dpkg or rpm database if:
 
 - This host has no `dpkg-query` or `rpm` that works, as in the `:toolbox` image. Pack on a host that has it.
 - The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
