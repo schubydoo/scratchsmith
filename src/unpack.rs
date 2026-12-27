@@ -28,6 +28,7 @@ use self::blobs::{
 };
 use self::configs::Configs;
 pub(crate) use self::headers::is_sparse_member;
+use self::headers::Capability;
 use self::images::{docker_manifest_agrees, select_manifest, strip_sha256};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 pub(crate) use self::limits::escape_tar_err;
@@ -36,7 +37,7 @@ use self::tar_guard::TarGuard;
 pub(crate) use self::walk::remove_deep;
 use crate::display::printable;
 use crate::platform::Platform;
-use crate::report::{PrivilegedPath, UnpackReport};
+use crate::report::{FileCapabilities, PrivilegedPath, UnpackReport};
 use anyhow::{bail, Context, Result};
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -144,6 +145,7 @@ fn run_within(
     selected.warnings.extend(applied.warnings(&dest_canon)?);
     restore_dir_modes(&dest_canon, &applied.dir_modes)?;
 
+    let file_capabilities_complete = applied.capabilities_complete();
     let mut stripped_setid = Vec::with_capacity(applied.setid.len());
     let mut privileged_paths = Vec::new();
     for (path, setid) in applied.setid {
@@ -157,6 +159,17 @@ fn run_within(
             });
         }
     }
+    let file_capabilities = applied.capabilities.into_iter();
+    let file_capabilities = file_capabilities.filter_map(|(path, capability)| match capability {
+        Capability::Sets(sets) => Some(FileCapabilities {
+            path,
+            permitted: sets.permitted,
+            inheritable: sets.inheritable,
+            effective: sets.effective,
+            root_id: sets.root_id,
+        }),
+        Capability::Unreadable => None,
+    });
     Ok(UnpackReport {
         source: archive.display().to_string(),
         dir: dest.display().to_string(),
@@ -164,6 +177,8 @@ fn run_within(
         files,
         stripped_setid,
         privileged_paths,
+        file_capabilities: file_capabilities.collect(),
+        file_capabilities_complete,
         warnings: selected.warnings,
     })
 }

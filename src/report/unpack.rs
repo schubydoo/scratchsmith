@@ -51,6 +51,110 @@ impl PrivilegedPath {
     }
 }
 
+/// A regular file in the final image with file capabilities (the extended attribute
+/// `security.capability`), which can give a program root's rights without a setuid bit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct FileCapabilities {
+    /// The image path, escaped in the JSON as `PrivilegedPath::path` is.
+    #[serde(serialize_with = "escaped_path")]
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub path: PathBuf,
+    /// The permitted set, a bit for each capability. In the JSON, a list of names such as
+    /// `cap_net_raw`, in the order of their numbers. A bit without a name is `cap_` and its number.
+    #[serde(serialize_with = "capability_names")]
+    #[cfg_attr(test, schemars(with = "Vec<String>"))]
+    pub permitted: u64,
+    /// The inheritable set, as `permitted`.
+    #[serde(serialize_with = "capability_names")]
+    #[cfg_attr(test, schemars(with = "Vec<String>"))]
+    pub inheritable: u64,
+    /// Whether the program starts with its capabilities in effect. The attribute has one flag for all of
+    /// them, not a set.
+    pub effective: bool,
+    /// The user ID, on the host, of the root user of the user namespace in which the capabilities count.
+    /// `None` for an attribute of version 1 or 2, which has no such ID.
+    pub root_id: Option<u32>,
+}
+
+// The capabilities of linux/capability.h by their number, without the `cap_`.
+const CAPABILITIES: [&str; 41] = [
+    "chown",
+    "dac_override",
+    "dac_read_search",
+    "fowner",
+    "fsetid",
+    "kill",
+    "setgid",
+    "setuid",
+    "setpcap",
+    "linux_immutable",
+    "net_bind_service",
+    "net_broadcast",
+    "net_admin",
+    "net_raw",
+    "ipc_lock",
+    "ipc_owner",
+    "sys_module",
+    "sys_rawio",
+    "sys_chroot",
+    "sys_ptrace",
+    "sys_pacct",
+    "sys_admin",
+    "sys_boot",
+    "sys_nice",
+    "sys_resource",
+    "sys_time",
+    "sys_tty_config",
+    "mknod",
+    "lease",
+    "audit_write",
+    "audit_control",
+    "setfcap",
+    "mac_override",
+    "mac_admin",
+    "syslog",
+    "wake_alarm",
+    "block_suspend",
+    "audit_read",
+    "perfmon",
+    "bpf",
+    "checkpoint_restore",
+];
+
+fn names_of(set: u64) -> impl Iterator<Item = String> {
+    (0..64)
+        .filter(move |bit| set >> bit & 1 != 0)
+        .map(|bit| match CAPABILITIES.get(bit) {
+            Some(name) => format!("cap_{name}"),
+            None => format!("cap_{bit}"),
+        })
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn capability_names<S: Serializer>(set: &u64, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(names_of(*set))
+}
+
+impl FileCapabilities {
+    /// The warning that `unpack` did not set the capabilities, with the path escaped.
+    pub(crate) fn warning(&self) -> String {
+        let names = |set| match names_of(set).collect::<Vec<_>>() {
+            names if names.is_empty() => "none".to_owned(),
+            names => names.join(" "),
+        };
+        let root = self.root_id.map(|id| format!(", root ID {id}"));
+        format!(
+            "did not set the file capabilities of {} (permitted {}, inheritable {}, effective {}{})",
+            crate::unpack::shown_archive_text(&self.path.to_string_lossy()),
+            names(self.permitted),
+            names(self.inheritable),
+            if self.effective { "yes" } else { "no" },
+            root.unwrap_or_default()
+        )
+    }
+}
+
 /// The outcome of extracting an OCI image archive (`unpack` subcommand): where it came
 /// from, where it landed, and how much. Fields are stable so the JSON can gate CI.
 #[derive(Debug, Clone, Serialize)]
@@ -68,9 +172,15 @@ pub struct UnpackReport {
     /// Image paths that carried a setuid or setgid bit, which `unpack` cleared on disk.
     pub stripped_setid: Vec<String>,
     /// The same paths but for symlinks, which have no mode of their own, with the mode and the
-    /// owner that the image gives them. The name leaves room for file capabilities, which `unpack`
-    /// does not report yet.
+    /// owner that the image gives them. File capabilities are in `file_capabilities`.
     pub privileged_paths: Vec<PrivilegedPath>,
+    /// The regular files of the final image that carry file capabilities, which `unpack` does not set
+    /// on disk.
+    pub file_capabilities: Vec<FileCapabilities>,
+    /// Whether `file_capabilities` names every such file. `false` after `unpack` left one out at its
+    /// limit, if the final image has a value that it cannot decode, or if container runtimes can
+    /// disagree about a file. A warning gives the cause.
+    pub file_capabilities_complete: bool,
     /// Lines for stderr, such as an index with more than one manifest. Not in the JSON.
     #[serde(skip)]
     pub warnings: Vec<String>,
