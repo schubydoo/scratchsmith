@@ -45,7 +45,7 @@ machine. If the variable `CI` is set there, a missing tool can fail its test. Se
 | A flag or a subcommand | `src/cli.rs` | `tests/cli.rs`, and the golden file of `tests/cli_surface.rs` |
 | A key of `scratchsmith.toml` | `src/config.rs` | unit tests in the same file |
 | The steps of a pack and their order | `src/pack.rs`, `src/pack/` | `tests/pack.rs`, `tests/cli.rs` |
-| Which libraries the image gets | `src/resolver.rs` (glibc), `src/resolver/musl.rs` | `src/resolver/tests.rs`, `src/resolver/musl/tests.rs`, `tests/fixtures.rs` |
+| Which libraries the image gets | `src/resolver.rs` (glibc), `src/resolver/musl.rs`, `src/resolver/root.rs` (reads inside a `--sysroot` root) | `src/resolver/tests.rs`, `src/resolver/musl/tests.rs`, `tests/fixtures.rs` |
 | How files get into the image | `src/stager.rs` | `src/stager/tests.rs`, `tests/stager.rs` |
 | The image, its archive, and the load into Docker, podman or nerdctl | `src/image.rs` | unit tests in the same file, `tests/pack.rs` |
 | Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport), `src/registry/pull.rs` (image pull, not used yet) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `src/registry/pull/tests.rs`, `tests/pack_push_mock.rs` |
@@ -71,6 +71,7 @@ On your own machine, the tools in this list are optional. If one is absent, its 
 `cargo test` still passes:
 
 - `musl-gcc`: builds the musl fixtures
+- a static libc (`libc.a`, in `libc6-dev` on Debian): most tests of a dynamic tini
 - Docker: the end-to-end pack/run tests
 - `strip` (binutils): the `--strip` test
 - `upx`: the compression tests
@@ -102,7 +103,7 @@ runner.
 <summary>What must be present in CI</summary>
 
 - a `cosign` with `sign --signing-config`
-- `cc`, `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
+- `cc` with a static libc (`libc.a`), `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
 - `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `openssl`, `setsid`, `sleep`, `syft`,
   `timeout`, `unshare -r` and `unshare -Urpf --mount-proc`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`

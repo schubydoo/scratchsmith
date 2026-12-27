@@ -54,6 +54,13 @@
           "default": false,
           "type": "boolean"
         },
+        "cgo-confine-read": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "ecosystem": {
           "$ref": "#/$defs/Ecosystem"
         },

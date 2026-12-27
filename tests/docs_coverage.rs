@@ -207,6 +207,7 @@ fetch.ecosystem = "go"
 fetch.source = "github.com/o/r@v1.0.0"
 fetch.cgo = true
 fetch.cgo-confine = true
+fetch.cgo-confine-read = ["/opt/cc"]
 fetch.asset = "tool.tar.gz"
 fetch.asset-member = "bin/tool"
 fetch.sha256 = "00"

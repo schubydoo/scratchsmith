@@ -17,8 +17,8 @@ mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, glibc_fixture, landlock_available,
-    refuse_system_call, skip_optional, skip_required, small_fixture, small_program,
-    with_small_tmpdir, FAKE_SYFT,
+    musl_gcc, refuse_system_call, skip_optional, skip_required, small_fixture, small_program,
+    static_cc_available, strip_available, tool_available, with_small_tmpdir, FAKE_SYFT,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -4026,4 +4026,668 @@ fn a_library_added_to_a_glibc_program_resolves_by_glibc_rules() {
         lib.display(),
         dep.display()
     );
+}
+
+// A root in `base` with a static `app/prog` that exits with 7 and a dynamic tini, which needs
+// `libown.so` from `/opt/own` by its RUNPATH, a link there to `libown.so.1`. `libs` has the root's
+// loader, libc and `libown.so.1`.
+struct TiniRoot {
+    _tmp: tempfile::TempDir,
+    base: PathBuf,
+    libs: [String; 3],
+}
+
+const TINI_WARNING: &str =
+    "is not a static binary, so it starts only if the image holds its loader";
+
+impl TiniRoot {
+    // `None` after a skip.
+    fn new() -> Option<Self> {
+        let Some((bin, loader)) = glibc_fixture() else {
+            skip_required("no glibc /usr/bin/id to pack");
+            return None;
+        };
+        if !static_cc_available() {
+            skip_required("no C compiler with a static libc");
+            return None;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let resolution = mirror_libraries(Path::new(bin), &base.join("root"));
+        let libc = libc_dir(&resolution).join("libc.so.6");
+        let own = "/opt/own/libown.so.1".to_string();
+        let root = Self {
+            _tmp: tmp,
+            base,
+            libs: [loader, libc.display().to_string(), own],
+        };
+        for dir in ["app", "opt/own", "usr/bin"] {
+            std::fs::create_dir_all(root.at(dir)).unwrap();
+        }
+        let main = root.source("prog.c", "int main(void){return 7;}");
+        std::os::unix::fs::symlink("libown.so.1", root.at("opt/own/libown.so")).unwrap();
+        cc(&["-static", "-o", &root.at("app/prog"), &main]);
+        cc(&["-o", &root.at("app/dynamic"), &main]);
+        root.own_library(&[]);
+        root.tini("cc", &["-Wl,--enable-new-dtags,-rpath,/opt/own"]);
+        Some(root)
+    }
+
+    fn at(&self, path: &str) -> String {
+        let path = path.trim_start_matches('/');
+        self.base.join("root").join(path).display().to_string()
+    }
+
+    fn source(&self, name: &str, code: &str) -> String {
+        let path = self.base.join(name);
+        std::fs::write(&path, code).unwrap();
+        path.display().to_string()
+    }
+
+    fn own_library(&self, args: &[&str]) {
+        let own = self.source("own.c", "int own(void){return 0;}");
+        let out = self.at("opt/own/libown.so.1");
+        let library = ["-g", "-shared", "-fPIC", "-Wl,-soname,libown.so", "-o"];
+        cc(&[&library[..], &[&out, &own], args].concat());
+    }
+
+    // Into a directory that Debian's loader does not search by itself, for a tini without a RUNPATH.
+    fn move_own_library_to_the_cache(&self) {
+        std::fs::create_dir_all(self.at("usr/lib64")).unwrap();
+        self.tini("cc", &[]);
+        std::fs::rename(
+            self.at("opt/own/libown.so.1"),
+            self.at("usr/lib64/libown.so"),
+        )
+        .unwrap();
+    }
+
+    // As tini does, it runs the arguments after `--`.
+    fn tini(&self, compiler: &str, args: &[&str]) {
+        let code = "#include <unistd.h>\nint own(void);\n\
+                    int main(int c,char**v){(void)c;execv(v[2],v+2);return own()+9;}";
+        let (main, own) = (self.source("tini.c", code), self.at("opt/own/libown.so"));
+        let tini = self.at("usr/bin/tini");
+        let args = [&["-o", &tini, &main, &own], args].concat();
+        match compiler {
+            "cc" => cc(&args),
+            _ => musl_gcc(&args),
+        }
+    }
+
+    fn pack(&self, prog: &str, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(&self.base)
+            .args(["pack", "--sysroot", "root"])
+            .args(args)
+            .arg(self.at(prog))
+            .output()
+            .unwrap()
+    }
+
+    // The rootfs `name`, its report and its warning about tini.
+    fn rootfs(
+        &self,
+        name: &str,
+        prog: &str,
+        args: &[&str],
+    ) -> (PathBuf, serde_json::Value, String) {
+        let args = [&["--format", "json", "-n", "-o", name], args].concat();
+        let run = self.pack(prog, &args);
+        assert_eq!(run.status.code(), Some(0), "{name}: {}", text(&run));
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let warnings = report["warnings"].as_array().unwrap().iter();
+        let about_tini = warnings.filter_map(|w| w.as_str().filter(|w| w.contains(TINI_WARNING)));
+        let warning = about_tini.collect::<Vec<_>>().join("\n");
+        (self.base.join(name), report, warning)
+    }
+
+    // `init` has tini and nothing else that `without` lacks, and the warning gives the reason `why`.
+    fn adds_nothing(&self, name: &str, prog: &str, args: &[&str], why: &str) {
+        let (without, before, _) = self.rootfs(&format!("{name}-without"), prog, args);
+        let args = [&["--init"], args].concat();
+        let (with, report, warning) = self.rootfs(name, prog, &args);
+        let mut with = tree(&with);
+        with.retain(|(path, _)| path != "tini");
+        assert_eq!(with, tree(&without), "{name}");
+        if why.is_empty() {
+            assert_eq!(warning, "", "{name}");
+        } else {
+            assert_eq!(count_cleared(&report), 0, "{name}: {report:#}");
+            let said = warning.split_once("`pack` did not add them: ");
+            let said = said.unwrap_or_else(|| panic!("{name}: {warning}")).1;
+            assert!(said.contains(why), "{name}: {said}");
+        }
+        let paths = |report: &serde_json::Value| {
+            let entries = report["size"]["entries"].as_array().unwrap().iter();
+            let paths = entries.map(|e| e["path"].as_str().unwrap().to_string());
+            paths.filter(|path| path != "/tini").collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&report), paths(&before), "{name}");
+    }
+}
+
+fn count_cleared(report: &serde_json::Value) -> usize {
+    let warnings = report["warnings"].as_array().unwrap().iter();
+    warnings
+        .filter(|w| w.as_str().unwrap().contains("cleared the"))
+        .count()
+}
+
+// TASK-706. The loader finds `libown.so` by tini's RUNPATH, and libc in a default directory.
+#[test]
+fn init_adds_the_loader_and_the_libraries_of_a_dynamic_tini() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let (staged, report, warning) = root.rootfs("static", "app/prog", &["--init"]);
+    assert_eq!(warning, "");
+    let entries = report["size"]["entries"].as_array().unwrap();
+    let paths = entries.iter().map(|e| e["path"].as_str().unwrap());
+    let paths: Vec<_> = paths.skip(1).collect();
+    assert_eq!(paths.len(), 3, "{paths:?}");
+    for lib in &root.libs {
+        assert!(paths.contains(&lib.as_str()), "{lib}: {paths:?}");
+    }
+    let total: u64 = entries.iter().map(|e| e["after"].as_u64().unwrap()).sum();
+    assert_eq!(report["size"]["total_after"], total);
+    assert!(staged.join("etc/ld.so.cache").exists());
+    if chroot_available() {
+        std::fs::create_dir(staged.join("proc")).unwrap();
+        let mut run = in_rootfs(&staged, Path::new("/tini"));
+        let run = run.args(["--", "/app/prog"]).output().unwrap();
+        assert_eq!(run.status.code(), Some(7), "{}", text(&run));
+    } else {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+
+    for archive in ["one.tar", "two.tar"] {
+        let run = root.pack(
+            "app/prog",
+            &["--init", "--oci-archive", archive, "--verbose"],
+        );
+        assert!(run.status.success(), "{}", text(&run));
+        assert!(text(&run).contains("added for /tini: ["), "{}", text(&run));
+    }
+    let archive = |name: &str| std::fs::read(root.base.join(name)).unwrap();
+    assert!(archive("one.tar") == archive("two.tar"), "not reproducible");
+
+    // The gates see the new files.
+    let loader_name = root.libs[0].rsplit('/').next().unwrap();
+    for (gate, value, said) in [
+        ("--deny", "libown.so", "denied library present: libown.so"),
+        ("--deny", loader_name, "denied library present: ld-"),
+        ("--max-size", "1200000", "over the --max-size limit"),
+    ] {
+        let without = format!("without{gate}-{value}");
+        let run = root.pack("app/prog", &["-n", "-o", &without, gate, value]);
+        assert_eq!(run.status.code(), Some(0), "{}", text(&run));
+        let with = format!("with{gate}-{value}");
+        let run = root.pack("app/prog", &["--init", "-n", "-o", &with, gate, value]);
+        assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+        assert!(text(&run).contains(said), "{}", text(&run));
+    }
+
+    if !strip_available() {
+        return skip_optional("no strip");
+    }
+    let (_, report, _) = root.rootfs("stripped", "app/prog", &["--init", "--strip"]);
+    let entries = report["size"]["entries"].as_array().unwrap();
+    let own = entries.iter().find(|e| e["path"] == *root.libs[2]).unwrap();
+    assert!(own["after"].as_u64() < own["before"].as_u64(), "{own}");
+}
+
+// TASK-706. The package of a library that came with tini is in the report.
+#[test]
+fn init_libraries_have_their_package_in_the_report() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    if !tool_available("dpkg-query") {
+        return skip_optional("no dpkg-query");
+    }
+    let info = root.at("var/lib/dpkg/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::create_dir_all(root.at("etc")).unwrap();
+    std::fs::write(root.at("etc/os-release"), "ID=debian\n").unwrap();
+    let status = "Package: libown\nStatus: install ok installed\nMaintainer: x\n\
+                  Architecture: all\nVersion: 1.0\nDescription: x\n";
+    std::fs::write(root.at("var/lib/dpkg/status"), status).unwrap();
+    let list = format!("{info}/libown.list");
+    std::fs::write(list, "/.\n/opt\n/opt/own\n/opt/own/libown.so.1\n").unwrap();
+    let packages = ["--init", "--packages", "report"];
+    let (_, report, _) = root.rootfs("owners", "app/prog", &packages);
+    let packages = report["packages"].as_array().unwrap();
+    let own = packages.iter().find(|p| p["name"] == "libown");
+    let own = own.unwrap_or_else(|| panic!("{report:#}"));
+    assert_eq!(own["files"], serde_json::json!([root.libs[2]]));
+}
+
+// TASK-706. What the image holds stays, also if tini cannot start then.
+#[test]
+fn init_adds_nothing_over_the_files_of_the_image() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let [loader, libc, own] = &root.libs;
+    let add = |path: &str| format!("{}:{path}", root.at(path));
+    let (add_loader, add_libc, add_own) = (add(loader), add(libc), add("/opt/own/libown.so"));
+    let other = root.source("other", "not a library");
+    let over = |path: &str| format!("{other}:{path}");
+    let loader_dir = format!("/{}", loader.split('/').nth(1).unwrap());
+
+    let all = ["--add-file", &add_loader, "--add-file", &add_libc];
+    let all = [&all[..], &["--add-file", &add_own]].concat();
+    root.adds_nothing("all", "app/prog", &all, "");
+    let own_only = ["--add-file", &add_own];
+    root.adds_nothing("dynamic", "app/dynamic", &own_only, "");
+    for (name, at, why) in [
+        (
+            "library",
+            own.as_str(),
+            "another file or folder named libown.so.1",
+        ),
+        (
+            "elsewhere",
+            "/srv/libown.so",
+            "another file or folder named libown.so",
+        ),
+        ("loader", loader, "the path of one of its files"),
+        ("blocked", &loader_dir, "is not a directory in the image"),
+        ("late", "/opt/own", "/opt/own"),
+    ] {
+        let args = ["--add-file", &over(at)];
+        root.adds_nothing(name, "app/prog", &args, why);
+    }
+
+    // `/lib64` of the user leads to a directory that the image does not have, so it gets that one.
+    let link = root.base.join("link");
+    std::os::unix::fs::symlink("/srv/deep/lib64", &link).unwrap();
+    let link = format!("{}:{loader_dir}", link.display());
+    let args = ["--symlinks", "preserve", "--add-file", &link];
+    let with = [&["--init"], &args[..]].concat();
+    let (staged, _, warning) = root.rootfs("dangling", "app/prog", &with);
+    assert_eq!(warning, "");
+    assert!(staged.join("srv/deep/lib64").is_dir());
+    // The undo removes those directories too.
+    let bad_cache = over("/etc/ld.so.cache");
+    let taken = [&args[..], &["--add-file", &bad_cache]].concat();
+    root.adds_nothing(
+        "undone",
+        "app/prog",
+        &taken,
+        "/etc/ld.so.cache is unreadable",
+    );
+
+    // The loader and libc fit in, but no `libown.so` leads to the user's copy, so they go again.
+    let real = ["--add-file", &add(own)];
+    root.adds_nothing(
+        "unnamed",
+        "app/prog",
+        &real,
+        "where the loader does not look for it",
+    );
+
+    // It has the user's copy of `libown.so.1`, but another file where the loader looks.
+    let (copy, beside) = (
+        format!("{}:/srv/a", root.at(own)),
+        over("/opt/own/libown.so"),
+    );
+    root.adds_nothing(
+        "beside",
+        "app/prog",
+        &["--add-file", &copy, "--add-file", &beside],
+        "another file or folder named libown.so",
+    );
+
+    // The image keeps a cache of the user. A tini without a RUNPATH needs it for this directory.
+    root.move_own_library_to_the_cache();
+    let (staged, _, warning) = root.rootfs("no-runpath", "app/prog", &["--init"]);
+    assert_eq!(warning, "");
+    let made = std::fs::read(staged.join("etc/ld.so.cache")).unwrap();
+    std::fs::write(root.base.join("made"), &made).unwrap();
+    let mine = format!("{}:/etc/ld.so.cache", root.base.join("made").display());
+    let (staged, _, warning) = root.rootfs("cache", "app/prog", &["--init", "--add-file", &mine]);
+    assert_eq!(warning, "");
+    assert!(std::fs::read(staged.join("etc/ld.so.cache")).unwrap() == made);
+    assert!(!staged.join("etc/ld.so.conf").exists());
+    assert!(staged.join("usr/lib64/libown.so").exists());
+
+    // With one that `pack` cannot read, nobody knows. A cleared bit of a removed file is not named.
+    chmod(Path::new(&root.at("usr/lib64/libown.so")), 0o4755);
+    let unreadable = ["--add-file", &bad_cache];
+    let why = "/etc/ld.so.cache is unreadable";
+    root.adds_nothing("unreadable", "app/prog", &unreadable, why);
+}
+
+// TASK-706. Links of the user at each path that tini's files use: to a missing directory, to another
+// directory of these files, up, in a chain, in a loop, to a file, and at a file. The tini starts, or the
+// image is as without it and the warning is there. `--symlinks` keeps each link, or copies its target.
+#[test]
+fn init_fits_in_beside_the_links_of_the_user() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    beside_links(&root, &root.libs[2], 3);
+    root.move_own_library_to_the_cache();
+    beside_links(&root, "/usr/lib64/libown.so", 1);
+}
+
+// `own` is where the root has `libown.so`. Only the first `kinds` of links are tried: at directories, at
+// files, and copied.
+fn beside_links(root: &TiniRoot, own: &str, kinds: usize) {
+    let [loader, libc, _] = &root.libs;
+    let dir = |at: &str| Path::new(at).parent().unwrap().display().to_string();
+    let (loader_dir, libc_dir, own_dir) = (dir(loader), dir(libc), dir(own));
+    let climbs = format!("{own_dir}/../new");
+    let one = |at: &str, to: &str| vec![(at.to_string(), to.to_string())];
+    let chain = |at: &str, end: &str| {
+        let steps = [
+            (at, "/first"),
+            ("/first", "srv/../second"),
+            ("/second", end),
+        ];
+        steps
+            .map(|(at, to)| (at.to_string(), to.to_string()))
+            .to_vec()
+    };
+    let (mut dirs, mut files, mut copied) = (Vec::new(), Vec::new(), Vec::new());
+    // A copy of a link to a directory is refused, so these lead to files.
+    let host = [root.at("app/prog"), root.at(own)];
+    for at in [&loader_dir, &libc_dir, &own_dir, "/opt"] {
+        let missing = "/srv/deep/dir";
+        for to in [
+            missing,
+            &own_dir,
+            &climbs,
+            &libc_dir,
+            &loader_dir,
+            "/app/prog",
+        ] {
+            dirs.push(one(at, to));
+        }
+        dirs.push(chain(at, missing));
+        dirs.push(chain(at, &libc_dir));
+        copied.extend(host.iter().map(|to| one(at, to)));
+    }
+    // No `/srv` in the image, so these paths lead to what is in `/alt` only once tini's files made `/srv`.
+    // An empty target stands for a text file.
+    for file in [&loader[..], libc, own] {
+        let name = file.rsplit('/').next().unwrap();
+        for held in [format!("/alt/{name}"), format!("/alt/{name}/note")] {
+            let link = (dir(file), "/srv/../alt".to_string());
+            dirs.push(vec![link, (held, String::new())]);
+        }
+    }
+    let config = ["/etc/ld.so.cache", "/etc/ld.so.conf"];
+    for at in [&loader[..], libc, own].into_iter().chain(config) {
+        for to in ["/srv/missing", own, at] {
+            files.push(one(at, to));
+        }
+        files.push(chain(at, own));
+        copied.extend(host.iter().map(|to| one(at, to)));
+    }
+    let all = [
+        ("preserve", dirs),
+        ("preserve", files),
+        ("copy-all", copied),
+    ];
+    for (kind, (mode, cases)) in all.into_iter().take(kinds).enumerate() {
+        for (i, links) in cases.iter().enumerate() {
+            let name = format!("{}-{kind}-{i}", own_dir.replace('/', "-"));
+            let mut args = vec!["--symlinks".to_string(), mode.to_string()];
+            for (j, (at, to)) in links.iter().enumerate() {
+                let link = root.base.join(format!("link{name}-{j}"));
+                match to.as_str() {
+                    "" => std::fs::write(&link, "of the user").unwrap(),
+                    _ => std::os::unix::fs::symlink(to, &link).unwrap(),
+                }
+                args.extend(["--add-file".into(), format!("{}:{at}", link.display())]);
+            }
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            let out = format!("out{name}");
+            let with = [&["--init"], &args[..]].concat();
+            let (staged, _, warning) = root.rootfs(&out, "app/prog", &with);
+            let has_text = links.iter().any(|(_, to)| to.is_empty());
+            let kept = links.iter().filter(|(_, to)| !to.is_empty());
+            for (at, to) in kept.filter(|_| mode == "preserve") {
+                let link = std::fs::read_link(staged.join(&at[1..]));
+                assert_eq!(link.unwrap(), Path::new(to), "{at}");
+            }
+            if let Some((_, why)) = warning.split_once("add them: ") {
+                // Else only a loop or a file in the place of a directory keeps the files out.
+                let mut expected = [
+                    "too many levels of links",
+                    "is not a directory in the image",
+                ];
+                if has_text {
+                    expected = ["something else at", "another file or folder named"];
+                }
+                let is_expected = expected.iter().any(|text| why.contains(text));
+                assert!(kind != 0 || is_expected, "{links:?}: {why}");
+                root.adds_nothing(&format!("{out}-kept"), "app/prog", &args, why);
+                continue;
+            }
+            assert_eq!(warning, "");
+            assert!(!has_text, "{links:?}");
+            std::fs::create_dir_all(staged.join("proc")).unwrap();
+            let mut run = in_rootfs(&staged, Path::new("/tini"));
+            let run = run.args(["--", "/app/prog"]).output().unwrap();
+            assert_eq!(run.status.code(), Some(7), "{links:?}: {}", text(&run));
+        }
+    }
+}
+
+// TASK-706. The kernel and the loader open `/x/../lib64/ld.so` as it is written, so what `/x` is in the
+// image counts. The same for a RUNPATH and for a needed path.
+#[test]
+fn init_checks_the_paths_of_tini_as_they_are_written() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let [loader, ..] = &root.libs;
+    std::fs::create_dir(root.at("x")).unwrap();
+    let link = root.base.join("link");
+    std::os::unix::fs::symlink("/alt/deep", &link).unwrap();
+    let to_alt = format!("{}:/x", link.display());
+    let to_alt = ["--symlinks", "preserve", "--add-file", &to_alt];
+    let a_dir = format!("{}:/x/note", root.source("note", "of the user"));
+    let a_dir = ["--add-file", &a_dir];
+    let other = |at: &str| format!("{}:/alt{at}", root.at("app/prog"));
+    let (other_loader, other_own) = (other(loader), other("/opt/own/libown.so"));
+    let beside = |other| [&to_alt[..], &["--add-file", other]].concat();
+    let (other_loader, other_own) = (beside(&other_loader), beside(&other_own));
+
+    let starts = |name: &str, prog: &str, args: &[&str]| {
+        let (staged, _, warning) = root.rootfs(name, prog, &[&["--init"], args].concat());
+        assert_eq!(warning, "", "{name}");
+        std::fs::create_dir_all(staged.join("proc")).unwrap();
+        let mut run = in_rootfs(&staged, Path::new("/tini"));
+        let run = run.args(["--", &format!("/{prog}")]).output().unwrap();
+        assert_eq!(run.status.code(), Some(7), "{name}: {}", text(&run));
+    };
+    let runpath = "-Wl,--enable-new-dtags,-rpath,/opt/own";
+    let raw = format!("-Wl,--dynamic-linker=/x/..{loader}");
+    root.tini("cc", &[runpath, &raw]);
+    starts("loader", "app/prog", &[]);
+    starts("loader-link", "app/prog", &to_alt);
+    let why = format!("something else at /x/..{loader}");
+    root.adds_nothing("loader-other", "app/prog", &other_loader, &why);
+    // The image has the loader before: that of the program, or a copy of the user.
+    let main = root.source("raw.c", "int main(void){return 7;}");
+    cc(&[&raw, "-o", &root.at("app/raw"), &main]);
+    starts("held", "app/raw", &[]);
+    let copy = format!("{}:{loader}", root.at(loader));
+    let copy = ["--add-file", &copy];
+    starts("copy", "app/prog", &[&copy[..], &a_dir].concat());
+    let both = [&copy[..], &other_loader].concat();
+    root.adds_nothing("copy-other", "app/prog", &both, "something else at");
+
+    root.tini("cc", &["-Wl,--enable-new-dtags,-rpath,/x/../opt/own"]);
+    starts("runpath", "app/prog", &a_dir);
+    let named = "another file or folder named libown.so";
+    root.adds_nothing("runpath-other", "app/prog", &other_own, named);
+    // The cache lists the directory too.
+    starts("runpath-none", "app/prog", &[]);
+    starts("runpath-link", "app/prog", &to_alt);
+
+    root.own_library(&["-Wl,-soname,/x/../opt/own/libown.so"]);
+    root.tini("cc", &[]);
+    // The library that ships has a plain soname. `pack` refuses the other one.
+    root.own_library(&[]);
+    starts("needed", "app/prog", &a_dir);
+    let why = "The loader opens it as /x/../opt/own/libown.so";
+    root.adds_nothing("needed-none", "app/prog", &[], why);
+    root.adds_nothing("needed-link", "app/prog", &to_alt, why);
+    root.adds_nothing("needed-other", "app/prog", &other_own, named);
+}
+
+// TASK-706. A bit of a source that the staged library lacks is named, as for the libraries of the
+// program.
+#[test]
+fn init_names_the_cleared_bits_of_a_library() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    chmod(Path::new(&root.at(&root.libs[2])), 0o4755);
+    let (staged, report, _) = root.rootfs("cleared", "app/prog", &["--init"]);
+    assert_eq!(mode(&staged.join("opt/own/libown.so.1")), 0o755);
+    let line = "cleared the setuid bit of /opt/own/libown.so.1 (its source has mode 4755)";
+    let warnings = report["warnings"].as_array().unwrap().iter();
+    let named = warnings.filter(|w| w.as_str().unwrap().contains(line));
+    assert_eq!(named.count(), 1, "{report:#}");
+}
+
+// TASK-706. The pack stages in the output directory then, and the tini files need `$TMPDIR`.
+#[test]
+fn init_names_an_unusable_tmpdir() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(&root.base)
+        .env("TMPDIR", root.base.join("missing"))
+        .args(["pack", "--sysroot", "root", "--init", "-n", "-o", "out"])
+        .arg(root.at("app/prog"))
+        .output()
+        .unwrap();
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("`pack` did not add them: no private folder in TMPDIR ("),
+        "{said}"
+    );
+    assert!(!root.base.join("out/opt").exists());
+}
+
+// TASK-706. The warning stays, with the reason, and the pack still works.
+#[test]
+fn init_warns_of_a_dynamic_tini_that_it_cannot_complete() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let own = root.at("opt/own/libown.so.1");
+    let map = |name: &str| {
+        let map = root.source("map", &format!("{name} {{ global: own; }};"));
+        format!("-Wl,--version-script={map}")
+    };
+    root.own_library(&[&map("GLIBC_2.99")]);
+    root.tini("cc", &["-Wl,-rpath,/opt/own"]);
+    root.own_library(&[&map("GLIBC_2.98")]);
+    root.adds_nothing("version", "app/prog", &[], "GLIBC_2.99");
+
+    // tini needs the library by a second name, which another file of the image has.
+    root.own_library(&[]);
+    std::os::unix::fs::symlink("libown.so.1", root.at("opt/own/libsecond.so")).unwrap();
+    let stub = root.base.join("libsecond.so").display().to_string();
+    let empty = root.source("empty.c", "");
+    cc(&["-shared", "-Wl,-soname,libsecond.so", "-o", &stub, &empty]);
+    root.tini("cc", &["-Wl,--no-as-needed,-rpath,/opt/own", &stub]);
+    let (.., warning) = root.rootfs("second", "app/prog", &["--init"]);
+    assert_eq!(warning, "");
+    let other = root.source("other", "not a library");
+    let other = ["--add-file", &format!("{other}:/srv/libsecond.so")];
+    root.adds_nothing(
+        "second-taken",
+        "app/prog",
+        &other,
+        "file or folder named libsecond.so",
+    );
+
+    root.tini("cc", &["-Wl,-rpath,/opt/own"]);
+    std::fs::remove_file(&own).unwrap();
+    root.adds_nothing("missing", "app/prog", &[], "\"libown.so\" not found");
+
+    root.own_library(&[]);
+    root.tini("cc", &["-Wl,-rpath,/opt/own,--dynamic-linker=/none/ld.so"]);
+    root.adds_nothing("no-loader", "app/prog", &[], "\"/none/ld.so\" not found");
+}
+
+// TASK-706. A musl tini goes with a static program and not with a glibc one, and a path file of the
+// user can hide the library.
+#[test]
+fn init_adds_what_a_musl_tini_loads() {
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let host = Path::new("/lib/ld-musl-x86_64.so.1");
+    if !host.exists() {
+        return skip_required("no musl loader for x86_64");
+    }
+    std::fs::create_dir_all(root.at("lib")).unwrap();
+    std::fs::copy(host, root.at("lib/ld-musl-x86_64.so.1")).unwrap();
+    std::fs::create_dir_all(root.at("etc")).unwrap();
+    std::fs::write(root.at("etc/ld-musl-x86_64.path"), "/lib\n/opt/own\n").unwrap();
+    root.tini("musl-gcc", &["-Wl,--allow-shlib-undefined"]);
+    root.adds_nothing(
+        "glibc",
+        "app/dynamic",
+        &[],
+        "not built for the loader, libc and machine",
+    );
+    let hidden = format!("{}:/etc/ld-musl-x86_64.path", root.source("path", "/lib\n"));
+    let hidden = ["--add-file", &hidden];
+    root.adds_nothing(
+        "hidden",
+        "app/prog",
+        &hidden,
+        "in the directories that it searches",
+    );
+
+    // The image has the library, but not where musl looks.
+    let copy = format!("{}:/srv/a", root.at("opt/own/libown.so.1"));
+    let why = "in the directories that it searches";
+    root.adds_nothing("elsewhere", "app/prog", &["--add-file", &copy], why);
+
+    // The loader answers to musl's names for libc, and the image has it only because of tini.
+    let run = root.pack(
+        "app/prog",
+        &["--init", "-n", "-o", "denied", "--deny", "libc.so"],
+    );
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+    assert!(
+        text(&run).contains("denied library present: libc.so"),
+        "{}",
+        text(&run)
+    );
+
+    let (staged, _, warning) = root.rootfs("static", "app/prog", &["--init"]);
+    assert_eq!(warning, "");
+    assert!(staged.join("lib/ld-musl-x86_64.so.1").exists());
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    std::fs::create_dir(staged.join("proc")).unwrap();
+    let mut run = in_rootfs(&staged, Path::new("/tini"));
+    let run = run.args(["--", "/app/prog"]).output().unwrap();
+    assert_eq!(run.status.code(), Some(7), "{}", text(&run));
 }

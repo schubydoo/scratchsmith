@@ -18,6 +18,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](pack-go.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](pack-go.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. For `go`, name only a module you trust, with cgo on or off. |
 | `fetch.cgo` | `--cgo` | For `go`: build the program with cgo on. Set it only for code you trust. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
 | `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the `fetch.cgo` build with Landlock. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
+| `fetch.cgo-confine-read` | `--cgo-confine-read` | For `go`: folders that the confined build can read too (list). See [Go and GitHub sources](pack-go.md#a-compiler-outside-the-system-folders). |
 | `fetch.asset` | `--asset` | For `github`: the release file's exact name. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
 | `fetch.asset-member` | `--asset-member` | For `github`: the program's path in the archive. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
 | `fetch.sha256` | `--sha256` | For `github`: the file's SHA-256, 64 hex digits, with or without `sha256:` in front. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
@@ -54,7 +55,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `packages` | `--packages` | Where to record the distribution packages that own the bundled files (list): `report`, `sbom`, `image`, or `none`. Default: `report,sbom`. See [Check the image](check-image.md#name-the-packages-behind-the-bundled-files). |
 | `packages-confine` | `--packages-confine` | With `sysroot`, let the tools that read the root's package database write only in their private copy of it: `off` (default), `auto`, or `on`. See [Platforms](platforms.md#limit-where-the-package-tools-can-write). |
 | `deny` | `--deny` | If this library ships, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
-| `require` | `--require` | If this library does not ship, the pack fails (list). Same scope as `deny`. |
+| `require` | `--require` | If this library does not ship, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Needs a push target. See [Usage](usage.md#sign-the-pushed-image). |
 | `push-untagged` | `--push-untagged` | Push the image by its digest only, with no image tag. Needs a push target that names just the repository. See [Usage](usage.md#push-without-a-tag). |
 | `push` | `--push` | Push the image straight to this registry reference, daemonless. A sink on the command line replaces this key. See [Usage](usage.md#push-to-a-registry). |
@@ -141,11 +142,13 @@ ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
 # cgo = true                    # build with cgo on: a dynamic program on the host's libc
 # cgo-confine = true            # confine that build (Linux 6.7 or later)
+# cgo-confine-read = ["/opt/llvm"]  # let it read this folder too
 ```
 
 A source on the command line replaces the whole `[fetch]` table. If the table sets `cgo` and you
-still want it, pass `--cgo`, and `--cgo-confine` to confine the build. With only `--cgo`, the build
-is not confined, and the pack warns if the table sets `cgo-confine`.
+still want it, pass `--cgo`, and `--cgo-confine` to confine the build, with each `--cgo-confine-read`
+folder. With only `--cgo`, the build is not confined, and the pack warns if the table sets
+`cgo-confine`.
 
 ## Pack a service
 

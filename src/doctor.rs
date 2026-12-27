@@ -272,8 +272,8 @@ fn tini_status(tool: &Tool, picked: Option<(PathBuf, Option<String>)>, run: Runn
                 Ok(found) => (
                     found.map_or_else(|| "version unknown".to_string(), |out| version_text(&out)),
                     warning.is_some().then_some(
-                        "dynamically linked, so --init stages it with a warning; install \
-                         tini-static for an init that needs nothing from the image",
+                        "dynamically linked, so --init also stages its loader and libraries where \
+                         the image lacks them; install tini-static for an init that needs none",
                     ),
                 ),
             };
