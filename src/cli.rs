@@ -540,8 +540,8 @@ pub struct PackArgs {
     pub cgo_confine: bool,
     /// Let the --cgo-confine build also read this folder, and run programs from it, e.g. for a
     /// compiler in /opt; repeatable. The code that is built can copy any file in it into the image,
-    /// so name the smallest folder. Not `/`, /dev, a folder in /proc, or your home folder or one
-    /// above it.
+    /// so name the smallest folder. Not `/`, /dev, /proc or a folder of its file system, or your
+    /// home folder or one above it.
     #[arg(long, value_name = "DIR")]
     pub cgo_confine_read: Vec<PathBuf>,
     /// The release file to download, by its exact name: the program itself, or a .tar.gz or

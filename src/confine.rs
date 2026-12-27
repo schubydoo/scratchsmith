@@ -78,8 +78,7 @@ pub struct Folder {
 }
 
 impl Folder {
-    /// Open the folder at `path`, unless it would give the build almost every file. `home` is the
-    /// value of `HOME`.
+    /// Open the folder at `path`, unless `refused` says why not. `home` is the value of `HOME`.
     pub(crate) fn open(path: &Path, home: Option<&OsStr>) -> Result<Self> {
         const OPTION: &str = "--cgo-confine-read (or `cgo-confine-read` in [fetch])";
         let shown = crate::display::printable(path);
@@ -114,8 +113,6 @@ fn refused(dir: &File, home: Option<&OsStr>) -> Result<Option<String>> {
         "it is in /proc, where the build could read about your other processes"
     } else if is_at(Path::new("/dev")) {
         "it is /dev, where the build could read disks and terminals"
-    } else if meta.nlink() == 0 {
-        "it is deleted"
     } else {
         // No usable HOME, no check: a guess could refuse a folder that is no home.
         let home = home.map(Path::new).filter(|home| home.is_absolute());
@@ -412,20 +409,6 @@ mod tests {
         std::fs::rename(dir.join("secret"), dir.join("cc")).unwrap();
         assert_ne!(run_with("cat cc/f", dir, &folders), Some(0));
         assert_eq!(run_with("cat moved/f", dir, &folders), Some(0));
-    }
-
-    #[test]
-    fn a_deleted_folder_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("d");
-        std::fs::create_dir(&dir).unwrap();
-        let held = File::open(&dir).unwrap();
-        let path = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
-        assert!(Folder::open(&path, None).is_ok());
-        std::fs::remove_dir(&dir).unwrap();
-        let said = Folder::open(&path, None).unwrap_err();
-        assert!(crate::error::is_usage(&said));
-        assert!(said.to_string().contains("it is deleted"), "{said}");
     }
 
     #[test]

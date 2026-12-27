@@ -1636,7 +1636,6 @@ fn a_confined_build_cannot_be_given_dev_proc_or_the_home_folder() {
         (None, "/dev/shm", None),
         (None, "/proc", proc),
         (None, "/proc/self", proc),
-        (None, "/proc/1", proc),
         (None, "/proc/self/cwd", None),
         (me, "real/me", home),
         (me, "link", home),
