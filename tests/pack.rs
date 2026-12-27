@@ -1643,6 +1643,57 @@ fn init_wraps_the_entrypoint_with_tini_and_still_runs() {
     assert!(String::from_utf8_lossy(&run.stdout).contains("scratchsmith"));
 }
 
+// TASK-706. The root has only a dynamic tini, so its loader and libc come with it.
+#[test]
+fn a_static_program_starts_under_a_dynamic_tini() {
+    if !docker_available() {
+        return skip_required("no Docker daemon");
+    }
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let (prog, tini) = (base.join("prog"), root.join("usr/bin/tini"));
+    let compile = |name: &str, code: &str, args: &[&str], out: &Path| {
+        let source = base.join(name);
+        std::fs::write(&source, code).unwrap();
+        let files = ["-o", out.to_str().unwrap(), source.to_str().unwrap()];
+        cc(&[args, &files].concat());
+    };
+    std::fs::create_dir_all(tini.parent().unwrap()).unwrap();
+    compile("prog.c", "int main(void){return 7;}", &["-static"], &prog);
+    // As tini does, it runs the arguments after `--`.
+    let code = "#include <unistd.h>\nint main(int c,char**v){(void)c;return execv(v[2],v+2);}";
+    compile("tini.c", code, &[], &tini);
+    let sysroot = scratchsmith::resolver::Sysroot::new("/");
+    let needs = scratchsmith::resolver::resolve(&tini, &sysroot).unwrap();
+    let loader = needs.interpreter.iter().map(|loader| &loader.image_path);
+    for path in loader.chain(needs.libs.iter().map(|lib| &lib.path)) {
+        let at = root.join(path.strip_prefix("/").unwrap());
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::copy(path, at).unwrap();
+    }
+
+    let _g = docker_lock();
+    let (_own, prog) = own_name(&prog);
+    let opts = PackOptions {
+        extras: RuntimeExtras {
+            init: true,
+            ..Default::default()
+        },
+        sysroot: scratchsmith::resolver::Root::new(&root),
+        ..Default::default()
+    };
+    let packed = scratchsmith::pack::run(&prog, &opts).expect("pack --init");
+    let run = Command::new("docker")
+        .args(["run", "--rm", &packed.tag.unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(7), "{}", text(&run));
+}
+
 #[test]
 fn a_tmp_image_lets_the_default_user_create_a_file_in_tmp() {
     if !docker_available() {

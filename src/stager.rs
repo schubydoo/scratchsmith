@@ -57,7 +57,10 @@ pub struct RuntimeExtras {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeResult {
     pub tini_image_path: Option<String>,
-    /// Best-effort notes for the pack report, such as a dynamically linked tini.
+    /// The warning for a dynamic tini, which holds unless the image has what that tini loads. `pack`
+    /// adds what is missing, and shows the warning if it cannot.
+    pub dynamic_tini: Option<String>,
+    /// Best-effort notes for the pack report, such as a file that came from this host.
     pub warnings: Vec<String>,
     /// The host files that were copied in, as `(host path, image path)`, for the package
     /// lookup. The CA bundle is not here: on Debian it is generated and no package owns it, so
@@ -246,8 +249,9 @@ fn stage_runtime_extras_with(
     }
 
     if extras.init {
-        let (tini, warning) = find_tini_in(from, after_walk)?;
-        result.warnings.extend(warning);
+        let (tini, note, dynamic) = find_tini_in(from, after_walk)?;
+        result.warnings.extend(note);
+        result.dynamic_tini = dynamic;
         copy_into(&tini, from.root, dest, Path::new("/tini"))?;
         result.tini_image_path = Some("/tini".to_string());
         result.copied.push((tini, PathBuf::from("/tini")));
@@ -339,18 +343,19 @@ pub(crate) fn find_tini() -> Result<(PathBuf, Option<String>)> {
 
 // The tini for an image read `from` a root. A `--sysroot` root's tini comes first. A
 // foreign-arch image cannot run this host's tini, so with `--sysroot` it takes the root's or
-// is refused; without one, the host's is staged as it always was, with a warning.
+// is refused; without one, the host's is staged as it always was, with a warning. Returns the path,
+// a note of where it comes from, and the warning for a dynamic one.
 fn find_tini_in(
     from: ExtrasFrom,
     after_walk: &mut impl FnMut(&Path),
-) -> Result<(PathBuf, Option<String>)> {
+) -> Result<(PathBuf, Option<String>, Option<String>)> {
     let not_found = "--init: tini not found; install tini";
     if from.sysroot() {
         let in_root = TINI_CANDIDATES
             .iter()
             .filter_map(|c| from.file(c, after_walk));
-        if let Ok(found) = pick_tini(from.root, in_root) {
-            return Ok(found);
+        if let Ok((tini, dynamic)) = pick_tini(from.root, in_root) {
+            return Ok((tini, None, dynamic));
         }
         if let Some(machine) = from.foreign() {
             bail!(crate::error::UsageError(format!(
@@ -362,7 +367,7 @@ fn find_tini_in(
             )));
         }
     }
-    let (tini, warning) = find_tini().context(not_found)?;
+    let (tini, dynamic) = find_tini().context(not_found)?;
     let host = from.host_note("--init", "tini");
     let foreign = from.foreign().and_then(|machine| {
         let theirs = crate::resolver::read_elf_info(&tini).ok()?.machine;
@@ -376,19 +381,14 @@ fn find_tini_in(
             )
         })
     });
-    Ok((
-        tini,
-        host.into_iter()
-            .chain(warning)
-            .chain(foreign)
-            .reduce(|a, b| a + "; " + &b),
-    ))
+    let note = host.into_iter().chain(foreign).reduce(|a, b| a + "; " + &b);
+    Ok((tini, note, dynamic))
 }
 
 // Pick a tini to stage: the first static one, else the first one found, with a warning.
-// A static tini needs nothing from the image. A dynamic one starts only if the image
-// happens to hold its loader and libraries, and nothing stages them for it. Each candidate is
-// read inside `root`.
+// A static tini needs nothing from the image. A dynamic one starts only if the image holds its
+// loader and libraries, which `pack` adds where it can (`pack::init_libs`). Each candidate is read
+// inside `root`.
 fn pick_tini(
     root: &Path,
     candidates: impl IntoIterator<Item = PathBuf>,
@@ -1579,6 +1579,17 @@ pub struct SizeReport {
     pub upx: bool,
 }
 
+impl SizeReport {
+    /// Add `entries` to the list and to the totals.
+    pub(crate) fn add(&mut self, entries: Vec<SizeEntry>) {
+        for entry in &entries {
+            self.total_before += entry.before;
+            self.total_after += entry.after;
+        }
+        self.entries.extend(entries);
+    }
+}
+
 impl std::fmt::Display for SizeReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Show before -> after columns whenever a size reduction was applied (strip or UPX).
@@ -1643,10 +1654,21 @@ pub fn strip_and_measure_with(
         upx,
         ..Default::default()
     };
+    let sizes_before = measure_and_strip(&targets, strip)?;
+    // Strip first (a smaller input compresses better), then UPX the executable.
+    if upx {
+        run_upx(&binary).map_err(|e| tool_failed(Some("upx"), e))?;
+    }
+    report.add(size_entries(targets, sizes_before)?);
+    Ok(report)
+}
+
+// The size of each target before the strip.
+fn measure_and_strip(targets: &[(PathBuf, String)], strip: Option<&str>) -> Result<Vec<u64>> {
     // Measure everything before any strip, so one batched strip call serves all files.
     let mut sizes_before = Vec::with_capacity(targets.len());
     let mut elves = Vec::new();
-    for (path, _) in &targets {
+    for (path, _) in targets {
         sizes_before.push(std::fs::metadata(path)?.len());
         // A non-ELF `--include` (a plugin's data file) is in `libs` by design. strip rejects
         // it ("file format not recognized"), so it ships byte-identical instead.
@@ -1658,21 +1680,20 @@ pub fn strip_and_measure_with(
         strip_all(program, &elves, crate::proc::exec_args_budget())
             .map_err(|e| tool_failed(Some(program), e))?;
     }
-    // Strip first (a smaller input compresses better), then UPX the executable.
-    if upx {
-        run_upx(&binary).map_err(|e| tool_failed(Some("upx"), e))?;
-    }
-    for ((path, label), before) in targets.into_iter().zip(sizes_before) {
-        let after = std::fs::metadata(&path)?.len();
-        report.total_before += before;
-        report.total_after += after;
-        report.entries.push(SizeEntry {
-            path: label,
+    Ok(sizes_before)
+}
+
+fn size_entries(targets: Vec<(PathBuf, String)>, sizes_before: Vec<u64>) -> Result<Vec<SizeEntry>> {
+    let sizes = targets.into_iter().zip(sizes_before);
+    let entries = sizes.map(|((at, path), before)| {
+        let after = std::fs::metadata(&at)?.len();
+        Ok(SizeEntry {
+            path,
             before,
             after,
-        });
-    }
-    Ok(report)
+        })
+    });
+    entries.collect()
 }
 
 // The ELF files we placed: the binary, the loader, and every resolved library, then the
@@ -1686,14 +1707,29 @@ fn size_targets(
     extra: &[PathBuf],
     binary: &Path,
 ) -> Result<Vec<(PathBuf, String)>> {
-    let shown = |p: PathBuf| {
-        let label = display_image_path(dest, &p);
-        (p, label)
-    };
-    let mut targets: Vec<(PathBuf, String)> = vec![shown(binary.to_path_buf())];
+    let mut targets = vec![(binary.to_path_buf(), display_image_path(dest, binary))];
+    targets.extend(lib_targets(dest, tree.loader.as_deref(), resolution)?);
+    let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
+    for module in extra {
+        if is_shared_object_name(module) && !is_lib(module) {
+            let image = resolution.image_path(module);
+            let staged = staged_path(dest, &image, false)?;
+            targets.push((staged, display_image_path(dest, &under(dest, &image))));
+        }
+    }
+    Ok(targets)
+}
+
+// The targets of `size_targets` for the loader, staged at `loader`, and the libraries.
+fn lib_targets(
+    dest: &Path,
+    loader: Option<&Path>,
+    resolution: &Resolution,
+) -> Result<Vec<(PathBuf, String)>> {
+    let mut targets = Vec::new();
     // Measure the loader where stage_loader put it (strip rewrites in place, so never the
     // raw join), but keep reporting it by its PT_INTERP string, as `interpreter` does.
-    match (&tree.loader, &resolution.interpreter) {
+    match (loader, &resolution.interpreter) {
         (Some(loader), Some(interp)) => {
             let label = display_image_path(dest, &under(dest, &interp.image_path));
             targets.push((under(dest, loader), label));
@@ -1706,20 +1742,12 @@ fn size_targets(
     // loader is labelled above.
     for lib in &resolution.libs {
         // The loader reached again by its real path is the same file, already counted above.
-        if tree.loader.is_some() && is_loader_alias(resolution, lib) {
+        if loader.is_some() && is_loader_alias(resolution, lib) {
             continue;
         }
         let image = resolution.image_path(&lib.path);
         let staged = staged_path(dest, &image, false)?;
         targets.push((staged, display_image_path(dest, &under(dest, &image))));
-    }
-    let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
-    for module in extra {
-        if is_shared_object_name(module) && !is_lib(module) {
-            let image = resolution.image_path(module);
-            let staged = staged_path(dest, &image, false)?;
-            targets.push((staged, display_image_path(dest, &under(dest, &image))));
-        }
     }
     Ok(targets)
 }
@@ -2015,8 +2043,22 @@ fn stage_files_at(
         stage_name_link(dest, named, &binary_real)?;
     }
 
-    let loader = stage_loader(resolution, dest)?;
+    let loader = stage_loader_and_libs(resolution, dest)?;
 
+    Ok(StagedTree {
+        root: dest.to_path_buf(),
+        entrypoint: binary_real,
+        loader,
+        // `pack` sets it from the ELF read it already did, so a read error there fails loud.
+        machine: None,
+        named,
+        named_linked,
+    })
+}
+
+// The loader, the libraries and the paths that the loader opens them by. Returns where the loader is.
+fn stage_loader_and_libs(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>> {
+    let loader = stage_loader(resolution, dest)?;
     stage_libs(resolution, dest, loader.as_deref())?;
     for (edge, at, real) in resolution.opened_paths() {
         let at = resolution.image_path(&at);
@@ -2029,16 +2071,76 @@ fn stage_files_at(
             link_found_path(dest, &at, &resolution.image_path(real))?;
         }
     }
+    Ok(loader)
+}
 
-    Ok(StagedTree {
-        root: dest.to_path_buf(),
-        entrypoint: binary_real,
-        loader,
-        // `pack` sets it from the ELF read it already did, so a read error there fails loud.
-        machine: None,
-        named,
-        named_linked,
-    })
+/// Stage what `resolution` loads and the loader's configuration under `dest`, an empty directory,
+/// but not the program itself, and strip it with the program `strip`. Returns the sizes, by the paths
+/// that the report shows.
+pub(crate) fn stage_without_program(
+    resolution: &Resolution,
+    dest: &Path,
+    strip: Option<&str>,
+) -> Result<Vec<SizeEntry>> {
+    let loader = stage_loader_and_libs(resolution, dest)?;
+    configure_loader(dest, resolution)?;
+    let targets = lib_targets(dest, loader.as_deref(), resolution)?;
+    let sizes_before = measure_and_strip(&targets, strip)?;
+    size_entries(targets, sizes_before)
+}
+
+/// Put each entry of the tree `from` in the tree `dest`, if `dest` has nothing at its path. `made` gets
+/// the host path of each one, also of those made before an error. An image with an `ld.so.cache`
+/// keeps it, and gets no `ld.so.conf`.
+pub(crate) fn stage_absent(from: &Path, dest: &Path, made: &mut Vec<PathBuf>) -> Result<()> {
+    let has_cache = is_staged(dest, Path::new("/etc/ld.so.cache"));
+    let is_kept = |image: &Path| {
+        let configures = ["/etc/ld.so.cache", "/etc/ld.so.conf"];
+        has_cache && configures.iter().any(|at| image == Path::new(at))
+    };
+    let mut links = Vec::new();
+    for entry in crate::walk(from).min_depth(1) {
+        let entry = entry.map_err(crate::walk_error)?;
+        let image = Path::new("/").join(entry.path().strip_prefix(from)?);
+        if is_staged(dest, &image) || is_kept(&image) {
+            continue;
+        }
+        let kind = entry.file_type();
+        if kind.is_symlink() {
+            links.push(image);
+            continue;
+        }
+        let at = staged_path(dest, &image, false)?;
+        if kind.is_dir() {
+            std::fs::create_dir(&at).with_context(|| format!("creating {}", printable(&at)))?;
+        } else {
+            copy_into(entry.path(), from, dest, &image)?;
+        }
+        made.push(at);
+    }
+    // After each file that one can lead to. A directory of `dest` can be a link, so the value is new.
+    for image in links {
+        let real = end_of_links(from, &image).context("a staged link leads nowhere")?;
+        let real = Path::new("/").join(real.strip_prefix(from)?);
+        link_found_path(dest, &image, &real)?;
+        let at = staged_path(dest, &image, false)?;
+        made.extend(at.is_symlink().then_some(at));
+    }
+    Ok(())
+}
+
+/// Remove what [`stage_absent`] made.
+pub(crate) fn remove_made(made: &[PathBuf]) -> Result<()> {
+    for at in made.iter().rev() {
+        if at.is_dir() && !at.is_symlink() {
+            std::fs::remove_dir(at)
+        } else {
+            std::fs::remove_file(at)
+        }
+        .with_context(|| format!("removing {}", printable(at)))?;
+        note_cleared(at, 0);
+    }
+    Ok(())
 }
 
 // Mirror the binary at its real path so any $ORIGIN-relative RPATH still resolves;

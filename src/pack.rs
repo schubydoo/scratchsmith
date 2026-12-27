@@ -3,6 +3,7 @@
 
 mod add_binary;
 mod glibc;
+mod init_libs;
 mod locales;
 mod output;
 mod package_lookup;
@@ -16,6 +17,7 @@ use self::add_binary::{
     add_binary_libs, link_ways_back, loadable_dsts, ways_back, AddedLibs, WayBack,
 };
 use self::glibc::symbol_version_warnings;
+use self::init_libs::{add_init_libs, Packed};
 use self::locales::locale_env_warning;
 use self::output::Output;
 pub(crate) use self::package_lookup::check_packages_confine;
@@ -33,7 +35,9 @@ use crate::packages::{self, Owners, Package, PackagesSelection};
 use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::smoke;
-use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
+use crate::stager::{
+    self, AddFile, NssSelection, RuntimeExtras, SizeEntry, SizeReport, StagedTree,
+};
 use crate::supplychain::{
     self, Loss, Nix, NixDatabases, SbomRequest, ScanRequest, ScanSummary, Tool, Unwritten,
 };
@@ -326,6 +330,8 @@ struct Added {
     ways_back: Vec<Vec<WayBack>>,
     /// See `loadable_dsts`.
     loadable: HashSet<PathBuf>,
+    /// The program that they join.
+    packed: Packed,
 }
 
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
@@ -416,7 +422,7 @@ fn build_rootfs(
     let pin = Some(start.pin.clone());
     resolution.pins.insert(real.clone(), pin);
     let will_not_start = version_gaps(binary, &start, &joined.files, &resolution, opts);
-    let added = added_files(&start, joined.files, &resolution, opts);
+    let added = added_files(&start, joined.files, &resolution, opts, strip.clone());
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
@@ -740,6 +746,7 @@ fn added_files(
     binaries: Vec<StartFile>,
     resolution: &resolver::Resolution,
     opts: &PackOptions,
+    strip: Option<String>,
 ) -> Added {
     let root = opts.sysroot.path();
     let files = opts.add_files.iter().chain(&opts.add_binaries);
@@ -767,6 +774,10 @@ fn added_files(
         ways_back: ways_back(&binaries, resolution),
         binaries,
         loadable,
+        packed: Packed {
+            info: start.object.info.clone(),
+            strip,
+        },
     }
 }
 
@@ -1254,6 +1265,8 @@ struct Finished {
     extras: stager::RuntimeResult,
     /// The packages that own the bundled files, when a lookup ran and the host could answer.
     owners: Option<Owners>,
+    /// What `--init` added for a dynamic tini, for the size report.
+    init_libs: Vec<SizeEntry>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
 }
@@ -1276,9 +1289,10 @@ enum Goes<'a> {
 const WILL_FAIL: &str = "A pack that goes on like this is deprecated, and 3.0 will fail it";
 
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
-// added files, locales, the locale warning, the package lookup, the `--packages image`
-// records, the check for dangling links, the max-size gate, then the SBOM and the scan --
-// those two last because they read the staged tree, which is temporary for an image sink.
+// added files, locales, the locale warning, what a dynamic tini loads, the package lookup, the
+// `--packages image` records, the check for dangling links, the max-size gate, then the SBOM and
+// the scan -- those two last because they read the staged tree, which is temporary for an image
+// sink.
 //
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
 // one: `--locale` and `--symlinks` each had to be added to both, and a third addition that
@@ -1307,7 +1321,8 @@ fn finish_staging(
     }
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
-    let bundled = owned_files(dest, opts, &extras, &added, bundled);
+    let mut bundled = owned_files(dest, opts, &extras, &added, bundled);
+    let init_libs = add_init_libs(dest, opts, &added.packed, &extras, &mut bundled, warnings)?;
     // Copied, so close them: the SBOM, the scan and the delivery can take minutes.
     drop(added);
     #[cfg(test)]
@@ -1399,6 +1414,7 @@ fn finish_staging(
     readable.map_or(Ok(()), Readable::restore)?;
     Ok(Finished {
         extras,
+        init_libs,
         owners: found,
         // The report's field is text, so only it is lossy. The tools got the path itself.
         sbom: sbom.map(|p| p.display().to_string()),
@@ -1763,7 +1779,7 @@ fn name_cleared(mut packed: Result<Common>, dest: &Path) -> Result<Common> {
 fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> Result<Common> {
     let StagedRootfs {
         tree,
-        size,
+        mut size,
         mut warnings,
         token_needs,
         loads,
@@ -1776,7 +1792,11 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     } = build_rootfs(binary, dest, opts, false)?;
     // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
-        owners, sbom, scan, ..
+        init_libs,
+        owners,
+        sbom,
+        scan,
+        ..
     } = finish_staging(
         &tree,
         goes,
@@ -1786,6 +1806,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         bundled,
         added,
     )?;
+    size.add(init_libs);
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
     warnings.extend(library_warnings(loads.as_ref(), dest, None, opts).0);
@@ -1872,7 +1893,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     let dest = work.path().join("rootfs");
     let StagedRootfs {
         tree,
-        size,
+        mut size,
         mut warnings,
         mut will_not_start,
         relative_needs,
@@ -1888,6 +1909,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     // temporary), which is why this call sits here rather than after the image config.
     let Finished {
         extras,
+        init_libs,
         owners,
         sbom,
         scan,
@@ -1903,6 +1925,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         bundled,
         added,
     )?;
+    size.add(init_libs);
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
     warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));

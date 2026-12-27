@@ -26,6 +26,7 @@ archive that `tar --sparse` wrote, are in [the table of all security changes](se
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.8.0 | With only a dynamic tini, [`--init`](configure-image.md#add-an-init) also stages the loader and libraries that the image lacks. So `--max-size`, `--deny` or `--scan-fail-on` can fail | Install `tini-static`, or change the gate |
 | 2.7.7 | `--scan-fail-on` fails for an image with a Nix database if `$TMPDIR` [is missing or cannot be written](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) | Set `TMPDIR` to a writable directory with more room |
 | 2.7.7 | With `--sysroot`, `pack` finds [the rpm database of more roots](platforms.md#packages-from-the-database-of-the-root), such as a Rocky Linux 9 root on a Fedora or Ubuntu host. So `--scan-fail-on` also checks the packages of these roots | Update the packages in the root, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.7 | [`--smoke`](check-image.md#smoke-run-the-image) fails in [three more cases](reference.md#up-to-276-a-smoke-run-whose-program-never-started) in which the program never started | Fix what the messages in the error name. If the error cuts them off, run the image yourself |
