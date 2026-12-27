@@ -25,6 +25,7 @@ fn unpack_report_schema_is_stable() {
             effective: true,
             root_id: None,
         }],
+        file_capabilities_complete: true,
         warnings: vec!["not in the JSON".into()],
     };
     let json = serde_json::to_value(&report).unwrap();
@@ -33,6 +34,7 @@ fn unpack_report_schema_is_stable() {
         [
             "dir",
             "file_capabilities",
+            "file_capabilities_complete",
             "files",
             "layers",
             "privileged_paths",
@@ -75,6 +77,7 @@ fn the_text_counts_entries() {
             stripped_setid: vec![],
             privileged_paths: vec![],
             file_capabilities: vec![],
+            file_capabilities_complete: true,
             warnings: vec![],
         };
         report.to_text()

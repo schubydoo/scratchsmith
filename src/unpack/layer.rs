@@ -98,6 +98,14 @@ const HEADER_COST: u64 = 160;
 const CAPABILITY_COST: u64 = 128;
 const CAPABILITY_NAME_COST: u64 = 32;
 
+fn capability_cost(image: &Path, capability: Capability) -> u64 {
+    let names = match capability {
+        Capability::Sets(sets) => sets.permitted.count_ones() + sets.inheritable.count_ones(),
+        Capability::Unreadable => 0,
+    };
+    image.as_os_str().len() as u64 + CAPABILITY_COST + CAPABILITY_NAME_COST * u64::from(names)
+}
+
 // What extraction remembers across layers, keyed by image path.
 #[allow(clippy::struct_excessive_bools)] // each bool is for a warning of its own
 #[derive(Default)]
@@ -123,7 +131,7 @@ pub(super) struct Applied {
     origin_bytes: usize,
     origins_lost: bool,
     // The files with a `security.capability` attribute in the final image, which `linked` holds for the
-    // hard-linked ones. `capability_bytes` counts the bytes ever added, as they are in the report. An
+    // hard-linked ones. `capability_bytes` counts their bytes, as they are in the report. An
     // image with more than MAX_RECORD_BYTES unpacked before `unpack` read the attribute, so past it no
     // more are added, and `capabilities_lost` is set.
     pub(super) capabilities: std::collections::BTreeMap<PathBuf, Capability>,
@@ -296,23 +304,25 @@ impl Applied {
         if self.capabilities.get(image) == capability.as_ref() {
             return;
         }
-        self.capabilities.remove(image);
+        if let Some(old) = self.capabilities.remove(image) {
+            self.capability_bytes -= capability_cost(image, old);
+        }
         let Some(capability) = capability else {
             return;
         };
-        let names = match capability {
-            Capability::Sets(sets) => sets.permitted.count_ones() + sets.inheritable.count_ones(),
-            Capability::Unreadable => 0,
-        };
-        let bytes = image.as_os_str().len() as u64
-            + CAPABILITY_COST
-            + CAPABILITY_NAME_COST * u64::from(names);
+        let bytes = capability_cost(image, capability);
         if self.capability_bytes + bytes > MAX_RECORD_BYTES {
             self.capabilities_lost = true;
             return;
         }
         self.capability_bytes += bytes;
         self.capabilities.insert(image.to_path_buf(), capability);
+    }
+
+    // Whether the report names every file of the final image that has file capabilities.
+    pub(super) fn capabilities_complete(&self) -> bool {
+        let mut held = self.capabilities.values();
+        !self.capabilities_lost && held.all(|held| *held != Capability::Unreadable)
     }
 
     // The warnings about file capabilities that the report lacks, at most one line for each cause.
@@ -480,7 +490,7 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
         record: &mut std::collections::BTreeMap<PathBuf, V>,
         path: &Path,
         keep_self: bool,
-    ) {
+    ) -> Vec<(PathBuf, V)> {
         let gone: Vec<PathBuf> = record
             .range(path.to_path_buf()..)
             .map(|(p, _)| p)
@@ -488,15 +498,15 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
             .filter(|p| !(keep_self && p.as_path() == path))
             .cloned()
             .collect();
-        for p in gone {
-            record.remove(&p);
-        }
+        gone.iter().filter_map(|p| record.remove_entry(p)).collect()
     }
     drop_under(&mut applied.setid, path, keep_self);
     drop_under(&mut applied.dir_modes, path, keep_self);
     drop_under(&mut applied.nodes, path, keep_self);
     drop_under(&mut applied.origins, path, keep_self);
-    drop_under(&mut applied.capabilities, path, keep_self);
+    for (path, capability) in drop_under(&mut applied.capabilities, path, keep_self) {
+        applied.capability_bytes -= capability_cost(&path, capability);
+    }
 }
 
 // Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers) and make
@@ -1116,7 +1126,7 @@ fn link_mode<R: Read>(
             setid.symlink = true;
         }
         applied.origins.remove(image);
-        applied.capabilities.remove(image);
+        applied.mark_capability(image, None);
         return Ok(());
     }
     let stored = e.header().mode().map_err(escape_tar_err)?;

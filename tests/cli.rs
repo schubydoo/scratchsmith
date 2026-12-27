@@ -1775,6 +1775,7 @@ fn unpack_shows_file_capabilities_and_exits_0() {
             "root_id": null,
         }])
     );
+    assert_eq!(report["file_capabilities_complete"], false);
 }
 
 #[test]

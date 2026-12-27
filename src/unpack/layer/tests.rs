@@ -2398,6 +2398,7 @@ fn link_as(target: &str, name: &str, kind: tar::EntryType) -> (tar::Header, Vec<
 fn capabilities_of(layers: Vec<Vec<(tar::Header, Vec<u8>)>>) -> Vec<(String, u64)> {
     let report = report_of(layers);
     assert_eq!(report.warnings, [""; 0]);
+    assert!(report.file_capabilities_complete);
     let files = report.file_capabilities.into_iter();
     files
         .map(|file| (file.path.display().to_string(), file.permitted))
@@ -2420,6 +2421,7 @@ fn the_report_gives_the_file_capabilities_of_the_final_image() {
         }]
     );
     assert_eq!(report.privileged_paths, []);
+    assert_eq!(capabilities_of(vec![vec![file("plain", b"x")]]), []);
 
     let first = || [with(1, "a"), with(2, "d/b"), with(4, "d/e/c")].concat();
     assert_eq!(
@@ -2532,9 +2534,16 @@ fn a_capability_value_that_does_not_decode_warns() {
     };
     let report = report_of(vec![layer.clone()]);
     assert_eq!(report.warnings, [warning(" and 2 more")]);
+    assert!(!report.file_capabilities_complete);
     let report = report_of(vec![layer, last]);
     assert_eq!(report.warnings, [warning("")]);
     assert_eq!(report.file_capabilities.len(), 1);
+    assert!(!report.file_capabilities_complete);
+    // Only the final image counts.
+    for last in ["bad", ".wh.bad"] {
+        let layers = vec![bad("bad"), vec![file(last, b"")]];
+        assert_eq!(capabilities_of(layers), [], "{last}");
+    }
 }
 
 // Past its limit the record takes no more, and nothing fails.
@@ -2566,5 +2575,13 @@ fn the_record_of_file_capabilities_has_a_limit() {
         assert_eq!(warned, vec![lost; usize::from(held < 2)], "{left}");
         // This record leaves the ones that exit 1 as they were.
         assert_eq!(applied.recorded, 4);
+        assert_eq!(applied.capabilities_complete(), held == 2, "{left}");
+        // Files that go make room again, but what was left out stays unknown.
+        let gone = [".wh.f", ".wh.g", "h"].map(|name| file(name, b""));
+        apply_layer(Cursor::new(tar_raw(gone.into())), tmp.path(), &mut applied).unwrap();
+        settle_links(tmp.path(), &mut applied).unwrap();
+        assert!(applied.capabilities.is_empty(), "{left}");
+        assert_eq!(applied.capability_bytes, MAX_RECORD_BYTES - left);
+        assert_eq!(applied.capabilities_complete(), held == 2, "{left}");
     }
 }

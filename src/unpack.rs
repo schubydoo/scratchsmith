@@ -145,6 +145,7 @@ fn run_within(
     selected.warnings.extend(applied.warnings(&dest_canon)?);
     restore_dir_modes(&dest_canon, &applied.dir_modes)?;
 
+    let file_capabilities_complete = applied.capabilities_complete();
     let mut stripped_setid = Vec::with_capacity(applied.setid.len());
     let mut privileged_paths = Vec::new();
     for (path, setid) in applied.setid {
@@ -177,6 +178,7 @@ fn run_within(
         stripped_setid,
         privileged_paths,
         file_capabilities: file_capabilities.collect(),
+        file_capabilities_complete,
         warnings: selected.warnings,
     })
 }

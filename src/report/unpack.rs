@@ -175,8 +175,11 @@ pub struct UnpackReport {
     /// owner that the image gives them. File capabilities are in `file_capabilities`.
     pub privileged_paths: Vec<PrivilegedPath>,
     /// The regular files of the final image that carry file capabilities, which `unpack` does not set
-    /// on disk. A value that it cannot decode is only in a warning.
+    /// on disk.
     pub file_capabilities: Vec<FileCapabilities>,
+    /// Whether `file_capabilities` names every such file. `false` after `unpack` left one out at its
+    /// limit, or if the final image has a value that it cannot decode. A warning says which.
+    pub file_capabilities_complete: bool,
     /// Lines for stderr, such as an index with more than one manifest. Not in the JSON.
     #[serde(skip)]
     pub warnings: Vec<String>,
