@@ -48,7 +48,7 @@ machine. If the variable `CI` is set there, a missing tool can fail its test. Se
 | Which libraries the image gets | `src/resolver.rs` (glibc), `src/resolver/musl.rs` | `src/resolver/tests.rs`, `src/resolver/musl/tests.rs`, `tests/fixtures.rs` |
 | How files get into the image | `src/stager.rs` | `src/stager/tests.rs`, `tests/stager.rs` |
 | The image, its archive, and the load into Docker, podman or nerdctl | `src/image.rs` | unit tests in the same file, `tests/pack.rs` |
-| Push, `index` and the registry login | `src/registry.rs` | `src/registry/tests.rs`, `tests/pack_push_mock.rs` |
+| Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `tests/pack_push_mock.rs` |
 | SBOM, scan and signature | `src/supplychain.rs` | unit tests in the same file, `tests/cli.rs`, `tests/pack_push_mock.rs` |
 
 `--strip` is an example. Its flag is the field `strip` in `src/cli.rs`, and its key is the field
