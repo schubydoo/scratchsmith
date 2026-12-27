@@ -170,10 +170,9 @@ the container runs with `--read-only`.
 so tini runs as pid 1. It takes the first static tini it finds, and looks for `tini-static`
 first. For a dynamic `tini`, `pack` also stages its loader and libraries if the image lacks them,
 and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. No file that the image already
-has changes. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason,
-such as a library that is not found, or a tini for another libc or machine. That tini may not start.
-With `--sysroot`, tini comes from the root, as
-[Pack against a sysroot](platforms.md#pack-against-a-sysroot) explains.
+has changes. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason.
+That tini may not start. With `--sysroot`, tini comes from the root,
+as [Pack against a sysroot](platforms.md#pack-against-a-sysroot) explains.
 
 ## Add a host file
 

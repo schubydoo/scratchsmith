@@ -6,7 +6,7 @@ use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{DepEdge, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
 use anyhow::{bail, Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2097,36 +2097,40 @@ pub(crate) fn stage_without_program(
     size_entries(targets, sizes_before)
 }
 
-/// Put each entry of the tree `from` in the tree `dest`, if `dest` has nothing at its path. `made` gets
-/// the host path of each one, also of those made before an error.
-pub(crate) fn stage_absent(from: &Path, dest: &Path, made: &mut Vec<PathBuf>) -> Result<()> {
+/// The host path of everything in the tree `dest`.
+pub(crate) fn entries_of(dest: &Path) -> Result<HashSet<PathBuf>> {
+    let entries = crate::walk(dest).into_iter();
+    let paths = entries.map(|entry| Ok(entry.map_err(crate::walk_error)?.into_path()));
+    paths.collect()
+}
+
+/// Put each file and link of the tree `from` in the tree `dest`, which held `before`. What was at its
+/// path stays. A link of the user can lead anywhere in the image, so this makes the missing directories
+/// on the way, and the order of the files does not count. Two of them at one path is an error.
+pub(crate) fn stage_absent(from: &Path, dest: &Path, before: &HashSet<PathBuf>) -> Result<()> {
     let mut links = Vec::new();
-    for entry in crate::walk(from).min_depth(1) {
+    for entry in crate::walk(from) {
         let entry = entry.map_err(crate::walk_error)?;
-        let image = Path::new("/").join(entry.path().strip_prefix(from)?);
-        if is_staged(dest, &image) {
+        let kind = entry.file_type();
+        if kind.is_dir() {
             continue;
         }
-        let at = staged_path(dest, &image, false)?;
-        // A link of the user can lead to a missing directory, which a copy would make.
-        if !at.parent().is_some_and(Path::is_dir) {
-            let dir = image.parent().unwrap_or(&image);
-            bail!("{} leads to a missing directory", printable(dir));
-        }
-        let kind = entry.file_type();
+        let image = Path::new("/").join(entry.path().strip_prefix(from)?);
         if kind.is_symlink() {
             links.push(image);
             continue;
         }
-        if kind.is_dir() {
-            std::fs::create_dir(&at).with_context(|| format!("creating {}", printable(&at)))?;
-        } else {
-            copy_into(entry.path(), from, dest, &image)?;
-            // This copy has the cleared mode. The first one, in `from`, read the source.
-            let cleared = CLEARED.with_borrow(|modes| modes.get(entry.path()).copied());
-            note_cleared(&at, cleared.unwrap_or(0));
+        let at = staged_path(dest, &image, true)?;
+        if before.contains(&at) {
+            continue;
         }
-        made.push(at);
+        if at.symlink_metadata().is_ok() {
+            bail!("two of its files are at {} in the image", printable(&image));
+        }
+        copy_into(entry.path(), from, dest, &image)?;
+        // This copy has the cleared mode. The first one, in `from`, read the source.
+        let cleared = CLEARED.with_borrow(|modes| modes.get(entry.path()).copied());
+        note_cleared(&at, cleared.unwrap_or(0));
     }
     // After each file that one can lead to. A directory of `dest` can be a link, so the value is new.
     for image in links {
@@ -2134,15 +2138,26 @@ pub(crate) fn stage_absent(from: &Path, dest: &Path, made: &mut Vec<PathBuf>) ->
         let real = Path::new("/").join(real.strip_prefix(from)?);
         link_found_path(dest, &image, &real)?;
         let at = staged_path(dest, &image, false)?;
-        made.extend(at.is_symlink().then_some(at));
+        if !before.contains(&at) && !same_file(&at, &staged_path(dest, &real, false)?) {
+            bail!("two of its files are at {} in the image", printable(&image));
+        }
     }
     Ok(())
 }
 
-/// Remove what [`stage_absent`] made.
-pub(crate) fn remove_made(made: &[PathBuf]) -> Result<()> {
-    for at in made.iter().rev() {
-        if at.is_dir() && !at.is_symlink() {
+/// Remove from the tree `dest` what is not in `before`.
+pub(crate) fn remove_added(dest: &Path, before: &HashSet<PathBuf>) -> Result<()> {
+    let mut added = Vec::new();
+    for entry in crate::walk(dest) {
+        let entry = entry.map_err(crate::walk_error)?;
+        if !before.contains(entry.path()) {
+            added.push(entry);
+        }
+    }
+    // The entries of a directory come after it.
+    for entry in added.iter().rev() {
+        let at = entry.path();
+        if entry.file_type().is_dir() {
             std::fs::remove_dir(at)
         } else {
             std::fs::remove_file(at)

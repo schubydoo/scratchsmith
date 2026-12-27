@@ -6,6 +6,7 @@
 use super::add_binary::added_binary_fits;
 use super::glibc::symbol_version_warnings;
 use super::output::shown_temp_dir;
+use super::unfound::cache_error;
 use super::{
     check_lib_policy, library_names, library_warnings, loader_warning, object_of, relative_needs,
     token_needs, token_warnings, workdir_warnings, LibPolicy, Loads, PackOptions,
@@ -40,8 +41,8 @@ pub(super) fn add_init_libs(
     let Some(warning) = &extras.dynamic_tini else {
         return Ok(Vec::new());
     };
-    let mut made = Vec::new();
-    match add(dest, opts, packed, bundled, &mut made) {
+    let mut before = None;
+    match add(dest, opts, packed, bundled, &mut before) {
         Ok((absent, loader_names, sizes)) => {
             // `--deny` judges what ships. The files that were there passed it or are the user's.
             let deny = LibPolicy {
@@ -53,7 +54,9 @@ pub(super) fn add_init_libs(
             Ok(sizes)
         }
         Err(why) => {
-            stager::remove_made(&made)?;
+            if let Some(before) = before {
+                stager::remove_added(dest, &before)?;
+            }
             let why = format!("{why:#}");
             let why = escape_if_line_breaking(&why);
             warnings.push(format!("{warning}. `pack` did not add them: {why}"));
@@ -62,13 +65,13 @@ pub(super) fn add_init_libs(
     }
 }
 
-// Returns what it added, with the names of an added loader. An error is the reason why tini does not start.
+// `before` gets the paths in `dest` before the first change. Returns what it added, with the names of an added loader. An error is the reason why tini does not start.
 fn add(
     dest: &Path,
     opts: &PackOptions,
     packed: &Packed,
     bundled: &[(PathBuf, PathBuf)],
-    made: &mut Vec<PathBuf>,
+    before: &mut Option<HashSet<PathBuf>>,
 ) -> Result<(Resolution, Vec<String>, Vec<SizeEntry>)> {
     let (tini, walk) = resolve_tini(dest, opts, packed)?;
     let absent = absent_from(dest, &walk, bundled)?;
@@ -81,7 +84,8 @@ fn add(
         })?;
         let (strip, machine) = (packed.strip.as_deref(), tini.object.info.machine);
         sizes = stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
-        stager::stage_absent(work.path(), dest, made)?;
+        let before = before.insert(stager::entries_of(dest)?);
+        stager::stage_absent(work.path(), dest, before)?;
     }
     check_starts(dest, opts, &tini, &walk)?;
     crate::verbose::line(|| {
@@ -209,6 +213,11 @@ fn check_starts(
             bail!("musl's loader does not search the directory of {at}");
         }
     } else {
+        if let Some(why) = cache_error(dest) {
+            bail!(
+                "the loader may miss them, as the image's /etc/ld.so.cache is unreadable: {why:#}"
+            );
+        }
         let loads = Loads::new(tini, (&[], Vec::new()), walk, opts);
         unfound = library_warnings(loads.as_ref(), dest, workdir, opts).0;
     }

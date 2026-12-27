@@ -454,8 +454,8 @@ Landlock, a `strip` for another architecture or a compiler that `CC` names.
 
 syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
 10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
-error that names the tool and the limit. For the files of a dynamic tini, `ldconfig` past its limit only
-gives [a warning](configure-image.md#add-an-init). For syft, grype, ldconfig and the cosign checks of
+error that names the tool and the limit. For [a dynamic tini](configure-image.md#add-an-init),
+`ldconfig` past it only warns. For syft, grype, ldconfig and the cosign checks of
 `verify` and `pack github` (`cosign verify`, `cosign verify-attestation` and `cosign verify-blob`), the
 stop also ends every process in the tool's process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.

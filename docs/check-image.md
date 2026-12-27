@@ -708,6 +708,6 @@ every name it has in the image:
 - its file name
 
 So a binary that names `libssl.so.3` by a path or by another link is still caught by
-`--deny libssl.so.3`. Read the library names from `scratchsmith graph`. The NSS modules and the
-libraries of an `--add-binary` program are not in `graph`, so read those from the pack report. The
-same keys work in `scratchsmith.toml` as `deny` and `require`.
+`--deny libssl.so.3`. Read the library names from `scratchsmith graph`. The NSS modules, the
+libraries of an `--add-binary` program and the files of a dynamic tini are not in `graph`, so read
+those from the pack report. The same keys work in `scratchsmith.toml` as `deny` and `require`.
