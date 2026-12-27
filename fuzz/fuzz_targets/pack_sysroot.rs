@@ -32,8 +32,8 @@
 //! files, links and folders is the same in the image with tini, which has no more than `/tini` if `pack`
 //! says that it did not add tini's libraries.
 //!
-//! No pack changes the root or the host tree, and none reports a write that the host refused: a link of the
-//! image can lead to a real folder of the host.
+//! No pack changes the root or the host tree, and the first one of an input reports no write that the host
+//! refused: a link of the image can lead to a real folder of the host.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
@@ -897,10 +897,10 @@ fn check_hosted(input: &Input, files: &[PathBuf]) {
     }
 }
 
-// Each added file is at its place. A path without the root's prefix that a crafted file of the image needs,
-// and at which the root has a library, holds something in the image too, unless an added file is where a
-// folder must be. A warning tells if that is another file.
-// `alone` holds the files that came without what they need.
+// Each file of `--add-binary` is at its place. A path without the root's prefix that a crafted file of the
+// image needs, and at which the root has a library, holds something in the image too, unless an added file
+// is where a folder must be. A warning tells if that is another file. `alone` holds the files that came
+// without what they need.
 fn check_places(
     root: &Path,
     image: &Path,
@@ -1365,8 +1365,8 @@ fn check_tini_cases(name: u8) {
     }
 }
 
-// `/opt/b` is a kept link to `/usr/lib`, which every host has, and `/opt/b/liba.so.1` one to `/opt/a`. A
-// stager that lets the host read the first one tries to write there.
+// `/opt/b` is a kept link to `/usr/lib`, which nearly every host has, and `/opt/b/liba.so.1` one to
+// `/opt/a`. A stager that lets the host read the first one tries to write there.
 fn check_linked_folder() {
     let kept = |of, names| Extra {
         what: 136,
