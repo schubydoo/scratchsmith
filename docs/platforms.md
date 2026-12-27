@@ -213,6 +213,7 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
 - The packages in the report, the SBOM and the image stay the same.
 - Their `TMPDIR` is the private directory, and they cannot connect over plain TCP.
   [A newer kernel stops more](pack-go.md#what-the-kernel-adds), such as Unix sockets and UDP.
+  A minor release of scratchsmith can stop more too.
 - **What it does not stop.** The tools still get your environment variables, so also a token such as
   `GITHUB_TOKEN`. They can read every file that you can, change a file's metadata, such as its permissions,
   and before Linux 7.1 use Unix sockets, such as Docker's.
