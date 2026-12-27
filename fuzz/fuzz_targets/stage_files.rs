@@ -4,7 +4,7 @@
 #![allow(clippy::disallowed_methods)]
 //! Fuzz the file staging of a pack. A `DT_NEEDED` name and the `PT_INTERP` string come from
 //! untrusted files. Whatever they hold, no file, folder or link may land outside the output
-//! folder, and each link that staging makes is relative and ends inside it. The target also plants
+//! folder, and each link that `stager::stage` makes is relative and ends inside it. The target also plants
 //! links in the output folder first. A pack starts with an empty one, but `stage` must hold without
 //! that. The resolution is musl's, so `stager::stage` runs no `ldconfig`.
 //!
@@ -139,7 +139,7 @@ struct Case {
 #[derive(Arbitrary, Debug)]
 struct Added {
     mode: u8,
-    // As with `--sysroot`. No public function corrects the links of such a pack: `pack_sysroot` does.
+    // As with `--sysroot`. No public function of `stager` corrects the links of such a pack.
     in_root: bool,
     // Whether the files of `BEHIND_A_LINK` come first. Random files rarely fit together so well.
     behind_a_link: bool,
@@ -151,7 +151,7 @@ struct AddedFile {
     at: [u8; 3],
     // `None` for a plain file.
     link: Option<Value>,
-    // Whether the link leads to a file where its source is, so that it can be copied.
+    // Whether a relative link leads to a file where its source is, so that it can be copied.
     can_copy: bool,
 }
 
@@ -304,20 +304,20 @@ fn in_host_root() -> Vec<PathBuf> {
     paths.filter(|p| p.symlink_metadata().is_ok()).collect()
 }
 
-// Every entry under `dir` but `dest`, with its inode, which a rename over the name changes, and the
-// bytes of a file.
+// Every entry under `dir` but the output folders `dests`, with its inode, which a rename over the name
+// changes, and the bytes of a file.
 type Outside = BTreeMap<PathBuf, (u64, Vec<u8>)>;
 
-fn outside(dir: &Path, dest: &Path, found: &mut Outside) -> std::io::Result<()> {
+fn outside(dir: &Path, dests: &[&Path], found: &mut Outside) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path == dest {
+        if dests.contains(&path.as_path()) {
             continue;
         }
         let (kind, mut bytes) = (entry.file_type()?, Vec::new());
         if kind.is_dir() {
-            outside(&path, dest, found)?;
+            outside(&path, dests, found)?;
         } else if kind.is_file() {
             bytes = std::fs::read(&path)?;
         }
@@ -391,12 +391,12 @@ fn no_name_at_host_root() {
 // `before` is what `outside` found before staging, which failed with `err`.
 fn stayed_inside(
     base: &Path,
-    dest: &Path,
+    dests: &[&Path],
     before: &Outside,
     err: Option<&anyhow::Error>,
 ) -> std::io::Result<()> {
     let mut after = BTreeMap::new();
-    outside(base, dest, &mut after)?;
+    outside(base, dests, &mut after)?;
     if after != *before {
         after.retain(|path, entry| before.get(path) != Some(entry));
         panic!("staging left the output folder: {after:?}");
@@ -445,7 +445,7 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
         std::fs::write(file, b"file")?;
     }
     let mut before = BTreeMap::new();
-    outside(&base, &dest, &mut before)?;
+    outside(&base, &[&dest], &mut before)?;
 
     let planted = plant(&case.planted, &dest, &host)?;
     let edges: Vec<DepEdge> = case
@@ -509,7 +509,7 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
     // A refused name is fine. Only where the files went counts.
     let staged = stage(&binary, &resolution, &dest, SymlinkMode::CopyAll);
 
-    stayed_inside(&base, &dest, &before, staged.as_ref().err())?;
+    stayed_inside(&base, &[&dest], &before, staged.as_ref().err())?;
     let mut made = Vec::new();
     made_in(&dest, &mut made)?;
     links_end_inside(&made, &planted, &dest)?;
@@ -552,7 +552,8 @@ fn added_sources(added: &Added, root: &Path, host: &Path) -> std::io::Result<Vec
                 // Fails for a folder on the way to the link.
                 let _ = std::fs::write(at, b"file");
             }
-            // Fails if the link leads to itself, which is a file now.
+            // Fails if the value names the link itself, which is a file now, or goes on from it, which
+            // makes it a folder.
             let _ = symlink(value, &src);
         } else {
             std::fs::write(&src, b"file")?;
@@ -580,30 +581,39 @@ fn run_added(added: &Added) -> std::io::Result<Option<usize>> {
     }
     let files = added_sources(added, &root, &host)?;
     let mut before = BTreeMap::new();
-    outside(&base, &dest, &mut before)?;
+    let dests = [&*dest, &*judged];
+    outside(&base, &dests, &mut before)?;
 
     let staged = if added.in_root {
         stage_added_files_in(&dest, &files, mode, flag, &root).map(|(warnings, _)| warnings)
     } else {
         stage_added_files_as(&dest, &files, mode, flag)
     };
-    stayed_inside(&base, &dest, &before, staged.as_ref().err())?;
+    // Once more, for the entries that `correct_links` got.
+    let again = (staged.is_ok() && !added.in_root)
+        .then(|| stage_added_files_in(&judged, &files, mode, flag, Path::new("/")));
+    stayed_inside(&base, &dests, &before, staged.as_ref().err())?;
     let refusal = staged.as_ref().err().map(|err| format!("{err:#}"));
     for line in staged.iter().flatten().chain(&refusal) {
         assert!(!line.chars().any(breaks_a_line), "{line:?}");
     }
-    if staged.is_err() || added.in_root {
+    let Some(again) = again else {
         return Ok(staged.ok().map(|_| 0));
-    }
-    // Once more, for the entries that `correct_links` got.
-    let again = stage_added_files_in(&judged, &files, mode, flag, Path::new("/"));
+    };
     let (_, misjudged) = again.expect("the same files stage again");
     let mut corrected = 0;
     for (file, value) in misjudged {
         let (dir, name) = (file.dst.parent(), file.dst.file_name());
         let at = dir.and_then(|dir| canonical_in(&dest, &dest.join(dir.strip_prefix("/").ok()?)));
-        let at = at.zip(name).map(|(dir, name)| dir.join(name));
-        if at.and_then(|at| at.read_link().ok()).as_ref() != Some(&value) {
+        let Some(at) = at.zip(name).map(|(dir, name)| dir.join(name)) else {
+            continue;
+        };
+        let holds = |at: &Path| at.read_link().is_ok_and(|own| own == value);
+        // Another entry can have put an equal link there before the correction, and that one can dangle.
+        let was_there = at
+            .strip_prefix(&dest)
+            .is_ok_and(|at| holds(&judged.join(at)));
+        if !holds(&at) || was_there {
             continue;
         }
         corrected += 1;
@@ -623,21 +633,22 @@ fn run_added(added: &Added) -> std::io::Result<Option<usize>> {
 
 // A link that the text of its value misjudges.
 fn check_corrected_link() {
-    let [up, dot, slash, l, new, app, odd] = [0, 2, 3, 5, 6, 7, 8];
-    let corrected = |mode, parts| {
-        let link = AddedFile {
-            at: [l, odd, up],
-            link: Some(Value { start: 0, parts }),
-            can_copy: true,
-        };
+    let [up, dot, slash, b, l, new, app, odd] = [0, 2, 3, 4, 5, 6, 7, 8];
+    let file = |at, link: Option<(u8, [u8; 4])>| AddedFile {
+        at,
+        link: link.map(|(start, parts)| Value { start, parts }),
+        can_copy: true,
+    };
+    let count = |mode, files| {
         let added = Added {
             mode,
             in_root: false,
             behind_a_link: true,
-            files: vec![link],
+            files,
         };
         run_added(&added).expect("the target's own files")
     };
+    let corrected = |mode, parts| count(mode, vec![file([l, odd, up], Some((0, parts)))]);
     for mode in [1, 2] {
         assert_eq!(corrected(mode, [app, up, dot, new]), Some(1));
         // A file has nothing below it. With `copy-unsafe`, its link cannot be copied either.
@@ -645,6 +656,16 @@ fn check_corrected_link() {
             assert_ne!(corrected(mode, [app, up, new, last]), Some(1));
         }
     }
+    // The link `/ssfz-new` leads the place of the first link, which is skipped, to that of the second one,
+    // which dangles. Both have the value `../ssfz-l/ssfz-app/../ssfz-new`.
+    let value = Some((5 + 6 * 3, [new, up, up, up]));
+    let files = vec![
+        file([b, l, new], None),
+        file([new, app, up], value),
+        file([b, b, app], value),
+        file([new, up, up], Some((6 * 2, [b, b, up, up]))),
+    ];
+    assert_eq!(count(2, files), Some(0));
 }
 
 fn before_the_first_run() {

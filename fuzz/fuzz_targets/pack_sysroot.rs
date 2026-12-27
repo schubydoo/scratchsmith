@@ -8,28 +8,32 @@
 //! resolver found. A needed path with the root's prefix, or a search entry over a link that the image
 //! lacks, is the usual way to miss one.
 //!
-//! No warning and no refusal may hold a character that breaks a line. For the first two warnings that
-//! one `--add-file` alone fixes, the image has no file at that path, and a pack with that option does
-//! not give the warning again. If one says that a program loads another library, the image has both, and
-//! they are two files. If it blames the shared cache, the loaded path is also the first one that the
-//! cache lists.
+//! No warning and no refusal may hold a character that breaks a line. For the first two warnings that one
+//! `--add-file` alone fixes, the image has no file at that path, and a pack with that option does not give
+//! the warning again (only with `--symlinks copy-all`). If one says that a program loads another library,
+//! the image has both, and they are two files. If it blames the shared cache, the loaded path is also the
+//! first one that the cache lists.
 //!
 //! A program can be marked as a PIE, which makes it no library. A packed image holds each name of
-//! `--require` and none of `--deny`. It can lack a required name that is only the `DT_SONAME` of a
-//! library that the loader finds under another name, or that joins a static program under one. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`,
-//! `DT_FILTER` and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
+//! `--require` and none of `--deny`, which does not judge a file of `--add-file`. It can lack a required
+//! name that is only the `DT_SONAME` of a library that the loader finds under another name, or that is
+//! added under one. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER`
+//! and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
 //!
 //! The program can lie in a host tree beside the root, with links into the root and libraries of its own.
 //! Such a library ships only if the program, or a library of that tree, searches its folder or names it in
-//! a path. More programs, and libraries at their own place in the image, can join. The image has each
-//! added file at its place. Where a file of the image needs a library by its path there, without the
+//! a path. More programs, and libraries at their own place in the image, can join. The image has each file
+//! of `--add-binary` at its place. Where a file of the image needs a library by its path there, without the
 //! root's prefix, the image has a file or a link at that path, unless an added file is where a folder must
-//! be.
+//! be. This leaves out a file of `--add-file`, and a tini that `pack` could not complete.
 //!
-//! The root can have a dynamic tini for `--init`, and links and libraries for `--add-file`, with each of the
-//! `--symlinks` modes. A pack without `--init` shows what the image had before tini came. Each of its files,
-//! links and folders is the same in the image with tini, which has no more than `/tini` if `pack` says that
-//! it did not add tini's libraries.
+//! The root can have a dynamic tini for `--init`, and links and libraries for `--add-file`, with each of
+//! the `--symlinks` modes. A pack without `--init` shows what the image had before tini came. Each of its
+//! files, links and folders is the same in the image with tini, which has no more than `/tini` if `pack`
+//! says that it did not add tini's libraries.
+//!
+//! No pack changes the root or the host tree, and none reports a write that the host refused: a link of the
+//! image can lead to a real folder of the host.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
@@ -48,6 +52,9 @@ mod elf;
 const SHARED_CACHE: &str = "share one loader cache";
 // In the warning on a dynamic tini that will not start.
 const NOT_ADDED: &str = "`pack` did not add them";
+// How an error ends if the host refused a write (EPERM, EACCES, EROFS). Nothing in the target's own folder
+// is closed to it. As text, because a warning has no error to look at.
+const HOST_REFUSED: [&str; 3] = ["(os error 1)", "(os error 13)", "(os error 30)"];
 const DT_NEEDED: u64 = 1;
 const DT_SONAME: u64 = 14;
 const DT_RPATH: u64 = 15;
@@ -807,7 +814,7 @@ fn files_of(image: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-// The mode of each file, link and folder of the image, with the bytes of a file or the value of a link.
+// The mode of each file, link and folder of a tree, with the bytes of a file or the value of a link.
 fn tree_of(image: &Path) -> std::io::Result<BTreeMap<PathBuf, (u32, Vec<u8>)>> {
     let (mut tree, mut dirs) = (BTreeMap::new(), vec![image.to_path_buf()]);
     while let Some(dir) = dirs.pop() {
@@ -934,25 +941,51 @@ fn check_places(
     }
 }
 
+fn check_line(line: &str) {
+    assert!(!line.chars().any(breaks_a_line), "{line:?}");
+    let refused = HOST_REFUSED.iter().any(|end| line.contains(end));
+    assert!(!refused, "pack tried the host: {line}");
+}
+
 // The warnings of the pack, or `None` if it refused the case. The outer error is the target's own.
 fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
     let tmp = tempfile::tempdir()?;
     let base = tmp.path().canonicalize()?;
+    let root = base.join("root");
+    let (program, opts) = write_root(input, &root)?;
+    let mut sources = vec![root.clone()];
+    if !input.hosted().is_empty() {
+        sources.push(base.join("host"));
+    }
+    let trees = || sources.iter().map(|dir| tree_of(dir)).collect();
+    let before: std::io::Result<Vec<_>> = trees();
+    let ran = run_in(input, &base, &program, opts)?;
+    assert!(
+        before? == trees()?,
+        "pack changes the root or the host tree"
+    );
+    Ok(ran)
+}
+
+fn run_in(
+    input: &Input,
+    base: &Path,
+    program: &Path,
+    mut opts: PackOptions,
+) -> std::io::Result<Option<Vec<String>>> {
     let (root, image) = (base.join("root"), base.join("image"));
-    let (program, mut opts) = write_root(input, &root)?;
     if !input.hosted().is_empty() {
         // `pack` prints the hints, and does not return them.
-        if let Ok(walk) = resolve(&program, &Sysroot::new(&root)) {
+        if let Ok(walk) = resolve(program, &Sysroot::new(&root)) {
             for line in walk.hints.iter().chain(&walk.arch_warnings) {
                 assert!(!line.chars().any(breaks_a_line), "{line:?}");
             }
         }
     }
-    let report = match stage_only(&program, &image, &opts) {
+    let report = match stage_only(program, &image, &opts) {
         Ok(report) => report,
         Err(e) => {
-            let refusal = format!("{e:#}");
-            assert!(!refusal.chars().any(breaks_a_line), "{refusal:?}");
+            check_line(&format!("{e:#}"));
             return Ok(None);
         }
     };
@@ -961,7 +994,7 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
     if opts.extras.init {
         let without = base.join("without");
         opts.extras.init = false;
-        let packed = stage_only(&program, &without, &opts);
+        let packed = stage_only(program, &without, &opts);
         opts.extras.init = true;
         packed.expect("the case packs without tini too");
         check_tini(&without, &image, &report.warnings)?;
@@ -977,11 +1010,9 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
         .map(|(at, _)| pick(&NAMES, at.name))
         .into_iter()
         .collect();
-    if input.is_static() {
-        // No loader needs a link by the `DT_SONAME` of an added library.
-        let added = opts.add_binaries.iter();
-        named.extend(added.filter_map(|add| add.dst.file_name()?.to_str()));
-    }
+    // The image can lack a link by the `DT_SONAME` of an added library too.
+    let added = opts.add_binaries.iter();
+    named.extend(added.filter_map(|add| add.dst.file_name()?.to_str()));
     for name in &opts.require {
         let right = holds(name) || is_only_soname(&image, &files, name, &named);
         assert!(right, "the image lacks the required {name:?}");
@@ -992,7 +1023,7 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
         assert!(!holds(name), "the image holds the denied {name:?}");
     }
     for warning in &report.warnings {
-        assert!(!warning.chars().any(breaks_a_line), "{warning:?}");
+        check_line(warning);
         check_other_copy(&image, warning);
     }
     let advice = report.warnings.iter();
@@ -1011,7 +1042,7 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
         );
         opts.add_files = files.iter().cloned().chain([add]).collect();
         // Refused if a folder or a link is there already.
-        if let Ok(fixed) = stage_only(&program, &base.join(format!("fixed{i}")), &opts) {
+        if let Ok(fixed) = stage_only(program, &base.join(format!("fixed{i}")), &opts) {
             assert!(!fixed.warnings.contains(warning), "not fixed: {warning}");
         }
     }
@@ -1334,6 +1365,18 @@ fn check_tini_cases(name: u8) {
     }
 }
 
+// `/opt/b` is a kept link to `/usr/lib`, which every host has, and `/opt/b/liba.so.1` one to `/opt/a`. A
+// stager that lets the host read the first one tries to write there.
+fn check_linked_folder() {
+    let kept = |of, names| Extra {
+        what: 136,
+        of,
+        names,
+    };
+    let links = vec![kept(4, [0, 2]), kept(1, [1, 2])];
+    assert_eq!(run_plain(Case::default(), links), Some(Vec::new()));
+}
+
 fn before_the_first_run() {
     // An odd `$TMPDIR` is part of the paths, and gives other warnings.
     let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
@@ -1361,6 +1404,7 @@ fn before_the_first_run() {
     check_many_programs();
     check_tini_cases(0);
     check_tini_cases(6);
+    check_linked_folder();
 }
 
 fuzz_target!(init: before_the_first_run(), |input: Input| {
