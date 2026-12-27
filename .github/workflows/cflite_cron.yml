@@ -37,7 +37,9 @@ jobs:
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 300
+          # The merges of all targets share this time (25 on 2026-12-27, when 300 was too short).
+          # With the build, it must stay under the job's timeout-minutes.
+          fuzz-seconds: 2400
           mode: prune
           sanitizer: address
           output-sarif: true
