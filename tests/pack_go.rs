@@ -1602,10 +1602,13 @@ fn a_build_cannot_read_what_scratchsmiths_stderr_holds() {
     if !can_confine() {
         return;
     }
+    // Both reads come before the first line: a read also takes what the script itself wrote out of
+    // its pipe, if scratchsmith has not copied that yet.
     let script = "exec 3>&1 4>&2\n\
-                  for n in 3 4; do\n\
-                  echo \"fd $n: $(dd if=/proc/self/fd/$n iflag=nonblock bs=64 count=1 2>/dev/null)\"\n\
-                  done\n\
+                  held() { dd if=/proc/self/fd/$1 iflag=nonblock bs=64 count=1 2>/dev/null; }\n\
+                  out=$(held 3) err=$(held 4)\n\
+                  echo \"fd 3: $out\"\n\
+                  echo \"fd 4: $err\"\n\
                   seq 1 30000\n\
                   printf 'the last words'\n\
                   exit 1";
