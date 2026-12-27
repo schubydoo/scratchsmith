@@ -7,10 +7,20 @@
 //! folder, and each link that staging makes is relative and ends inside it. The target also plants
 //! links in the output folder first. A pack starts with an empty one, but `stage` must hold without
 //! that. The resolution is musl's, so `stager::stage` runs no `ldconfig`.
+//!
+//! Each input also adds files and crafted links with one of the `--symlinks` modes that keep a link.
+//! Nothing outside the output folder changes, no message holds a character that breaks a line, and a
+//! link that `stager::correct_links` placed leads to something in the output folder.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use scratchsmith::resolver::{DepEdge, MuslSearch, Resolution, ResolvedInterp, ResolvedLib, Root};
-use scratchsmith::stager::{stage, SymlinkMode};
+use scratchsmith::display::breaks_a_line;
+use scratchsmith::resolver::{
+    canonical_in, open_both_ways, DepEdge, MuslSearch, Resolution, ResolvedInterp, ResolvedLib,
+    Root,
+};
+use scratchsmith::stager::{
+    stage, stage_added_files_as, stage_added_files_in, AddFile, SymlinkMode,
+};
 use std::collections::BTreeMap;
 use std::os::unix::fs::{symlink, DirEntryExt};
 use std::path::{Path, PathBuf};
@@ -36,7 +46,7 @@ const PARTS: [&str; 13] = [
     "ssfz-lib.so.1.0",
 ];
 // Names that no host has at `/`.
-const AT_ROOT: [&str; 10] = [
+const AT_ROOT: [&str; 11] = [
     "ssfz-b",
     "ssfz-l",
     "ssfz-up",
@@ -49,7 +59,9 @@ const AT_ROOT: [&str; 10] = [
     "$ORIGIN",
     // `PATH_FILE` through a link to the root.
     "ssfz-musl.path",
+    ODD_NAME,
 ];
+const ODD_NAME: &str = "ssfz-\u{1b}\n";
 // Not in `/etc`, where musl has it, because every host has an `/etc`.
 const PATH_FILE: &str = "/ssfz-abs/ssfz-musl.path";
 const MAX_PARTS: usize = 6;
@@ -67,6 +79,13 @@ const PLANTED: [&str; 6] = [
 ];
 // Deeper than a name can climb, so an escape still lands in the target's own folder.
 const DEPTH: usize = MAX_PARTS * MAX_LINK_PARTS + 2;
+// The parts of the path and of the link value of an added file. The path takes only the names.
+const ADDED_PARTS: [&str; 9] = [
+    "..", "..", ".", "", "ssfz-b", "ssfz-l", "ssfz-new", "ssfz-app", ODD_NAME,
+];
+const MAX_ADDED: usize = 8;
+// A chain of all the added links climbs less.
+const ADDED_DEPTH: usize = MAX_ADDED * 4 + 2;
 
 #[derive(Arbitrary, Debug)]
 enum Part {
@@ -114,6 +133,121 @@ struct Case {
     path_file: bool,
     // Where an added program that gives musl's loader another name has its search path file.
     other_path_file: Option<Name>,
+}
+
+// The files of `--add-file`, in order.
+#[derive(Arbitrary, Debug)]
+struct Added {
+    mode: u8,
+    // As with `--sysroot`. No public function corrects the links of such a pack: `pack_sysroot` does.
+    in_root: bool,
+    // Whether the files of `BEHIND_A_LINK` come first. Random files rarely fit together so well.
+    behind_a_link: bool,
+    files: Vec<AddedFile>,
+}
+
+#[derive(Arbitrary, Clone, Copy, Debug)]
+struct AddedFile {
+    at: [u8; 3],
+    // `None` for a plain file.
+    link: Option<Value>,
+    // Whether the link leads to a file where its source is, so that it can be copied.
+    can_copy: bool,
+}
+
+#[derive(Arbitrary, Clone, Copy, Debug)]
+struct Value {
+    // Where it starts, and how many of the parts it takes.
+    start: u8,
+    parts: [u8; 4],
+}
+
+// The files `/ssfz-b/ssfz-l/ssfz-app` and `/ssfz-b/ssfz-new`, and `/ssfz-l/ssfz-app`, a link to the folder
+// of the first one. So `/ssfz-l/ssfz-app/..` is `/ssfz-b`, and its text says `/ssfz-l`.
+const BEHIND_A_LINK: [AddedFile; 3] = [
+    AddedFile {
+        at: [4, 5, 7],
+        link: None,
+        can_copy: true,
+    },
+    AddedFile {
+        at: [4, 6, 0],
+        link: None,
+        can_copy: true,
+    },
+    AddedFile {
+        at: [5, 7, 0],
+        link: Some(Value {
+            start: 0,
+            parts: [0, 4, 5, 2],
+        }),
+        can_copy: true,
+    },
+];
+
+// An input is read twice from its start, as in `pack_sysroot`: after a `Case`, few bytes are left.
+#[derive(Debug)]
+struct Input {
+    case: Case,
+    added: Added,
+}
+
+impl<'a> Arbitrary<'a> for Input {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let bytes = u.peek_bytes(u.len()).unwrap_or_default();
+        Ok(Input {
+            added: Added::arbitrary_take_rest(arbitrary::Unstructured::new(bytes))?,
+            case: Case::arbitrary(u)?,
+        })
+    }
+
+    fn arbitrary_take_rest(u: arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let bytes = u.peek_bytes(u.len()).unwrap_or_default();
+        Ok(Input {
+            added: Added::arbitrary_take_rest(arbitrary::Unstructured::new(bytes))?,
+            case: Case::arbitrary_take_rest(u)?,
+        })
+    }
+
+    fn size_hint(depth: usize) -> (usize, Option<usize>) {
+        Case::size_hint(depth)
+    }
+}
+
+impl AddedFile {
+    fn image_path(self) -> PathBuf {
+        let parts = self.at.map(added_part);
+        let names = parts.iter().filter(|part| part.starts_with("ssfz-"));
+        let path: PathBuf = names.collect();
+        Path::new("/").join(if path.as_os_str().is_empty() {
+            Path::new("ssfz-b")
+        } else {
+            &path
+        })
+    }
+}
+
+impl Value {
+    fn text(self, host: &Path) -> String {
+        let taken = 4 - usize::from(self.start / 6 % 4);
+        // An empty last part leaves a `/` at the end.
+        let rest = self.parts.map(added_part)[..taken].join("/");
+        match self.start % 6 {
+            0 | 1 => match rest.trim_start_matches('/') {
+                "" => ".".into(),
+                rest => rest.into(),
+            },
+            2 => format!("/{rest}"),
+            3 => format!("{}/{rest}", host.display()),
+            // Up from the link of `BEHIND_A_LINK`.
+            4 => format!("/ssfz-l/ssfz-app/../{rest}"),
+            _ => format!("../ssfz-l/ssfz-app/../{rest}"),
+        }
+    }
+}
+
+fn added_part(i: u8) -> &'static str {
+    ADDED_PARTS[usize::from(i) % ADDED_PARTS.len()]
 }
 
 impl Name {
@@ -170,18 +304,24 @@ fn in_host_root() -> Vec<PathBuf> {
     paths.filter(|p| p.symlink_metadata().is_ok()).collect()
 }
 
-// Every entry under `dir` but `dest`, with its inode, which a rename over the name changes.
-fn outside(dir: &Path, dest: &Path, found: &mut BTreeMap<PathBuf, u64>) -> std::io::Result<()> {
+// Every entry under `dir` but `dest`, with its inode, which a rename over the name changes, and the
+// bytes of a file.
+type Outside = BTreeMap<PathBuf, (u64, Vec<u8>)>;
+
+fn outside(dir: &Path, dest: &Path, found: &mut Outside) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         if path == dest {
             continue;
         }
-        if entry.file_type()?.is_dir() {
+        let (kind, mut bytes) = (entry.file_type()?, Vec::new());
+        if kind.is_dir() {
             outside(&path, dest, found)?;
+        } else if kind.is_file() {
+            bytes = std::fs::read(&path)?;
         }
-        found.insert(path, entry.ino());
+        found.insert(path, (entry.ino(), bytes));
     }
     Ok(())
 }
@@ -246,6 +386,26 @@ fn no_name_at_host_root() {
         at_root.is_empty(),
         "staging made {at_root:?} on the host; remove by hand what is still there"
     );
+}
+
+// `before` is what `outside` found before staging, which failed with `err`.
+fn stayed_inside(
+    base: &Path,
+    dest: &Path,
+    before: &Outside,
+    err: Option<&anyhow::Error>,
+) -> std::io::Result<()> {
+    let mut after = BTreeMap::new();
+    outside(base, dest, &mut after)?;
+    if after != *before {
+        after.retain(|path, entry| before.get(path) != Some(entry));
+        panic!("staging left the output folder: {after:?}");
+    }
+    no_name_at_host_root();
+    if let Some(err) = err {
+        assert!(!host_refused(err), "staging tried the host: {err:#}");
+    }
+    Ok(())
 }
 
 fn links_end_inside(made: &Made, planted: &[PathBuf], dest: &Path) -> std::io::Result<()> {
@@ -349,16 +509,7 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
     // A refused name is fine. Only where the files went counts.
     let staged = stage(&binary, &resolution, &dest, SymlinkMode::CopyAll);
 
-    let mut after = BTreeMap::new();
-    outside(&base, &dest, &mut after)?;
-    if after != before {
-        after.retain(|path, ino| before.get(path) != Some(ino));
-        panic!("staging left the output folder: {after:?}");
-    }
-    no_name_at_host_root();
-    if let Err(err) = &staged {
-        assert!(!host_refused(err), "staging tried the host: {err:#}");
-    }
+    stayed_inside(&base, &dest, &before, staged.as_ref().err())?;
     let mut made = Vec::new();
     made_in(&dest, &mut made)?;
     links_end_inside(&made, &planted, &dest)?;
@@ -366,6 +517,134 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
         *path = path.strip_prefix(&dest).unwrap_or(path).to_path_buf();
     }
     Ok(staged.map(|_| made))
+}
+
+// Makes the source of each added file, in a folder of its own under `root`, so none goes through a link.
+fn added_sources(added: &Added, root: &Path, host: &Path) -> std::io::Result<Vec<AddFile>> {
+    let mut files: Vec<AddFile> = Vec::new();
+    let first = BEHIND_A_LINK.iter().filter(|_| added.behind_a_link);
+    for (n, file) in first.chain(&added.files).take(MAX_ADDED).enumerate() {
+        let dst = file.image_path();
+        // Always refused. A link can still lead two of them to one place.
+        if files.iter().any(|other| other.dst == dst) {
+            continue;
+        }
+        let own = root.join(format!("ssfz-{n}"));
+        let src = own.join(dst.strip_prefix("/").unwrap_or(&dst));
+        let dir = src.parent().unwrap_or(&own);
+        std::fs::create_dir_all(dir)?;
+        if let Some(value) = file.link.map(|value| value.text(host)) {
+            if file.can_copy && !value.starts_with('/') {
+                let mut at = dir.to_path_buf();
+                for part in value.split('/') {
+                    match part {
+                        "" | "." => {}
+                        ".." if at == own => {}
+                        ".." => {
+                            // The kernel goes through it.
+                            let _ = std::fs::create_dir_all(&at);
+                            at.pop();
+                        }
+                        name => at.push(name),
+                    }
+                }
+                std::fs::create_dir_all(at.parent().unwrap_or(&own))?;
+                // Fails for a folder on the way to the link.
+                let _ = std::fs::write(at, b"file");
+            }
+            // Fails if the link leads to itself, which is a file now.
+            let _ = symlink(value, &src);
+        } else {
+            std::fs::write(&src, b"file")?;
+        }
+        let bare = false;
+        files.push(AddFile { src, dst, bare });
+    }
+    Ok(files)
+}
+
+// The number of links that `correct_links` placed, or `None` if the stager refused the files.
+fn run_added(added: &Added) -> std::io::Result<Option<usize>> {
+    let flag = "--add-file";
+    let mode = match added.mode % 3 {
+        0 => SymlinkMode::Preserve,
+        1 => SymlinkMode::CopyUnsafe,
+        _ => SymlinkMode::SkipUnsafe,
+    };
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let deep = base.join("d/".repeat(ADDED_DEPTH));
+    let [dest, judged, host, root] = ["dest", "judged", "host", "root"].map(|dir| deep.join(dir));
+    for dir in [&dest, &judged, &host, &root] {
+        std::fs::create_dir_all(dir)?;
+    }
+    let files = added_sources(added, &root, &host)?;
+    let mut before = BTreeMap::new();
+    outside(&base, &dest, &mut before)?;
+
+    let staged = if added.in_root {
+        stage_added_files_in(&dest, &files, mode, flag, &root).map(|(warnings, _)| warnings)
+    } else {
+        stage_added_files_as(&dest, &files, mode, flag)
+    };
+    stayed_inside(&base, &dest, &before, staged.as_ref().err())?;
+    let refusal = staged.as_ref().err().map(|err| format!("{err:#}"));
+    for line in staged.iter().flatten().chain(&refusal) {
+        assert!(!line.chars().any(breaks_a_line), "{line:?}");
+    }
+    if staged.is_err() || added.in_root {
+        return Ok(staged.ok().map(|_| 0));
+    }
+    // Once more, for the entries that `correct_links` got.
+    let again = stage_added_files_in(&judged, &files, mode, flag, Path::new("/"));
+    let (_, misjudged) = again.expect("the same files stage again");
+    let mut corrected = 0;
+    for (file, value) in misjudged {
+        let (dir, name) = (file.dst.parent(), file.dst.file_name());
+        let at = dir.and_then(|dir| canonical_in(&dest, &dest.join(dir.strip_prefix("/").ok()?)));
+        let at = at.zip(name).map(|(dir, name)| dir.join(name));
+        if at.and_then(|at| at.read_link().ok()).as_ref() != Some(&value) {
+            continue;
+        }
+        corrected += 1;
+        let rel = file.dst.strip_prefix("/").unwrap_or(&file.dst);
+        // The kernel's own walk. `None` if openat2 is missing or blocked here.
+        if let Some([_, end]) = open_both_ways(&dest, rel, false)? {
+            assert!(
+                end.is_ok(),
+                "{} -> {} leads to nothing: {end:?}",
+                rel.display(),
+                value.display()
+            );
+        }
+    }
+    Ok(Some(corrected))
+}
+
+// A link that the text of its value misjudges.
+fn check_corrected_link() {
+    let [up, dot, slash, l, new, app, odd] = [0, 2, 3, 5, 6, 7, 8];
+    let corrected = |mode, parts| {
+        let link = AddedFile {
+            at: [l, odd, up],
+            link: Some(Value { start: 0, parts }),
+            can_copy: true,
+        };
+        let added = Added {
+            mode,
+            in_root: false,
+            behind_a_link: true,
+            files: vec![link],
+        };
+        run_added(&added).expect("the target's own files")
+    };
+    for mode in [1, 2] {
+        assert_eq!(corrected(mode, [app, up, dot, new]), Some(1));
+        // A file has nothing below it. With `copy-unsafe`, its link cannot be copied either.
+        for last in [dot, slash] {
+            assert_ne!(corrected(mode, [app, up, new, last]), Some(1));
+        }
+    }
 }
 
 fn before_the_first_run() {
@@ -406,8 +685,10 @@ fn before_the_first_run() {
         ("ssfz-new/ssfz-b/other.path", false),
     ];
     assert_eq!(made, expected.map(|(path, link)| (path.into(), link)));
+    check_corrected_link();
 }
 
-fuzz_target!(init: before_the_first_run(), |case: Case| {
-    let _ = run(&case).expect("the target's own files");
+fuzz_target!(init: before_the_first_run(), |input: Input| {
+    let _ = run(&input.case).expect("the target's own files");
+    run_added(&input.added).expect("the target's own files");
 });

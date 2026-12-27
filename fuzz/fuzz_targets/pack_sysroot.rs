@@ -16,7 +16,7 @@
 //!
 //! A program can be marked as a PIE, which makes it no library. A packed image holds each name of
 //! `--require` and none of `--deny`. It can lack a required name that is only the `DT_SONAME` of a
-//! library that the loader finds under another name. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`,
+//! library that the loader finds under another name, or that joins a static program under one. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`,
 //! `DT_FILTER` and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
 //!
 //! The program can lie in a host tree beside the root, with links into the root and libraries of its own.
@@ -25,15 +25,20 @@
 //! added file at its place. Where a file of the image needs a library by its path there, without the
 //! root's prefix, the image has a file or a link at that path, unless an added file is where a folder must
 //! be.
+//!
+//! The root can have a dynamic tini for `--init`, and links and libraries for `--add-file`, with each of the
+//! `--symlinks` modes. A pack without `--init` shows what the image had before tini came. Each of its files,
+//! links and folders is the same in the image with tini, which has no more than `/tini` if `pack` says that
+//! it did not add tini's libraries.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::pack::{stage_only, PackOptions};
 use scratchsmith::packages::PackagesSelection;
 use scratchsmith::resolver::{canonical_in, other_loads, parse_elf_info, resolve, Root, Sysroot};
-use scratchsmith::stager::{AddFile, NssSelection};
-use std::collections::HashSet;
-use std::os::unix::fs::symlink;
+use scratchsmith::stager::{AddFile, NssSelection, SymlinkMode};
+use std::collections::{BTreeMap, HashSet};
+use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
 
 #[path = "common/elf.rs"]
@@ -41,6 +46,8 @@ mod elf;
 
 // In the warning on another copy that the cache leads to.
 const SHARED_CACHE: &str = "share one loader cache";
+// In the warning on a dynamic tini that will not start.
+const NOT_ADDED: &str = "`pack` did not add them";
 const DT_NEEDED: u64 = 1;
 const DT_SONAME: u64 = 14;
 const DT_RPATH: u64 = 15;
@@ -253,6 +260,10 @@ enum What {
     Library(usize, Option<u8>),
     // As many more programs in this folder. With `true`, as the packed one, or else as the added one.
     Programs(u8, u8, bool),
+    // Only the first one counts. `write_tini` reads the rest of the extra.
+    Tini,
+    // `added_files` reads the rest of the extra.
+    AddFile,
 }
 
 // A file of the host tree.
@@ -268,6 +279,9 @@ impl Extra {
     fn what(self) -> What {
         let name = pick(&NAMES, self.names[0]);
         match self.what % 8 {
+            // `Pie` too before, as the values below 128 still are.
+            0 if self.what >= 128 && (self.what / 8).is_multiple_of(2) => What::Tini,
+            0 if self.what >= 128 => What::AddFile,
             0 => What::Pie,
             1 => What::Require(name),
             2 => What::Deny(name),
@@ -356,6 +370,21 @@ impl<'a> Arbitrary<'a> for Input {
 impl Input {
     fn extras(&self) -> impl Iterator<Item = Extra> + '_ {
         self.extras.iter().copied().take(8)
+    }
+
+    fn library(&self, i: u8) -> Option<&Library> {
+        let count = self.case.libraries.len().min(LIBRARIES);
+        self.case.libraries.get(usize::from(i).checked_rem(count)?)
+    }
+
+    fn tini(&self) -> Option<Extra> {
+        self.extras()
+            .find(|extra| matches!(extra.what(), What::Tini))
+    }
+
+    // Whether the packed program is static.
+    fn is_static(&self) -> bool {
+        self.tini().is_some_and(|extra| extra.of >= 128)
     }
 
     // The files of the host tree. If there is one, the program lies there too.
@@ -503,6 +532,114 @@ fn write_more(input: &Input, root: &Path) -> std::io::Result<Vec<(PathBuf, PathB
     Ok(more)
 }
 
+fn program_bytes(input: &Input, root: &Path) -> Vec<u8> {
+    let (machine, loader) = target();
+    if input.is_static() {
+        // A static PIE, so the image has no loader before tini.
+        let pie = [(DT_FLAGS_1, DF_1_PIE)];
+        return elf::dynamic(true, machine, None, &[], &pie);
+    }
+    let more = More::of(input, 0);
+    let program = &input.case.program;
+    program.bytes(root, machine, Some(loader), None, &more)
+}
+
+// Writes the tini of the root, with the program's needs, the added one's, or its own.
+fn write_tini(input: &Input, root: &Path) -> std::io::Result<Option<Extra>> {
+    let Some(extra) = input.tini() else {
+        return Ok(None);
+    };
+    let (machine, loader) = target();
+    let ([library, dir], of) = (extra.names, extra.of);
+    // Most often there, so that `pack` goes on to the image.
+    let library = input.library(library).map(|library| library.at);
+    let own = Object {
+        needed: library.map(|at| Need::Name(at.name)).into_iter().collect(),
+        search: [Some(dir), library.map(|at| at.dir)]
+            .into_iter()
+            .flatten()
+            .map(Entry::Dir)
+            .collect(),
+        runpath: of % 2 == 1,
+    };
+    let object = match (of % 4, &input.case.added) {
+        (0 | 1, _) => &own,
+        (3, Some((added, _))) => added,
+        _ => &input.case.program,
+    };
+    let interp = match of / 4 % 4 {
+        // The kernel opens it from the working directory.
+        2 => loader.trim_start_matches('/').into(),
+        3 => format!("/none/..{loader}"),
+        _ => loader.to_string(),
+    };
+    let at = root.join(pick(&["usr/bin/tini", "sbin/tini"], of / 16 % 2));
+    std::fs::create_dir_all(at.parent().unwrap_or(root))?;
+    let more = More::default();
+    std::fs::write(at, object.bytes(root, machine, Some(&interp), None, &more))?;
+    Ok(Some(extra))
+}
+
+// The files of `--add-file` that the extras give, and the mode for the links among them.
+fn added_files(input: &Input, root: &Path) -> std::io::Result<(Vec<AddFile>, SymlinkMode)> {
+    let mut files: Vec<AddFile> = Vec::new();
+    let extras = input.extras();
+    let extras = extras.filter(|extra| matches!(extra.what(), What::AddFile));
+    let extras: Vec<_> = extras.collect();
+    let mode = extras.first().map_or(0, |extra| extra.of / 4);
+    for (n, extra) in extras.into_iter().enumerate() {
+        let ([from, to], of) = (extra.names, extra.of);
+        let place = |dir, name| Place { dir, name }.path();
+        let (src, dst): (PathBuf, PathBuf) = match of % 4 {
+            // A link of the root to a folder, in place of a folder or at the name of a library.
+            0 => (link_to(dir_of(from)).into(), dir_of(to).into()),
+            1 => (link_to(dir_of(from)).into(), place(to, of / 16)),
+            // A folder that is a link to the program's, and a link that goes up from it. The text of its
+            // value leads to a file that only the root has.
+            2 => {
+                let up = Path::new(dir_of(from)).join("..");
+                let up = up.join(if of < 128 { "a" } else { "b" });
+                if root.join(&up).symlink_metadata().is_err() {
+                    std::fs::write(root.join(&up), b"file")?;
+                }
+                let link = format!("ssfz-up{n}");
+                symlink(Path::new("/").join(up), root.join(&link))?;
+                let src = root.join(link_to(PROGRAM_DIR));
+                add_file(&mut files, src, Path::new(dir_of(from)));
+                (link.into(), Path::new(dir_of(to)).join("ssfz-up"))
+            }
+            // A library, at its own name, at another one, or where a loader goes.
+            _ => {
+                let Some(library) = input.library(from) else {
+                    continue;
+                };
+                let dst = match of / 64 {
+                    0 => place(to, library.at.name),
+                    1 => place(to, of / 16),
+                    _ => target().1.trim_start_matches('/').into(),
+                };
+                (library.at.path(), dst)
+            }
+        };
+        add_file(&mut files, root.join(src), &dst);
+    }
+    let modes = [
+        SymlinkMode::CopyAll,
+        SymlinkMode::Preserve,
+        SymlinkMode::CopyUnsafe,
+        SymlinkMode::SkipUnsafe,
+    ];
+    Ok((files, pick(&modes, mode)))
+}
+
+fn add_file(files: &mut Vec<AddFile>, src: PathBuf, at: &Path) {
+    let (dst, bare) = (Path::new("/").join(at), false);
+    // Two at one place are refused.
+    if files.iter().all(|add| add.dst != dst) {
+        files.push(AddFile { src, dst, bare });
+    }
+}
+
 // Writes the root, and returns the program and the options to pack it.
 fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptions)> {
     let case = &input.case;
@@ -540,11 +677,8 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         write_host(input, root, &tree)?;
     }
     let program = tree.join(PROGRAM_DIR).join("ssfz-app");
-    write(
-        &program,
-        case.program
-            .bytes(root, machine, Some(loader), None, &More::of(input, 0)),
-    )?;
+    write(&program, program_bytes(input, root))?;
+    let tini = write_tini(input, root)?;
     let mut added: Vec<AddFile> = Vec::new();
     let mut add_at = |src: PathBuf, dst: PathBuf| {
         // Two at one place are refused.
@@ -579,11 +713,14 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
     for (src, dst) in write_more(input, root)? {
         add_at(src, dst);
     }
+    let (add_files, symlinks) = added_files(input, root)?;
     let [require, deny] = input.policy();
     let mut opts = PackOptions {
         require,
         deny,
         add_binaries: added,
+        add_files,
+        symlinks,
         includes,
         nss: NssSelection::NONE,
         packages: PackagesSelection {
@@ -595,6 +732,10 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         sysroot: Root::new(root),
         ..PackOptions::default()
     };
+    opts.extras.init = tini.is_some();
+    if tini.is_some_and(|extra| extra.of / 32 % 2 == 1) {
+        opts.image.workdir = Some(format!("/{PROGRAM_DIR}"));
+    }
     if !case.library_path.is_empty() {
         let dirs = case.library_path.iter().take(3).map(|e| e.text(root));
         let dirs = dirs.collect::<Vec<_>>().join(":");
@@ -666,9 +807,46 @@ fn files_of(image: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+// The mode of each file, link and folder of the image, with the bytes of a file or the value of a link.
+fn tree_of(image: &Path) -> std::io::Result<BTreeMap<PathBuf, (u32, Vec<u8>)>> {
+    let (mut tree, mut dirs) = (BTreeMap::new(), vec![image.to_path_buf()]);
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let at = entry?.path();
+            let meta = at.symlink_metadata()?;
+            let held = if meta.is_dir() {
+                dirs.push(at.clone());
+                Vec::new()
+            } else if meta.is_symlink() {
+                at.read_link()?.into_os_string().into_encoded_bytes()
+            } else {
+                std::fs::read(&at)?
+            };
+            let at = at.strip_prefix(image).unwrap_or(&at).to_path_buf();
+            tree.insert(at, (meta.mode(), held));
+        }
+    }
+    Ok(tree)
+}
+
+// What tini adds changes nothing of the image `without` it, and a refusal leaves only `/tini`.
+fn check_tini(without: &Path, image: &Path, warnings: &[String]) -> std::io::Result<()> {
+    let (before, mut after) = (tree_of(without)?, tree_of(image)?);
+    for (at, held) in &before {
+        let now = after.remove(at);
+        assert!(now.as_ref() == Some(held), "tini changes {}", at.display());
+    }
+    assert!(after.remove(Path::new("tini")).is_some(), "no /tini");
+    if let Some(why) = warnings.iter().find(|w| w.contains(NOT_ADDED)) {
+        let left: Vec<_> = after.keys().collect();
+        assert!(left.is_empty(), "{left:?} stays: {why}");
+    }
+    Ok(())
+}
+
 // Whether `name` is the `DT_SONAME` of a library that the image holds under another name that a file
-// needs, or under `opened`. `--require` counts it, but no loader has to open a file of that name.
-fn is_only_soname(image: &Path, files: &[PathBuf], name: &str, opened: Option<&str>) -> bool {
+// needs, or under one of `named`. `--require` counts it, but no loader has to open a file of that name.
+fn is_only_soname(image: &Path, files: &[PathBuf], name: &str, named: &[&str]) -> bool {
     let read = |file: &PathBuf| {
         let is_file = file.symlink_metadata().ok()?.is_file();
         let bytes = is_file.then(|| std::fs::read(file)).and_then(Result::ok)?;
@@ -677,7 +855,10 @@ fn is_only_soname(image: &Path, files: &[PathBuf], name: &str, opened: Option<&s
     let objects: Vec<_> = files.iter().filter_map(read).collect();
     let needed = objects.iter().flat_map(|(_, info)| &info.needed);
     let needed = needed.filter_map(|need| need.rsplit('/').next());
-    let others: Vec<_> = needed.chain(opened).filter(|need| *need != name).collect();
+    let others: Vec<_> = needed
+        .chain(named.iter().copied())
+        .filter(|need| *need != name)
+        .collect();
     objects.iter().any(|(file, info)| {
         let leads = |at: &&PathBuf| {
             others.iter().any(|other| at.ends_with(other))
@@ -712,7 +893,14 @@ fn check_hosted(input: &Input, files: &[PathBuf]) {
 // Each added file is at its place. A path without the root's prefix that a crafted file of the image needs,
 // and at which the root has a library, holds something in the image too, unless an added file is where a
 // folder must be. A warning tells if that is another file.
-fn check_places(root: &Path, image: &Path, opts: &PackOptions, files: &[PathBuf]) {
+// `alone` holds the files that came without what they need.
+fn check_places(
+    root: &Path,
+    image: &Path,
+    opts: &PackOptions,
+    files: &[PathBuf],
+    alone: &[PathBuf],
+) {
     for add in &opts.add_binaries {
         let [there, src] = [opened(image, &add.dst), canonical_in(root, &add.src)];
         let [there, src] = [there, src].map(|file| file.and_then(|file| std::fs::read(file).ok()));
@@ -722,7 +910,7 @@ fn check_places(root: &Path, image: &Path, opts: &PackOptions, files: &[PathBuf]
             add.dst.display()
         );
     }
-    for file in files {
+    for file in files.iter().filter(|file| !alone.contains(file)) {
         let is_file = file.symlink_metadata().is_ok_and(|meta| meta.is_file());
         let bytes = is_file.then(|| std::fs::read(file).ok()).flatten();
         let Some(info) = bytes.and_then(|bytes| parse_elf_info(&bytes).ok()) else {
@@ -735,8 +923,10 @@ fn check_places(root: &Path, image: &Path, opts: &PackOptions, files: &[PathBuf]
             if Path::new(name).starts_with(root) || opened(root, at).is_none() {
                 continue;
             }
+            let in_image = opened(image, at).is_some();
             let at = image.join(at.strip_prefix("/").unwrap_or(at));
-            let there = at.symlink_metadata().is_ok();
+            // Only the first one sees through a link of `--add-file` on the way.
+            let there = in_image || at.symlink_metadata().is_ok();
             // An added file can be where a folder must be.
             let no_dir = at.ancestors().skip(1).any(Path::is_file);
             assert!(there || no_dir, "{} needs {name:?}", file.display());
@@ -768,15 +958,37 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
     };
     let files = files_of(&image)?;
     check_hosted(input, &files);
-    check_places(&root, &image, &opts, &files);
+    if opts.extras.init {
+        let without = base.join("without");
+        opts.extras.init = false;
+        let packed = stage_only(&program, &without, &opts);
+        opts.extras.init = true;
+        packed.expect("the case packs without tini too");
+        check_tini(&without, &image, &report.warnings)?;
+    }
+    let refused = report.warnings.iter().any(|w| w.contains(NOT_ADDED));
+    let mut alone: Vec<_> = opts.add_files.iter().map(|add| &*add.dst).collect();
+    alone.extend(refused.then_some(Path::new("/tini")));
+    let alone: Vec<_> = alone.iter().filter_map(|at| opened(&image, at)).collect();
+    check_places(&root, &image, &opts, &files, &alone);
     let holds = |name: &str| files.iter().any(|file| file.ends_with(name));
     let opened_name = input.case.opened.as_ref();
-    let opened_name = opened_name.map(|(at, _)| pick(&NAMES, at.name));
+    let mut named: Vec<_> = opened_name
+        .map(|(at, _)| pick(&NAMES, at.name))
+        .into_iter()
+        .collect();
+    if input.is_static() {
+        // No loader needs a link by the `DT_SONAME` of an added library.
+        let added = opts.add_binaries.iter();
+        named.extend(added.filter_map(|add| add.dst.file_name()?.to_str()));
+    }
     for name in &opts.require {
-        let right = holds(name) || is_only_soname(&image, &files, name, opened_name);
+        let right = holds(name) || is_only_soname(&image, &files, name, &named);
         assert!(right, "the image lacks the required {name:?}");
     }
-    for name in &opts.deny {
+    // `--deny` does not judge a file of `--add-file`.
+    let added = |name: &str| opts.add_files.iter().any(|add| add.dst.ends_with(name));
+    for name in opts.deny.iter().filter(|name| !added(name)) {
         assert!(!holds(name), "the image holds the denied {name:?}");
     }
     for warning in &report.warnings {
@@ -785,12 +997,19 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
     }
     let advice = report.warnings.iter();
     let advice = advice.filter_map(|warning| Some((warning, advised(warning)?)));
-    for (i, (warning, add)) in advice.take(2).enumerate() {
+    // A kept link can lead another way than the copy of its file.
+    let most = if opts.symlinks == SymlinkMode::CopyAll {
+        2
+    } else {
+        0
+    };
+    let files = opts.add_files.clone();
+    for (i, (warning, add)) in advice.take(most).enumerate() {
         assert!(
             opened(&image, &add.dst).is_none(),
             "the loader finds it: {warning}"
         );
-        opts.add_files = vec![add];
+        opts.add_files = files.iter().cloned().chain([add]).collect();
         // Refused if a folder or a link is there already.
         if let Ok(fixed) = stage_only(&program, &base.join(format!("fixed{i}")), &opts) {
             assert!(!fixed.warnings.contains(warning), "not fixed: {warning}");
@@ -1071,6 +1290,50 @@ fn check_many_programs() {
     assert!(ran.iter().any(|w| w.contains(" and 2 more")), "{ran:?}");
 }
 
+// tini needs the library `name` of the folder 1. The image has it only because of tini, or has another
+// one of that name.
+fn check_tini_cases(name: u8) {
+    let library = |dir| Library {
+        at: Place { dir, name },
+        soname: Some(name),
+        object: Object::default(),
+    };
+    let warnings = |needed, of, more: Option<Extra>| {
+        let case = Case {
+            program: Object {
+                needed,
+                search: vec![Entry::Dir(2)],
+                runpath: true,
+            },
+            libraries: vec![library(1), library(2)],
+            ..Case::default()
+        };
+        let (what, names) = (128, [0, 1]);
+        let mut extras = vec![Extra { what, of, names }];
+        extras.extend(more);
+        run_plain(case, extras).expect("a plain case packs")
+    };
+    let [dynamic, of_static, relative] = [1, 129, 1 + 8 + 32];
+    for of in [dynamic, of_static] {
+        assert_eq!(warnings(Vec::new(), of, None), [""; 0]);
+    }
+    let own = || vec![Need::Name(name)];
+    // A library of `--add-file` where the image has no loader yet.
+    let at_loader = Extra {
+        what: 136,
+        of: 255,
+        names: [0, 0],
+    };
+    for (needed, of, more) in [
+        (own(), dynamic, None),
+        (Vec::new(), relative, None),
+        (Vec::new(), of_static, Some(at_loader)),
+    ] {
+        let ran = warnings(needed, of, more);
+        assert!(ran.iter().any(|w| w.contains(NOT_ADDED)), "{ran:?}");
+    }
+}
+
 fn before_the_first_run() {
     // An odd `$TMPDIR` is part of the paths, and gives other warnings.
     let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
@@ -1096,6 +1359,8 @@ fn before_the_first_run() {
     check_colon_dir();
     check_own_places();
     check_many_programs();
+    check_tini_cases(0);
+    check_tini_cases(6);
 }
 
 fuzz_target!(init: before_the_first_run(), |input: Input| {
