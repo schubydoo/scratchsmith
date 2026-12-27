@@ -146,9 +146,10 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // How a host that cannot answer is treated depends on what was asked:
 // - the default selection stays quiet. It is on for every pack with a JSON report, `--sbom` or
 //   `--scan`, so it must not turn a pack that worked into one that fails, or nag on a host with
-//   neither dpkg nor rpm. With a scan gate, a missing tool, a failed lookup, failed or blocked
-//   records, and no package from a damaged rpm database print a deprecation. An apk database gives
-//   a plain warning, because no tool here can read it, so 3.0 does not fail it (decision-243);
+//   neither dpkg nor rpm. With a scan gate, a missing tool, a failed lookup, failed records, a file
+//   at their path or, for some `--sysroot` roots, on the way to it, and no package from a damaged rpm
+//   database print a deprecation. An apk database gives a plain warning, because no tool here can
+//   read it, so 3.0 does not fail it (decision-243);
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside. A
@@ -159,7 +160,9 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //   the scan see no packages.
 //   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
 //   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
-//   same reason. A write error in the output tree still fails the pack.
+//   same reason. So are records that need a directory where the image has a link or a file, but a
+//   scan gate then fails the pack, except for the `--sysroot` roots where `stage_records_in` gives
+//   `RecordsSkipped`. A write error in the output tree still fails the pack.
 //
 // `root` is where the database is read: the host's `/`, or the `--sysroot` root.
 //

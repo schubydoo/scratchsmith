@@ -3,7 +3,8 @@
 //!
 //! Signing/attestation act on a registry image reference (cosign works by digest in a
 //! registry), so `pack --push --sign` runs them against the digest the push returns.
-//! SBOM runs against the staged rootfs and is usable on its own.
+//! SBOM runs against the staged rootfs and is usable on its own. `pack github` has cosign check
+//! the signature of a release file.
 
 use crate::error::{tool_failed, ToolFailed, ToolMissing};
 use anyhow::{anyhow, bail, Context, Result};
@@ -119,6 +120,17 @@ pub fn check_cosign_to_verify() -> Result<()> {
     cosign_runs().context("verify needs cosign")
 }
 
+/// Check that cosign runs, before `pack github` downloads a file whose signature it must check.
+///
+/// # Errors
+///
+/// As [`check_cosign`].
+pub fn check_cosign_to_verify_a_file() -> Result<()> {
+    cosign_runs().context(
+        "the check of the release file's signature needs cosign, so nothing was downloaded",
+    )
+}
+
 fn cosign_runs() -> Result<()> {
     run_cosign(&["version".into()], &[], Io::Captured, Reads::Nothing).map(|_| ())
 }
@@ -128,7 +140,8 @@ fn cosign_runs() -> Result<()> {
 // registries stay the user's, and for a signature its key too.
 //
 // Another signer than the identity and issuer on the command line (a pattern wins over an exact value),
-// another image, or no comparison with the digest.
+// another image, or no comparison with the digest. `certificate` can stay: cosign checks the identity
+// and the chain of that certificate too, or refuses it (2.6.1 and 3.1.7).
 const NOT_FOR_VERIFY: [&str; 8] = [
     "attachment",
     "certificate-identity",
@@ -138,6 +151,18 @@ const NOT_FOR_VERIFY: [&str; 8] = [
     "key",
     "local-image",
     "sk",
+];
+// Another signer, or another signature or certificate than those in the bundle. The last one can turn
+// off the reader of the bundle.
+const NOT_FOR_VERIFY_BLOB: [&str; 8] = [
+    "certificate",
+    "certificate-identity",
+    "certificate-identity-regexp",
+    "certificate-oidc-issuer-regexp",
+    "key",
+    "signature",
+    "sk",
+    "new-bundle-format",
 ];
 // A signature for something else than the pushed digest, or one that stays out of the registry.
 const NOT_FOR_SIGN: [&str; 3] = ["attachment", "payload", "upload"];
@@ -213,12 +238,15 @@ fn cosign_attest_args(image_ref: &str, sbom: &Path, predicate_type: &str) -> Vec
     ]
 }
 
-/// The signer identity that `verify` asks cosign to match: an exact value, or a pattern.
+/// The signer identity that `verify` and `pack github` ask cosign to match: an exact value, or a
+/// pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CertificateIdentity {
-    /// `--certificate-identity`: the identity must equal this value.
+    /// `--certificate-identity`, or `--asset-certificate-identity` of `pack github`: the identity
+    /// must equal this value.
     Exact(String),
-    /// `--certificate-identity-regexp`: the identity must match this pattern.
+    /// `--certificate-identity-regexp`, or `--asset-certificate-identity-regexp` of `pack github`:
+    /// the identity must match this pattern.
     Regexp(String),
 }
 
@@ -367,6 +395,26 @@ fn cosign_verify_attestation_args(
     args
 }
 
+/// Check the keyless signature on the file `blob` with cosign. `bundle` is a Sigstore bundle with a
+/// signature of a file: see [`crate::fetch::github::require_file_signature`]. On a pass, `cosign
+/// verify-blob` only exits 0 and prints "Verified OK", with no signer or digest to compare.
+///
+/// # Errors
+///
+/// Fails when the signature is not good for `blob`, `identity` and `issuer`, and when cosign is
+/// missing, fails for another reason, or runs past its time limit.
+pub fn cosign_verify_blob(
+    blob: &Path,
+    bundle: &Path,
+    identity: &CertificateIdentity,
+    issuer: &str,
+) -> Result<()> {
+    let mut args: Vec<OsString> = vec!["verify-blob".into(), "--bundle".into(), bundle.into()];
+    args.extend(identity_args(identity, issuer));
+    args.push(blob.into());
+    run_cosign(&args, &NOT_FOR_VERIFY_BLOB, Io::Captured, Reads::Nothing).map(|_| ())
+}
+
 fn identity_args(identity: &CertificateIdentity, issuer: &str) -> [OsString; 4] {
     [
         identity.flag().into(),
@@ -448,9 +496,10 @@ impl ScanSummary {
     }
 }
 
-/// Scan the staged `rootfs` with grype and return the severity breakdown, and what grype could not
-/// write or read. A missing grype is a clear error, never a silent skip. Gating is the caller's job
-/// (see `at_or_above`); grype is run without `--fail-on`, so a non-zero exit is a real tool failure.
+/// Scan the staged `rootfs` with grype and return the severity breakdown, whether grype can have a
+/// limit of its own (`parse_grype`), and what it could not write or read. A missing grype is a clear
+/// error, never a silent skip. Gating is the caller's job (see `at_or_above`); grype is run without
+/// `--fail-on`, so a non-zero exit is a real tool failure.
 ///
 /// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
 /// reads which functions each Go program links and drops a Go finding whose functions are not
@@ -460,9 +509,10 @@ impl ScanSummary {
 /// # Errors
 ///
 /// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
-pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
+pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, bool, Option<Loss>)> {
     let (out, loss) = grype_json(rootfs)?;
-    Ok((parse_grype(&out)?, loss))
+    let (summary, own_limit) = parse_grype(&out)?;
+    Ok((summary, own_limit, loss))
 }
 
 fn grype_json(rootfs: &Path) -> Result<(Vec<u8>, Option<Loss>)> {
@@ -663,10 +713,14 @@ fn reason_of(e: &std::io::Error) -> (&'static str, &'static str) {
     *known.unwrap_or(&ANOTHER)
 }
 
-fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
+// Also returns whether grype's own configuration can hold a `fail-on-severity`, from any file or
+// variable that grype reads. It is empty in the report when unset. A report without it counts as a limit.
+fn parse_grype(json: &[u8]) -> Result<(ScanSummary, bool)> {
     #[derive(serde::Deserialize)]
     struct Doc {
         matches: Vec<Match>,
+        #[serde(default)]
+        descriptor: serde_json::Value,
     }
     #[derive(serde::Deserialize)]
     struct Match {
@@ -690,7 +744,8 @@ fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
         }
         s.total += 1;
     }
-    Ok(s)
+    let own_limit = doc.descriptor["configuration"]["fail-on-severity"] != "";
+    Ok((s, own_limit))
 }
 
 // Where a tool's stdin and stderr go. stdout is always captured, so `--format json` on
@@ -1956,7 +2011,7 @@ mod tests {
             {"vulnerability":{"severity":"Unknown"}},
             {"vulnerability":{"severity":""}}
         ]}"#;
-        let s = parse_grype(json).unwrap();
+        let (s, _) = parse_grype(json).unwrap();
         assert_eq!(s.critical, 1);
         assert_eq!(s.high, 2);
         assert_eq!(s.low, 1);
@@ -1966,9 +2021,25 @@ mod tests {
 
     #[test]
     fn empty_matches_is_a_clean_zero() {
-        let s = parse_grype(br#"{"matches":[]}"#).unwrap();
+        let (s, _) = parse_grype(br#"{"matches":[]}"#).unwrap();
         assert_eq!(s, ScanSummary::default());
         assert_eq!(s.at_or_above(Severity::Negligible), 0);
+    }
+
+    #[test]
+    fn only_an_empty_fail_on_severity_says_that_grype_has_no_limit() {
+        for (configuration, limit) in [
+            (r#"{"fail-on-severity":""}"#, false),
+            (r#"{"fail-on-severity":"High"}"#, true),
+            (r#"{"fail-on-severity":null}"#, true),
+            ("{}", true),
+            ("null", true),
+        ] {
+            let json =
+                format!(r#"{{"matches":[],"descriptor":{{"configuration":{configuration}}}}}"#);
+            assert_eq!(parse_grype(json.as_bytes()).unwrap().1, limit, "{json}");
+        }
+        assert!(parse_grype(br#"{"matches":[]}"#).unwrap().1);
     }
 
     #[test]

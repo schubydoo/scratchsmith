@@ -46,6 +46,8 @@ if tests pass — flag it Important:
    2.x" in `docs/deprecations.md`.
    For the fix of a wrong exit `0`, it is an entry under "History of the exit codes" in
    `docs/reference.md`. The special cases under "Exit codes" there are part of the contract too.
+   A gate such as `--max-size` or `--scan-fail-on` that gives another result because a fix corrected what
+   the image holds, or what `pack` finds in it, is no contract break. The changeset must name the effect.
    If the PR also edits `COMPATIBILITY.md`, judge its code by the text on the base branch. Every
    edit of that file needs the maintainer's approval, so flag it as Important if the PR lacks the
    label `contract-change`. Only the maintainer sets that label: an agent never does.

@@ -313,9 +313,9 @@ lists a command, are refused in the same way.
 Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
 If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
-The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download. The download fails
-sooner if a server does not accept the connection within 30 seconds, or then sends nothing for 60
-seconds.
+The limits are 500 MB for the file, 1 MB for [its signature file](#check-who-signed-the-file), 2 GB
+unpacked and 30 minutes for the download. The download fails sooner if a server does not accept the
+connection within 30 seconds, or then sends nothing for 60 seconds.
 
 The [`[fetch]` table](configuration.md) can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a [profile](configuration.md#profiles). A profile's
@@ -340,3 +340,38 @@ sha256 = "785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"
 ```sh
 scratchsmith pack --config scratchsmith.toml --profile arm64
 ```
+
+### Check who signed the file
+
+From 2.8, `pack github` can also check who signed the release file, if the release has a signature for
+that same file. You need [cosign](https://github.com/sigstore/cosign) 2.6 or later:
+
+```sh
+scratchsmith pack github sigstore/gitsign@v0.18.0 \
+  --asset gitsign_0.18.0_linux_amd64 \
+  --sha256 2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483 \
+  --asset-bundle gitsign_0.18.0_linux_amd64.bundle \
+  --asset-certificate-identity https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0 \
+  --asset-certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+- `--asset-certificate-identity` is the exact signer: an email, or the URL of a workflow. For a pattern,
+  use `--asset-certificate-identity-regexp` instead. It must start with `^`, and it matches only from the
+  start of the identity. End it with `$` if nothing may follow. An invalid pattern, or one without `^`,
+  exits `2`, and a few valid patterns are not taken, such as one with `\Q...\E`, `\p{L}`, a named group
+  or `(?i:...)`. To ignore case, start the whole pattern with `^(?i)`.
+- `--asset-certificate-oidc-issuer` is the issuer that the signer's certificate must name.
+- `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
+  `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`).
+
+These three go together, and `--sha256` is still required. If one is missing, the pack exits `2`. If the
+check fails or cannot run, it exits `1`, and nothing is unpacked or packed.
+
+The signature must be of the `--asset` file itself. A signature of a checksum file, an attestation, such as
+one from GitHub, and the older bundle form of cosign 2 all exit `1`.
+
+The check proves who signed these bytes, not who built them or that they are safe. The
+[JSON report](reference.md#the-pack-json-report) shows it too.
+
+The `COSIGN_*` variables that would replace the signer, the certificate, the signature or the key do not
+apply. Those for cosign's trusted roots and its transparency log do.

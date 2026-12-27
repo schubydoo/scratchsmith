@@ -27,7 +27,7 @@ pub struct Request {
 /// with no leading `^`, or an SBOM check of an image index. Any other error means that a check
 /// failed or could not run, or that the pattern is not a valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
-    check_anchored(&req.identity)?;
+    check_anchored(&req.identity, "--certificate-identity-regexp")?;
     let reference = crate::registry::parse_image_reference(&req.image)?;
     crate::supplychain::check_cosign_to_verify()?;
     let resolved = crate::registry::resolve(&reference)?;
@@ -76,8 +76,8 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
 
 // cosign matches a pattern anywhere in the identity, so one with no leading `^` passes for a
 // longer identity that contains it. Refused now, because a later release can relax the rule
-// but not add it.
-fn check_anchored(identity: &CertificateIdentity) -> Result<()> {
+// but not add it. `flag` is the one that takes the pattern.
+pub(crate) fn check_anchored(identity: &CertificateIdentity, flag: &str) -> Result<()> {
     match identity {
         CertificateIdentity::Regexp(pattern) if !pattern.starts_with('^') => {
             // Not `escape_for_display`: it would double each backslash of an honest pattern.
@@ -85,7 +85,7 @@ fn check_anchored(identity: &CertificateIdentity) -> Result<()> {
             bail!(UsageError(format!(
                 "the pattern {pattern} does not start with ^, so cosign matches it anywhere in \
                  the identity, and a longer identity that contains it passes too. Anchor it, \
-                 for example: --certificate-identity-regexp '^{pattern}'"
+                 for example: {flag} '^{pattern}'"
             )))
         }
         _ => Ok(()),
@@ -94,7 +94,7 @@ fn check_anchored(identity: &CertificateIdentity) -> Result<()> {
 
 // The `^` of `^a|b` holds only for the first alternative, so the whole pattern goes in a group
 // behind an anchor of its own.
-fn anchor_whole(identity: &CertificateIdentity) -> Result<CertificateIdentity> {
+pub(crate) fn anchor_whole(identity: &CertificateIdentity) -> Result<CertificateIdentity> {
     let CertificateIdentity::Regexp(pattern) = identity else {
         return Ok(identity.clone());
     };
@@ -221,6 +221,10 @@ mod tests {
         })
     }
 
+    fn checked(identity: &CertificateIdentity) -> Result<()> {
+        check_anchored(identity, "--certificate-identity-regexp")
+    }
+
     #[test]
     fn the_whole_pattern_is_anchored() {
         for pattern in [
@@ -297,8 +301,7 @@ mod tests {
 
     #[test]
     fn an_unanchored_pattern_is_a_usage_refusal() {
-        let err =
-            check_anchored(&CertificateIdentity::Regexp("github\\.com/you/".into())).unwrap_err();
+        let err = checked(&CertificateIdentity::Regexp("github\\.com/you/".into())).unwrap_err();
         assert!(crate::error::is_usage(&err));
         assert!(
             err.to_string().contains("'^github\\.com/you/'"),
@@ -310,7 +313,7 @@ mod tests {
     fn an_unanchored_pattern_cannot_forge_a_line() {
         // TASK-683. The backslash of an honest pattern stays single: see the test above.
         let pattern = "a\nerror: forged";
-        let err = check_anchored(&CertificateIdentity::Regexp(pattern.into())).unwrap_err();
+        let err = checked(&CertificateIdentity::Regexp(pattern.into())).unwrap_err();
         let err = err.to_string();
         assert!(!err.contains('\n'), "{err}");
         assert!(err.contains("the pattern a\\nerror: forged does"), "{err}");
@@ -319,12 +322,12 @@ mod tests {
 
     #[test]
     fn an_anchored_pattern_passes() {
-        check_anchored(&CertificateIdentity::Regexp("^github\\.com/you/".into())).unwrap();
+        checked(&CertificateIdentity::Regexp("^github\\.com/you/".into())).unwrap();
     }
 
     // An exact identity is not a pattern, so it needs no anchor.
     #[test]
     fn an_exact_identity_passes_unanchored() {
-        check_anchored(&CertificateIdentity::Exact("me@example.com".into())).unwrap();
+        checked(&CertificateIdentity::Exact("me@example.com".into())).unwrap();
     }
 }

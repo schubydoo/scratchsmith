@@ -55,6 +55,7 @@ fn request(asset: &str, member: Option<&str>, sha256: String) -> Request {
         asset: Some(asset.into()),
         member: member.map(Into::into),
         sha256: Some(sha256),
+        ..Options::default()
     };
     Request::new("o/r@v1.0.0", options, NamedIn::CommandLine).unwrap()
 }
@@ -216,6 +217,7 @@ fn a_request_needs_a_file_and_its_hash() {
             asset: asset.map(Into::into),
             member: member.map(Into::into),
             sha256: sha256.map(Into::into),
+            ..Options::default()
         };
         let request = Request::new("o/r@v1", options.clone(), NamedIn::CommandLine);
         // Only a source in the config makes its keys count, so only then does an error name one.
@@ -326,6 +328,7 @@ fn a_raw_program_is_fetched_and_the_token_goes_to_the_api_alone() {
             "digest": format!("sha256:{}", sha256(PROGRAM)),
             "builder": "none",
             "verified": ["user-sha256"],
+            "signer": null,
             "cgo": null,
             "confinement": null,
         })
@@ -923,4 +926,559 @@ fn a_release_program_takes_no_library_from_the_temporary_directory() {
         );
         std::fs::copy(temp.join("lib/libfoo.so"), dir.join("libfoo.so")).unwrap();
     }
+}
+
+const IDENTITY: &str = "https://github.com/o/r/.github/workflows/release.yml@refs/tags/v1.0.0";
+const ISSUER: &str = "https://token.actions.githubusercontent.com";
+const BUNDLE_NAME: &str = "tool.sigstore.json";
+
+// A bundle with the shape that cosign 3 writes.
+fn bundle() -> serde_json::Value {
+    serde_json::json!({
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": { "certificate": { "rawBytes": "AA==" } },
+        "messageSignature": { "signature": "AA==" },
+    })
+}
+
+fn signed_options() -> Options {
+    Options {
+        asset: Some("tool".into()),
+        sha256: Some(sha256(PROGRAM)),
+        certificate_identity: Some(IDENTITY.into()),
+        certificate_oidc_issuer: Some(ISSUER.into()),
+        bundle: Some(BUNDLE_NAME.into()),
+        ..Options::default()
+    }
+}
+
+fn signed_request() -> Request {
+    Request::new("o/r@v1.0.0", signed_options(), NamedIn::CommandLine).unwrap()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one table
+fn a_signature_check_needs_one_signer_an_issuer_and_a_bundle() {
+    let some = |value: &str| Some(value.to_string());
+    let full = signed_options();
+    let pattern = |pattern: &str| Options {
+        certificate_identity: None,
+        certificate_identity_regexp: some(pattern),
+        ..signed_options()
+    };
+    for (options, says) in [
+        (
+            Options {
+                certificate_identity: None,
+                ..full.clone()
+            },
+            "or a pattern for it with --asset-certificate-identity-regexp. Pass \
+             --asset-certificate-identity",
+        ),
+        (
+            Options {
+                certificate_oidc_issuer: None,
+                ..full.clone()
+            },
+            "Pass --asset-certificate-oidc-issuer",
+        ),
+        (
+            Options {
+                bundle: None,
+                ..full.clone()
+            },
+            "Pass --asset-bundle",
+        ),
+        (
+            Options {
+                certificate_identity_regexp: some("^a"),
+                ..full.clone()
+            },
+            "both name the signer. Keep one of them",
+        ),
+        (
+            Options {
+                certificate_identity: some(""),
+                ..full.clone()
+            },
+            "is empty",
+        ),
+        (
+            Options {
+                certificate_oidc_issuer: some(""),
+                ..full.clone()
+            },
+            "is empty",
+        ),
+        (
+            Options {
+                bundle: some("../b\n"),
+                ..full.clone()
+            },
+            "takes the plain name of a release file, not \"../b\\n\"",
+        ),
+        (
+            Options {
+                sha256: None,
+                ..full.clone()
+            },
+            "a GitHub source needs the SHA-256 of the release file. Pass --sha256 <HEX>",
+        ),
+        (
+            pattern("https://github"),
+            "for example: --asset-certificate-identity-regexp '^https://github'",
+        ),
+        (pattern(""), "is empty"),
+        (pattern("^a)|(b"), "is not a valid regular expression"),
+        (
+            pattern("^(a"),
+            "does not take the pattern ^(a: unclosed group",
+        ),
+        (pattern("^[a"), "does not take the pattern ^[a: "),
+        (pattern("^(?!a)"), "look-around"),
+        (pattern("^a\\"), "does not take the pattern"),
+        (pattern("^\n["), "does not take the pattern ^\\n[: "),
+    ] {
+        for named_in in [NamedIn::CommandLine, NamedIn::Config] {
+            let err = Request::new("o/r@v1", options.clone(), named_in).unwrap_err();
+            assert!(err.contains(says), "{options:?}: {err}");
+            assert!(!err.chars().any(crate::display::breaks_a_line), "{err:?}");
+        }
+        let err = Request::new("o/r@v1", options.clone(), NamedIn::CommandLine).unwrap_err();
+        assert!(err.contains(says) && !err.contains("[fetch]"), "{err}");
+    }
+    let err = Request::new(
+        "o/r@v1",
+        Options {
+            bundle: None,
+            ..full.clone()
+        },
+        NamedIn::Config,
+    );
+    assert!(err
+        .unwrap_err()
+        .ends_with("Pass --asset-bundle, or set `asset-bundle` in [fetch]"));
+    for good in [
+        r"^https://github\.com/o/r/\.github/workflows/[^/]+@refs/tags/v\d+$",
+        "^a|b",
+    ] {
+        Request::new("o/r@v1", pattern(good), NamedIn::CommandLine).unwrap();
+    }
+
+    // A flag of either form replaces the key of the other, and each other flag its own key.
+    let flag = Options {
+        certificate_identity_regexp: some("^a"),
+        ..Options::default()
+    };
+    let both = flag.or(full.clone());
+    assert_eq!(both, pattern("^a"));
+    let flags = Options {
+        certificate_identity: some("me"),
+        certificate_oidc_issuer: some("i"),
+        bundle: some("b"),
+        ..Options::default()
+    };
+    let both = flags.or(pattern("^a"));
+    assert_eq!(both.certificate_identity_regexp, None);
+    assert_eq!(both.certificate_identity.as_deref(), Some("me"));
+    assert_eq!(both.certificate_oidc_issuer.as_deref(), Some("i"));
+    assert_eq!(both.bundle.as_deref(), Some("b"));
+    assert_eq!(Options::default().or(full.clone()), full);
+}
+
+#[test]
+fn only_a_bundle_with_a_signature_of_a_file_is_read() {
+    require_file_signature(bundle().to_string().as_bytes()).unwrap();
+    let with = |key: &str, value: serde_json::Value| {
+        let mut bundle = bundle();
+        bundle[key] = value;
+        bundle.to_string()
+    };
+    let attestation = "it holds an attestation, not a signature of the file";
+    let other = "it is not a Sigstore bundle with a signature of a file";
+    let older = r#"{"base64Signature":"AA==","cert":"AA==","rekorBundle":{}}"#;
+    for (json, says) in [
+        (with("dsseEnvelope", serde_json::json!({})), attestation),
+        (with("dsse_envelope", serde_json::json!({})), attestation),
+        (older.to_string(), other),
+        // Go reads this as `cert`.
+        (with("CERT", "AA==".into()), other),
+        (with("messageSignature", serde_json::Value::Null), other),
+        ("{}".into(), other),
+        ("[]".into(), "it is not a cosign bundle"),
+        ("\u{1b}[2J".into(), "it is not a cosign bundle"),
+        (String::new(), "it is not a cosign bundle"),
+    ] {
+        let err = require_file_signature(json.as_bytes())
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with(says), "{json}: {err}");
+    }
+}
+
+// A cosign that logs its arguments and the variables that it gets, and keeps the two files. Its
+// check is a comparison with what is in `$SIGNED`, in the place of the signature.
+const FAKE_COSIGN: &str = r#"#!/bin/sh
+echo "$*" >> "$ASKED"
+[ "$1" = verify-blob ] || exit "${VERSION_EXIT:-0}"
+env | grep '^COSIGN' >> "$ASKED"
+[ -f "$SIGNED" ] || exit 9
+cp "$3" "$ASKED.bundle"
+cmp -s "$8" "$SIGNED" || { echo 'Error: failed to verify signature' >&2; exit 1; }
+[ "$5" = "$IDENTITY" ] || { echo 'Error: no matching CertificateIdentity found' >&2; exit 1; }
+[ "$7" = "$ISSUER" ] || { echo 'Error: no matching issuer' >&2; exit 1; }
+echo 'Verified OK' >&2
+"#;
+
+// The release `v1.0.0` with a program and the bundle for it.
+fn signed_release(program: &[u8], bundle: &str) -> Fake {
+    let fake = Fake::serving("tool", program);
+    block_on(fake.api.reset());
+    fake.release(&serde_json::json!({
+        "tag_name": "v1.0.0",
+        "assets": [
+            { "id": 7, "name": "tool", "size": program.len() },
+            { "id": 8, "name": BUNDLE_NAME, "size": bundle.len() },
+        ],
+    }));
+    fake.redirect(&format!("{}{STORED}?sig=secret", fake.files.uri()));
+    fake.on_api(
+        "/repos/o/r/releases/assets/8",
+        ResponseTemplate::new(200).set_body_string(bundle),
+    );
+    fake
+}
+
+// The child has the fake cosign first in its `PATH`, and a `TMPDIR` of its own.
+#[test]
+#[allow(clippy::too_many_lines)] // one child process for every case
+fn cosign_checks_the_signer_of_the_file() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_GITHUB_SIGNER";
+    if std::env::var_os(CHILD).is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name).into_os_string();
+        std::fs::create_dir(at("bin")).unwrap();
+        std::fs::create_dir(at("tmp")).unwrap();
+        crate::test_support::write_program(Path::new(&at("bin/cosign")), FAKE_COSIGN);
+        std::fs::write(at("signed"), PROGRAM).unwrap();
+        let mut path = at("bin");
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        crate::test_support::rerun(
+            "fetch::github::tests::cosign_checks_the_signer_of_the_file",
+            [
+                (CHILD, "1".into()),
+                ("PATH", path),
+                ("TMPDIR", at("tmp")),
+                ("ASKED", at("asked")),
+                ("SIGNED", at("signed")),
+                ("IDENTITY", IDENTITY.into()),
+                ("ISSUER", ISSUER.into()),
+                ("COSIGN_KEY", "k".into()),
+                ("COSIGN_SK", "true".into()),
+                ("COSIGN_CERTIFICATE", "c".into()),
+                ("COSIGN_SIGNATURE", "s".into()),
+                ("COSIGN_CERTIFICATE_IDENTITY", "i".into()),
+                ("COSIGN_CERTIFICATE_IDENTITY_REGEXP", ".*".into()),
+                ("COSIGN_CERTIFICATE-IDENTITY-REGEXP", ".*".into()),
+                ("COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP", ".*".into()),
+                ("COSIGN_NEW_BUNDLE_FORMAT", "false".into()),
+                ("COSIGN_TRUSTED_ROOT", "mine".into()),
+            ],
+        )
+        .unwrap();
+        return;
+    }
+    let temp = std::env::temp_dir();
+    let asked = std::env::var("ASKED").unwrap();
+    let log = || {
+        let text = std::fs::read_to_string(&asked).unwrap_or_default();
+        let _ = std::fs::remove_file(&asked);
+        text
+    };
+    let empty = || std::fs::read_dir(&temp).unwrap().count() == 0;
+
+    let json = bundle().to_string();
+    let fake = signed_release(PROGRAM, &json);
+    let fetched = fake.fetch(&signed_request()).unwrap();
+    assert_eq!(std::fs::read(&fetched.binary).unwrap(), PROGRAM);
+    let report = &fetched.source.report;
+    assert_eq!(report.verified, ["user-sha256", "cosign-identity"]);
+    assert_eq!(
+        serde_json::to_value(&report.signer).unwrap(),
+        serde_json::json!({
+            "identity": IDENTITY,
+            "identity_is_regexp": false,
+            "issuer": ISSUER,
+        })
+    );
+    // Only the program is left, not the copies for cosign.
+    assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 1);
+    drop(fetched);
+    let said = log();
+    let lines: Vec<&str> = said.lines().collect();
+    let [version, check, root] = lines[..] else {
+        panic!("{said}")
+    };
+    assert_eq!(version, "version");
+    let words: Vec<&str> = check.split(' ').collect();
+    assert_eq!(words[..2], ["verify-blob", "--bundle"]);
+    let ours = temp.join("scratchsmith-signature-");
+    for (path, name) in [(words[2], "/bundle.json"), (words[7], "/file")] {
+        assert!(path.starts_with(ours.to_str().unwrap()), "{path}");
+        assert!(path.ends_with(name), "{path}");
+    }
+    assert_eq!(
+        words[3..7],
+        [
+            "--certificate-identity",
+            IDENTITY,
+            "--certificate-oidc-issuer",
+            ISSUER
+        ]
+    );
+    // The user's own roots stay, and nothing that replaces the check does.
+    assert_eq!(root, "COSIGN_TRUSTED_ROOT=mine");
+    assert_eq!(
+        std::fs::read_to_string(format!("{asked}.bundle")).unwrap(),
+        json
+    );
+
+    // The whole pattern is anchored, and the report has the user's own.
+    let by_pattern = Options {
+        certificate_identity: None,
+        certificate_identity_regexp: Some("^a|b".into()),
+        ..signed_options()
+    };
+    let by_pattern = Request::new("o/r@v1.0.0", by_pattern, NamedIn::Config).unwrap();
+    let err = fake.refusal(&by_pattern);
+    assert!(
+        err.contains(&format!(
+            "in \"tool.sigstore.json\" by ^a|b, issued by {ISSUER}: cosign"
+        )),
+        "{err}"
+    );
+    assert!(log().contains(" --certificate-identity-regexp ^(?:^a|b) "));
+
+    let other = Request::new(
+        "o/r@v1.0.0",
+        Options {
+            certificate_oidc_issuer: Some("https://other.example".into()),
+            ..signed_options()
+        },
+        NamedIn::CommandLine,
+    )
+    .unwrap();
+    let err = fake.refusal(&other);
+    assert!(err.contains("no matching issuer"), "{err}");
+
+    // Another file, with the hash that the user gave. Not an ELF program, so opening it would give
+    // another error.
+    let changed = Request {
+        sha256: sha256(b"changed"),
+        ..signed_request()
+    };
+    let err = signed_release(b"changed", &json).refusal(&changed);
+    assert!(
+        err.starts_with("the signature check of \"tool\" failed, so nothing was packed.")
+            && err.ends_with("cosign failed: Error: failed to verify signature"),
+        "{err}"
+    );
+    log();
+
+    // A wrong hash comes first, and cosign does not see the file.
+    let err = signed_release(b"changed", &json).refusal(&signed_request());
+    assert!(err.contains("The file was not opened"), "{err}");
+    assert_eq!(log(), "version\n");
+
+    // Each of these fails before the download of the program.
+    let mut attestation = bundle();
+    attestation["dsseEnvelope"] = serde_json::json!({});
+    let large = format!("{json}{}", " ".repeat(1_000_000));
+    for (fake, says) in [
+        (
+            Fake::serving("tool", PROGRAM),
+            "the release \"v1.0.0\" has no file \"tool.sigstore.json\". Its files: \"tool\"",
+        ),
+        (
+            signed_release(PROGRAM, &attestation.to_string()),
+            "reading the signature bundle \"tool.sigstore.json\": it holds an attestation",
+        ),
+        (
+            signed_release(PROGRAM, &large),
+            "the signature bundle \"tool.sigstore.json\" is larger than the limit of",
+        ),
+    ] {
+        let err = fake.refusal(&signed_request());
+        assert!(err.contains(says), "{err}");
+        assert_eq!(log(), "version\n");
+        assert_eq!(sent(&fake.files).len(), 0);
+    }
+    assert!(empty(), "a refusal left a file behind");
+}
+
+// The child's `PATH` has no cosign.
+#[test]
+fn a_missing_cosign_fails_before_the_download() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_GITHUB_NO_COSIGN";
+    if std::env::var_os(CHILD).is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::test_support::rerun(
+            "fetch::github::tests::a_missing_cosign_fails_before_the_download",
+            [
+                (CHILD, std::ffi::OsStr::new("1")),
+                ("PATH", tmp.path().as_os_str()),
+            ],
+        )
+        .unwrap();
+        return;
+    }
+    let fake = signed_release(PROGRAM, &bundle().to_string());
+    let err = fake.refusal(&signed_request());
+    assert_eq!(
+        err,
+        "the check of the release file's signature needs cosign, so nothing was downloaded: \
+         cosign not found; install cosign: https://github.com/sigstore/cosign"
+    );
+    assert_eq!(sent(&fake.api).len(), 0);
+    // Without the check, no cosign is needed.
+    fake.fetch(&request("tool", None, sha256(PROGRAM))).unwrap();
+}
+
+// cosign has Go's regexp. Go 1.24 refuses each pattern of the first list but the marked ones, which
+// it reads in another way, or which an older Go refuses. The parser alone takes them all.
+#[test]
+fn only_a_pattern_that_cosign_can_read_is_taken() {
+    let checked = |pattern: &str| {
+        let options = Options {
+            certificate_identity: None,
+            certificate_identity_regexp: Some(pattern.to_string()),
+            ..signed_options()
+        };
+        Request::new("o/r@v1", options, NamedIn::CommandLine).map(|_| ())
+    };
+    for (pattern, part) in [
+        ("^https{1001}", "{1001}"),
+        ("^a{1,1001}", "{1,1001}"),
+        ("^a{1001,}?", "{1001,}?"),
+        ("^(a{100}){11}", "{100}"),
+        ("^((a{1000})*|b){2}", "{1000}"),
+        ("^a**", "*"),
+        ("^a{2}{3}", "{3}"),
+        ("^a{02}", "{02}"),     // Go: plain text
+        ("^a{2, 3}", "{2, 3}"), // Go: plain text
+        ("^(?x)", "(?x)"),
+        ("^(?i-u)a", "(?i-u)"),
+        ("^(?R)a", "(?R)"),
+        (r"^https\p{Foo}", r"\p{Foo}"),
+        (r"^\PX", r"\PX"),
+        (r"^[a\p{Letter}]", r"\p{Letter}"),
+        (r"^a\b{start}", r"\b{start}"), // Go: a boundary, then plain text
+        (r"^a\>", r"\>"),               // Go: a plain `>`
+        (r"^\u0041", r"\u0041"),
+        (r"^\U{41}", r"\U{41}"),
+        (r"^[\u0041]", r"\u0041"),
+        (r"^[a-\u007a]", r"a-\u007a"),
+        ("^[a--b]", "[a--b]"),
+        ("^[a&&b]", "[a&&b]"), // Go: plain characters
+        ("^[[:foo:]]", "[:foo:]"),
+        ("^[--a]", "[--a]"),   // Go: a range
+        ("^[^]-a]", "[^]-a]"), // Go: a range
+        ("^(?P<n.m>a)", "(?P<n.m>a)"),
+        ("^(?<n>a)", "(?<n>a)"), // Go: from 1.22 on
+        // Go: `b` matches the first four, and not the fifth.
+        ("^(?:(?i:b)c|B)", "(?i:b)"),
+        ("^(?:[Bb]c|B)", "[Bb]"),
+        (r"^(?:[\x62B]c|B)", r"[\x62B]"),
+        ("^(?:(?:b|B)c|B)", "(?:b|B)"),
+        (r"^(?:B\d|(?i)b)", "(?i)"),
+        // More of these forms. Go is not wrong for each of them.
+        ("^a(?i)b", "(?i)"),
+        ("^(?i)(?s)a", "(?s)"),
+        ("^(?-i:a)", "(?-i:a)"),
+        ("^(?-i)([Bb]{2}c|B{2})", "[Bb]"),
+        ("^(?:[A-Aa]c|A)", "[A-Aa]"),
+        ("^(?:[BbB]c|B)", "[BbB]"),
+        ("^(?:[Ā-ā]c|Ā)", "[Ā-ā]"),
+        ("^(?:[éÉ]a|É)", "[éÉ]"),
+        (
+            r"^(?:[^\x00-AC-ac-\x{10FFFF}]c|B)",
+            r"[^\x00-AC-ac-\x{10FFFF}]",
+        ),
+        (r"^(?:[^\Wac-zAC-Z\d_]c|B)", r"[^\Wac-zAC-Z\d_]"),
+        ("^(?:[^[:^alpha:]ac-zAC-Z]c|B)", "[^[:^alpha:]ac-zAC-Z]"),
+    ] {
+        let want = format!("cosign may refuse {part} there, or match something else with it");
+        let err = checked(pattern).unwrap_err();
+        assert!(err.ends_with(&want), "{pattern}: {err}");
+    }
+    let long = |length: usize| format!("^{}", "a".repeat(length - 1));
+    let err = checked(&long(1001)).unwrap_err();
+    assert!(err.ends_with(": it is longer than 1000 bytes"), "{err}");
+    // Go takes each of these.
+    for pattern in [
+        &long(1000),
+        r"^[\w.%+-]+@example\.(com|org)$",
+        r"^(?i)https://(?:a|b)/[^/]*?/\x41\x{42}\t(?:[Bb]c|B)",
+        "^(?ms-U)a.",
+        r"^[Oo]wner/(?:[Oo])(a|A)(?:[a-c]|[A-a]|[ab]|[aB]|[a-z]|[^/]|[^\s]|x|)",
+        "^((a{10}){10}){10}(a{0}){1000}b{2,}?c{2,3}",
+        "^(a*)*",
+        r"\A?\b\B[[:alpha:]\d-][]a][-a][a-z\n]\/|\z",
+        "^()||a",
+    ] {
+        // `check_anchored` wants a `^` first, which is not the subject here.
+        super::pattern::check(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+    }
+}
+
+// The child half of the test below. The fake cosign does not end, so the signal ends the fetch.
+#[test]
+fn is_ended_while_cosign_runs() {
+    if std::env::var_os(COSIGN_PID).is_some() {
+        let _ = signed_release(PROGRAM, &bundle().to_string()).fetch(&signed_request());
+        panic!("the check ended");
+    }
+}
+
+const COSIGN_PID: &str = "SCRATCHSMITH_TEST_GITHUB_COSIGN_PID";
+
+// The copy of the release file for cosign has a name, and it can be large.
+#[test]
+fn a_signal_removes_the_copy_for_cosign() {
+    use std::os::unix::process::ExitStatusExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    std::fs::create_dir(at("bin")).unwrap();
+    std::fs::create_dir(at("tmp")).unwrap();
+    let cosign = format!(
+        "#!/bin/sh\n[ \"$1\" = verify-blob ] || exit 0\necho $$ > \"${COSIGN_PID}.new\"\n\
+         /bin/mv \"${COSIGN_PID}.new\" \"${COSIGN_PID}\"\nexec /bin/sleep 60\n"
+    );
+    crate::test_support::write_program(&at("bin/cosign"), cosign);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "fetch::github::tests::is_ended_while_cosign_runs",
+            "--exact",
+        ])
+        .env(COSIGN_PID, at("pid"))
+        .env("PATH", at("bin"))
+        .env("TMPDIR", at("tmp"))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while !at("pid").exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left = || std::fs::read_dir(at("tmp")).unwrap().count();
+    let (asked, before) = (std::fs::read_to_string(at("pid")), left());
+    let pid = rustix::process::Pid::from_child(&child);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(before, 1, "no copy to remove");
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert_eq!(left(), 0, "the copy stayed");
+    let asked = asked.unwrap().trim().parse().unwrap();
+    assert!(crate::test_support::ended(asked), "cosign runs on");
 }

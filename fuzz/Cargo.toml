@@ -163,6 +163,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "github_bundle"
+path = "fuzz_targets/github_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "github_archive"
 path = "fuzz_targets/github_archive.rs"
 test = false

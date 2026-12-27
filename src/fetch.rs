@@ -287,8 +287,11 @@ pub struct SourceReport {
     pub builder: String,
     /// The integrity checks that applied: `go-sumdb` when the Go command checked the module
     /// against the checksum database, `user-sha256` when the release file had the hash that the
-    /// user gave.
+    /// user gave, `cosign-identity` when it also had a signature by `signer`.
     pub verified: Vec<String>,
+    /// Who signed the release file, when cosign checked that (`--asset-certificate-identity`). It
+    /// does not say who built the program.
+    pub signer: Option<github::Signer>,
     /// Whether the build had cgo on (`go`). `None` for a release file, which was not built here.
     pub cgo: Option<bool>,
     /// How the build was confined (`--cgo-confine`). `None` when it was not.
@@ -472,6 +475,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo) -> Result<Fetched> {
         } else {
             Vec::new()
         },
+        signer: None,
         cgo: Some(cgo != Cgo::Off),
         confinement: (cgo == Cgo::Confined).then(|| Confinement {
             landlock: crate::confine::NEEDED_VERSION.into(),

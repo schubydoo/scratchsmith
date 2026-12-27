@@ -110,6 +110,25 @@
       ],
       "type": "object"
     },
+    "Signer": {
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "identity_is_regexp": {
+          "type": "boolean"
+        },
+        "issuer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "identity_is_regexp",
+        "issuer"
+      ],
+      "type": "object"
+    },
     "SizeEntry": {
       "properties": {
         "after": {
@@ -212,6 +231,16 @@
         "name": {
           "type": "string"
         },
+        "signer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Signer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "spec": {
           "type": "string"
         },
@@ -234,6 +263,7 @@
         "digest",
         "ecosystem",
         "name",
+        "signer",
         "spec",
         "verified",
         "version"
