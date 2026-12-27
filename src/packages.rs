@@ -841,9 +841,10 @@ pub struct DpkgParse {
     pub record_files: Vec<String>,
 }
 
-/// Run every reader of `dpkg-query` output over one text. A text-level entry point for
-/// fuzzing. The text comes from a tool on the build host, so it is not hostile in the usual
-/// case, but a package name from it becomes a file name in the image and a line of the report.
+/// Run the readers that take names from `dpkg-query` output over one text (not `said_no`, which
+/// only judges an exit 1). A text-level entry point for fuzzing. The text comes from a tool on the
+/// build host, so it is not hostile in the usual case, but a package name from it becomes a file
+/// name in the image and a line of the report.
 pub fn parse_dpkg_output(text: &str) -> DpkgParse {
     let (owners, _) = parse_search(text);
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();

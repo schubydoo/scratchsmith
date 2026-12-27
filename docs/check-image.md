@@ -542,15 +542,16 @@ happens without one depends on what you asked for:
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |
 | `--packages` with `sbom`, and neither `--sbom` nor `--scan` | The pack works and warns. Nothing reads the records, so scratchsmith does not ask for them |
 
-A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. An explicit
+A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. With a scan
+gate, the default also prints a [deprecation](deprecations.md#gate-without-package-records). An explicit
 `sbom` or `image` fails as above. `dpkg-query` exits with code 1 if no package owns one of the files, and
 with code 2 for a fatal error. But a wrapper script, or another program named `dpkg-query`, can exit with
 code 1 for an error of its own. So at code 1, scratchsmith reads the messages:
 
 - If dpkg itself says that it found nothing for some of what was asked, and answers for the rest, the
   lookup goes on, also with other messages beside it.
-- Otherwise the lookup fails, and the warning or the error quotes the messages.
 - With no message at all, as from a wrapper that hides them, the lookup goes on.
+- Otherwise the lookup fails, and the warning or the error quotes the messages.
 
 An rpm database can be damaged, or in a format that this host's `rpm` does not know:
 
