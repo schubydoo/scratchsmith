@@ -336,6 +336,27 @@ fn an_answer_over_the_json_limit_is_refused_but_a_large_layer_is_not() {
     assert_eq!(who(&root).len(), limit);
 }
 
+// The registry chooses the address of the token server, so it can look like the one of a blob.
+#[test]
+fn a_token_answer_over_the_limit_is_refused_at_any_address() {
+    let registry = Registry::new();
+    let digest = digest_of(b"private");
+    let realm = format!("/v2/app/blobs/{digest}");
+    let challenge = format!("Bearer realm=\"{}{realm}\"", registry.0.uri());
+    block_on(
+        Mock::given(path(format!("/v2/app/manifests/{digest}")))
+            .respond_with(
+                ResponseTemplate::new(401).insert_header("WWW-Authenticate", challenge.as_str()),
+            )
+            .mount(&registry.0),
+    );
+    let mut token = br#"{"token":"t"}"#.to_vec();
+    token.resize(usize::try_from(MAX_JSON_BYTES).unwrap() + 1, b' ');
+    registry.serve("blobs", &digest, &token);
+    let err = registry.refusal(&digest);
+    assert!(err.contains("over 4194304 bytes; refusing"), "{err}");
+}
+
 #[test]
 fn a_failed_pull_leaves_nothing_in_the_temporary_directory() {
     const NAME: &str =

@@ -1177,13 +1177,15 @@ async fn registry_transport(
     access: Access,
     request: transport::Request,
 ) -> std::result::Result<transport::Response, BoxError> {
-    let stay = request.extensions().get::<NoRedirect>().is_some()
+    let token = request.extensions().get::<NoRedirect>().is_some();
+    let stay = token
         && request
             .headers()
             .contains_key(reqwest::header::AUTHORIZATION);
     let put = request.method() == reqwest::Method::PUT;
-    // `/v2/<name>/blobs/<digest>`. A name can hold a part `blobs` too, but not at that place.
-    let blob = request.uri().path().rsplit('/').nth(1) == Some("blobs");
+    // `/v2/<name>/blobs/<digest>`. A name can hold a part `blobs` too, but not at that place. The
+    // registry chooses the address of the token server, so that one can look the same.
+    let blob = !token && request.uri().path().rsplit('/').nth(1) == Some("blobs");
     let request = reqwest::Request::try_from(request)?;
     let answer = if stay {
         client.execute(request).await?
