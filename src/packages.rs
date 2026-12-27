@@ -17,6 +17,7 @@
 
 use self::tool::{Deadline, Source};
 use anyhow::{bail, Context, Result};
+use rustix::fs::FileType;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -559,9 +560,10 @@ fn admin_dir(root: &Path) -> PathBuf {
 // (`db_copy`), whose opens stay in the root. But the copy leaves such a link out, so without this
 // refusal its packages would be missing with no word. A link that leads nowhere on this host either
 // passes, but not below a directory that a link leads to and this host reads elsewhere: through 2.7,
-// that link was refused, so its warning must not go away. The check covers the directory, each entry
-// in it, and each entry one level down (dpkg's `info/` and `updates/`). With no database there is
-// nothing to check.
+// that link was refused, and its warning would go away. It does go away for a link to a directory with
+// no main file, such as `status`: that is no database, as a plain directory is none. The check covers
+// the directory, each entry in it, and each entry one level down (dpkg's `info/` and `updates/`). With
+// no database there is nothing to check.
 pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()> {
     if crate::resolver::is_host(root) {
         return Ok(());
@@ -574,10 +576,12 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
             if !strict && host.is_none() {
                 return Ok(None);
             }
+            // Only the database directory can be behind a link and not be one.
+            let is = if at.is_symlink() { "is" } else { "is behind" };
             bail!(
-                "refusing the package database under {}: {} is a link that leads to no file in the \
-                 root, so {tool} does not read the database. Put the file in the root in place of \
-                 the link, or pack with --packages none",
+                "refusing the package database under {}: {} {is} a link that leads to nothing in the \
+                 root, so {tool} does not read the database. Replace the link with the real file or \
+                 directory, or pack with --packages none",
                 crate::display::printable(root),
                 crate::display::printable(shown)
             );
@@ -603,16 +607,20 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
         return Ok(());
     };
     // From here on, `at` goes through no link before its last part.
-    for (name, plain) in entries(&found, dir)? {
-        if plain {
-            continue;
-        }
-        let shown = dir.join(&name);
-        let Some((sub, strict)) = inside(&found.join(&name), &shown, strict)? else {
+    for (name, kind) in entries(&found, dir)? {
+        let (at, shown) = (found.join(&name), dir.join(&name));
+        let sub = match kind {
+            FileType::Symlink => inside(&at, &shown, strict)?,
+            // With no search permission on `found`, `is_dir` fails, and so does the listing below. Behind
+            // a link, that is a refusal too, as through 2.7.
+            FileType::Directory if strict || at.is_dir() => Some((at, strict)),
+            _ => None,
+        };
+        let Some((sub, strict)) = sub else {
             continue;
         };
-        for (name, plain) in entries(&sub, &shown)? {
-            if !plain {
+        for (name, kind) in entries(&sub, &shown)? {
+            if kind == FileType::Symlink {
                 inside(&sub.join(&name), &shown.join(&name), strict)?;
             }
         }
@@ -620,17 +628,26 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
     Ok(())
 }
 
-// The names in `dir`, each with whether it is a regular file and so no link. `dir` is opened inside
-// `root`, so a link swapped in during the run lists no directory of the host.
-fn entries_in(root: &Path, dir: &Path) -> std::io::Result<Vec<(OsString, bool)>> {
+// The names in `dir`, each with what it is, a link not followed. `dir` is opened inside `root`, so a
+// link swapped in during the run lists no directory of the host.
+fn entries_in(root: &Path, dir: &Path) -> std::io::Result<Vec<(OsString, FileType)>> {
     use std::os::unix::ffi::OsStrExt;
+    // An empty path does not open, and `..` of the root is the root.
+    let up = root.join("..");
+    let opened = crate::resolver::open_dir(root, if dir == root { &up } else { dir })?;
     let mut found = Vec::new();
-    for entry in rustix::fs::Dir::read_from(crate::resolver::open_dir(root, dir)?)? {
+    // Not `read_from`, which opens the directory again and needs search permission for that.
+    for entry in rustix::fs::Dir::new(opened)? {
         let entry = entry?;
-        let name = entry.file_name().to_bytes();
-        if name != b"." && name != b".." {
-            let plain = entry.file_type() == rustix::fs::FileType::RegularFile;
-            found.push((OsStr::from_bytes(name).to_os_string(), plain));
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name != "." && name != ".." {
+            // Some file systems do not say what an entry is.
+            let kind = match entry.file_type() {
+                FileType::Unknown => crate::resolver::lstat_in(root, &dir.join(name))
+                    .map_or(FileType::Unknown, |(kind, _)| kind),
+                kind => kind,
+            };
+            found.push((name.to_os_string(), kind));
         }
     }
     Ok(found)
@@ -1925,6 +1942,91 @@ mod tests {
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             assert_eq!(listed.unwrap_err().kind(), std::io::ErrorKind::NotFound);
         }
+    }
+
+    // A listing needs read permission and no search permission, also of the root's own directory, which a
+    // link in the database can lead to.
+    #[test]
+    fn a_harmless_entry_of_a_database_directory_passes() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        dpkg_root(&root);
+        let admin = admin_dir(&root);
+        let updates = admin.join("updates");
+        std::fs::create_dir(&updates).unwrap();
+        std::fs::write(updates.join("0001"), "").unwrap();
+        symlink("../../..", admin.join("up")).unwrap();
+        symlink("/", admin.join("top")).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&updates, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o444);
+        if updates.join("0001").exists() {
+            mode(0o755);
+            crate::test_support::skip_required(
+                "this user searches a directory of mode 0444 (root?)",
+            );
+            return;
+        }
+        let checked = [false, true].map(|walk| {
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            let checked = database_in_root(&root, &admin, "dpkg-query");
+            let copied = db_copy::DbCopy::new(Manager::Dpkg, &root, &admin, &[]);
+            let top = entries_in(&root, &root);
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            (checked, copied, top)
+        });
+        mode(0o755);
+        for (checked, copied, top) in checked {
+            checked.unwrap();
+            copied.unwrap();
+            assert!(top.unwrap().contains(&("var".into(), FileType::Directory)));
+        }
+    }
+
+    // Behind a link, a directory without search permission is refused as one that cannot be listed.
+    #[test]
+    fn a_refusal_calls_only_a_link_a_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (root, host) = (base.join("root"), base.join("host"));
+        let refused = |root: &Path| {
+            let err = database_in_root(root, &admin_dir(root), "dpkg-query").unwrap_err();
+            format!("{err:#}")
+        };
+        dpkg_root(&root);
+        let real = root.join("var/lib/real");
+        std::fs::rename(admin_dir(&root), &real).unwrap();
+        symlink("/var/lib/real", admin_dir(&root)).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o444);
+        if real.join("status").exists() {
+            mode(0o755);
+            crate::test_support::skip_required(
+                "this user searches a directory of mode 0444 (root?)",
+            );
+            return;
+        }
+        let err = refused(&root);
+        mode(0o755);
+        assert!(
+            err.contains("cannot list") && err.contains("dpkg/info ("),
+            "{err}"
+        );
+
+        // The database directory is no link here, and one on the way to it is.
+        std::fs::create_dir_all(host.join("dpkg")).unwrap();
+        std::fs::remove_dir_all(root.join("var/lib")).unwrap();
+        symlink(&host, root.join("var/lib")).unwrap();
+        let err = refused(&root);
+        assert!(
+            err.contains("var/lib/dpkg is behind a link that leads to nothing"),
+            "{err}"
+        );
     }
 
     #[test]
