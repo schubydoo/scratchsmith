@@ -361,7 +361,7 @@ This shipped as a fix under the wrong-exit-`0` rule.
 
 Up to 2.7.7, `pack` with an explicit `--packages sbom` or `--packages image` could exit `0` with an empty
 package list and no warning, although `dpkg-query` had failed with an error of its own and exit code 1.
-dpkg uses that code for a file that no package owns too. From 2.7.8, scratchsmith also
+dpkg uses that code for a file that no package owns too. From 2.8.0, scratchsmith also
 [reads dpkg's message](check-image.md#hosts-with-no-package-database), and such a run exits `1`. The default
 selection and `--packages report` still exit `0`, now with a warning. This shipped as a fix under the
 wrong-exit-`0` rule.
