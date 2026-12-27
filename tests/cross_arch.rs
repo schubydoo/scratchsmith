@@ -195,6 +195,47 @@ fn platform_in_an_arm64_runpath_expands_to_aarch64() {
     assert_eq!(greet.path, dir.join("app/aarch64/libgreet.so.1"));
 }
 
+// TASK-706. The user added the loader, so only libc comes with tini. The host's ldconfig would leave it
+// out of the cache.
+#[test]
+fn a_dynamic_arm64_tini_gets_an_arm64_cache() {
+    if !tool_available(CROSS_CC) || !Path::new(CROSS_ROOT).join("lib/libc.so.6").exists() {
+        return skip_required("no arm64 cross toolchain (gcc-aarch64-linux-gnu)");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let root = dir.join("root");
+    for sub in ["lib", "usr/bin"] {
+        std::fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    let loader = "lib/ld-linux-aarch64.so.1";
+    for file in [loader, "lib/libc.so.6"] {
+        std::fs::copy(Path::new(CROSS_ROOT).join(file), root.join(file)).unwrap();
+    }
+    let source = dir.join("main.c");
+    std::fs::write(&source, "int main(void) { return 0; }\n").unwrap();
+    for (out, link) in [("prog", "-static"), ("usr/bin/tini", "-pie")] {
+        let mut cc = Command::new(CROSS_CC);
+        cc.args([link, "-o"]).args([&root.join(out), &source]);
+        let built = cc.output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+    }
+    let rootfs = dir.join("rootfs");
+    let add = format!("{}:/{loader}", root.join(loader).display());
+    let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--init", "-n", "--add-file", &add, "--sysroot"])
+        .args([&root, Path::new("-o"), &rootfs, &root.join("prog")])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{said}");
+    assert!(!said.contains("did not add them"), "{said}");
+    let cache = std::fs::read(rootfs.join("etc/ld.so.cache")).unwrap();
+    let entries = scratchsmith::ldcache::parse(&cache).unwrap();
+    let libc = entries.iter().find(|e| e.soname == b"libc.so.6");
+    assert_eq!(libc.map(|e| e.flags), Some(0x0a03), "{entries:?}");
+}
+
 // The OCI config names the binary's architecture, not the host's.
 #[test]
 fn an_arm64_pack_is_an_arm64_image() {

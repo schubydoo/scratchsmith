@@ -55,7 +55,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `packages` | `--packages` | Where to record the distribution packages that own the bundled files (list): `report`, `sbom`, `image`, or `none`. Default: `report,sbom`. See [Check the image](check-image.md#name-the-packages-behind-the-bundled-files). |
 | `packages-confine` | `--packages-confine` | With `sysroot`, let the tools that read the root's package database write only in their private copy of it: `off` (default), `auto`, or `on`. See [Platforms](platforms.md#limit-where-the-package-tools-can-write). |
 | `deny` | `--deny` | If this library ships, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
-| `require` | `--require` | If this library does not ship, the pack fails (list). Same scope as `deny`. |
+| `require` | `--require` | If this library does not ship, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Needs a push target. See [Usage](usage.md#sign-the-pushed-image). |
 | `push-untagged` | `--push-untagged` | Push the image by its digest only, with no image tag. Needs a push target that names just the repository. See [Usage](usage.md#push-without-a-tag). |
 | `push` | `--push` | Push the image straight to this registry reference, daemonless. A sink on the command line replaces this key. See [Usage](usage.md#push-to-a-registry). |
