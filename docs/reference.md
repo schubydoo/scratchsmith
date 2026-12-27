@@ -216,7 +216,9 @@ container, the kernel drops that signal. There, scratchsmith exits `128` plus th
 `143` for SIGTERM, once a tool or hook has started. This is outside the `0`/`1`/`2` contract.
 
 A crash of scratchsmith's own, such as an abort by SIGABRT, is not such a run. It is not an exit code
-that the contract promises.
+that the contract promises. From 2.8.0, a release binary also aborts if a calculation overflows an
+integer, so that it never goes on with a wrong number. A shell reports the abort as `134`. It is a bug
+in scratchsmith, so please [report it](https://github.com/schubydoo/scratchsmith/issues).
 
 [How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
 says what the running tool gets.
