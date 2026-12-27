@@ -4869,45 +4869,189 @@ fn a_program_whose_added_library_gets_another_library_is_named() {
     check(&["open", "b"], &[12, 12], &[]);
 }
 
-// TASK-1082. The image holds the library `sys/libd.so` only at its DST, and at `sys/libd.so` the soname
-// link to `liba.so.1`. So one file is at the places of two libraries, and each name must get the right one.
+// TASK-1082. The image holds the library `libd.so` only at its DST, and at its own path the soname link to
+// `other`. So one file is at the places of two libraries, and each name must get the right one.
 #[test]
 fn a_link_at_the_place_of_a_library_does_not_take_the_name_of_its_file() {
+    let source = |name: &str| format!("int {name}(void){{return 0;}}");
+    // `other` sorts before and after `libd.so`. The loader does not look in `s:x`, but the cache leads
+    // there.
+    for (other, folder) in [
+        ("liba.so.1", "sys"),
+        ("libz.so.1", "sys"),
+        ("liba.so.1", "s:x"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        for sub in [folder, "s", "bin"] {
+            std::fs::create_dir(dir.join(sub)).unwrap();
+        }
+        // `pack` finds `other` in `s:x` only through this.
+        let link = Path::new("..").join(folder).join(other);
+        std::os::unix::fs::symlink(link, dir.join("s").join(other)).unwrap();
+        std::fs::write(p("lib.c"), source("lib")).unwrap();
+        std::fs::write(p("m.c"), source("main")).unwrap();
+        let folder = p(folder);
+        let rpath = format!("-Wl,--disable-new-dtags,-rpath,{folder}");
+        let library = |name: &str, more: &[&str]| {
+            let out = format!("{folder}/{name}");
+            let own = ["-shared", "-fPIC", "-o", &out, &p("lib.c"), &rpath];
+            cc(&[&own[..], &["-Wl,--no-as-needed"], more].concat());
+            out
+        };
+        library(other, &["-Wl,-soname,libd.so"]);
+        // `libmid.so` needs both names, in this order.
+        let d = library("libd.so", &[]);
+        let stub = library("stub.so", &[&format!("-Wl,-soname,{other}")]);
+        let mid = library("libmid.so", &["-L", &folder, "-l:libd.so", &stub]);
+        library("libd.so", &["-L", &folder, "-l:libmid.so"]);
+        cc(&["-o", &p("bin/open"), &p("m.c"), "-ldl", &rpath]);
+        let added = format!("{d}:/opt/plugin.so");
+        let warning = format!(
+            "in the image, /opt/plugin.so, opened by {}, loads {d} for `libd.so`, not \
+             /opt/plugin.so, which `pack` found for it, because the links to libraries there are not all \
+             those of the host. To change that, put a copy of that file, named `libd.so`, in another \
+             directory, and list that directory first in the RPATH of {mid}, or in its RUNPATH if it has \
+             one.",
+            p("bin/open")
+        );
+        // The order of a hash map differs in each run.
+        for _ in 0..20 {
+            let (_, warnings) = library_warnings_of(&dir, &["open"], &["--add-binary", &added]);
+            let ours: Vec<_> = warnings.iter().filter(|w| w.contains(" for `")).collect();
+            assert_eq!(ours, [&warning], "{other} {folder}: {warnings:#?}");
+        }
+    }
+}
+
+// TASK-1082. An added library is at the place of another one, and a link leads there from its own place.
+// So `/opt/plugin.so` gets it for `libd.so`, and cannot load without what it needs.
+#[test]
+fn a_library_that_is_added_at_the_place_of_another_is_known_there() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
-    for sub in ["sys", "bin"] {
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    for sub in ["sys", "far", "opt", "bin"] {
         std::fs::create_dir(dir.join(sub)).unwrap();
     }
-    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
     std::fs::write(p("lib.c"), "int lib(void){return 0;}").unwrap();
     std::fs::write(p("m.c"), "int main(void){return 0;}").unwrap();
-    let rpath = format!("-Wl,--disable-new-dtags,-rpath,{}", p("sys"));
-    let library = |name: &str, more: &[&str]| {
-        let out = p(&format!("sys/{name}"));
-        let own = ["-shared", "-fPIC", "-o", &out, &p("lib.c"), &rpath];
-        cc(&[&own[..], &["-Wl,--no-as-needed"], more].concat());
-        out
+    let library = |name: &str, rpath: &str, more: &[&str]| {
+        let rpath = format!("-Wl,--disable-new-dtags,-rpath,{}", p(rpath));
+        let own = ["-shared", "-fPIC", "-o", &p(name), &p("lib.c"), &rpath];
+        cc(&[&own[..], &["-Wl,--no-as-needed", "-L", &p("sys")], more].concat());
     };
-    library("liba.so.1", &["-Wl,-soname,libd.so"]);
-    // `libmid.so` needs both names, in this order.
-    let d = library("libd.so", &[]);
-    let stub = library("stub.so", &["-Wl,-soname,liba.so.1"]);
-    let mid = library("libmid.so", &["-L", &p("sys"), "-l:libd.so", &stub]);
-    library("libd.so", &["-L", &p("sys"), "-l:libmid.so"]);
-    cc(&["-o", &p("bin/open"), &p("m.c"), "-ldl", &rpath]);
-    let added = format!("{d}:/opt/plugin.so");
-    let warning = format!(
-        "in the image, /opt/plugin.so, opened by {}, loads {d} for `libd.so`, not /opt/plugin.so, which \
-         `pack` found for it, because the links to libraries there are not all those of the host. To \
-         change that, put a copy of that file, named `libd.so`, in another directory, and list that \
-         directory first in the RPATH of {mid}, or in its RUNPATH if it has one.",
-        p("bin/open")
-    );
-    // The order of a hash map differs in each run.
+    // `liba.so` needs `liby.so`, and `libd.so` needs `libmid.so`. Each of these needs the first one back.
+    library("sys/liba.so", "sys", &[]);
+    library("sys/libd.so", "sys", &[]);
+    library("far/real.so", "sys", &["-Wl,-soname,real.so", "-l:liba.so"]);
+    std::os::unix::fs::symlink("../far/real.so", dir.join("opt/liby.so")).unwrap();
+    library("stub.so", "sys", &["-Wl,-soname,liby.so"]);
+    library("sys/liba.so", "opt", &[&p("stub.so")]);
+    library("sys/libmid.so", "sys", &["-l:libd.so"]);
+    library("sys/libd.so", "sys", &["-l:libmid.so"]);
+    cc(&["-o", &p("bin/open"), &p("m.c"), "-ldl"]);
+    let (a, d) = (p("sys/liba.so"), p("sys/libd.so"));
+    let warning = |opened: &str| {
+        format!(
+            "{d} needs `liby.so`. The image has it at {real}, where the loader does not look for it, so \
+             {} cannot open {opened}. Put it where the loader looks: `--add-file {real}:{}`",
+            p("bin/open"),
+            p("opt/liby.so"),
+            real = p("far/real.so"),
+        )
+    };
+    let added = [format!("{a}:{d}"), format!("{d}:/opt/plugin.so")];
+    let args = ["--add-binary", &added[0], "--add-binary", &added[1]];
     for _ in 0..20 {
-        let (_, warnings) = library_warnings_of(&dir, &["open"], &["--add-binary", &added]);
-        let warnings: Vec<_> = warnings.iter().filter(|w| w.contains(" for `")).collect();
-        assert_eq!(warnings, [&warning]);
+        let (_, warnings) = library_warnings_of(&dir, &["open"], &args);
+        let ours = warnings
+            .iter()
+            .filter(|w| w.contains(" for `") || w.contains(" needs `"));
+        let ours: Vec<_> = ours.collect();
+        assert_eq!(
+            ours,
+            [&warning(&d), &warning("/opt/plugin.so")],
+            "{warnings:#?}"
+        );
+    }
+}
+
+// TASK-1082. A library of the host and one of the root have one path in the image, which keeps the one of
+// the root, as the added program needs it. The packed program gets that one too.
+#[test]
+fn a_library_of_the_host_that_one_of_the_root_replaces_is_named() {
+    if !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let root = dir.join("root");
+    let app = dir.join("app");
+    let in_root = root.join(app.strip_prefix("/").unwrap());
+    versions_of_a_library(
+        &dir,
+        &[
+            ("app/lib/libv.so.1", "libv.so.1", '0'),
+            ("two/libv.so.1", "libv.so.1", '2'),
+        ],
+        &[],
+        &[],
+    );
+    for sub in [app.join("bin"), in_root.join("bin"), in_root.join("lib")] {
+        std::fs::create_dir_all(sub).unwrap();
+    }
+    let p = |path: &Path| path.to_str().unwrap().to_string();
+    let program = app.join("bin/a");
+    cc(&[
+        "-o",
+        &p(&program),
+        &p(&dir.join("m.c")),
+        &p(&app.join("lib/libv.so.1")),
+        "-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib",
+    ]);
+    std::fs::copy(&program, in_root.join("bin/b")).unwrap();
+    std::fs::copy(dir.join("two/libv.so.1"), in_root.join("lib/libv.so.1")).unwrap();
+    let host = resolve(&PathBuf::from("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+    let interp = host.interpreter.as_ref().unwrap();
+    let libs = host.libs.iter().map(|lib| (&lib.path, &lib.path));
+    for (from, to) in libs.chain([(&interp.source, &interp.image_path)]) {
+        let to = root.join(to.strip_prefix("/").unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from, to).unwrap();
+    }
+    let rootfs = dir.join("rootfs");
+    let added = format!("{}:{}", p(&in_root.join("bin/b")), p(&app.join("bin/b")));
+    let start = format!(
+        "in the image, {0}/bin/a loads {0}/bin/../lib/libv.so.1 for `libv.so.1`, not {0}/lib/libv.so.1 of \
+         the host, which `pack` found for it, ",
+        p(&app)
+    );
+    for _ in 0..20 {
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--sysroot"])
+            .arg(&root)
+            .args(["--add-binary", &added, "-o"])
+            .args([&rootfs, &program])
+            .output()
+            .unwrap();
+        let said = [&out.stdout[..], &out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        let ours: Vec<_> = said
+            .lines()
+            .filter(|line| line.contains(" for `"))
+            .collect();
+        assert_eq!(ours.len(), 1, "{said}");
+        assert!(ours[0].contains(&start), "{said}");
+    }
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    assert_eq!(Command::new(&program).status().unwrap().code(), Some(10));
+    for name in ["a", "b"] {
+        let status = in_rootfs(&rootfs, &app.join("bin").join(name)).status();
+        assert_eq!(status.unwrap().code(), Some(12), "{name}");
     }
 }
 

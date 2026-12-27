@@ -28,8 +28,9 @@ pub(super) struct Loads {
     objects: BTreeMap<PathBuf, ElfInfo>,
     // The edges of each object, by its real path, each with the image path of the library.
     edges: HashMap<PathBuf, Vec<(DepEdge, PathBuf)>>,
-    // The real path of each library that the image holds, by its place there. The stager copies them in
-    // this order, so the last one at a place stays.
+    // The real path of each library of `Resolution::libs`, by its place in the image, so not that of an
+    // added one that is only at its `DST`. A library of the host and one of the root can have one place.
+    // The stager copies them in that order, so the last one stays, here too.
     libs: HashMap<PathBuf, PathBuf>,
     // The names that the loader itself answers to, but for the one that each program gives it.
     loader: HashSet<PathBuf>,
@@ -390,9 +391,10 @@ impl Loads {
         (warnings, search.no_start)
     }
 
-    // The real path of the library that the resolver found, by its file in the staged image. The place of
-    // an `--add-binary` library with another `DST` can be a link to another library, such as a soname
-    // link. Of two libraries whose places open one file, the file is the one that was copied to it.
+    // The real path of the library that each file of the staged image is, for the files that the places of
+    // the libraries open. Two places can open one file, for example if one is of an `--add-binary` library
+    // that is only at its `DST`, and holds a soname link to the other. Then the file is the library that
+    // was copied there. A file that only one place opens counts as the library of that place.
     fn staged(&self, dest: &Path) -> HashMap<PathBuf, PathBuf> {
         let edges = self.edges.values().flatten();
         let places: BTreeSet<_> = edges
@@ -957,11 +959,14 @@ impl<'a> Search<'a> {
     }
 
     // The parts of a warning if `hit` is another library than the one of `edge`, which the image has at
-    // `staged`: what loads it, and the text after `loads`.
-    // Silent if the user chose the file, with an added file or LD_LIBRARY_PATH, or if this cannot tell
-    // what the loader does: the file is none that the resolver read, something that is no file is at a
-    // name that the loader tries first, or the need is one of `whole_dirs` and the cache does not lead to
-    // another copy. Only for a bare name of a glibc program.
+    // `staged`: what loads it, and the text after `loads`. Only for a bare name of a glibc program, which
+    // the loader looks for beside the library (`DepEdge::beside_file`).
+    // Silent if the user chose the file, with an added file or LD_LIBRARY_PATH. Also if this cannot tell
+    // what the loader does:
+    // - `Loads::staged` does not know the file.
+    // - Something that is no file is at a name that the loader tries first.
+    // - The need is one of `whole_dirs`, and the loader did not get the file from the cache, or the name
+    //   beside the library leads to another file than its place.
     fn other_library(
         &self,
         edge: &DepEdge,
@@ -986,9 +991,7 @@ impl<'a> Search<'a> {
         let beside = dir.join(&edge.soname);
         let leads = stager::opened_file(dest, &beside);
         let there = stager::opened_file(dest, staged);
-        // Its place can lead to `file` too, and then only its `DST` has the library.
-        let moved = there.as_ref() == Some(file);
-        let by_cache = hit.from_cache && !moved && leads == there;
+        let by_cache = hit.from_cache && leads == there;
         if !by_cache && self.loads.whole_dirs.contains(&need) {
             return None;
         }
@@ -1004,13 +1007,15 @@ impl<'a> Search<'a> {
             return None;
         }
         let of = printable(&edge.from);
-        let (found, why) = if by_cache {
+        // If its own place opens `file` too, the image can have the library only at a `DST`.
+        let moved = there.as_ref() == Some(file);
+        let (found, why) = if by_cache && !moved {
             let why = format!(
                 "because the programs there share one loader cache. To change that, list {} in the \
                  RPATH of {of}, or in its RUNPATH if it has one.",
                 printable(dir)
             );
-            (&*beside, why)
+            (printable(&beside), why)
         } else {
             let why = format!(
                 "because the links to libraries there are not all those of the host. To change that, \
@@ -1019,11 +1024,16 @@ impl<'a> Search<'a> {
                 escape_for_display(&edge.soname)
             );
             let found = if moved {
-                // Without a place of its own in the image, there is no path to name.
-                let mut added = self.loads.added_at(edge.to.as_ref()?, dest);
-                added.find(|(_, opened)| opened != file)?.0
+                let to = edge.to.as_ref()?;
+                let mut added = self.loads.added_at(to, dest);
+                let added = added.find(|(_, opened)| opened != file);
+                // The image does not have it if another library was copied over it.
+                added.map_or_else(
+                    || format!("{} of the host", printable(to)),
+                    |(at, _)| printable(at),
+                )
             } else {
-                staged
+                printable(staged)
             };
             (found, why)
         };
@@ -1031,7 +1041,7 @@ impl<'a> Search<'a> {
             "{} for `{}`, not {}, which `pack` found for it, {why}",
             printable(at),
             escape_for_display(&edge.soname),
-            printable(found),
+            found,
         );
         Some((printable(&edge.program), tail))
     }
