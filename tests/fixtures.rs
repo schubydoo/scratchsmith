@@ -4918,3 +4918,163 @@ fn a_name_that_only_a_default_directory_has_gives_no_warning() {
         .status;
     assert_eq!(status.code(), Some(10));
 }
+
+// Pack with `args` and get the warnings of the report and each line of standard error that names 3.0.
+fn reported_and_named_3_0(dir: &Path, path: &str, args: &[&str]) -> (Vec<String>, Vec<String>) {
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .env("PATH", path)
+        .current_dir(dir)
+        .args(["pack", "--packages", "none", "--format", "json"])
+        .args(args)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warnings = report["warnings"].as_array().unwrap().iter();
+    let warnings = warnings.map(|w| w.as_str().unwrap().to_string());
+    let named = stderr.lines().filter(|line| line.contains("3.0"));
+    (warnings.collect(), named.map(str::to_string).collect())
+}
+
+// TASK-950. The image does not have the link in `sys` that leads the resolver to the library. Only a
+// smoke-run names 3.0, and only for a program that cannot start.
+#[test]
+fn a_smoke_run_names_3_0_for_a_program_that_cannot_start() {
+    if !can_build_for("glibc") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().canonicalize().unwrap();
+    versions_of_a_library(
+        dir,
+        &[("far/libreal.so.1.2", "libreal.so.1", '2')],
+        &[("sys/libv.so.1", "../far/libreal.so.1.2")],
+        &[("b", "sys"), ("n", "sys")],
+    );
+    let plugin = "int ver(void);int run(void){return ver();}";
+    let sys = format!("{}/sys", dir.display());
+    build_object("glibc", dir, "plugin.so", plugin, &["stub/libv.so.1"], &sys);
+    let path = path_with_an_engine_that_starts_anything(&dir.join("bin"));
+    let run = |args: &[&str]| {
+        let (warnings, named) = reported_and_named_3_0(dir, &path, args);
+        let missed = warnings.into_iter().filter(|w| w.contains(" needs `"));
+        (missed.collect::<Vec<_>>(), named)
+    };
+
+    let tool = dir.join("bin/b");
+    let tool = ["--add-binary", tool.to_str().unwrap(), "bin/n"];
+    let (missed, named) = run(&[&["--smoke"], &tool[..]].concat());
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    assert!(missed[0].contains("/bin/b cannot start"), "{missed:?}");
+    let want = format!(
+        "warning: --smoke passing a pack that warned that a file will not start is deprecated, and \
+         3.0 will fail the pack. The program started, but this will not: {}",
+        missed[0]
+    );
+    assert_eq!(named, [want]);
+    for sink in [&["-n", "-o", "rootfs"][..], &["--oci-archive", "n.tar"]] {
+        let got = run(&[sink, &tool].concat());
+        assert_eq!(got, (missed.clone(), vec![]), "{sink:?}");
+    }
+    for flag in ["--include", "--add-binary"] {
+        let plugin = dir.join("plugin.so");
+        let (missed, named) = run(&["--smoke", flag, plugin.to_str().unwrap(), "bin/n"]);
+        assert_eq!(missed.len(), 1, "{missed:?}");
+        assert!(missed[0].contains(" cannot open "), "{missed:?}");
+        assert_eq!(named, [""; 0], "{flag}");
+    }
+}
+
+// TASK-950. 3.0 refuses each of these packs for a reason that has its own line. The report also says that
+// the program cannot start, and the smoke-run adds no second line for that.
+#[test]
+fn a_smoke_run_names_3_0_once_for_one_cause() {
+    if !can_build_for("glibc") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().canonicalize().unwrap();
+    let path = path_with_an_engine_that_starts_anything(dir);
+    let x = "int x(void){return 0;}";
+    let calls_x = "int x(void);int main(void){return x();}";
+    let check = |args: &[&str], says: &str| {
+        let (warnings, named) = reported_and_named_3_0(dir, &path, args);
+        let missed = warnings.iter().filter(|w| w.contains("app cannot start"));
+        assert_eq!(missed.count(), 1, "{says}: {warnings:?}");
+        assert_eq!(named.len(), 1, "{says}: {named:?}");
+        assert!(named[0].contains(says), "{named:?}");
+    };
+
+    // Only the plugin leads to `x.so`, which ldconfig does not cache.
+    for (file, body, need, rpath) in [
+        ("plug/x.so", x, None, ""),
+        (
+            "own/libdep.so",
+            "int x(void);int dep(void){return x();}",
+            Some("plug/x.so"),
+            "",
+        ),
+        (
+            "plug/plugin.so",
+            "int dep(void);int run(void){return dep();}",
+            Some("own/libdep.so"),
+            "$ORIGIN:$ORIGIN/../own",
+        ),
+        (
+            "own/libl.so",
+            "int dep(void);int l(void){return dep();}",
+            Some("own/libdep.so"),
+            "",
+        ),
+        (
+            "own/libk.so",
+            "int l(void);int k(void){return l();}",
+            Some("own/libl.so"),
+            "",
+        ),
+        (
+            "app",
+            "int k(void);int main(void){return k();}",
+            Some("own/libk.so"),
+            "$ORIGIN/own",
+        ),
+    ] {
+        build_object("glibc", dir, file, body, need.as_slice(), rpath);
+    }
+    let plugin = dir.join("plug/plugin.so");
+    let plugin = plugin.to_str().unwrap();
+    check(
+        &["--smoke", "--include", plugin, "app"],
+        "only an --include library",
+    );
+
+    // The search path leads to the library over a link that the image does not have. In the first
+    // directory the library is of another architecture. The name of the second one holds a line break,
+    // so the image's list leaves it out.
+    for (case, real, name, says) in [
+        ("arch", "far/y.so", "x.so", "3.0 will refuse the library"),
+        (
+            "break",
+            "a\nb/libx.so",
+            "libx.so",
+            "whose name holds a line break",
+        ),
+    ] {
+        let dir = dir.join(case);
+        let (link, real) = (format!("sys/{name}"), dir.join(real));
+        build_object("glibc", &dir, &link, x, &[], "");
+        build_object("glibc", &dir, "app", calls_x, &[&link], "$ORIGIN/sys");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::rename(dir.join(&link), &real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join(&link)).unwrap();
+        if case == "arch" {
+            let mut bytes = std::fs::read(&real).unwrap();
+            // e_machine is the little-endian u16 at offset 18 of the ELF header.
+            bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
+            std::fs::write(&real, bytes).unwrap();
+        }
+        let app = dir.join("app");
+        check(&["--smoke", app.to_str().unwrap()], says);
+    }
+}

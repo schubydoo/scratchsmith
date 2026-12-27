@@ -125,6 +125,15 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
             }
         }
     }
+    flag --packages-confine {
+        arg <MODE> {
+            choices {
+                choice off
+                choice auto
+                choice on
+            }
+        }
+    }
     flag --deny var=#true {
         arg <SONAME>… var=#true
     }

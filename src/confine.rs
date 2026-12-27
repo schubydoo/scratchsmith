@@ -2,8 +2,9 @@
 //! connection out over plain TCP. Landlock version 4, which this uses, has no rule for `listen`,
 //! Multipath TCP, UDP or Unix sockets, and a kernel without "landlock: Fix TCP Fast Open
 //! connection bypass" lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler
-//! runs on code from other people's modules. `libc` has the numbers of these system calls but no
-//! wrappers for them.
+//! runs on code from other people's modules, and for `pack --packages-confine`, whose package tools
+//! read the database of a `--sysroot` root (`packages::tool`). `libc` has the numbers of these system
+//! calls but no wrappers for them.
 
 use anyhow::{bail, Context, Result};
 use std::io::ErrorKind;
@@ -67,27 +68,24 @@ struct PathBeneathAttr {
 
 /// Fail unless this kernel can give the whole confinement.
 pub(crate) fn check() -> Result<()> {
+    check_version(version())
+}
+
+fn version() -> std::io::Result<libc::c_long> {
     // SAFETY: with a null attribute, a size of 0 and this flag, the call only returns a number.
-    let version = unsafe {
+    checked(unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
             std::ptr::null::<RulesetAttr>(),
             0_usize,
             CREATE_RULESET_VERSION,
         )
-    };
-    check_version(if version < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(version)
     })
 }
 
 fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
-    let found = match version {
-        Ok(version) if version >= NEEDED_VERSION.into() => return Ok(()),
-        Ok(version) => format!("this kernel has version {version}"),
-        Err(e) => format!("this kernel or container offers none: {e}"),
+    let Some(found) = too_old(version) else {
+        return Ok(());
     };
     bail!(
         "--cgo-confine (or `cgo-confine = true` in [fetch]) needs Landlock version \
@@ -96,11 +94,45 @@ fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
     )
 }
 
+// What this kernel has in place of `NEEDED_VERSION`, or `None` if it has that.
+fn too_old(version: std::io::Result<libc::c_long>) -> Option<String> {
+    match version {
+        Ok(version) if version >= NEEDED_VERSION.into() => None,
+        Ok(version) => Some(format!("this kernel has version {version}")),
+        Err(e) => Some(format!("this kernel or container offers none: {e}")),
+    }
+}
+
+/// Fail with the reason if [`confine`] cannot work here. A thread that then ends takes the whole
+/// confinement on itself, because a container can refuse any one of its system calls.
+pub(crate) fn probe() -> Result<()> {
+    if let Some(found) = too_old(version()) {
+        bail!("it needs Landlock version {NEEDED_VERSION}, from Linux 6.7, and {found}");
+    }
+    let ruleset = rules(&[Path::new("/")], &[Path::new("/dev/null")])?;
+    // The open files belong to every thread, so this names none of them.
+    let confined = std::thread::Builder::new()
+        .spawn(move || restrict(&ruleset, libc::c_uint::MAX))
+        .context("starting a thread")?
+        .join();
+    confined
+        .unwrap_or_else(|_| Err(std::io::Error::other("the check panicked")))
+        .context("this kernel or container refuses the Landlock rules")
+}
+
 /// Confine `command`'s child, and all that it starts, to these paths and what is under them: it
 /// can read `read`, and read and write `write`. It cannot connect out over plain TCP, and gets no
 /// open file but its standard streams. It can read what a pipe or a memfd there holds, so give it
 /// streams of its own (`proc::Output::Step`). A path that does not exist gets no rule.
 pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) -> Result<()> {
+    let ruleset = rules(read, write)?;
+    // SAFETY: the closure runs in the child between fork and exec, and `restrict` makes only system
+    // calls, which allocate nothing and take no lock.
+    unsafe { command.pre_exec(move || restrict(&ruleset, 3)) };
+    Ok(())
+}
+
+fn rules(read: &[&Path], write: &[&Path]) -> Result<OwnedFd> {
     let attr = RulesetAttr {
         handled_access_fs: HANDLED,
         handled_access_net: NET_BIND_TCP | NET_CONNECT_TCP,
@@ -122,27 +154,29 @@ pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) ->
         add_rule(&ruleset, path, access)
             .with_context(|| format!("allowing {}", crate::display::printable(path)))?;
     }
-    // SAFETY: the closure runs in the child between fork and exec, and makes only three system
-    // calls, which allocate nothing and take no lock.
+    Ok(ruleset)
+}
+
+// Put this thread under `ruleset`: the only one of a child before its exec, or that of `probe`. An
+// exec then closes the open files from `first` on.
+fn restrict(ruleset: &OwnedFd, first: libc::c_uint) -> std::io::Result<()> {
+    // SAFETY: three system calls with integer arguments only.
     unsafe {
-        command.pre_exec(move || {
-            // Landlock asks for this from a process without CAP_SYS_ADMIN.
-            checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0).into())?;
-            // Landlock lets a child read an inherited pipe through /proc/self/fd, so the exec
-            // closes all but the standard streams.
-            checked(libc::syscall(
-                libc::SYS_close_range,
-                3 as libc::c_uint,
-                libc::c_uint::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            ))?;
-            checked(libc::syscall(
-                libc::SYS_landlock_restrict_self,
-                ruleset.as_raw_fd(),
-                0 as libc::c_uint,
-            ))?;
-            Ok(())
-        });
+        // Landlock asks for this from a process without CAP_SYS_ADMIN.
+        checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0).into())?;
+        // Landlock lets a child read an inherited pipe through /proc/self/fd, so the exec
+        // closes all but the standard streams.
+        checked(libc::syscall(
+            libc::SYS_close_range,
+            first,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        ))?;
+        checked(libc::syscall(
+            libc::SYS_landlock_restrict_self,
+            ruleset.as_raw_fd(),
+            0 as libc::c_uint,
+        ))?;
     }
     Ok(())
 }
@@ -202,6 +236,15 @@ mod tests {
             let none = none.unwrap_err().to_string();
             assert!(none.contains("offers none: "), "{none}");
         }
+    }
+
+    // The check confines only its own thread.
+    #[test]
+    fn the_probe_leaves_this_process_free() {
+        required!(check().ok(), "no Landlock with TCP rules");
+        probe().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("f"), "text").unwrap();
     }
 
     // The exit code of a shell script run under rules that let it read the system and `ro`, and

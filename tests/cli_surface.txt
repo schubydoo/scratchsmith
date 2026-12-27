@@ -58,6 +58,7 @@
   --oci-archive  value=true  multiple=false  required=false
   --output -o  value=true  multiple=false  required=false
   --packages  value=true  multiple=true  required=false  values=[report,sbom,image,none]
+  --packages-confine  value=true  multiple=false  required=false  values=[off,auto,on]
   --profile  value=true  multiple=false  required=false
   --push  value=true  multiple=false  required=false
   --push-untagged  value=false  multiple=false  required=false

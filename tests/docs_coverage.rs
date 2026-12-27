@@ -241,6 +241,7 @@ include = ["libfoo.so"]
 sysroot = "/srv/glibc-root"
 nss = ["files"]
 packages = ["image"]
+packages-confine = "on"
 deny = ["libssl.so.3"]
 require = ["libc.so.6"]
 sign = true

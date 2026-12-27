@@ -4,6 +4,7 @@ use crate::config::OrBase;
 use crate::display::{escape_if_line_breaking, printable};
 use crate::fetch::github::{NamedIn, Request};
 use crate::fetch::{Cgo, Ecosystem};
+use crate::packages::PackagesConfine;
 use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -471,6 +472,11 @@ pub struct PackArgs {
         value_name = "OUTPUTS"
     )]
     pub packages: Vec<crate::packages::PackagesOutput>,
+    /// With --sysroot, let the tools that read the root's package database write only in their
+    /// private copy of it. Default: off. auto warns where this host cannot do that, such as before
+    /// Linux 6.7, and on fails there.
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub packages_confine: Option<PackagesConfine>,
     /// Fail the pack if this library ships. Resolved libraries, the loader, NSS modules
     /// and --add-binary libraries are all in scope. Matches any soname or file name the
     /// library has in the image; repeatable.
@@ -1152,6 +1158,7 @@ fn merge_pack_options(
         sysroot: file_sysroot,
         nss: file_nss,
         packages: file_packages,
+        packages_confine: file_packages_confine,
         deny: file_deny,
         require: file_require,
         sign: file_sign,
@@ -1206,20 +1213,27 @@ fn merge_pack_options(
         },
         sign: args.sign || file_sign,
         push_untagged: args.push_untagged || file_push_untagged,
-        max_size: args
-            .max_size
-            .or(file_max_size)
-            .map(|s| crate::report::parse_size(&s).map_err(usage))
-            .transpose()?,
+        max_size: max_size(args.max_size.or(file_max_size))?,
         runtime: args.runtime.or(file_runtime).unwrap_or_default(),
         notes,
         nss_set_in: trace.nss_set_in.clone(),
         locale_set_in: trace.locale_set_in.clone(),
         packages: packages_for(&args.packages.or_base(file_packages), args.format)?,
+        packages_confine: args
+            .packages_confine
+            .or(file_packages_confine)
+            .unwrap_or_default(),
         // Set after the build, once every refusal has run.
         source: None,
     };
     Ok(opts)
+}
+
+// The `--max-size` limit in bytes. A bad one is a usage refusal.
+fn max_size(limit: Option<String>) -> Result<Option<u64>> {
+    limit
+        .map(|s| crate::report::parse_size(&s).map_err(usage))
+        .transpose()
 }
 
 // The SBOM to write, if on: the path and format given, or the defaults.
@@ -1285,6 +1299,15 @@ fn validate_pack_request(request: &PackRequest) -> Result<()> {
         && matches!(request.target, Target::Fetch(..))
     {
         bail!(UsageError(crate::pack::GO_UPX_SCAN_GATE.into()));
+    }
+    // `off` asks for nothing, and it is how a command line turns the config's value off.
+    if opts.packages_confine != PackagesConfine::Off && opts.sysroot.is_host() {
+        bail!(UsageError(
+            "--packages-confine (or the `packages-confine` key) limits the tools that read the \
+             package database of a --sysroot root, and this pack reads no other root than `/`. \
+             Name another root with --sysroot, or set it to off"
+                .into()
+        ));
     }
     // A name from the config file is named by its key and file, not by the flag.
     let locale_config = opts
@@ -1447,6 +1470,7 @@ fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
         watch,
         format,
     } = request;
+    crate::pack::check_packages_confine(&opts)?;
     // The checks that read the binary or files under the --sysroot root come after the build.
     let (binary, _fetched) = match target {
         Target::Path(path) => (path, None),

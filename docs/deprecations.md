@@ -103,7 +103,8 @@ has all of them.
 ## Deprecated input shapes
 
 A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
-standard error, and exits with the same code as before. The table says what 3.0 does instead.
+standard error, and exits with the same code as before. The table says what 3.0 does instead. The
+`--packages-confine` row is a changed default, which gives no warning.
 
 | Input | Warned since | In 3.0 | Write this instead |
 |---|---|---|---|
@@ -112,7 +113,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0, 2.7.6 (with `--no-build`) | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
-| [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token) | Fails the pack | Do what the warning says, or leave out the object that it names |
+| [A `--smoke` run after the pack warned that a file will not or cannot start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token), 2.8.0 (a library that the image's loader does not find) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13`, or a link to the same name in another directory | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
@@ -128,6 +129,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A library that musl's loader can miss](architecture.md#the-search-rules-of-musls-loader), because it reads the search path in another way | 2.8.0 | Fails if musl's own search finds no copy | What the warning says: an absolute directory in place of `$ORIGIN`, or a shorter path |
 | [A library of another architecture](#library-of-another-architecture) than the program | 2.8.0 | Refused by `pack` and `graph` | A copy for the program's architecture where the warning says |
 | [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection and without that symbol, or no such gate |
+| <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
 Each row links to the text that explains the problem with the input.
 
@@ -217,6 +219,9 @@ scratchsmith warns, and 3.0 fails the pack.
 - every file that the loader can open for a needed name with `$ORIGIN`, `$LIB` or `$PLATFORM`, if
   `pack` found the library at the name as written, for example in a directory that is itself named
   `$ORIGIN`
+
+It warns that a program cannot start when the image's loader does not find a library that the program
+needs to start.
 
 If that file is the program that the smoke run starts, or a library that it loads at the start, the
 pack [already fails](security-changes.md#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
@@ -392,13 +397,13 @@ still packs a program that starts, as when the image's `/etc/ld.so.cache` leads 
 <details markdown="1" id="library-of-another-architecture">
 <summary markdown="block">
 
-### A library of another architecture: the loader will not load it
+### A library of another architecture: the program can fail to start or crash
 
 </summary>
 
-The glibc loader does not load such a file. musl refuses it or can crash. This is also true for a library
-that only an `--include` library or an added file needs. If the program works without that one, you can
-leave it out.
+The glibc loader does not load such a file. musl can refuse it, crash as it loads it, or load it, and then
+the program crashes when it uses the library. This is also true for a library that only an `--include`
+library or an added file needs. If the program works without that one, you can leave it out.
 
 </details>
 

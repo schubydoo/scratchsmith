@@ -101,6 +101,10 @@ pub struct Config {
     /// report,sbom.
     #[serde(default)]
     pub packages: Vec<crate::packages::PackagesOutput>,
+    /// With `sysroot`, let the tools that read the root's package database write only in their
+    /// private copy of it (`--packages-confine`): `off` (default), `auto`, or `on`.
+    #[serde(rename = "packages-confine")]
+    pub packages_confine: Option<crate::packages::PackagesConfine>,
     /// Fail the pack if any of these libraries (by soname) is staged (`--deny`).
     #[serde(default)]
     pub deny: Vec<String>,
@@ -376,6 +380,7 @@ impl Config {
             sysroot: over.sysroot.or(self.sysroot),
             nss: over.nss.or_base(self.nss),
             packages: over.packages.or_base(self.packages),
+            packages_confine: over.packages_confine.or(self.packages_confine),
             deny: over.deny.or_base(self.deny),
             require: over.require.or_base(self.require),
             sign: self.sign || over.sign,
@@ -455,6 +460,7 @@ mod tests {
             sysroot = "/srv/glibc-root"
             nss = ["files", "dns"]
             packages = ["report", "sbom", "image"]
+            packages-confine = "auto"
             deny = ["libssl.so.3"]
             require = ["libc.so.6"]
             sign = true
@@ -474,6 +480,10 @@ mod tests {
         assert_eq!(cfg.scan_fail_on, Some(Severity::High));
         assert!(cfg.ca_certs && cfg.tz && cfg.init && cfg.tmp);
         assert_eq!(cfg.packages.len(), 3);
+        assert_eq!(
+            cfg.packages_confine,
+            Some(crate::packages::PackagesConfine::Auto)
+        );
         assert_eq!(
             cfg.add_file,
             vec![
