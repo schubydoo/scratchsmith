@@ -233,6 +233,7 @@ fn pack_and_index_text_escape_every_untrusted_value() {
         digest: None,
         builder: evil("host:go"),
         verified: vec![],
+        signer: None,
         cgo: None,
         confinement: None,
     });

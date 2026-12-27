@@ -12,6 +12,7 @@ fn sample_source() -> crate::fetch::SourceReport {
         digest: Some("h1:abc=".into()),
         builder: "host:go1.24.7".into(),
         verified: vec!["go-sumdb".into()],
+        signer: None,
         cgo: Some(true),
         confinement: Some(crate::fetch::Confinement { landlock: 4 }),
     }
@@ -44,6 +45,7 @@ fn the_text_report_names_what_was_downloaded() {
         digest: Some("sha256:00".into()),
         builder: "none".into(),
         verified: vec!["user-sha256".into()],
+        signer: None,
         cgo: None,
         confinement: None,
     });
@@ -52,6 +54,25 @@ fn the_text_report_names_what_was_downloaded() {
     r.source.as_mut().unwrap().asset_member = None;
     let line = "downloaded t\\n.tgz from o/r@v1 (sha256:00)\n";
     assert!(r.to_text().contains(line), "{}", r.to_text());
+    assert!(!r.to_text().contains("signed by"), "{}", r.to_text());
+
+    let mut signer = crate::fetch::github::Signer {
+        identity: "a\nb".into(),
+        identity_is_regexp: false,
+        issuer: "https://i\x1b[2J".into(),
+    };
+    for (identity_is_regexp, by) in [
+        (false, "the identity a\\nb"),
+        (true, "an identity that matches a\\nb"),
+    ] {
+        signer.identity_is_regexp = identity_is_regexp;
+        r.source.as_mut().unwrap().signer = Some(signer.clone());
+        let lines = format!(
+            "{line}  signed by {by}\n  issued by https://i\\u{{1b}}[2J\nnote: this proves who \
+             signed the release file. It does not prove who built it.\n"
+        );
+        assert!(r.to_text().contains(&lines), "{}", r.to_text());
+    }
 }
 
 #[test]
@@ -133,6 +154,7 @@ fn json_report_schema_is_stable() {
             "digest",
             "ecosystem",
             "name",
+            "signer",
             "spec",
             "verified",
             "version",
