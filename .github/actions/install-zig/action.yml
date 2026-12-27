@@ -12,9 +12,8 @@ runs:
     - shell: bash
       env:
         # Part of the release recipe (REPRODUCE.md): another version changes the release bytes.
-        # Change the version and both hashes together. The hashes are the `shasum` values of
-        # x86_64-linux and aarch64-linux in https://ziglang.org/download/index.json.
-        # scripts/check_binary_dep_pins.py does not read them: GitHub does not host these files.
+        # Change the version and both hashes together: `python3 scripts/check_binary_dep_pins.py --fix`
+        # takes them from https://ziglang.org/download/index.json.
         # renovate: datasource=forgejo-tags depName=ziglang/zig registryUrl=https://codeberg.org
         ZIG_VERSION: "0.15.1"
         ZIG_SHA256_X86_64: "c61c5da6edeea14ca51ecd5e4520c6f4189ef5250383db33d01848293bfafe05" # for 0.15.1

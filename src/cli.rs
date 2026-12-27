@@ -482,7 +482,7 @@ pub struct PackArgs {
     /// library has in the image; repeatable.
     #[arg(long = "deny", value_name = "SONAME")]
     pub deny: Vec<String>,
-    /// Fail the pack if this library does NOT ship (same scope as --deny); repeatable.
+    /// Fail the pack if this library does NOT ship; repeatable.
     #[arg(long = "require", value_name = "SONAME")]
     pub require: Vec<String>,
     /// Pack again each time the binary changes, until interrupted. For the default load
