@@ -393,6 +393,38 @@ fn tool_runs(tool: &str) -> bool {
 // Where an rpm database sits: the old path, and the one rpm 4.16 and later default to.
 const RPM_DB_DIRS: [&str; 2] = ["var/lib/rpm", "usr/lib/sysimage/rpm"];
 
+/// The directories in which [`stage_records_in`] can write a record.
+pub(crate) fn record_dirs(rootfs: &Path, root: &Path) -> Vec<PathBuf> {
+    let rpm = rpm_records_dir(rootfs, root).map(|(dir, _)| dir);
+    rpm.into_iter().chain([rootfs.join(STATUS_D)]).collect()
+}
+
+/// Whether a link at `at` in the image would be in the way of a record in one of the [`record_dirs`],
+/// or of `/etc/os-release`.
+pub(crate) fn blocks_records(rootfs: &Path, dirs: &[PathBuf], at: &Path) -> bool {
+    let at = rootfs.join(at.strip_prefix("/").unwrap_or(at));
+    dirs.iter()
+        .any(|dir| dir.starts_with(&at) || at.starts_with(dir))
+        || at == rootfs.join("etc")
+}
+
+const STATUS_D: &str = "var/lib/dpkg/status.d";
+
+// Where the rpm database for the records goes, and if that is where this host's rpm looks. A scanner
+// looks for the database of a root only where distributions keep it. The path of this host's rpm can be
+// in the user's home, as on Ubuntu.
+fn rpm_records_dir(rootfs: &Path, root: &Path) -> Option<(PathBuf, bool)> {
+    let db_dir = crate::rpm::db_dir_in(rootfs)?;
+    let known = RPM_DB_DIRS.map(|dir| rootfs.join(dir));
+    let as_on_host = crate::resolver::is_host(root) || known.contains(&db_dir);
+    let dir = if as_on_host {
+        db_dir
+    } else {
+        rootfs.join(RPM_DB_DIRS[0])
+    };
+    Some((dir, as_on_host))
+}
+
 fn unread_database(
     root: &Path,
     runs: impl Fn(&str) -> bool,
@@ -1321,7 +1353,7 @@ pub fn stage_records_in(
 
     match &owners.records {
         Records::Dpkg(records) => {
-            let status_d = rootfs.join("var/lib/dpkg/status.d");
+            let status_d = rootfs.join(STATUS_D);
             dirs_free(rootfs, &status_d).map_err(blocked)?;
             create_dirs(rootfs, &status_d, &mut staged.dirs)?;
             for (file, stanza) in records {
@@ -1347,18 +1379,9 @@ pub fn stage_records_in(
             let deadline = (!crate::resolver::is_host(root)).then(Deadline::start);
             let files =
                 crate::rpm::build_database(headers, deadline, owners.confined).map_err(skipped)?;
-            let db_dir = crate::rpm::db_dir_in(rootfs)
+            let (db_dir, as_on_host) = rpm_records_dir(rootfs, root)
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
-            // A scanner looks for the database of a root only where distributions keep it. The path
-            // of this host's rpm can be in the user's home, as on Ubuntu.
-            let known = RPM_DB_DIRS.map(|dir| rootfs.join(dir));
-            let as_on_host = crate::resolver::is_host(root) || known.contains(&db_dir);
-            let db_dir = if as_on_host {
-                db_dir
-            } else {
-                rootfs.join(RPM_DB_DIRS[0])
-            };
             // 2.7.6 wrote nothing at this path, and 2.7.7 passed a scan gate with a file there.
             let refused = if owners.elsewhere || !as_on_host {
                 skipped
