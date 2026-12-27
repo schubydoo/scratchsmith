@@ -1197,7 +1197,8 @@ fn a_marker_deletes_a_directory_that_only_other_markers_make() {
             &["n/.wh..wh..opq", "n/.wh..opq/.wh.q"],
             &["d/", "d/f", "low", "n/", "n/.wh..opq/"],
         ),
-        // The path of another marker is no such directory either.
+        // The path of another marker is no such directory either. No runtime was checked with this layer or
+        // those after it.
         (&["n/.wh.-x", "n/.wh..wh.-x"], &["d/", "d/f", "low", "n/"]),
         (
             &["n/.wh.-x", "n/.wh.-x", "n/.wh..wh.-x"],
