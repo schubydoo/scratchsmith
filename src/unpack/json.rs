@@ -5,7 +5,7 @@ use anyhow::{bail, Result};
 
 // Which document `checked_json` reads, for the keys it holds to Go's reading.
 #[derive(Clone, Copy)]
-pub(super) enum Doc {
+pub(crate) enum Doc {
     // An index.json, or a manifest blob, which is an image manifest or an image index.
     Manifest,
     // An image config.
@@ -30,7 +30,7 @@ const DOCKER_ITEM_KEYS: &[&str] = &["Config", "Layers"];
 // layer a to serde_json. Objects `unpack` never reads, such as labels, may hold any keys. So may
 // `annotations`, which it does read: Go puts them in a map, which matches case exactly and keeps the
 // last of a repeated key, as serde_json does.
-pub(super) fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> {
+pub(crate) fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> {
     #[cfg(test)]
     if matches!(doc, Doc::Config) {
         CONFIG_PARSES.set(CONFIG_PARSES.get() + 1);

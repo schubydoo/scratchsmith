@@ -148,13 +148,26 @@ fn plan_credential(cred: Option<docker_credential::DockerCredential>) -> Credent
 pub(super) enum Access {
     Pull,
     Push,
+    /// As `Pull`, for an image that can be hostile: `answer_limit` bounds what is read into memory, and
+    /// `PULL_READ_TIMEOUT` how long the registry can go quiet.
+    PullImage,
 }
 
 impl Access {
     fn scope(self, repository: &str) -> String {
         match self {
-            Access::Pull => format!("repository:{repository}:pull"),
+            Access::Pull | Access::PullImage => format!("repository:{repository}:pull"),
             Access::Push => format!("repository:{repository}:pull,push"),
+        }
+    }
+
+    // The most that an answer may hold, except a blob, which its reader bounds. oci-client reads
+    // each other answer whole into memory. Only for a pull that no released command makes, because
+    // the limit would refuse a manifest that `verify` and `index` accept.
+    fn answer_limit(self) -> Option<usize> {
+        match self {
+            Access::PullImage => usize::try_from(crate::unpack::MAX_JSON_BYTES).ok(),
+            Access::Pull | Access::Push => None,
         }
     }
 }
@@ -975,10 +988,14 @@ fn registry_scheme(registry: &str) -> &'static str {
 // default, so a host that never answers blocked `--push` and `index` with no output.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-// How long the token host may go quiet while it answers. Only the token exchange gets a read
-// timeout: reqwest counts upload time against it, and oci-client can send a whole layer in one
-// request, so on the registry client it would cut off a slow upload.
+// How long the token host may go quiet while it answers. The registry client gets no read timeout,
+// except for `Access::PullImage`: reqwest counts upload time against it, and oci-client can send a
+// whole layer in one request, so it would cut off a slow upload.
 const TOKEN_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+// How long the registry may go quiet in the pull of an image, which uploads nothing. Shorter in the
+// tests, which wait for it.
+const PULL_READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
 
 // The client under oci-client. It follows no redirect: `follow` does.
 fn registry_client(connect: Duration) -> reqwest::ClientBuilder {
@@ -1016,7 +1033,7 @@ pub(super) fn open_session(reference: &Reference, access: Access) -> Result<Sess
         registry: client,
         http,
         last_put,
-    } = registry_clients(&endpoint)?;
+    } = registry_clients(&endpoint, access)?;
     // oci-client is async; one scoped current-thread runtime per command, rather than making
     // the whole CLI async.
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -1157,16 +1174,23 @@ fn redirected(
 /// `EffectiveUrl` is what oci-client needs to answer a 401 of the registry. The answer to a PUT goes
 /// to `last_put`, and oci-client gets no digest from it: it fails a push whose digest header is wrong
 /// or unknown to it, but the registry has the manifest by then, so scratchsmith compares it.
+///
+/// `access` can limit an answer (`Access::answer_limit`).
 async fn registry_transport(
     client: reqwest::Client,
     last_put: LastPut,
+    access: Access,
     request: transport::Request,
 ) -> std::result::Result<transport::Response, BoxError> {
-    let stay = request.extensions().get::<NoRedirect>().is_some()
+    let token = request.extensions().get::<NoRedirect>().is_some();
+    let stay = token
         && request
             .headers()
             .contains_key(reqwest::header::AUTHORIZATION);
     let put = request.method() == reqwest::Method::PUT;
+    // `/v2/<name>/blobs/<digest>`. A name can hold a part `blobs` too, but not at that place. The
+    // registry chooses the address of the token server, so that one can look the same.
+    let blob = !token && request.uri().path().rsplit('/').nth(1) == Some("blobs");
     let request = reqwest::Request::try_from(request)?;
     let answer = if stay {
         client.execute(request).await?
@@ -1174,7 +1198,23 @@ async fn registry_transport(
         follow(&client, request).await?
     };
     let url = answer.url().as_str().parse();
-    let mut answer = http::Response::from(answer).map(transport::Body::wrap);
+    let limit = access
+        .answer_limit()
+        .filter(|_| !(blob && answer.status().is_success()));
+    let mut answer = if let Some(limit) = limit {
+        let mut head = http::Response::new(());
+        *head.status_mut() = answer.status();
+        *head.headers_mut() = answer.headers().clone();
+        let (body, cut) = read_capped(answer, limit).await?;
+        if cut {
+            return Err(
+                format!("an answer of the registry is over {limit} bytes; refusing").into(),
+            );
+        }
+        head.map(|()| transport::Body::from(body))
+    } else {
+        http::Response::from(answer).map(transport::Body::wrap)
+    };
     if let Ok(url) = url {
         answer.extensions_mut().insert(EffectiveUrl(url));
     }
@@ -1205,11 +1245,14 @@ struct Clients {
 /// The system trust store comes first, so a corporate CA and `SSL_CERT_FILE` keep working and
 /// a host that has a store sees no change. Only when that store cannot be used do the clients
 /// fall back to the Mozilla roots compiled into the binary.
-fn registry_clients(endpoint: &str) -> Result<Clients> {
+fn registry_clients(endpoint: &str, access: Access) -> Result<Clients> {
     // `roots`: the only roots to trust, or none for the system's store.
     let build = |roots: &[&[u8]]| -> Result<Clients> {
         let mut http = token_client(CONNECT_TIMEOUT, TOKEN_READ_TIMEOUT);
         let mut registry = registry_client(CONNECT_TIMEOUT);
+        if access == Access::PullImage {
+            registry = registry.read_timeout(PULL_READ_TIMEOUT);
+        }
         if !roots.is_empty() {
             let certs = roots
                 .iter()
@@ -1229,7 +1272,7 @@ fn registry_clients(endpoint: &str) -> Result<Clients> {
             registry: Client::new_with_transport(
                 config,
                 tower::service_fn(move |request| {
-                    registry_transport(registry.clone(), kept.clone(), request)
+                    registry_transport(registry.clone(), kept.clone(), access, request)
                 }),
             ),
             http: http.build()?,

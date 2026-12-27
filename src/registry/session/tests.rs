@@ -699,7 +699,7 @@ fn a_failed_blob_check_shows_no_url_and_hints_only_at_a_refusal() {
         server
     });
     let check = |host: &str, digest: &str| {
-        let clients = registry_clients(host).unwrap();
+        let clients = registry_clients(host, Access::Push).unwrap();
         let target: Reference = format!("{host}/app:1").parse().unwrap();
         block_on(clients.registry.blob_exists(&target, digest))
             .map_err(blob_check_failure)
@@ -841,7 +841,7 @@ fn a_registry_s_error_text_cannot_forge_a_line() {
             .mount(&server)
             .await;
         let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
-        let Clients { registry, .. } = registry_clients(&endpoint).unwrap();
+        let Clients { registry, .. } = registry_clients(&endpoint, Access::Push).unwrap();
         let reference: Reference = format!("{endpoint}/owner/img:v1").parse().unwrap();
         fetch_child(&registry, &reference, &RegistryAuth::Anonymous, "src").await
     })
@@ -914,7 +914,12 @@ fn send_via_transport(
         .unwrap();
     extra(&mut request);
     let client = registry_client(Duration::from_secs(5)).build().unwrap();
-    block_on(registry_transport(client, LastPut::default(), request))
+    block_on(registry_transport(
+        client,
+        LastPut::default(),
+        Access::Push,
+        request,
+    ))
 }
 
 // Two servers. Each answers every path of `hops` with a redirect of this status to its address,
@@ -1169,7 +1174,7 @@ fn a_redirect_target_that_does_not_answer_is_named_without_its_query() {
         });
         let host = server.address().to_string();
         let image: Reference = format!("{host}/app:1").parse().unwrap();
-        let client = registry_clients(&host).unwrap().registry;
+        let client = registry_clients(&host, Access::Push).unwrap().registry;
         let auth = RegistryAuth::Anonymous;
         let (pull, push) = block_on(async {
             (
