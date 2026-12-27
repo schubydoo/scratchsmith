@@ -104,6 +104,8 @@ impl View {
         if misses && opts.scan.is_some_and(|scan| scan.gate().is_some()) {
             bail!("--scan-fail-on cannot pass this pack: {why}");
         }
+        // A deprecation, so on standard error like every other.
+        crate::stderr::line(format_args!("warning: {why}. {}", super::WILL_FAIL));
         warnings.push(why);
         Ok(None)
     }

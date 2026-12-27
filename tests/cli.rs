@@ -5516,10 +5516,12 @@ fn with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_of_a_project() {
     std::fs::write(base.join("plain"), "x").unwrap();
     // As deep as this, the value that a view needs is too long.
     let deep = format!("{}/link", "/d".repeat(1400));
-    for (name, value, gate, code) in [
-        ("gate", "/data/sub/../plain", true, 1),
-        ("none", "/data/sub/../plain", false, 0),
-        ("no-dotdot", "/data/plain", true, 0),
+    for (name, value, at, gate, code) in [
+        ("gate", "/data/sub/../plain", &*deep, true, 1),
+        ("none", "/data/sub/../plain", &deep, false, 0),
+        ("no-dotdot", "/data/plain", &deep, true, 0),
+        // The view holds this one.
+        ("short", "/data/sub/../plain", "/data/link", true, 0),
     ] {
         let dir = base.join(name);
         std::fs::create_dir(&dir).unwrap();
@@ -5529,10 +5531,10 @@ fn with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_of_a_project() {
         }
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "-n", "--packages", "none", "--scan", "-o", "out"])
-            .args(["--symlinks", "preserve"])
+            .args(["--format", "json", "--symlinks", "preserve"])
             .args(["--add-file", "../plain:/data/plain"])
             .args(["--add-file", "../plain:/data/sub/plain"])
-            .args(["--add-file", &format!("link:{deep}"), bin])
+            .args(["--add-file", &format!("link:{at}"), bin])
             .current_dir(&dir)
             .env("PATH", &tools)
             .env_remove("GRYPE_CONFIG")
@@ -5545,6 +5547,24 @@ fn with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_of_a_project() {
         );
         assert_eq!(out.status.code(), Some(code), "{name}: {report}{err}");
         let place = if code == 0 { &report } else { &err };
+        if code == 0 {
+            serde_json::from_str::<serde_json::Value>(&report).unwrap();
+        }
+        // TASK-906: a pack that goes on names 3.0 once, and a gate that fails does not.
+        let goes_on = code == 0 && at == deep;
+        let notice = "This is deprecated, and 3.0 will fail the pack";
+        let mut lines = err.lines().filter(|line| line.contains(notice));
+        let start = "warning: cannot make a tree for grype";
+        assert_eq!(
+            lines.next().is_some_and(|l| l.starts_with(start)),
+            goes_on,
+            "{name}: {err}"
+        );
+        assert_eq!(lines.next(), None, "{name}: {err}");
+        if at != deep {
+            assert!(!report.contains("cannot make a tree"), "{name}: {report}");
+            continue;
+        }
         let why = if code == 0 {
             "cannot make a tree for grype"
         } else {
@@ -7794,6 +7814,166 @@ fn a_failed_package_lookup_warns_unless_the_records_need_it() {
         stderr.contains("--packages image: the package lookup failed"),
         "{stderr}"
     );
+}
+
+const BLIND_GATE: &str = "warning: the scan gate does not see the packages: ";
+const NO_FINDINGS: &str = r#"echo '{"matches":[]}'"#;
+
+// Pack with a scan in `dir`, with only the fakes of `tools` on the `PATH`, once for each way to select
+// the packages. A gate goes on without the package records and names 3.0, if it is the default
+// selection that has none (TASK-914). Each run exits 0 and prints a JSON report.
+fn check_blind_gate(dir: &std::path::Path, tools: &std::path::Path, extra: &[&str], why: &str) {
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(".grype.yaml"), "fail-on-severity: high\n").unwrap();
+    let gate = ["--scan-fail-on", "high"];
+    for (n, (cwd, flags, warns)) in [
+        (dir, &gate[..], true),
+        // The gate of a project's grype file.
+        (&*project, &["--scan"], true),
+        (dir, &["--scan"], false),
+        (dir, &["--sbom", "--scan"], false),
+        (dir, &[gate[0], gate[1], "--packages", "report"], false),
+        (dir, &[gate[0], gate[1], "--packages", "none"], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = tempfile::tempdir_in(dir).unwrap();
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--format", "json", "-o"])
+            .arg(out.path().join("out"))
+            .args(flags)
+            .args(extra)
+            .arg(small_fixture().unwrap())
+            .current_dir(cwd)
+            .env("PATH", tools)
+            .env("FAKE_DB", dir.join("db"))
+            .env_remove("GRYPE_CONFIG")
+            .env_remove("GRYPE_FAIL_ON_SEVERITY")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert_eq!(packed.status.code(), Some(0), "{n} {why}: {stderr}");
+        serde_json::from_slice::<serde_json::Value>(&packed.stdout).unwrap();
+        let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+        assert_eq!(named.len(), usize::from(warns), "{n} {why}: {stderr}");
+        for line in named {
+            let start = format!("{BLIND_GATE}{why}");
+            let end = ". This is deprecated, and 3.0 will fail the pack. Fix the cause, or set \
+                       --packages report to scan without them";
+            assert!(line.starts_with(&start) && line.ends_with(end), "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_scan_gate_without_the_dpkg_records_warns_of_3_0() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let real = Command::new("sh")
+        .args(["-c", "command -v dpkg-query"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    let works = format!("exec {real} \"$@\"");
+    let no_records = format!("[ \"$1\" = -s ] && exit 2\n{works}");
+    let no_tool = "this host has no working `dpkg-query` to read the dpkg database";
+    let base = tempfile::tempdir().unwrap();
+    let mine = base.path().join("mine");
+    std::fs::write(&mine, "mine\n").unwrap();
+    // The packed program links glibc, so the record of libc6 wants this path.
+    let add = format!("{}:/var/lib/dpkg/status.d/libc6", mine.display());
+    for (query, extra, why) in [
+        (None, &[][..], no_tool),
+        (Some("exit 1"), &[], no_tool),
+        (
+            Some("[ \"$1\" = --version ] && exit 0\nexit 2"),
+            &[],
+            "package lookup failed: dpkg-query -S failed",
+        ),
+        (
+            Some(&*no_records),
+            &[],
+            "the package records failed: dpkg-query -s failed",
+        ),
+        (Some(&*works), &["--add-file", &*add], ""),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let query = query.map(|body| ("dpkg-query", body));
+        let fakes = [("grype", NO_FINDINGS), ("syft", FAKE_SYFT)];
+        let fakes: Vec<_> = fakes.into_iter().chain(query).collect();
+        let tools = fake_tools_dir(tmp.path(), &fakes);
+        check_blind_gate(tmp.path(), &tools, extra, why);
+    }
+}
+
+// rpm 4.11 has no `--exportdb`, which stays quiet without a gate.
+#[test]
+fn a_scan_gate_without_the_rpm_records_warns_of_3_0() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("db")).unwrap();
+    let rpm = r#"case "$*" in
+  "--eval %{_dbpath}") echo "$FAKE_DB" ;;
+  *"--whatprovides rpm") echo rpm ;;
+  "-qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
+  *) echo "package $* is not installed"; exit 1 ;;
+esac"#;
+    let rpmdb = r#"echo "rpmdb: $1: unknown option" >&2; exit 1"#;
+    let fakes = [
+        ("rpm", rpm),
+        ("rpmdb", rpmdb),
+        ("grype", NO_FINDINGS),
+        ("syft", FAKE_SYFT),
+    ];
+    let tools = fake_tools_dir(tmp.path(), &fakes);
+    let why = "the package records failed: rpmdb --exportdb failed (exit status: 1)";
+    check_blind_gate(tmp.path(), &tools, &[], why);
+}
+
+// The database of a root that no tool on this host reads. An empty directory is no database.
+#[test]
+fn a_scan_gate_names_a_root_whose_rpm_database_has_no_tool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    let db = root.join("usr/lib/sysimage/rpm");
+    std::fs::create_dir_all(&db).unwrap();
+    let bin = root.join("program");
+    std::fs::write(&bin, tiny_static_elf()).unwrap();
+    let tools = fake_tools_dir(&base, &[("grype", NO_FINDINGS)]);
+    for holds_one in [false, true] {
+        if holds_one {
+            std::fs::write(db.join("rpmdb.sqlite"), "x").unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--scan-fail-on", "high", "--sysroot"])
+            .arg(&root)
+            .arg("-o")
+            .args([&base.join(format!("out-{holds_one}")), &bin])
+            .current_dir(&base)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        let want = format!(
+            "{BLIND_GATE}this host has no working `rpm` to read the rpm database of --sysroot {}. ",
+            root.display()
+        );
+        assert_eq!(stderr.contains(&want), holds_one, "{stderr}");
+        assert_eq!(stderr.contains("3.0"), holds_one, "{stderr}");
+    }
 }
 
 #[test]

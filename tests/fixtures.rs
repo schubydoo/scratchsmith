@@ -2349,7 +2349,19 @@ fn a_relative_loader_path_is_deprecated_and_names_the_folder_it_was_read_from() 
         let pack = ["pack", "--format", "json", "--oci-archive", "app.tar"];
         for args in [&["graph"][..], &pack] {
             let (code, _, stderr) = scratchsmith(&here, args, &app);
-            assert_eq!((code, &stderr), (Some(0), &want), "{args:?}");
+            // A glibc `pack` also leaves the directory out of the image's ld.so.conf (TASK-915).
+            let broken = format!(
+                "warning: a library directory whose name holds a line break is deprecated, and 3.0 \
+                 will refuse it. Rename the directory {}/a\\nwarning: b/lib\n",
+                base.display()
+            );
+            let leaves_out = args[0] == "pack" && !loader.contains("musl");
+            let broken = if leaves_out { &*broken } else { "" };
+            assert_eq!(
+                (code, stderr),
+                (Some(0), format!("{want}{broken}")),
+                "{args:?}"
+            );
             let (code, _, stderr) = scratchsmith(&empty, args, &app);
             let read = format!(
                 "\"{loader}\" (read from the current directory as \"{}/{loader}\")",
@@ -3395,6 +3407,8 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             "the loader will not load it and the program cannot start"
         };
         assert!(of_pack[0].contains(effect), "{}", of_pack[0]);
+        let notice = "This is deprecated, and 3.0 will refuse the library";
+        assert!(of_pack[0].contains(notice), "{}", of_pack[0]);
 
         let mut graphs = vec![vec!["graph", app]];
         if musl {
@@ -3408,8 +3422,10 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             let (text, err) = run(&args);
             let line = format!("\nwarning: {}\n", of_pack[0]);
             assert!(text.ends_with(&line), "{args:?}: {text}");
-            assert!(!err.contains(of_pack[0]), "{args:?}: twice: {err}");
-            let (json, _) = run(&[&args[..], &["--format", "json"]].concat());
+            let deprecated = format!("warning: {}\n", of_pack[0]);
+            assert_eq!(err.matches(&deprecated).count(), 1, "{args:?}: {err}");
+            let (json, err) = run(&[&args[..], &["--format", "json"]].concat());
+            assert_eq!(err.matches(&deprecated).count(), 1, "{args:?}: {err}");
             let report: serde_json::Value = serde_json::from_str(&json).unwrap();
             assert_eq!(report["warnings"], serde_json::json!(of_pack), "{args:?}");
         }
@@ -3477,8 +3493,9 @@ fn a_library_through_an_origin_that_musl_reads_as_another_directory_warns() {
     let of = |from: &str, dir: &str, reads: &str| {
         format!(
             "warning: {from} needs `liba.so`, found in {dir} through `$ORIGIN`, but musl's loader \
-             {reads}. So the program can fail to load it. Write an absolute directory in place of \
-             `$ORIGIN` in the search path that has it."
+             {reads}. So the program can fail to load it. This is deprecated, and 3.0 will fail if \
+             musl's own search finds no copy. Write an absolute directory in place of `$ORIGIN` in \
+             the search path that has it."
         )
     };
     // The image gets no other link to a library, and no path file for one found through `$ORIGIN`.
@@ -3511,18 +3528,32 @@ fn a_library_through_an_origin_that_musl_reads_as_another_directory_warns() {
         ),
     ];
     for (args, want) in cases {
+        check_loader_warnings(args, want);
+    }
+}
+
+// `args` exits 0 with the lines `want` on standard error. The text report of `graph` has them too.
+fn check_loader_warnings(args: &[&str], want: &[&String]) {
+    let warned = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|l| l.contains("musl's loader"));
+        lines.map(ToString::to_string).collect()
+    };
+    let want: Vec<String> = want.iter().map(ToString::to_string).collect();
+    let (_, stderr) = json_and_stderr(args);
+    assert_eq!(warned(&stderr), want, "{args:?}");
+    // The output directory of a pack takes one run.
+    if args[0] == "graph" {
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(args)
             .output()
             .unwrap();
-        let printed = [out.stdout, out.stderr].concat();
-        let printed = String::from_utf8_lossy(&printed);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {printed}");
-        let warned: Vec<_> = printed
-            .lines()
-            .filter(|l| l.contains("musl's loader"))
-            .collect();
-        assert_eq!(warned, want, "{args:?}");
+        let [stdout, stderr] = [out.stdout, out.stderr].map(|b| String::from_utf8(b).unwrap());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stdout}{stderr}");
+        assert_eq!(
+            [warned(&stdout), warned(&stderr)],
+            [&want[..]; 2],
+            "{args:?}"
+        );
     }
 }
 
@@ -4199,6 +4230,8 @@ fn an_image_with_a_library_that_the_loader_can_miss_starts_what_it_started_befor
                 let text = format!(" needs `{name}`, which the loader's search can fail to find");
                 assert!(warnings.iter().any(|w| w.contains(&text)), "{case}");
             }
+            let notice = "deprecated, and 3.0 will refuse it";
+            assert!(warnings.iter().all(|w| w.contains(notice)), "{case}");
             if !chroot_available() {
                 skip_required("no unprivileged user namespace for `unshare -r chroot`");
                 continue;
@@ -4210,6 +4243,114 @@ fn an_image_with_a_library_that_the_loader_can_miss_starts_what_it_started_befor
                 assert_eq!(image.status.code(), Some(exits[i]), "{open:?} {case}");
             }
         }
+    }
+}
+
+// The report and standard error of a run that exits 0 with `--format json`.
+fn json_and_stderr(args: &[&str]) -> (serde_json::Value, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(args)
+        .args(["--format", "json"])
+        .output()
+        .expect("run scratchsmith");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+    (serde_json::from_slice(&out.stdout).unwrap(), stderr)
+}
+
+// TASK-800. `pack` and `graph` name 3.0 only if the program cannot start without the library: not if
+// the image's ld.so.cache leads to it, and not if the program finds a copy.
+#[test]
+fn a_start_that_needs_a_library_only_an_include_finds_warns_of_3_0() {
+    for libc in ["glibc", "musl"] {
+        if !can_build_for(libc) {
+            return;
+        }
+        // ldconfig caches no file named `x.so`.
+        for (x, own_copy, refused) in [
+            ("x.so", false, true),
+            ("libx.so", false, libc == "musl"),
+            ("x.so", true, false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = &tmp.path().canonicalize().unwrap();
+            let plug_x = format!("plug/{x}");
+            let dep = "int x(void);int dep(void){return x();}";
+            let plugin = "int dep(void);int run(void){return dep();}";
+            let k = "int l(void);int k(void){return l();}";
+            let l = "int dep(void);int l(void){return dep();}";
+            let app = "int k(void);int main(void){return k();}";
+            for (file, body, need, rpath) in [
+                (&*plug_x, "int x(void){return 0;}", None, ""),
+                ("own/libdep.so", dep, Some(&*plug_x), ""),
+                (
+                    "plug/plugin.so",
+                    plugin,
+                    Some("own/libdep.so"),
+                    "$ORIGIN:$ORIGIN/../own",
+                ),
+                // Far enough from the program that the plugin leads to `x` first.
+                ("own/libl.so", l, Some("own/libdep.so"), ""),
+                ("own/libk.so", k, Some("own/libl.so"), ""),
+                ("app", app, Some("own/libk.so"), "$ORIGIN/own"),
+            ] {
+                build_object(libc, dir, file, body, need.as_slice(), rpath);
+            }
+            if own_copy {
+                std::fs::copy(dir.join(&plug_x), dir.join("own").join(x)).unwrap();
+            }
+            let at = |name: &str| dir.join(name).display().to_string();
+            let (app, plugin, out) = (at("app"), at("plug/plugin.so"), at("rootfs"));
+            for command in [&["pack", "-n", "-o", &out][..], &["graph"]] {
+                let args = [command, &["--include", &plugin, &app]].concat();
+                let (_, stderr) = json_and_stderr(&args);
+                let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+                let case = format!("{libc} {x} {args:?}: {stderr}");
+                assert_eq!(named.len(), usize::from(refused), "{case}");
+                let start = format!("warning: {} needs `{x}`, which only", at("own/libdep.so"));
+                let notice =
+                    "the program cannot start. This is deprecated, and 3.0 will refuse such \
+                              a pack. Put a copy in";
+                let is_notice = |l: &&str| l.starts_with(&start) && l.contains(notice);
+                assert!(named.iter().all(is_notice), "{case}");
+            }
+        }
+    }
+}
+
+// TASK-915. The pack goes on, and names 3.0 on standard error.
+#[test]
+fn a_library_directory_with_a_line_break_in_its_name_warns_of_3_0() {
+    if !can_build_for("glibc") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().canonicalize().unwrap();
+    let lib = "int foo(void){return 0;}";
+    build_object("glibc", dir, "libfoo.so", lib, &[], "");
+    let main = "int foo(void);int main(void){return foo();}";
+    build_object("glibc", dir, "app", main, &["libfoo.so"], "$ORIGIN");
+    for (name, broken) in [("a b", false), ("a\nb", true)] {
+        let odd = dir.join(name);
+        std::fs::create_dir(&odd).unwrap();
+        for file in ["app", "libfoo.so"] {
+            std::fs::copy(dir.join(file), odd.join(file)).unwrap();
+        }
+        let (app, out) = (odd.join("app"), dir.join(format!("out-{broken}")));
+        let (app, out) = (app.to_str().unwrap(), out.to_str().unwrap());
+        let (report, stderr) = json_and_stderr(&["pack", "-n", "-o", out, app]);
+        let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+        let want = format!(
+            "warning: a library directory whose name holds a line break is deprecated, and 3.0 will \
+             refuse it. Rename the directory {}/a\\nb",
+            dir.display()
+        );
+        let want = if broken { vec![&*want] } else { vec![] };
+        assert_eq!(named, want, "{stderr}");
+        let reported = report["warnings"]
+            .to_string()
+            .contains("holds a line break");
+        assert_eq!(reported, broken, "{report}");
     }
 }
 

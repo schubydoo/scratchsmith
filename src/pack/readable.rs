@@ -365,6 +365,7 @@ mod tests {
             let said = String::from_utf8(child.expect("the child failed").stderr).unwrap();
             let warned = said.contains("so the pack stages it in");
             assert_eq!(warned, in_place, "{said}");
+            assert!(!said.contains("readable for"), "{said}");
         }
     }
 
@@ -494,15 +495,24 @@ mod tests {
         for errno in [libc::EPERM, libc::ENOENT] {
             let base = tmp.path().join(errno.to_string());
             std::fs::create_dir(&base).unwrap();
-            rerun(
+            let child = rerun(
                 "pack::readable::tests::a_file_that_stays_unreadable_fails_the_gate_and_else_warns",
                 [
                     (CHILD, base),
                     (ERRNO, errno.to_string().into()),
                     ("TMPDIR", "/no/such/directory".into()),
                 ],
-            )
-            .unwrap();
+            );
+            // TASK-905: the pack that goes on names 3.0, and only on standard error.
+            let child = child.unwrap();
+            let [out, err] = [child.stdout, child.stderr].map(|b| String::from_utf8(b).unwrap());
+            let start = format!("warning: {LEFT_OUT} syft (");
+            let named: Vec<_> = err.lines().filter(|l| l.contains(LEFT_OUT)).collect();
+            assert!(named.len() == 1 && named[0].starts_with(&start), "{err}");
+            let notice =
+                "This is deprecated, and 3.0 will fail the pack. Give the owner read access";
+            assert!(named[0].contains(notice), "{err}");
+            assert!(!out.contains("3.0"), "{out}");
         }
     }
 

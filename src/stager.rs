@@ -2306,25 +2306,30 @@ fn is_static(resolution: &Resolution) -> bool {
     resolution.interpreter.is_none() && resolution.libs.is_empty()
 }
 
-// `dirs` without those whose name holds a line break, and a warning for each of these. `list`
-// holds one directory per line, so such a name would add lines of its own, and glibc's ldconfig
-// reads an `include` line there as an instruction.
-fn listable(dirs: impl IntoIterator<Item = PathBuf>, list: &Path) -> (Vec<PathBuf>, Vec<String>) {
-    let (left_out, listed): (Vec<_>, Vec<_>) = dirs
-        .into_iter()
-        .partition(|dir| dir.as_os_str().as_bytes().contains(&b'\n'));
-    let warnings = left_out
-        .iter()
-        .map(|dir| {
-            format!(
-                "the name of the directory {} holds a line break, so {} leaves it out, and the \
-                 loader may not find a library there. Rename the directory.",
-                printable(dir),
-                printable(list)
-            )
-        })
-        .collect();
-    (listed, warnings)
+// `dirs` without those whose name holds a line break, and these. A list holds one directory per
+// line, so such a name would add lines of its own, and glibc's ldconfig reads an `include` line there
+// as an instruction.
+fn listable(dirs: impl IntoIterator<Item = PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    dirs.into_iter()
+        .partition(|dir| !dir.as_os_str().as_bytes().contains(&b'\n'))
+}
+
+// A warning for each directory that `list` leaves out, and its deprecation, on standard error like
+// every other.
+fn left_out_warnings(left_out: &[PathBuf], list: &Path) -> Vec<String> {
+    let warning = |dir: &PathBuf| {
+        let dir = printable(dir);
+        crate::stderr::line(format_args!(
+            "warning: a library directory whose name holds a line break is deprecated, and 3.0 will \
+             refuse it. Rename the directory {dir}"
+        ));
+        format!(
+            "the name of the directory {dir} holds a line break, so {} leaves it out, and the \
+             loader may not find a library there. Rename the directory.",
+            printable(list)
+        )
+    };
+    left_out.iter().map(warning).collect()
 }
 
 // `dirs` as the body of a list, one per line. The raw bytes, as the loader and ldconfig read them:
@@ -2354,7 +2359,8 @@ fn write_musl_path_file(
         .chain(&defaults)
         .cloned()
         .collect::<BTreeSet<_>>();
-    let (dirs, warnings) = listable(dirs, path_file);
+    let (dirs, left_out) = listable(dirs);
+    let warnings = left_out_warnings(&left_out, path_file);
     write_into(dest, path_file, &lines(&dirs))?;
     crate::verbose::line(|| {
         format!(
@@ -2398,12 +2404,13 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
         let ordered = crate::ldcache::search_order(&all, &entries, machine, wishes);
         crate::ldcache::reorder(&mut entries, &ordered, machine);
         // This cache takes a directory of any name, so the loader misses nothing.
-        let (listed, _) = listable(ordered.clone(), conf);
+        let (listed, _) = listable(ordered.clone());
         write_into(dest, conf, &lines(&listed))?;
         write_into(dest, cache, &crate::ldcache::encode(&entries)?)?;
         (ordered, Vec::new())
     } else {
-        let (listed, warnings) = listable(dirs, conf);
+        let (listed, left_out) = listable(dirs);
+        let warnings = left_out_warnings(&left_out, conf);
         refuse_climbing_sonames(dest)?;
         let host = crate::resolver::host_machine();
         let mut scan = crate::ldcache::link_sonames(dest, &listed, host)?;

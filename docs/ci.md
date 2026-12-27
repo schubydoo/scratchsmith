@@ -506,7 +506,8 @@ docker run --rm -v "$PWD:/w" -w /w -v /:/host:ro ghcr.io/schubydoo/scratchsmith:
 
 The image then gets the host's loader and libraries. To pack a program that is on the host but
 not under `/w`, name it under the mount, such as `/host/usr/bin/curl`. `--packages` still names no
-packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. The
+packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. With a scan
+gate, that is [deprecated](deprecations.md#gate-without-package-records), so set `--packages report`. The
 mount lets the container read every file on the host, so run only an image that you trust this way.
 
 `--push` reads the registry login from the Docker config, so mount one that holds the

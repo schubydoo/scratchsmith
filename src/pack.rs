@@ -18,7 +18,9 @@ use self::add_binary::{
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::output::Output;
-use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
+use self::package_lookup::{
+    database_root, drop_unread_sbom, lookup_owners, report_packages, Readers,
+};
 use self::readable::Readable;
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
@@ -1264,6 +1266,9 @@ enum Goes<'a> {
     },
 }
 
+// The end of a deprecation whose case fails the pack in 3.0.
+const WILL_FAIL: &str = "This is deprecated, and 3.0 will fail the pack";
+
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
 // added files, locales, the locale warning, the package lookup, the `--packages image`
 // records, the check for dangling links, the max-size gate, then the SBOM and the scan --
@@ -1317,13 +1322,14 @@ fn finish_staging(
         Goes::To(output) => Some(output),
         Goes::Stays { within, .. } => within,
     };
+    let readers = Readers::of(opts);
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
         selection,
         &db_root,
         || packages::database_in(&db_root, &output::spare_dirs(near)),
-        (opts.sbom.is_some(), opts.scan.is_some()),
+        readers,
         warnings,
     )?;
     // A record must never land on a file the user added in this pack.
@@ -1352,7 +1358,7 @@ fn finish_staging(
     // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
     let _records = match owners {
         Some(owners) if selection.sbom && !selection.image => {
-            let (records, warning) = sbom_records(stage_records(owners), selection)?;
+            let (records, warning) = sbom_records(stage_records(owners), selection, readers)?;
             warnings.extend(warning);
             records
         }
@@ -1365,11 +1371,7 @@ fn finish_staging(
         .as_ref()
         .and_then(|tree| tree.warning(opts.sbom.is_some(), opts.scan.is_some()));
     if let Some(why) = unread {
-        // As in `maybe_scan`: a gate must not pass what grype did not see.
-        if opts.scan.is_some_and(|scan| scan.gate().is_some()) {
-            bail!("--scan-fail-on cannot pass this pack: {why}");
-        }
-        warnings.push(why);
+        warnings.push(accept_unread(why, readers)?);
     }
     // Last, so it has the records and files that can be read.
     let view = View::for_tools(dest, opts, goes, warnings)?;
@@ -1395,6 +1397,18 @@ fn finish_staging(
         sbom: sbom.map(|p| p.display().to_string()),
         scan,
     })
+}
+
+// The warning for a file that syft and grype cannot read, with its deprecation, or the error of a scan
+// gate: as in `maybe_scan`, a gate must not pass what grype did not see.
+fn accept_unread(why: String, readers: Readers) -> Result<String> {
+    if readers.gate {
+        bail!("--scan-fail-on cannot pass this pack: {why}");
+    }
+    crate::stderr::line(format_args!(
+        "warning: {why}. {WILL_FAIL}. Give the owner read access to the source of that file"
+    ));
+    Ok(why)
 }
 
 // Stage what the flags ask for beyond the binary: the runtime extras, the added files and the
@@ -1623,6 +1637,7 @@ fn keep_image_records(
 fn sbom_records(
     staged: Result<packages::StagedRecords>,
     selection: PackagesSelection,
+    readers: Readers,
 ) -> Result<(Option<packages::StagedRecords>, Option<String>)> {
     match staged {
         Ok(records) => Ok((Some(records), None)),
@@ -1633,6 +1648,7 @@ fn sbom_records(
             if !selection.explicit && err.downcast_ref::<packages::RecordsSkipped>().is_some() =>
         {
             let cause = format!("{err:#}");
+            readers.warn_of_blind_gate(&display::escape_for_display(&cause));
             let warning = format!(
                 "--packages: the SBOM and the scan see no package records. {}. Set \
                  --packages report to pack without them and without this warning",

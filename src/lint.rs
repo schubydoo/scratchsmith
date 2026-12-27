@@ -4,7 +4,7 @@
 
 use crate::elf::{Dynamic, Elf};
 use anyhow::{bail, Context, Result};
-use goblin::elf::{dynamic, header, program_header};
+use goblin::elf::{dynamic, header, program_header, section_header, Sym};
 use std::path::Path;
 
 /// A hardening weakness that can gate a build (`--fail-on`). Each variant fails when
@@ -65,7 +65,8 @@ pub struct Hardening {
 ///
 /// Fails if the file cannot be read, is not an ELF, or the loader can read it in another way.
 pub fn analyze(path: &Path) -> Result<Hardening> {
-    analyze_read(path, &read(path)?)
+    let (hardening, _) = analyze_read(path, &read(path)?)?;
+    Ok(hardening)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
@@ -73,8 +74,8 @@ fn read(path: &Path) -> Result<Vec<u8>> {
         .with_context(|| format!("reading {}", crate::display::printable(path)))
 }
 
-// `path` only names the file in the error.
-fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
+// The posture, and the one that 3.0 will report. `path` only names the file in the error.
+fn analyze_read(path: &Path, bytes: &[u8]) -> Result<(Hardening, Hardening)> {
     let elf = Elf::parse(bytes)
         .with_context(|| format!("parsing {}", crate::display::printable(path)))?;
     if let Some(why) = loads_in_another_way(&elf, bytes) {
@@ -83,7 +84,13 @@ fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
             crate::display::printable(path)
         );
     }
-    Ok(analyze_elf(&elf))
+    let hardening = analyze_elf(&elf);
+    let next = Hardening {
+        canary: has_dynsym(&elf, |symbol, name| is_import(symbol) && is_canary(name)),
+        fortify: has_dynsym(&elf, |symbol, name| is_import(symbol) && is_fortified(name)),
+        ..hardening
+    };
+    Ok((hardening, next))
 }
 
 /// Why the kernel or a loader could read the file in another way than `Elf` does, if one could.
@@ -221,11 +228,9 @@ fn analyze_elf(elf: &Elf) -> Hardening {
         .peekable();
     let nx = stacks.peek().is_some() && stacks.all(|ph| ph.p_flags & program_header::PF_X == 0);
 
-    let canary = has_dynsym(elf, |name| {
-        name == b"__stack_chk_fail" || name == b"__stack_chk_guard"
-    });
-    // Fortified libc wrappers are named `*_chk` (e.g. __printf_chk, __memcpy_chk).
-    let fortify = has_dynsym(elf, |name| name.ends_with(b"_chk"));
+    // Also a symbol that the file defines itself, until 3.0 (TASK-822).
+    let canary = has_dynsym(elf, |_, name| is_canary(name));
+    let fortify = has_dynsym(elf, |_, name| is_fortified(name));
 
     Hardening {
         pie,
@@ -283,8 +288,22 @@ fn gate_name(gate: Gate) -> String {
         .to_string()
 }
 
-fn has_dynsym(elf: &Elf, pred: impl Fn(&[u8]) -> bool) -> bool {
-    elf.symbols().any(|(_, name)| pred(name))
+fn has_dynsym(elf: &Elf, pred: impl Fn(&Sym, &[u8]) -> bool) -> bool {
+    elf.symbols().any(|(symbol, name)| pred(&symbol, name))
+}
+
+// Whether the file takes the symbol from a library, and does not define it.
+fn is_import(symbol: &Sym) -> bool {
+    symbol.st_shndx == section_header::SHN_UNDEF as usize
+}
+
+fn is_canary(name: &[u8]) -> bool {
+    name == b"__stack_chk_fail" || name == b"__stack_chk_guard"
+}
+
+// Fortified libc wrappers are named `*_chk` (e.g. __printf_chk, __memcpy_chk).
+fn is_fortified(name: &[u8]) -> bool {
+    name.ends_with(b"_chk")
 }
 
 impl std::fmt::Display for Hardening {
@@ -324,7 +343,7 @@ fn write_rows(
 pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;
-    let hardening = analyze_read(binary, &bytes)?;
+    let (hardening, next) = analyze_read(binary, &bytes)?;
     // The libc only decides whether fortify can be read. A file that parses and that the
     // resolver cannot classify keeps the glibc report, as before. The resolver parses again,
     // so its copy limits still apply.
@@ -340,6 +359,18 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
              fortify-headers leave no symbol to find, so the gate always fails. Drop no-fortify \
              for musl binaries.",
             crate::display::printable(binary)
+        ));
+    }
+    let next: Vec<String> = next.violations(gates).into_iter().map(gate_name).collect();
+    let mut turned = report.fail_on.clone();
+    turned.retain(|gate| next.contains(gate) && !report.violations.contains(gate));
+    if !turned.is_empty() {
+        crate::stderr::line(format_args!(
+            "warning: {} passes --fail-on {} only through a symbol that it defines itself. This is \
+             deprecated, and 3.0 will count only a symbol that it takes from a library, so the gate \
+             will fail. Build it with that protection, or drop the gate",
+            crate::display::printable(binary),
+            turned.join(" and ")
         ));
     }
     Ok(report)

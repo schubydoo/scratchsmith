@@ -348,6 +348,14 @@ pub fn unread_database_in(root: &Path) -> Option<(&'static str, &'static str)> {
     unread_database(root, tool_runs)
 }
 
+/// Whether `root` holds a dpkg or rpm database, and not only the directory of one.
+pub(crate) fn holds_database(root: &Path) -> bool {
+    let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
+    let dpkg = under("var/lib/dpkg/status").and_then(|status| std::fs::metadata(status).ok());
+    let mut rpm = RPM_DB_DIRS.iter().filter_map(|dir| under(dir));
+    dpkg.is_some_and(|m| m.len() > 0) || rpm.any(|dir| !db_copy::rpm_main_files(&dir).is_empty())
+}
+
 // The tool starts and answers `--version`.
 fn tool_runs(tool: &str) -> bool {
     Command::new(tool)

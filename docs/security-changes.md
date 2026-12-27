@@ -249,6 +249,7 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
   `/etc/ld.so.conf`, which the host's `ldconfig` followed. It could run forever, or show text from a host
   file in an error.
 - **Now:** `pack` leaves such a directory out, and warns if the loader may miss a library there.
+  Such a directory is [deprecated](deprecations.md#line-break-in-a-library-directory) since 2.8.0.
   `ldconfig` also has a limit of 5 minutes, and past it `pack` exits `1`.
 - **Also hits:** a valid pack on a very slow host or disk can reach the 5 minutes.
 - **What to do:** rename the directory. For the time limit, which no option changes, pack on a faster host
@@ -571,7 +572,7 @@ a stream and the `--output` directory of `--no-build`.
   such as `0055`. The SBOM did not list it, and `--scan-fail-on` passed.
 - **Now:** both tools [read the file](check-image.md#files-without-owner-read-access), and the delivered
   file keeps its mode. If `pack` cannot make it readable, a pack with `--scan-fail-on` exits `1`, and one
-  without it warns.
+  without it warns. That warning is a [deprecation](deprecations.md#sbom-of-an-unreadable-file) since 2.8.0.
 - **Also hits:** a finding in such a file, which now counts.
 - **What to do:** give the owner of the source file read access, or leave the file out.
 
