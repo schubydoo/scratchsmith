@@ -199,6 +199,63 @@ pub fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> std::ffi::OsString {
     path
 }
 
+/// A dpkg-query that is there, and fails each lookup with the exit code of dpkg's own "no owner".
+pub const LOCKED_DPKG_QUERY: &str =
+    "[ \"$1\" = --version ] && exit 0\necho 'dpkg-query: error: the database is locked' >&2\nexit 1";
+
+/// Pack `bin` in `dir` with [`LOCKED_DPKG_QUERY`] and the arguments `base`, and check that each
+/// `--packages` value takes it as a failed lookup.
+pub fn check_locked_dpkg_lookup(dir: &Path, base: &[&OsStr], bin: &Path) {
+    let tools = fake_tools(
+        dir,
+        &[("dpkg-query", LOCKED_DPKG_QUERY), ("syft", FAKE_SYFT)],
+    );
+    let failed = "dpkg-query -S failed (exit status: 1";
+    let locked = "the database is locked";
+    for (i, (packages, code)) in [
+        (Some("sbom"), 1),
+        (Some("image"), 1),
+        (Some("sbom,report,image"), 1),
+        (Some("report"), 0),
+        (None, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--format", "json", "--sbom", "-o"])
+            .arg(dir.join(format!("out{i}")))
+            .arg("--sbom-file")
+            .arg(dir.join(format!("{i}.sbom.json")))
+            .args(packages.iter().flat_map(|p| ["--packages", p]))
+            .args(base)
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{packages:?}: {stderr}");
+        if code == 1 {
+            assert!(
+                stderr.contains("the package lookup failed")
+                    && stderr.contains(failed)
+                    && stderr.contains(locked),
+                "{packages:?}: {stderr}"
+            );
+            continue;
+        }
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(report["packages"].is_null(), "{packages:?}: {report}");
+        let warnings = report["warnings"].to_string();
+        assert!(
+            warnings.contains("package lookup failed")
+                && warnings.contains(failed)
+                && warnings.contains(locked),
+            "{packages:?}: {warnings}"
+        );
+    }
+}
+
 /// The start of a fake cosign that lists the names of its settings in `$ASKED.<command>`. A shell can
 /// drop a variable with a dash in its name, so it reads what the process was started with.
 pub const LOG_SETTINGS: &str = r#"tr '\0' '\n' < /proc/$$/environ | sed -n 's/^\(COSIGN_[^=]*\|SIGSTORE_[^=]*\)=.*/\1/p' | LC_ALL=C sort > "$ASKED.$1""#;
