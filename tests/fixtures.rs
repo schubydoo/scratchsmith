@@ -4978,10 +4978,10 @@ fn a_library_that_is_added_at_the_place_of_another_is_known_there() {
     }
 }
 
-// TASK-1082. A library of the host and one of the root have one path in the image, which keeps the one of
-// the root, as the added program needs it. The packed program gets that one too.
+// TASK-1082. A library of the host and one of the root have one path in the image, which keeps the one that
+// the added program needs. The packed program gets that one too.
 #[test]
-fn a_library_of_the_host_that_one_of_the_root_replaces_is_named() {
+fn a_library_of_the_host_or_root_that_the_other_replaces_is_named() {
     if !can_run_versions() {
         return;
     }
@@ -5021,37 +5021,46 @@ fn a_library_of_the_host_that_one_of_the_root_replaces_is_named() {
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::copy(from, to).unwrap();
     }
-    let rootfs = dir.join("rootfs");
-    let added = format!("{}:{}", p(&in_root.join("bin/b")), p(&app.join("bin/b")));
-    let start = format!(
-        "in the image, {0}/bin/a loads {0}/bin/../lib/libv.so.1 for `libv.so.1`, not {0}/lib/libv.so.1 of \
-         the host, which `pack` found for it, ",
-        p(&app)
-    );
-    for _ in 0..20 {
-        let _ = std::fs::remove_dir_all(&rootfs);
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "-n", "--packages", "none", "--sysroot"])
-            .arg(&root)
-            .args(["--add-binary", &added, "-o"])
-            .args([&rootfs, &program])
-            .output()
-            .unwrap();
-        let said = [&out.stdout[..], &out.stderr].concat();
-        let said = String::from_utf8_lossy(&said);
-        assert_eq!(out.status.code(), Some(0), "{said}");
-        let ours: Vec<_> = said
-            .lines()
-            .filter(|line| line.contains(" for `"))
-            .collect();
-        assert_eq!(ours.len(), 1, "{said}");
-        assert!(ours[0].contains(&start), "{said}");
-    }
-    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
     assert_eq!(Command::new(&program).status().unwrap().code(), Some(10));
-    for name in ["a", "b"] {
-        let status = in_rootfs(&rootfs, &app.join("bin").join(name)).status();
-        assert_eq!(status.unwrap().code(), Some(12), "{name}");
+    // The folder and name of the packed program, those of the added one, and what both return in the image.
+    for (at, name, added_at, added, code) in [
+        (&app, "a", &in_root, "b", 12),
+        (&in_root, "b", &app, "a", 10),
+    ] {
+        let rootfs = dir.join(name);
+        let packed = at.join("bin").join(name);
+        let added = Path::new("bin").join(added);
+        let added = format!("{}:{}", p(&added_at.join(&added)), p(&app.join(&added)));
+        let start = format!(
+            "in the image, {0}/bin/{name} loads {0}/bin/../lib/libv.so.1 for `libv.so.1`, not \
+             {1}/lib/libv.so.1 on this machine, which `pack` found for it, ",
+            p(&app),
+            p(at)
+        );
+        for _ in 0..10 {
+            let _ = std::fs::remove_dir_all(&rootfs);
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "--packages", "none", "--sysroot"])
+                .arg(&root)
+                .args(["--add-binary", &added, "-o"])
+                .args([&rootfs, &packed])
+                .output()
+                .unwrap();
+            let said = [&out.stdout[..], &out.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            assert_eq!(out.status.code(), Some(0), "{said}");
+            let ours: Vec<_> = said
+                .lines()
+                .filter(|line| line.contains(" for `"))
+                .collect();
+            assert_eq!(ours.len(), 1, "{said}");
+            assert!(ours[0].contains(&start), "{said}");
+        }
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        for name in ["a", "b"] {
+            let status = in_rootfs(&rootfs, &app.join("bin").join(name)).status();
+            assert_eq!(status.unwrap().code(), Some(code), "{name}");
+        }
     }
 }
 

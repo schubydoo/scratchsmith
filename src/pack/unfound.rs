@@ -30,7 +30,7 @@ pub(super) struct Loads {
     edges: HashMap<PathBuf, Vec<(DepEdge, PathBuf)>>,
     // The real path of each library of `Resolution::libs`, by its place in the image, so not that of an
     // added one that is only at its `DST`. A library of the host and one of the root can have one place.
-    // The stager copies them in that order, so the last one stays, here too.
+    // The stager copies them in the order of `Resolution::libs`, so the last one stays, here too.
     libs: HashMap<PathBuf, PathBuf>,
     // The names that the loader itself answers to, but for the one that each program gives it.
     loader: HashSet<PathBuf>,
@@ -1027,9 +1027,10 @@ impl<'a> Search<'a> {
                 let to = edge.to.as_ref()?;
                 let mut added = self.loads.added_at(to, dest);
                 let added = added.find(|(_, opened)| opened != file);
-                // The image does not have it if another library was copied over it.
+                // The image does not have it if another library was copied over it. `to` can be a path of the
+                // host or one in the root.
                 added.map_or_else(
-                    || format!("{} of the host", printable(to)),
+                    || format!("{} on this machine", printable(to)),
                     |(at, _)| printable(at),
                 )
             } else {
