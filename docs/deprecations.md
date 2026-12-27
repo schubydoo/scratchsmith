@@ -410,9 +410,9 @@ leave it out.
 </summary>
 
 `lint` looks for names such as `__stack_chk_fail` and `__printf_chk`. A function of the program itself with
-such a name, for example `my_own_chk`, does not show that the compiler added the protection. The
-program also calls its own function in place of the one of libc. So rename or remove it, and build with
-`-fstack-protector-strong`, or with `-O2 -D_FORTIFY_SOURCE=2`. On musl, drop `no-fortify`, which cannot be
+such a name, for example `my_own_chk`, does not show that the compiler added the protection. If
+libc has a function of that name, the program also calls its own one instead. So rename or remove it,
+and build with `-fstack-protector-strong`, or with `-O2 -D_FORTIFY_SOURCE=2`. On musl, drop `no-fortify`, which cannot be
 checked there.
 
 </details>

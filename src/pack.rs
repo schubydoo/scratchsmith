@@ -394,7 +394,7 @@ fn build_rootfs(
     // TASK-387 (F301, decision-079): the SBOM and the scan read the compressed program, and
     // syft and grype may not see a Go program's modules in it. Deprecated; 3.0 refuses it.
     if let Some(line) = upx_supplychain_deprecation(opts) {
-        crate::stderr::line(format_args!("warning: {line}"));
+        crate::stderr::once(format_args!("warning: {line}"));
     }
 
     if !opts.sysroot.is_host() {
@@ -1456,7 +1456,7 @@ fn stage_requested_files(
         };
         match sysroot_prefix_warning(dest, root, add, flag, keep) {
             // A deprecation, so on standard error like every other.
-            Some(line) if add.bare => crate::stderr::line(format_args!("warning: {line}")),
+            Some(line) if add.bare => crate::stderr::once(format_args!("warning: {line}")),
             line => warnings.extend(line),
         }
     }
@@ -2206,7 +2206,7 @@ fn warn_of_linked_name(
     };
     let warning = linked_name_warning(named, &tree.entrypoint, keep, builds_image)?;
     let line = linked_name_deprecation(named, &tree.entrypoint, builds_image);
-    crate::stderr::line(format_args!("warning: {line}"));
+    crate::stderr::once(format_args!("warning: {line}"));
     Some(warning)
 }
 

@@ -129,7 +129,8 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //   carries the package data, and shipping one without it would look the same from outside;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
-//   rpm 4.11 goes quietly, if there is no scan gate; any other cause warns, since the SBOM and the scan see no packages.
+//   rpm 4.11 goes quietly, if there is no scan gate; any other cause warns, since the SBOM and
+//   the scan see no packages.
 //   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
 //   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
 //   same reason. A write error in the output tree still fails the pack.

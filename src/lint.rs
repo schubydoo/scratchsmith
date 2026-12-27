@@ -334,8 +334,9 @@ fn write_rows(
 
 /// Analyze the binary into the hardening report (the `lint` subcommand). The caller prints
 /// it, then calls [`check_gates`], so a failing gate still leaves the whole report on stdout.
-/// `no-fortify` cannot be checked on a musl binary, so the report counts it as a violation
-/// there, as in 2.2.0, and `check_gates` fails on it. This prints a warning that says why.
+/// `no-fortify` cannot be checked on a musl binary, so without a `*_chk` symbol the report counts
+/// it as a violation there, as in 2.2.0, and `check_gates` fails on it. This prints a warning that
+/// says why.
 ///
 /// # Errors
 ///
@@ -354,10 +355,9 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     let next: Vec<String> = next.violations(gates).into_iter().map(gate_name).collect();
     let mut turned = report.fail_on.clone();
     turned.retain(|gate| next.contains(gate) && !report.violations.contains(gate));
-    // A symbol of its own passes that gate on musl too, so the line below would be false.
     let musl_passes = !report.fortify_detectable && turned.contains(&gate_name(Gate::NoFortify));
-    if !report.fortify_detectable && gates.contains(&Gate::NoFortify) && !musl_passes {
-        // The gate fails every musl binary, fortified or not. It kept 2.2.0's report and exit
+    if !report.fortify_detectable && report.violations.contains(&gate_name(Gate::NoFortify)) {
+        // The gate fails a musl binary without a `*_chk` symbol, fortified or not. It kept 2.2.0's report and exit
         // `1` rather than become a usage error, which would change an exit code in a minor.
         crate::stderr::line(format_args!(
             "warning: --fail-on no-fortify cannot be checked for {}: it uses musl, and musl's \

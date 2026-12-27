@@ -1386,7 +1386,7 @@ impl Resolution {
             } else {
                 "Copy the file into the --sysroot root and write its absolute path instead"
             };
-            crate::stderr::line(format_args!(
+            crate::stderr::once(format_args!(
                 "warning: the --include (or `include` key) path {} is relative, so it was read from \
                  the temporary directory of the Go build, as {}. This is deprecated, and 3.0 will \
                  read it from /usr/local/bin, the program's directory in the image. {fix}",
@@ -1395,7 +1395,7 @@ impl Resolution {
             ));
         }
         if let (Some((interp, dir)), Some(_)) = (&self.relative_loader, &self.interpreter) {
-            crate::stderr::line(format_args!(
+            crate::stderr::once(format_args!(
                 "warning: the loader path (PT_INTERP) `{}` is relative, so it was read from the \
                  current directory, {}. This is deprecated, and 3.0 will refuse such a program. \
                  Link it with an absolute loader path",
@@ -1425,7 +1425,7 @@ impl Resolution {
     /// always gives one.
     pub fn print_other_loads(&self) {
         for warning in self.other_load_warnings() {
-            crate::stderr::line(format_args!("warning: {warning}"));
+            crate::stderr::once(format_args!("warning: {warning}"));
         }
     }
 
