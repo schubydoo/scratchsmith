@@ -1166,7 +1166,9 @@ change what the job runs.</p>
 <li>The program keeps its path on the runner, such as <code>/home/runner/work/app/app/dist/app</code>, and that path is
   the entrypoint of the image. A healthcheck or an <code>entrypoint</code> must name it. In the workflow, write it as
   <code>${{ github.workspace }}/dist/app</code>.</li>
-<li>The action installs cosign for you.</li>
+<li>The action installs cosign for you. If <code>TUF_MIRROR</code> or <code>TUF_ROOT</code> is set for its step, and does not work
+  or serves another Sigstore, the check of a good release fails too. The error names the variable. Set it
+  only on other steps.</li>
 <li>You can pin each action to a commit SHA. The scratchsmith action then also needs <code>version</code>, as the start
   of this page says.</li>
 <li>Read the image with its digest from the field <code>signed</code> in the output <code>report</code>. The output <code>image</code>

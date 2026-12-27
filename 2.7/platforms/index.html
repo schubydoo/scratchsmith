@@ -1243,7 +1243,13 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <p>So a link swapped into <code>DIR</code> during the pack does not lead those reads out of it.</p>
 </li>
 <li>
-<p>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
+<p>For a glibc program, a search path entry that goes on with <code>..</code> from a file, such as
+  <code>/lib/libfoo.so.1/..</code>, is skipped, as <code>ld.so</code> does. If the program's libraries cannot all be found
+  without it, <code>pack</code> and <code>graph</code> still read it as the folder of that file, with a warning. Through 2.7.6,
+  they always read it that way. So the image can now hold another copy of a library, and a check such as
+  <code>--deny</code> can fail for it.</p>
+</li>
+<li>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it, but a program from a source is read
   as a file in <code>DIR/usr/local/bin</code>. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So for a glibc program, a file at the top of
@@ -1253,8 +1259,7 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   still searches <code>DIR</code>, which the loader does not. An entry such as <code>/x/$ORIGIN/lib</code> is read the
   same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read. For a musl
   program, <code>graph</code> warns if no other entry, no default system directory and no other system directory
-  that the program's libraries come from leads to a library found there.</p>
-</li>
+  that the program's libraries come from leads to a library found there.</li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency.</li>
 <li>An absolute <code>--include</code> path is read under <code>DIR</code>, with or without the <code>DIR</code> prefix. The
@@ -1290,6 +1295,8 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <ul>
 <li>The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>. If that tool is missing, the
   message names the one to install.</li>
+<li>An rpm database is read from the path that this host's <code>rpm</code> uses (in your home on Ubuntu), or
+  else from <code>/var/lib/rpm</code> or <code>/usr/lib/sysimage/rpm</code> under <code>DIR</code>.</li>
 <li>A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
   <code>sbom</code> or <code>image</code> fails the pack.</li>
 <li>The tool never opens the database under <code>DIR</code>. Scratchsmith copies the files that the tool needs

@@ -1553,7 +1553,8 @@ security case is on the page <a href="../security-changes/">Security changes</a>
 <h2 id="upgrade-within-2x">Upgrade within 2.x<a class="headerlink" href="#upgrade-within-2x" title="Permanent link">&para;</a></h2>
 <p>This table lists the changes that are most likely to stop a job or to change its result. <strong>Read each
 row whose version is newer than the one you use now.</strong> From 2.6.3, for example, start at the rows for
-2.6.4 and read up. Rarer cases, such as crafted files, are in <a href="../security-changes/">Security changes</a>.</p>
+2.6.4 and read up. A command that fails exits <code>1</code>, unless the row names another code. Rarer cases, such as an
+archive that <code>tar --sparse</code> wrote, are in <a href="../security-changes/#the-cases-by-version">the table of all security changes</a>.</p>
 <table>
 <thead>
 <tr>
@@ -1563,6 +1564,21 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2.7.7</td>
+<td><code>--scan-fail-on</code> fails for an image with a Nix database if <code>$TMPDIR</code> <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">is missing or cannot be written</a></td>
+<td>Set <code>TMPDIR</code> to a writable directory with more room</td>
+</tr>
+<tr>
+<td>2.7.7</td>
+<td>With <code>--sysroot</code>, <code>pack</code> finds <a href="../platforms/#packages-from-the-database-of-the-root">the rpm database of more roots</a>, such as a Rocky Linux 9 root on a Fedora or Ubuntu host. So <code>--scan-fail-on</code> also checks the packages of these roots</td>
+<td>Update the packages in the root, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.7.7</td>
+<td><a href="../check-image/#smoke-run-the-image"><code>--smoke</code></a> fails in <a href="../reference/#up-to-276-a-smoke-run-whose-program-never-started">three more cases</a> in which the program never started</td>
+<td>Fix what the messages in the error name. If the error cuts them off, run the image yourself</td>
+</tr>
 <tr>
 <td>2.7.6</td>
 <td><code>--scan-fail-on</code> fails if a Nix database of the image <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">does not fit in <code>$TMPDIR</code></a>, or if grype could not copy a file <a href="../security-changes/#scan-fail-on-file-not-checked">for any other reason</a></td>
@@ -1597,6 +1613,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 <td>2.7.3</td>
 <td><code>pack --sbom --sign</code> fails after the push if cosign <a href="../security-changes/#sign-with-a-private-sbom">cannot read a private folder</a> in <code>$TMPDIR</code>. This can happen if your <code>cosign</code> is a script that starts a container</td>
 <td>Mount <code>$TMPDIR</code> in that container at the same path</td>
+</tr>
+<tr>
+<td>2.7.3</td>
+<td><code>--push</code>, <code>index</code> and <code>verify</code> fail if the name of your registry redirects to another address that <a href="../security-changes/#login-after-a-second-redirect">redirects again and needs the login</a></td>
+<td>Name the real registry in the image reference, and run <code>docker login</code> for it</td>
 </tr>
 <tr>
 <td>2.7.3</td>
@@ -1735,7 +1756,7 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </tr>
 <tr>
 <td>2.6.0</td>
-<td><code>unpack</code> refuses a layer with an entry <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">beneath a symlink of a lower layer</a>, such as <code>var/run/app.pid</code> on Debian</td>
+<td><code>unpack</code> refuses a layer with an entry <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">beneath a symlink of a lower layer</a>, such as <code>var/run/app.pid</code> on Debian. Since 2.7.6, it unpacks again if the layer replaces the link with a directory, as podman writes</td>
 <td>Put the file at the target of the link, such as <code>run/app.pid</code></td>
 </tr>
 <tr>
@@ -2264,7 +2285,8 @@ directory name in the search path and do not use the token:</p>
 <h3 id="a-needed-library-in-a-directory-whose-name-holds-a-colon">A needed library in a directory whose name holds a colon<a class="headerlink" href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" title="Permanent link">&para;</a></h3>
 </summary>
 <p>A library that sits only in such a directory, for example in <code>x:y</code> from <code>RUNPATH</code> <code>$ORIGIN/x:y</code>, is
-missing if <code>ldconfig</code> does not cache it under the needed name. Architecture has
+missing if <code>ldconfig</code> does not cache it under the needed name. A name that <code>ldconfig</code> skips is still
+found, with a warning from <code>pack</code>. Architecture has
 <a href="../architecture/#empty-entries-and-a-directory-whose-name-holds-a-colon">the rules of <code>ldconfig</code></a>.</p>
 </details>
 <h2 id="all-cases">All cases<a class="headerlink" href="#all-cases" title="Permanent link">&para;</a></h2>

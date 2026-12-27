@@ -1287,7 +1287,9 @@ example <code>binary: app (/work/app)</code>. The tree shows each library in ful
 repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the
 tree. If the binary has a loader (<code>PT_INTERP</code>) and <code>graph</code> finds it, a line after the tree names it.
-Any <code>warning:</code> lines on standard output come last.</p>
+Any <code>warning:</code> lines on standard output come last. The <code>note:</code> lines that <code>pack</code> prints about the
+search, such as one for an entry that the loader does not search, are on standard error, also with
+<code>--format json</code>.</p>
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules
@@ -1331,7 +1333,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>warnings</code></td>
-<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written, and with <code>--sysroot</code>, one for each of the first 16 files outside the root that <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">a library in the root may not take</a> while another copy is found. For a musl program, also one for each library that its loader can miss, because it reads <code>$ORIGIN</code> as another directory, or skips an entry that is too long</td>
+<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written, and with <code>--sysroot</code>, one for each of the first 16 files outside the root that <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">a library in the root may not take</a> while another copy is found, and one for each search path entry <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">through a file</a> that a library is found by. For a musl program, also one for each library that its loader can miss, because it reads <code>$ORIGIN</code> as another directory, or cannot read it in a program whose path is too long, or skips an entry that is too long</td>
 </tr>
 </tbody>
 </table>
@@ -1378,7 +1380,7 @@ or after the subcommand:</p>
   more than 4,096 bytes</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded</li>
-<li>with <code>--sysroot</code>: that a file outside the root is not taken, or that a name is searched again</li>
+<li>with <code>--sysroot</code>: that a file outside the root is not taken</li>
 <li>that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the <code>--include</code> libraries together with the program</li>
 <li>for <code>pack</code>: the binary, interpreter, libraries and name-service files it stages</li>
@@ -1578,6 +1580,23 @@ error for each one in the final image, with its path and type. It also warns abo
 <li>A <code>user.fuseoverlayfs.origin</code> attribute that names another path. A container on fuse-overlayfs can then
   show other files than the unpacked tree. <code>unpack</code> prints one line, also for several such attributes,
   or if the image has more of them than it can check.</li>
+<li>A whiteout that some container runtimes read in another way, so that a container can show other files. We
+  know of no tool that writes one. <code>unpack</code> does what overlay storage does, and prints one line for the
+  image, for:<ul>
+<li>an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
+  before it, such as <code>d/.wh..wh..opq</code> after <code>d/i/f</code> with no <code>d/i/</code> before that. The entry stays.</li>
+<li>a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.</li>
+<li>an opaque whiteout above the directory of an earlier whiteout that has no entry. That directory stays,
+  empty.</li>
+<li>an opaque whiteout beneath a file of a lower layer. A directory replaces that file.</li>
+</ul>
+</li>
+<li>Whiteouts in more absent directories than <a href="#the-limits-of-unpack">the limit</a>. <code>unpack</code> then makes none of
+  these directories for that layer, and container runtimes do.</li>
+<li>A whiteout in a directory that the image lacks and the file system cannot hold, such as <code>n/&lt;name&gt;/</code> with a
+  name of over 255 bytes. <code>unpack</code> leaves out that directory and those above it that only it needs, and
+  keeps a lower file in their place. If the directory right above the long name is the root of the
+  image, or a lower layer has it, <code>unpack</code> exits <code>1</code>.</li>
 <li><a href="../security-changes/#a-layer-that-the-image-config-does-not-name">An image config that names no layers</a>, as
   that of an OCI artifact such as a Helm chart.</li>
 </ul>
@@ -1593,7 +1612,7 @@ names what it refused. Some can hit honest input, such as:</p>
 <li>in rare cases, a layer that Docker wrote with a newline in a long or non-ASCII path or link target, or
   with a rare set of file capabilities on such a path.
   <a href="../security-changes/#a-malformed-repeated-or-empty-pax-record-in-a-layer">Security changes</a> has the
-  exact cases, and says how to get the files.</li>
+  details, and says how to get the files.</li>
 <li>in rare cases, <a href="../security-changes/#the-archive-that-unpack-reads">a valid archive</a>, such as one that
   <code>docker save</code> wrote from two images for one platform.</li>
 </ul>
@@ -1608,8 +1627,10 @@ run a refused image until you know who built it, or that the cause of the refusa
   (see <a href="#an-archive-that-also-holds-a-manifestjson-for-docker-load">An archive that also holds a <code>manifest.json</code> for <code>docker load</code></a>)</li>
 </ul>
 <p><code>unpack</code> applies the limits that <a href="#the-limits-of-unpack">The limits of <code>unpack</code></a> lists. A limit
-also exits <code>1</code>, and its error names the limit. The limits are a hard ceiling, not a sign of a
-crafted image. An honest image with a layer over 2 GiB, or over 16 GiB in all, cannot be unpacked.</p>
+also exits <code>1</code>, and its error names the limit. Only the one for the directories of whiteouts warns
+instead. The other limits are a hard ceiling, not a sign of a crafted image. An honest image cannot be
+unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over 2050 MiB, or all layers
+together are over 16 GiB.</p>
 <details>
 <summary>
 <h3 id="what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive<a class="headerlink" href="#what-unpack-refuses-in-a-layer-or-an-archive" title="Permanent link">&para;</a></h3>
@@ -1714,6 +1735,10 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 <tr>
 <td>Files, directories and links in all, with the parent directories that the path of an entry makes</td>
 <td>4,000,000</td>
+</tr>
+<tr>
+<td>Directories that whiteouts alone make. Past it, <code>unpack</code> makes none for the layer, and warns</td>
+<td>100,000</td>
 </tr>
 <tr>
 <td>The path of one entry or PAX global header, before or after its symlinks resolve</td>
@@ -1885,6 +1910,9 @@ over the link. Other runtimes follow the link. For example:</p>
   it if the whiteout's directory, or one beneath it,
   <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">lacks an entry</a>, or if any
   entry of the layer lies beneath a file or link of the layer itself.</li>
+<li>A whiteout whose directory the image lacks makes that directory, up to
+  <a href="#the-limits-of-unpack">the limit</a>. If a lower layer has a file there, the directory replaces it. Both
+  are as in overlay storage.</li>
 <li>A directory over a lower directory, such as <code>var/</code> above <code>var/run</code>, merges with it and
   replaces nothing.</li>
 <li>A symlink that the same layer adds is followed only while it leads through no symlink from a

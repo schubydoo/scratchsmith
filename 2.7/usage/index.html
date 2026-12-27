@@ -1755,9 +1755,9 @@ syft gets <code>dir:</code> and the path of the tree. grype gets the path with <
   and on an rpm host, rpmdb builds the database of the package records there.</li>
 <li>the copy in the output directory</li>
 </ul>
-<p>A second run does not build or download the program of <code>pack go</code> or <code>pack github</code> again. That
-program has no such fallback. Without a writable <code>$TMPDIR</code> that <a href="../reference/#temporary-directories">has room for it</a>,
-the pack exits <code>1</code>.</p>
+<p>A second run does not build or download the program of <code>pack go</code> or <code>pack github</code> again. The program
+itself has no fallback to the output directory. Without a writable <code>$TMPDIR</code> that
+<a href="../reference/#temporary-directories">has room for it</a>, the pack exits <code>1</code>.</p>
 </details>
 <h3 id="write-an-oci-archive">Write an OCI archive<a class="headerlink" href="#write-an-oci-archive" title="Permanent link">&para;</a></h3>
 <p>Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
@@ -2011,8 +2011,9 @@ loader refuses the program.</p>
 library need. It reads four kinds: <code>GLIBC_</code>, <code>GLIBCXX_</code> and <code>CXXABI_</code> (both of libstdc++), and <code>GCC_</code>
 (of libgcc_s). When the library in the image does not define a needed version, <code>pack</code> prints one
 warning for each object and each kind, with the highest missing version. If the image holds two copies
-of a library, <code>pack</code> checks each object against the copy that the loader gives it. A version that is
-needed only weakly does not count, because the program starts without it.</p>
+of a library, <code>pack</code> checks each object against the copy that it found for that object. The loader in the
+image can take another one, and <code>pack</code> then warns if it can tell. A version that is needed only weakly
+does not count, because the program starts without it.</p>
 </details>
 <p><strong><code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code> (musl), but the pack
 succeeded</strong></p>
@@ -2063,8 +2064,8 @@ A library that the program opens by a path has no <code>find library=</code> lin
 <p><strong><code>--smoke</code> passed, but the image does not work</strong></p>
 <p>A pass normally means that the program started. A program that starts and then stops with its own
 error usually still passes. Run the image and test what you need.</p>
-<p>If the smoke run printed a warning, read it. With exit code 125, or an unclear answer of nerdctl, the
-program may not have run. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
+<p>If the smoke run printed a warning, read it. It says when the program may
+not have run. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
 <p><strong>You want to know at pack time whether the image starts</strong></p>
 <p>Add <code>--smoke</code>. It runs the image once, and the pack fails if the program cannot start:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app

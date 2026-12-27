@@ -1114,7 +1114,8 @@ the script cannot change what the job runs:</p>
 <li>Without cosign, the script warns and verifies only the SHA-256.</li>
 <li>With cosign installed, a missing signature bundle stops the install. The
   <code>INSECURE_ALLOW_MISSING_SIGNATURE=1</code> env var installs anyway and verifies only the SHA-256.</li>
-<li>A signature that fails to verify still stops the install.</li>
+<li>A signature that fails to verify still stops the install. If <code>TUF_MIRROR</code> or <code>TUF_ROOT</code> is set, and
+  does not work or serves another Sigstore, a good release fails too, and the script names the variable.</li>
 </ul>
 <p>If a download stalls for 30 seconds, the script stops with an error. It does not retry. That limit
 needs curl, or a wget that takes <code>-T</code>. A BusyBox wget that was built with no timeout feature can
@@ -1148,11 +1149,12 @@ and provenance first (see <a href="../verifying/">Verifying releases</a>):</p>
 <p>From v2.7.0 on, each release is also on Docker Hub, as <code>docker.io/scratchsmith/scratchsmith</code>. It has
 the same tags and the same digests. A release reaches GHCR first.</p>
 <p><code>:latest</code> is a minimal <code>FROM scratch</code> image. It runs every subcommand that needs no external
-tool, <code>index</code> included. It does <strong>not</strong> run <code>pack</code>, because a scratch image carries none of the
-tools <code>pack</code> needs. To run <code>pack</code> inside a container, pull
-the <strong><code>:toolbox</code></strong> image instead (Wolfi base + the tools <code>pack</code> uses, without Go, so not
-<code>pack go</code>). The <a href="../ci/#run-pack-in-a-container-the-toolbox-image">toolbox section in CI and automation</a>
-lists which subcommands run where.</p>
+tool, <code>index</code> included. It has none of the tools that <code>pack</code> can need, so <code>pack</code> works there
+<a href="../ci/#run-pack-in-a-container-the-toolbox-image">only in simple cases</a>, such as a static program with
+<code>--oci-archive</code>. To run <code>pack</code> inside a container, pull the <strong><code>:toolbox</code></strong> image instead (Wolfi base +
+the tools <code>pack</code> uses, without Go, so not <code>pack go</code>). The
+<a href="../ci/#run-pack-in-a-container-the-toolbox-image">toolbox section in CI and automation</a> lists which
+subcommands run where.</p>
 <p>To pin a release, use <code>:X.Y.Z</code> or <code>:X.Y</code> (for example <code>:2.2.0</code> or <code>:2.2</code>). The toolbox
 equivalents are <code>:X.Y.Z-toolbox</code> and <code>:X.Y-toolbox</code>. There is no major-only tag. A pre-release
 such as <code>2.6.0-rc.1</code> gets only its own tags (<code>:2.6.0-rc.1</code>, <code>:2.6.0-rc.1-toolbox</code>), never
