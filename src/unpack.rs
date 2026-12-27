@@ -396,7 +396,7 @@ fn bound_tar_meta<R: Read>(tar: R, place: &'static str) -> TarGuard<R> {
     TarGuard::new(tar, &NO_BUDGET, place).checking_pax()
 }
 
-// Run by `run_within` once `read_archive` has verified every blob, so a test can rewrite the
+// Run by `apply_image` once `read_archive` has verified every blob, so a test can rewrite the
 // archive between the passes.
 #[cfg(test)]
 type Hook = Box<dyn FnOnce(&Path)>;

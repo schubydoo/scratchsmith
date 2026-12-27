@@ -2,6 +2,7 @@ use super::*;
 use crate::registry::tests::block_on;
 use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64};
 use serde_json::json;
+use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -46,12 +47,12 @@ fn config(architecture: &str, layers: &[&[u8]]) -> Vec<u8> {
     serde_json::to_vec(&config).unwrap()
 }
 
-// A registry with the repository `app`.
-struct Registry(MockServer);
+// A registry with the repository `app`, and the size of each manifest in it by its digest.
+struct Registry(MockServer, RefCell<BTreeMap<String, usize>>);
 
 impl Registry {
     fn new() -> Self {
-        Registry(block_on(MockServer::start()))
+        Registry(block_on(MockServer::start()), RefCell::default())
     }
 
     // Serve `bytes` as the `kind` (manifests or blobs) of this digest.
@@ -71,8 +72,10 @@ impl Registry {
 
     fn manifest(&self, manifest: &Value) -> String {
         let bytes = serde_json::to_vec(manifest).unwrap();
-        self.serve("manifests", &digest_of(&bytes), &bytes);
-        digest_of(&bytes)
+        let digest = digest_of(&bytes);
+        self.serve("manifests", &digest, &bytes);
+        self.1.borrow_mut().insert(digest.clone(), bytes.len());
+        digest
     }
 
     // An image for `architecture` with one layer that holds `who`.
@@ -91,7 +94,8 @@ impl Registry {
                 if let Some(variant) = parts.get(2) {
                     platform["variant"] = (*variant).into();
                 }
-                json!({ "digest": digest, "size": 1, "platform": platform })
+                let size = self.1.borrow().get(*digest).copied().unwrap_or(1);
+                json!({ "digest": digest, "size": size, "platform": platform })
             })
             .collect();
         self.manifest(&json!({ "manifests": manifests }))
@@ -130,6 +134,12 @@ fn an_image_is_pulled_by_its_digest_into_a_private_root() {
     assert_eq!(who(&root), "upper");
     assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(registry.asked_for(&digest_of(&upper)), 1);
+    // A pin can be another digest than the one that the archive names.
+    let manifest = json!({ "config": config, "layers": layers });
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    let sha512 = format!("sha512:{}", hex(sha2::Sha512::digest(&manifest)));
+    registry.serve("manifests", &sha512, &manifest);
+    assert_eq!(who(&registry.pull(&sha512, EM_X86_64).unwrap().0), "upper");
     // The layer's own entry for the root says 0755.
     let mode = std::fs::metadata(root.path()).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o700);
@@ -234,6 +244,14 @@ fn an_index_with_no_single_image_is_refused() {
     let nested = registry.index(&[("linux/amd64", &index)]);
     let err = registry.refusal(&nested);
     assert!(err.contains("names another image index"), "{err}");
+
+    let size = registry.1.borrow()[&one];
+    for wrong in [size - 1, size + 1] {
+        registry.1.borrow_mut().insert(one.clone(), wrong);
+        let err = registry.refusal(&registry.index(&[("linux/amd64", &one)]));
+        let want = format!("is {size} bytes, and the index says {wrong}");
+        assert!(err.contains(&want), "{err}");
+    }
 
     let bare = registry.manifest(&json!({ "manifests": [{ "digest": one, "size": 1 }] }));
     let err = registry.refusal(&bare);

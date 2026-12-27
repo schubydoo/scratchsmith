@@ -1,5 +1,6 @@
 //! The pull of an image, pinned by its digest, into a private root directory. The registry is not
-//! trusted: each blob is held to its declared size and its digest, and `unpack` extracts the image.
+//! trusted: each blob, and a manifest that an index names, is held to its declared size and its digest,
+//! and `unpack` extracts the image.
 
 use super::session::{open_session, registry_error, shown, Access, Session};
 use super::{
@@ -19,7 +20,7 @@ use futures_util::stream::TryStreamExt;
 use oci_client::{Client, Reference};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Write;
 
@@ -30,8 +31,9 @@ use std::io::Write;
 ///
 /// # Errors
 ///
-/// A bad reference, or one with no digest, is a usage error. Also fails when the login or a pull
-/// does, when the image is for another machine, and when a digest, a size or a limit refuses it.
+/// A bad reference, or one with no digest, is a usage error. Also fails when the login, a pull or
+/// `unpack` does, when `machine` is neither `x86_64` nor `aarch64`, when the image is for another machine,
+/// and when a digest, a size or a limit refuses it.
 #[cfg_attr(
     not(test),
     expect(
@@ -67,7 +69,14 @@ pub(crate) fn pull_root(image: &str, machine: u16) -> Result<(DirAtSignal, Vec<S
         let mut raw = manifest(&reference).await?;
         if manifest_kind(&raw)? == ManifestKind::Index {
             let child = image_for(&raw, &platform)?;
-            raw = manifest(&reference.clone_with_digest(child)).await?;
+            raw = manifest(&reference.clone_with_digest(child.digest())).await?;
+            ensure!(
+                raw.len() as u64 == child.size,
+                "the manifest {} is {} bytes, and the index says {}",
+                child.digest(),
+                raw.len(),
+                child.size
+            );
             ensure!(
                 manifest_kind(&raw)? == ManifestKind::Image,
                 "the index names another image index for {platform}, not an image"
@@ -103,10 +112,10 @@ fn platform_of(machine: u16) -> Result<Platform> {
     })
 }
 
-// The digest of the one image in the index `raw` that its descriptor lists for `platform`.
-fn image_for(raw: &[u8], platform: &Platform) -> Result<String> {
+// The manifest of the one image in the index `raw` that its descriptor lists for `platform`.
+fn image_for(raw: &[u8], platform: &Platform) -> Result<Blob> {
     let index = checked_json(raw, Doc::Manifest).context("parsing the image index")?;
-    let (mut found, mut listed) = (BTreeSet::new(), BTreeSet::new());
+    let (mut found, mut listed) = (BTreeMap::new(), BTreeSet::new());
     for descriptor in index["manifests"].as_array().into_iter().flatten() {
         let field = |key: &str| descriptor["platform"][key].as_str();
         let (Some(os), Some(architecture)) = (field("os"), field("architecture")) else {
@@ -114,14 +123,20 @@ fn image_for(raw: &[u8], platform: &Platform) -> Result<String> {
         };
         let variant = field("variant");
         if platform.matches(os, architecture, variant) {
-            found.insert(Blob::of(descriptor, MAX_JSON_BYTES)?.digest());
+            let blob = Blob::of(descriptor, MAX_JSON_BYTES)?;
+            found.insert(blob.digest(), blob);
         }
         let parts = [Some(os), Some(architecture), variant];
         listed.insert(parts.into_iter().flatten().collect::<Vec<_>>().join("/"));
     }
     let list = |of: BTreeSet<String>| shown(&of.into_iter().collect::<Vec<_>>().join(", "));
     match found.len() {
-        1 => found.pop_first().context("the image that matched is gone"),
+        1 => {
+            let (_, blob) = found
+                .pop_first()
+                .context("the image that matched is gone")?;
+            Ok(blob)
+        }
         0 if listed.is_empty() => {
             bail!("the image index names no platform, so none for {platform}")
         }
@@ -131,7 +146,7 @@ fn image_for(raw: &[u8], platform: &Platform) -> Result<String> {
         ),
         n => bail!(
             "the image index has {n} images for {platform}: {}. Name the digest of one of them",
-            list(found)
+            list(found.into_keys().collect())
         ),
     }
 }
