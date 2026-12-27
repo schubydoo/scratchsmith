@@ -2800,7 +2800,7 @@ fn a_short_search_path_is_listed_early() {
         let (few, _) = lookups(HashMap::from([loads, plain]));
         let (all, res) = lookups(infos);
         assert_eq!(res.missing, names);
-        // More than without the search path. The library has its own list and that of the program.
+        // More than without the search path. With musl, the library searches the list of the program too.
         let more = all.saturating_sub(few);
         assert!(more < 3 * LOOKUPS_PER_DIR, "{loader}: {more}");
     }

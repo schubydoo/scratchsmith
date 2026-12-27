@@ -4845,7 +4845,7 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // The one file that `soname` names, which has a slash, or the one that `$ORIGIN/` leads to. ld.so never
-    // opens that name as written, and `pack` warns when that file won.
+    // opens a `$ORIGIN/` name as written, and `pack` warns when the file at that name won.
     fn find_named(&self, object: &GlibcObject, soname: &str) -> Pick {
         let root = self.root();
         let mut refused = Vec::new();
@@ -6722,7 +6722,7 @@ fn canonical_by(root: &Path, path: &Path, way: &mut Way) -> Option<PathBuf> {
 }
 
 // What `walk_links` met. One value can serve many walks in one root, one after the other. A walk does not
-// ask again for a part that the last one met.
+// ask again for `dirs` or a directory above it.
 #[derive(Clone, Default)]
 struct Way {
     // Whether a `..` followed a file.
