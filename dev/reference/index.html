@@ -859,6 +859,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#up-to-277-a-dpkg-lookup-that-failed-with-exit-code-1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.7.7: a dpkg lookup that failed with exit code 1
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1431,6 +1442,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#up-to-277-a-dpkg-lookup-that-failed-with-exit-code-1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.7.7: a dpkg lookup that failed with exit code 1
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1930,6 +1952,17 @@ never started. From 2.7.7, they exit <code>1</code>:</p>
 <li>glibc's loader refused a library version, and more than 64 KiB of other messages followed</li>
 </ul>
 <p>This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
+</details>
+<details>
+<summary>
+<h3 id="up-to-277-a-dpkg-lookup-that-failed-with-exit-code-1">Up to 2.7.7: a dpkg lookup that failed with exit code 1<a class="headerlink" href="#up-to-277-a-dpkg-lookup-that-failed-with-exit-code-1" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Up to 2.7.7, <code>pack</code> with <code>--packages image</code>, or with <code>--packages sbom</code> and <code>--sbom</code> or <code>--scan</code>, could
+exit <code>0</code> with an empty package list and no warning, although <code>dpkg-query</code> had failed with an error of its
+own and exit code 1. dpkg uses that code for a file that no package owns too. From 2.8.0, scratchsmith also
+<a href="../check-image/#hosts-with-no-package-database">reads dpkg's message</a>, and such a run exits <code>1</code>. The default
+selection and <code>--packages report</code> still exit <code>0</code>, now with a warning. This shipped as a fix under the
+wrong-exit-<code>0</code> rule.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
 <p>scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a

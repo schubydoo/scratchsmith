@@ -1968,6 +1968,17 @@ happens without one depends on what you asked for:</p>
 </tr>
 </tbody>
 </table>
+<p>A dpkg lookup can fail too. The default and <code>report</code> then warn, and <code>packages</code> is <code>null</code>. With a scan
+gate, the default also prints a <a href="../deprecations/#gate-without-package-records">deprecation</a>. An explicit
+<code>sbom</code> or <code>image</code> fails as above. <code>dpkg-query</code> exits with code 1 if no package owns one of the files, and
+with code 2 for a fatal error. But a wrapper script, or another program named <code>dpkg-query</code>, can exit with
+code 1 for an error of its own. So at code 1, scratchsmith reads the messages:</p>
+<ul>
+<li>If dpkg itself says that it found nothing for some of what was asked, and answers for the rest, the
+  lookup goes on, also with other messages beside it.</li>
+<li>With no message at all, as from a wrapper that hides them, the lookup goes on.</li>
+<li>Otherwise the lookup fails, and the warning or the error quotes the messages.</li>
+</ul>
 <p>An rpm database can be damaged, or in a format that this host's <code>rpm</code> does not know:</p>
 <ul>
 <li>If <code>rpm</code> finds the package that provides <code>rpm</code> but can name no package, the pack warns, also for an
