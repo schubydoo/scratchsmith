@@ -1,10 +1,10 @@
 name: Binary dep pins
 
-# Verify each version + sha256 release-asset pin against the digest GitHub publishes for the
-# asset (scripts/check_binary_dep_pins.py, verify mode). Today those are the arbitre pin in
+# Verify each version + sha256 release-asset pin against the digest that GitHub, or ziglang.org for
+# zig, publishes for the asset (scripts/check_binary_dep_pins.py, verify mode). Today those are the arbitre pin in
 # security.yml, the ruff, uv and duckdb pins of the `pack real tools` job in ci.yml, the
-# usage pin of its `usage diff` job, and the pins of the install-knope, install-syft and
-# install-grype actions.
+# usage pin of its `usage diff` job, and the pins of the install-knope, install-syft,
+# install-grype and install-zig actions.
 # Renovate CE runs the same script with --fix as a postUpgradeTask, so this job also proves
 # that the script still works: an upstream change (a renamed asset, a dropped digest) fails
 # here instead of first appearing as a failed Renovate PR.
@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       # GITHUB_TOKEN only raises the API rate limit for reading a public repo's release
       # metadata. The job's contents: read permission caps it.
-      - name: Verify pins against GitHub's published asset digests
+      - name: Verify pins against the published asset digests
         run: python3 scripts/check_binary_dep_pins.py
         env:
           GITHUB_TOKEN: ${{ github.token }}
