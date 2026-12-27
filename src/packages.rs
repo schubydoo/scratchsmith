@@ -68,8 +68,8 @@ pub struct PackagesSelection {
     pub sbom: bool,
     pub image: bool,
     /// The user named the outputs. A default selection stays quiet on a host with no dpkg or rpm,
-    /// except with a scan gate and an apk database. An explicit one warns, or fails when it asked
-    /// for records (`requires_records`).
+    /// except with an apk database and a scan gate or a limit of grype's own. An explicit one warns,
+    /// or fails when it asked for records (`requires_records`).
     pub explicit: bool,
 }
 
@@ -1287,7 +1287,7 @@ pub fn stage_records_in(
 ) -> Result<StagedRecords> {
     let mut staged = StagedRecords::default();
     let write = |path: &Path, bytes: &[u8]| -> Result<()> {
-        let image = Path::new("/").join(path.strip_prefix(rootfs).unwrap_or(path));
+        let image = in_image(rootfs, path);
         if protected.contains(&image) {
             return Err(skipped(anyhow::anyhow!(
                 "cannot record packages: {} is a file you added with --add-file, and the \
@@ -1449,11 +1449,16 @@ fn write_record(path: &Path, image: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
-fn through_a_link(path: &Path) -> anyhow::Error {
+// The path in the image of `path` in the staged tree.
+fn in_image(rootfs: &Path, path: &Path) -> PathBuf {
+    Path::new("/").join(path.strip_prefix(rootfs).unwrap_or(path))
+}
+
+fn through_a_link(rootfs: &Path, path: &Path) -> anyhow::Error {
     anyhow::anyhow!(
-        "cannot record packages: {} is a symlink in the staged tree, and writing through it would \
-         leave the image",
-        crate::display::printable(path)
+        "cannot record packages: {} is a symlink in the image, and writing through it would leave \
+         the image",
+        crate::display::printable(&in_image(rootfs, path))
     )
 }
 
@@ -1463,11 +1468,11 @@ fn dirs_free(rootfs: &Path, dir: &Path) -> Result<()> {
     for part in dir.strip_prefix(rootfs).unwrap_or(dir).components() {
         walked.push(part);
         match walked.symlink_metadata() {
-            Ok(meta) if meta.is_symlink() => return Err(through_a_link(&walked)),
+            Ok(meta) if meta.is_symlink() => return Err(through_a_link(rootfs, &walked)),
             Ok(meta) if !meta.is_dir() => bail!(
-                "cannot record packages: {} is a file in the staged tree, and the package records \
-                 need a directory there",
-                crate::display::printable(&walked)
+                "cannot record packages: {} is a file in the image, and the package records need a \
+                 directory there",
+                crate::display::printable(&in_image(rootfs, &walked))
             ),
             Ok(_) => {}
             Err(_) => break,
@@ -1488,7 +1493,7 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
     for part in relative.components() {
         walked.push(part);
         if walked.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-            return Err(through_a_link(&walked));
+            return Err(through_a_link(rootfs, &walked));
         }
         if !walked.exists() {
             std::fs::create_dir(&walked)
@@ -2503,6 +2508,25 @@ mod tests {
             "{err:#}"
         );
         assert_eq!(std::fs::read(&record).unwrap(), b"the user's own file");
+    }
+
+    #[test]
+    fn what_blocks_the_records_is_named_by_its_escaped_path_in_the_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rootfs = tmp.path();
+        std::fs::create_dir(rootfs.join("a")).unwrap();
+        std::fs::write(rootfs.join("a/f\ng"), "x").unwrap();
+        std::os::unix::fs::symlink("a", rootfs.join("l\nm")).unwrap();
+        for (dir, want) in [
+            (
+                "a/f\ng/db",
+                "cannot record packages: /a/f\\ng is a file in ",
+            ),
+            ("l\nm/db", "cannot record packages: /l\\nm is a symlink in "),
+        ] {
+            let err = dirs_free(rootfs, &rootfs.join(dir)).unwrap_err();
+            assert!(err.to_string().starts_with(want), "{err}");
+        }
     }
 
     #[test]
