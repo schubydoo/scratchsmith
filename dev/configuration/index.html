@@ -1076,6 +1076,26 @@ have none), and <strong>a command-line value overrides the file</strong>. For a 
 <td>For <code>github</code>: the file's SHA-256, 64 hex digits, with or without <code>sha256:</code> in front. Required. See <a href="../pack-go/#fetch-and-pack-a-github-release-file">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
+<td><code>fetch.asset-certificate-identity</code></td>
+<td><code>--asset-certificate-identity</code></td>
+<td>For <code>github</code>: the exact identity that must have signed the file. Needs <code>cosign</code>, <code>fetch.asset-certificate-oidc-issuer</code> and <code>fetch.asset-bundle</code>. See <a href="../pack-go/#check-who-signed-the-file">Check who signed the file</a>.</td>
+</tr>
+<tr>
+<td><code>fetch.asset-certificate-identity-regexp</code></td>
+<td><code>--asset-certificate-identity-regexp</code></td>
+<td>For <code>github</code>: a pattern for that identity instead, which starts with <code>^</code>.</td>
+</tr>
+<tr>
+<td><code>fetch.asset-certificate-oidc-issuer</code></td>
+<td><code>--asset-certificate-oidc-issuer</code></td>
+<td>For <code>github</code>: the issuer that the signer's certificate must name.</td>
+</tr>
+<tr>
+<td><code>fetch.asset-bundle</code></td>
+<td><code>--asset-bundle</code></td>
+<td>For <code>github</code>: the exact name of the release file that holds the signature.</td>
+</tr>
+<tr>
 <td><code>entrypoint</code></td>
 <td><code>--entrypoint</code></td>
 <td>Image <code>ENTRYPOINT</code>. Default: the packed binary's real path, after symlinks. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>

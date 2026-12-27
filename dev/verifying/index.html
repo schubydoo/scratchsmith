@@ -1490,7 +1490,8 @@ decode its payload:</p>
 <a href="../pack-go/#fetch-and-pack-a-go-module">what the packer recorded</a>. Go's checksum
 database checks the module's contents when it applies (the report's <code>source.verified</code>). The SHA-256 that
 the packer gave to <code>pack github</code> proves which file was packed. Neither proves that the publisher signed
-off on the build.</p>
+off on the build. The packer can also have cosign
+<a href="../pack-go/#check-who-signed-the-file">check who signed the release file</a>.</p>
 
 
 

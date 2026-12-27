@@ -567,6 +567,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Fetch and pack a GitHub release file">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#check-who-signed-the-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check who signed the file
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -1051,6 +1068,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Fetch and pack a GitHub release file">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#check-who-signed-the-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check who signed the file
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -1373,9 +1407,9 @@ lists a command, are refused in the same way.</p>
 <p>Set <code>GITHUB_TOKEN</code> for a private repository or a higher rate limit. It goes only to <code>api.github.com</code>.
 If <code>GITHUB_SERVER_URL</code> or <code>GITHUB_API_URL</code> names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
-The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download. The download fails
-sooner if a server does not accept the connection within 30 seconds, or then sends nothing for 60
-seconds.</p>
+The limits are 500 MB for the file, 1 MB for <a href="#check-who-signed-the-file">its signature file</a>, 2 GB
+unpacked and 30 minutes for the download. The download fails sooner if a server does not accept the
+connection within 30 seconds, or then sends nothing for 60 seconds.</p>
 <p>The <a href="../configuration/"><code>[fetch]</code> table</a> can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a <a href="../configuration/#profiles">profile</a>. A profile's
 <code>[fetch]</code> table replaces the base one whole, so each has every key:</p>
@@ -1395,6 +1429,34 @@ each architecture, so give each architecture a <a href="../configuration/#profil
 </code></pre></div>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
 </code></pre></div>
+<h3 id="check-who-signed-the-file">Check who signed the file<a class="headerlink" href="#check-who-signed-the-file" title="Permanent link">&para;</a></h3>
+<p>From 2.8, <code>pack github</code> can also check who signed the release file, if the release has a signature for
+that same file. You need <a href="https://github.com/sigstore/cosign">cosign</a> 2.6 or later:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>sigstore/gitsign@v0.18.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span>--asset<span class="w"> </span>gitsign_0.18.0_linux_amd64<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span>--sha256<span class="w"> </span>2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span>--asset-bundle<span class="w"> </span>gitsign_0.18.0_linux_amd64.bundle<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span>--asset-certificate-identity<span class="w"> </span>https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span>--asset-certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
+</code></pre></div>
+<ul>
+<li><code>--asset-certificate-identity</code> is the exact signer: an email, or the URL of a workflow. For a pattern,
+  use <code>--asset-certificate-identity-regexp</code> instead. It must start with <code>^</code>, and it matches only from the
+  start of the identity. End it with <code>$</code> if nothing may follow. An invalid pattern, or one without <code>^</code>,
+  exits <code>2</code>, and a few valid patterns are not taken, such as one with <code>\Q...\E</code>, <code>\p{L}</code>, a named group
+  or <code>(?i:...)</code>. To ignore case, start the whole pattern with <code>^(?i)</code>.</li>
+<li><code>--asset-certificate-oidc-issuer</code> is the issuer that the signer's certificate must name.</li>
+<li><code>--asset-bundle</code> is the release file that holds the signature, by its exact name: a Sigstore bundle, as
+  <code>cosign sign-blob --bundle</code> writes it (in cosign 2, with <code>--new-bundle-format</code>).</li>
+</ul>
+<p>These three go together, and <code>--sha256</code> is still required. If one is missing, the pack exits <code>2</code>. If the
+check fails or cannot run, it exits <code>1</code>, and nothing is unpacked or packed.</p>
+<p>The signature must be of the <code>--asset</code> file itself. A signature of a checksum file, an attestation, such as
+one from GitHub, and the older bundle form of cosign 2 all exit <code>1</code>.</p>
+<p>The check proves who signed these bytes, not who built them or that they are safe. The
+<a href="../reference/#the-pack-json-report">JSON report</a> shows it too.</p>
+<p>The <code>COSIGN_*</code> variables that would replace the signer, the certificate, the signature or the key do not
+apply. Those for cosign's trusted roots and its transparency log do.</p>
 
 
 
