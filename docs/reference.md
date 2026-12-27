@@ -97,7 +97,9 @@ the same between releases. Four of its rules matter for a script:
   module's `h1:` hash or null, or the release file's `sha256:` hash), `builder` (`host:` and the
   Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`,
   `["go-sumdb"]` when the Go checksum database checked the module you named, else empty,
-  **[open to new values](#for-scripts)**).
+  **[open to new values](#for-scripts)**). From 2.8 also `cgo` (`true` or `false`, whether the build had cgo
+  on, or null for `github`) and `confinement`: null, or with `--cgo-confine` an object with `landlock`,
+  the version of the Landlock rules that confined the build, such as `4`.
 - `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
   pack in CI, or to turn the phases into the spans of a build trace.
 
