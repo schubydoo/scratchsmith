@@ -4616,7 +4616,7 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // The directories that ld.so searches for the names of `object` (see `searched_dirs`), without those
-    // that `Outside` closes.
+    // that `Outside` closes or that cannot have one of `names`.
     fn searched<'o>(
         &'o self,
         object: &'o GlibcObject,
@@ -7011,7 +7011,8 @@ impl Folders {
 
     fn folder(&mut self, root: &Path, folder: &Path) -> RealDir {
         const FOLDERS_MAX: usize = 16;
-        if !folder.starts_with(root) {
+        // `known` takes `d/./e` for `d/e`, but the kernel opens no text past PATH_MAX.
+        if !folder.starts_with(root) || folder.as_os_str().len() >= PATH_MAX {
             return RealDir::Unsure;
         }
         let Some(known) = self.known.get(folder) else {

@@ -3020,10 +3020,29 @@ fn a_missing_name_with_a_slash_is_looked_up_once() {
     let (before, _) = run(&[]);
     let names = ["/no/b.so", "/no/a.so", "/no/b.so"];
     let (after, missing) = run(&names);
-    // Then the folder, which does not exist, answers for each name in it.
-    assert!(after - before <= names.len(), "{before} {after}");
+    // One for the first name and one for the folder, which does not exist and answers for the others.
+    assert_eq!(after - before, 2);
     // Each name once, in the order of the walk.
     assert_eq!(missing, names[..2]);
+}
+
+// Two texts of one folder are equal as a `Path`, but the kernel takes no text over PATH_MAX. So the long
+// one must not say that the folder is missing.
+#[test]
+fn a_folder_with_too_long_a_text_is_not_a_missing_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let (exe, lib) = (dir.join("exe"), dir.join("d/libx.so"));
+    touch(&exe);
+    touch(&lib);
+    let long = format!("$ORIGIN{}/d/b.so", "/.".repeat(PATH_MAX / 2));
+    let names = ["$ORIGIN/d/a.so", &long, "$ORIGIN/d/libx.so"];
+    let infos = HashMap::from([
+        (exe.clone(), elf(&names, &[], &[], None)),
+        (lib, elf(&[], &[], &[], None)),
+    ]);
+    let res = resolve_with(&exe, &Sysroot::new("/"), &[], &MapSource { infos }).unwrap();
+    assert_eq!(res.missing, names[..2]);
 }
 
 // A directory after the one with the library can be on a mount that does not answer. So a search looks
