@@ -81,7 +81,8 @@ impl Readers {
     }
 
     /// The deprecation of a scan gate that goes on when the default selection has no records
-    /// (decision-184). An explicit `sbom` or `image` fails there already.
+    /// (decision-184), where an explicit `sbom` or `image` fails already. Also for each of these
+    /// selections that gets no package from a damaged rpm database (decision-242).
     pub(super) fn warn_of_blind_gate(self, why: &str) {
         if self.gate {
             crate::stderr::once(format_args!(
@@ -89,6 +90,16 @@ impl Readers {
                  set --packages report to scan without them",
                 why.trim_end_matches('.')
             ));
+        }
+    }
+
+    // The same for a damaged rpm database. rpm can still name the owner of a file there, and then the
+    // scan sees that package. It can miss an owner without a name.
+    fn warn_of_damage(self, damaged: Option<&str>, selection: PackagesSelection, owners: &Owners) {
+        let mut names = owners.packages.iter().map(|package| &package.name);
+        let blind = selection.needs_records() && names.all(|name| crate::rpm::is_nameless(name));
+        if let Some(why) = damaged.filter(|_| blind) {
+            self.warn_of_blind_gate(why);
         }
     }
 
@@ -102,6 +113,19 @@ impl Readers {
         self.warn_of_blind_gate(&format!(
             "this host has no working `{tool}` to read the {db} database{of}"
         ));
+    }
+
+    // The warning when neither dpkg nor rpm has a database. An apk one is no deprecation (decision-243).
+    fn no_database(self, selection: PackagesSelection, apk: bool, whose: &str) -> Option<String> {
+        if selection.explicit {
+            return Some(no_database_warning(apk, whose));
+        }
+        (apk && selection.sbom && self.gate).then(|| {
+            format!(
+                "--packages: {whose} uses apk, which `--packages` does not read yet, so the scan gate \
+                 does not see the packages. Set --packages none to pack without this warning"
+            )
+        })
     }
 }
 
@@ -122,11 +146,13 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // How a host that cannot answer is treated depends on what was asked:
 // - the default selection stays quiet. It is on for every pack with a JSON report, `--sbom` or
 //   `--scan`, so it must not turn a pack that worked into one that fails, or nag on a host with
-//   neither dpkg nor rpm. With a scan gate, a missing tool, a failed lookup and failed or blocked
-//   records print a deprecation. An apk host and an rpm database that names no package do not;
+//   neither dpkg nor rpm. With a scan gate, a missing tool, a failed lookup, failed or blocked
+//   records, and no package from a damaged rpm database print a deprecation. An apk database gives
+//   a plain warning, because no tool here can read it, so 3.0 does not fail it (decision-243);
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
-//   carries the package data, and shipping one without it would look the same from outside;
+//   carries the package data, and shipping one without it would look the same from outside. A
+//   damaged rpm database that names no package only warns, with the same deprecation under a gate;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
 //   rpm 4.11 goes quietly, if there is no scan gate; any other cause warns, since the SBOM and
@@ -181,12 +207,11 @@ pub(super) fn lookup_owners(
         if selection.requires_records() {
             bail!("{}", no_records_error(asked, apk, &whose));
         }
-        if selection.explicit {
-            warnings.push(no_database_warning(apk, &whose));
-        }
+        warnings.extend(readers.no_database(selection, apk, &whose));
         return Ok((selection, None));
     };
-    warnings.extend(database.warning.clone());
+    let damaged = database.damaged.as_deref();
+    warnings.extend(damaged.map(|why| format!("--packages: {why}")));
     let owners = |records| packages::owners_in(&database, root, files, conventions, records);
     let found = owners(selection.needs_records());
     let missed = without_records(readers);
@@ -228,6 +253,7 @@ pub(super) fn lookup_owners(
     let owners = match found {
         Ok(mut owners) => {
             warnings.append(&mut owners.missed);
+            readers.warn_of_damage(damaged, selection, &owners);
             // Not asked is not the same as not owned, and the two look alike in the list.
             if !owners.unasked.is_empty() {
                 warnings.push(format!(

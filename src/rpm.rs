@@ -298,11 +298,13 @@ fn no_owner_warning(files: &[(PathBuf, PathBuf)]) -> Option<String> {
     })
 }
 
-// rpm prints an empty name, or `(none)`, for a header that has none.
+/// rpm prints an empty name, or `(none)`, for a header that has none.
+pub(crate) fn is_nameless(name: &str) -> bool {
+    ["", "(none)"].contains(&name)
+}
+
 fn no_name_warning(found: &BTreeMap<Nevra, (String, Vec<String>)>) -> Option<String> {
-    let (_, (_, files)) = found
-        .iter()
-        .find(|(nevra, _)| ["", "(none)"].contains(&nevra.name.as_str()))?;
+    let (_, (_, files)) = found.iter().find(|(nevra, _)| is_nameless(&nevra.name))?;
     Some(format!(
         "--packages: rpm gives no name for the package that owns {}, so the SBOM and the scan can \
          miss it. The database can be damaged",
