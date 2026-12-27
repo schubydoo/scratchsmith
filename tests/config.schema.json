@@ -16,6 +16,30 @@
             "null"
           ]
         },
+        "asset-bundle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset-certificate-identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset-certificate-identity-regexp": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset-certificate-oidc-issuer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "asset-member": {
           "type": [
             "string",
@@ -94,6 +118,14 @@
         "dns",
         "files",
         "none"
+      ],
+      "type": "string"
+    },
+    "PackagesConfine": {
+      "enum": [
+        "auto",
+        "off",
+        "on"
       ],
       "type": "string"
     },
@@ -257,6 +289,16 @@
         "$ref": "#/$defs/PackagesOutput"
       },
       "type": "array"
+    },
+    "packages-confine": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PackagesConfine"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "profile": {
       "additionalProperties": {

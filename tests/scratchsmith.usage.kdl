@@ -125,6 +125,15 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
             }
         }
     }
+    flag --packages-confine {
+        arg <MODE> {
+            choices {
+                choice off
+                choice auto
+                choice on
+            }
+        }
+    }
     flag --deny var=#true {
         arg <SONAME>… var=#true
     }
@@ -144,6 +153,18 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
     }
     flag --sha256 {
         arg <HEX>
+    }
+    flag --asset-certificate-identity {
+        arg <ID>
+    }
+    flag --asset-certificate-identity-regexp {
+        arg <REGEX>
+    }
+    flag --asset-certificate-oidc-issuer {
+        arg <URL>
+    }
+    flag --asset-bundle {
+        arg <NAME>
     }
     flag --no-hooks
     flag --format default=text {

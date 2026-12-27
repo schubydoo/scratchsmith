@@ -90,7 +90,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "cosign",
         version_args: &["version"],
-        purpose: "--sign (sign the pushed image or index, attest any SBOM) and verify",
+        purpose: "--sign (sign the pushed image or index, attest any SBOM), verify and pack github --asset-bundle",
         hint: crate::supplychain::COSIGN_URL,
         probe: Probe::OnPath,
     },

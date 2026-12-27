@@ -51,7 +51,7 @@ pub(crate) enum Contents {
 pub(crate) fn contents(from: Source) -> Result<Contents> {
     let ask = |args: &[&str]| {
         let mut command = rpm_in(from.root, "rpm");
-        tool::output(command.args(args), from.deadline)
+        tool::output(command.args(args), from)
     };
     let provider = ask(&["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])?;
     let known = provider.status.success();
@@ -298,11 +298,13 @@ fn no_owner_warning(files: &[(PathBuf, PathBuf)]) -> Option<String> {
     })
 }
 
-// rpm prints an empty name, or `(none)`, for a header that has none.
+/// rpm prints an empty name, or `(none)`, for a header that has none.
+pub(crate) fn is_nameless(name: &str) -> bool {
+    ["", "(none)"].contains(&name)
+}
+
 fn no_name_warning(found: &BTreeMap<Nevra, (String, Vec<String>)>) -> Option<String> {
-    let (_, (_, files)) = found
-        .iter()
-        .find(|(nevra, _)| ["", "(none)"].contains(&nevra.name.as_str()))?;
+    let (_, (_, files)) = found.iter().find(|(nevra, _)| is_nameless(&nevra.name))?;
     Some(format!(
         "--packages: rpm gives no name for the package that owns {}, so the SBOM and the scan can \
          miss it. The database can be damaged",
@@ -455,7 +457,7 @@ fn spawn_export(from: Source) -> Result<(std::process::Child, tool::Cap)> {
     // Ctrl-C, which no longer reaches a group of its own, is passed on to the group. A private copy
     // has no lock that matters.
     if from.deadline.is_some() {
-        tool::confine(&mut command);
+        tool::confine(&mut command, from)?;
     } else {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
     }
@@ -751,7 +753,7 @@ fn rpm_query(
     no_answer: &str,
 ) -> Result<Option<Answer>> {
     let mut command = rpm_in(from.root, "rpm");
-    let out = tool::output(command.args(args).arg(subject), from.deadline)?;
+    let out = tool::output(command.args(args).arg(subject), from)?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
     match out.status.code() {
@@ -1078,10 +1080,11 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 /// # Errors
 ///
 /// Fails when the private directory cannot be used, and when rpm or rpmdb is missing, fails,
-/// writes no database or runs past `deadline`.
+/// writes no database or runs past `deadline`. With one, `confined` is that of [`Source`].
 pub(crate) fn build_database(
     headers: &[u8],
     deadline: Option<Deadline>,
+    confined: bool,
 ) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
     let tmp = crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp"))
         .context("creating a directory to build the rpm database in")?;
@@ -1102,7 +1105,12 @@ pub(crate) fn build_database(
     command.arg("--importdb").arg("--root").arg(&root);
     // If rpmdb exits early the write fails with a broken pipe, which is held in `fed` so that
     // rpm's own words are reported first.
-    let (out, fed) = tool::feed(&mut command, "rpmdb --importdb", headers, deadline)?;
+    let to = Source {
+        root: &root,
+        deadline,
+        confined,
+    };
+    let (out, fed) = tool::feed(&mut command, "rpmdb --importdb", headers, to)?;
     if !out.status.success() {
         bail!(
             "rpmdb --importdb failed ({}):{}",

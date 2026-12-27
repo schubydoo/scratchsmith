@@ -167,10 +167,16 @@ fn replay_github_spec() {
         let asset = parts.next().unwrap_or("tool");
         let member = parts.next().filter(|member| !member.is_empty());
         let sha256 = parts.next().filter(|hash| !hash.is_empty());
+        let pattern = parts.next().filter(|pattern| !pattern.is_empty());
+        let bundle = parts.next().unwrap_or("tool.sigstore.json");
         let options = Options {
             asset: Some(asset.into()),
             member: member.map(Into::into),
             sha256: Some(sha256.map_or_else(|| "0".repeat(64), Into::into)),
+            certificate_identity_regexp: pattern.map(Into::into),
+            certificate_oidc_issuer: pattern.map(|_| "https://issuer.example".into()),
+            bundle: pattern.map(|_| bundle.into()),
+            ..Options::default()
         };
         let _ = Request::new(spec, options, NamedIn::Config);
     }
@@ -183,5 +189,13 @@ fn replay_github_release() {
         if let Ok(release) = scratchsmith::fetch::github::parse_release(&b) {
             let _ = release.asset("tool");
         }
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_github_bundle() {
+    for b in corpus("github_bundle") {
+        let _ = scratchsmith::fetch::github::require_file_signature(&b);
     }
 }

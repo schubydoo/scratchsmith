@@ -101,6 +101,10 @@ pub struct Config {
     /// report,sbom.
     #[serde(default)]
     pub packages: Vec<crate::packages::PackagesOutput>,
+    /// With `sysroot`, let the tools that read the root's package database write only in their
+    /// private copy of it (`--packages-confine`): `off` (default), `auto`, or `on`.
+    #[serde(rename = "packages-confine")]
+    pub packages_confine: Option<crate::packages::PackagesConfine>,
     /// Fail the pack if any of these libraries (by soname) is staged (`--deny`).
     #[serde(default)]
     pub deny: Vec<String>,
@@ -158,6 +162,19 @@ pub struct Fetch {
     pub asset_member: Option<String>,
     /// The SHA-256 of the release file (`--sha256`). `github` only.
     pub sha256: Option<String>,
+    /// The exact identity of the release file's signer (`--asset-certificate-identity`).
+    /// `github` only.
+    #[serde(rename = "asset-certificate-identity")]
+    pub asset_certificate_identity: Option<String>,
+    /// A pattern for that identity (`--asset-certificate-identity-regexp`). `github` only.
+    #[serde(rename = "asset-certificate-identity-regexp")]
+    pub asset_certificate_identity_regexp: Option<String>,
+    /// The issuer of the signer's certificate (`--asset-certificate-oidc-issuer`). `github` only.
+    #[serde(rename = "asset-certificate-oidc-issuer")]
+    pub asset_certificate_oidc_issuer: Option<String>,
+    /// The release file that holds the signature (`--asset-bundle`). `github` only.
+    #[serde(rename = "asset-bundle")]
+    pub asset_bundle: Option<String>,
 }
 
 /// The `[hooks]` table: the user's own commands, each an argv run with no shell.
@@ -363,6 +380,7 @@ impl Config {
             sysroot: over.sysroot.or(self.sysroot),
             nss: over.nss.or_base(self.nss),
             packages: over.packages.or_base(self.packages),
+            packages_confine: over.packages_confine.or(self.packages_confine),
             deny: over.deny.or_base(self.deny),
             require: over.require.or_base(self.require),
             sign: self.sign || over.sign,
@@ -442,6 +460,7 @@ mod tests {
             sysroot = "/srv/glibc-root"
             nss = ["files", "dns"]
             packages = ["report", "sbom", "image"]
+            packages-confine = "auto"
             deny = ["libssl.so.3"]
             require = ["libc.so.6"]
             sign = true
@@ -461,6 +480,10 @@ mod tests {
         assert_eq!(cfg.scan_fail_on, Some(Severity::High));
         assert!(cfg.ca_certs && cfg.tz && cfg.init && cfg.tmp);
         assert_eq!(cfg.packages.len(), 3);
+        assert_eq!(
+            cfg.packages_confine,
+            Some(crate::packages::PackagesConfine::Auto)
+        );
         assert_eq!(
             cfg.add_file,
             vec![
@@ -849,6 +872,7 @@ mod tests {
             "[fetch]\necosystem = \"cargo\"\nsource = \"x\"",
             "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = \"yes\"",
             "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nsha256 = 1",
+            "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nasset-bundle = true",
         ] {
             assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
         }

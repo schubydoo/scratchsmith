@@ -21,6 +21,10 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `fetch.asset` | `--asset` | For `github`: the release file's exact name. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
 | `fetch.asset-member` | `--asset-member` | For `github`: the program's path in the archive. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
 | `fetch.sha256` | `--sha256` | For `github`: the file's SHA-256, 64 hex digits, with or without `sha256:` in front. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
+| `fetch.asset-certificate-identity` | `--asset-certificate-identity` | For `github`: the exact identity that must have signed the file. Needs `cosign`, `fetch.asset-certificate-oidc-issuer` and `fetch.asset-bundle`. See [Check who signed the file](pack-go.md#check-who-signed-the-file). |
+| `fetch.asset-certificate-identity-regexp` | `--asset-certificate-identity-regexp` | For `github`: a pattern for that identity instead, which starts with `^`. |
+| `fetch.asset-certificate-oidc-issuer` | `--asset-certificate-oidc-issuer` | For `github`: the issuer that the signer's certificate must name. |
+| `fetch.asset-bundle` | `--asset-bundle` | For `github`: the exact name of the release file that holds the signature. |
 | `entrypoint` | `--entrypoint` | Image `ENTRYPOINT`. Default: the packed binary's real path, after symlinks. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
@@ -48,6 +52,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `sysroot` | `--sysroot` | Read the libraries, the loader and the NSS modules under this directory instead of `/`. Not with [`fetch.cgo`](pack-go.md#build-with-cgo). See [Platforms](platforms.md#pack-against-a-sysroot). |
 | `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups (list): `files`, `dns`, or `none`. Default: `files` and `dns`. glibc only. See [Configure the image](configure-image.md#trim-the-nss-modules). |
 | `packages` | `--packages` | Where to record the distribution packages that own the bundled files (list): `report`, `sbom`, `image`, or `none`. Default: `report,sbom`. See [Check the image](check-image.md#name-the-packages-behind-the-bundled-files). |
+| `packages-confine` | `--packages-confine` | With `sysroot`, let the tools that read the root's package database write only in their private copy of it: `off` (default), `auto`, or `on`. See [Platforms](platforms.md#limit-where-the-package-tools-can-write). |
 | `deny` | `--deny` | If this library ships, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
 | `require` | `--require` | If this library does not ship, the pack fails (list). Same scope as `deny`. |
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Needs a push target. See [Usage](usage.md#sign-the-pushed-image). |
@@ -100,6 +105,7 @@ include = ["libnss_myhostname.so.2"]
 # sysroot = "/srv/glibc-2.39"   # read the libraries under this root instead of /
 nss = ["files", "dns"]
 packages = ["report", "sbom"]
+# packages-confine = "auto"    # needs a `sysroot`
 deny = ["libssl.so.3"]
 require = ["libseccomp.so.2"]
 sign = true

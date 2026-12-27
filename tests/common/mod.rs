@@ -199,6 +199,63 @@ pub fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> std::ffi::OsString {
     path
 }
 
+/// A dpkg-query that is there, and fails each lookup with the exit code of dpkg's own "no owner".
+pub const LOCKED_DPKG_QUERY: &str =
+    "[ \"$1\" = --version ] && exit 0\necho 'dpkg-query: error: the database is locked' >&2\nexit 1";
+
+/// Pack `bin` in `dir` with [`LOCKED_DPKG_QUERY`] and the arguments `base`, and check that each
+/// `--packages` value takes it as a failed lookup.
+pub fn check_locked_dpkg_lookup(dir: &Path, base: &[&OsStr], bin: &Path) {
+    let tools = fake_tools(
+        dir,
+        &[("dpkg-query", LOCKED_DPKG_QUERY), ("syft", FAKE_SYFT)],
+    );
+    let failed = "dpkg-query -S failed (exit status: 1";
+    let locked = "the database is locked";
+    for (i, (packages, code)) in [
+        (Some("sbom"), 1),
+        (Some("image"), 1),
+        (Some("sbom,report,image"), 1),
+        (Some("report"), 0),
+        (None, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--format", "json", "--sbom", "-o"])
+            .arg(dir.join(format!("out{i}")))
+            .arg("--sbom-file")
+            .arg(dir.join(format!("{i}.sbom.json")))
+            .args(packages.iter().flat_map(|p| ["--packages", p]))
+            .args(base)
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{packages:?}: {stderr}");
+        if code == 1 {
+            assert!(
+                stderr.contains("the package lookup failed")
+                    && stderr.contains(failed)
+                    && stderr.contains(locked),
+                "{packages:?}: {stderr}"
+            );
+            continue;
+        }
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(report["packages"].is_null(), "{packages:?}: {report}");
+        let warnings = report["warnings"].to_string();
+        assert!(
+            warnings.contains("package lookup failed")
+                && warnings.contains(failed)
+                && warnings.contains(locked),
+            "{packages:?}: {warnings}"
+        );
+    }
+}
+
 /// The start of a fake cosign that lists the names of its settings in `$ASKED.<command>`. A shell can
 /// drop a variable with a dash in its name, so it reads what the process was started with.
 pub const LOG_SETTINGS: &str = r#"tr '\0' '\n' < /proc/$$/environ | sed -n 's/^\(COSIGN_[^=]*\|SIGSTORE_[^=]*\)=.*/\1/p' | LC_ALL=C sort > "$ASKED.$1""#;
@@ -216,6 +273,53 @@ pub fn without_settings(command: &mut Command) -> &mut Command {
 
 /// The `--qf` format scratchsmith passes to `rpm -qf` and `rpm -q`, as rpm sees it.
 pub const RPM_ROW: &str = r"%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n";
+
+/// Whether this kernel has the Landlock version that scratchsmith confines a child with.
+pub fn landlock_available() -> bool {
+    // SAFETY: with a null attribute, a size of 0 and flag 1, the call only returns the version.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0_usize,
+            1 as libc::c_uint,
+        )
+    };
+    version >= 4
+}
+
+/// A seccomp filter for `command` that fails one system call.
+pub fn refuse_system_call(command: &mut Command, call: libc::c_long, errno: libc::c_int) {
+    let filter = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
+    // Load the system call's number, and answer `errno` to `call`.
+    let mut filter = [
+        filter(0x20, 0, 0),
+        filter(0x15, 1, u32::try_from(call).unwrap()),
+        filter(0x06, 0, libc::SECCOMP_RET_ERRNO | errno.cast_unsigned()),
+        filter(0x06, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let load = move || {
+        let program = libc::sock_fprog {
+            len: 4,
+            filter: filter.as_mut_ptr(),
+        };
+        // SAFETY: two system calls on a filter that outlives them.
+        let failed = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const program,
+                ) != 0
+        };
+        if failed {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // SAFETY: the closure makes only system calls between fork and exec.
+    unsafe { std::os::unix::process::CommandExt::pre_exec(command, load) };
+}
 
 /// A fake rpm host under `dir`: `rpm` and `rpmdb` scripts whose database knows one package,
 /// `a`, owning every file, with no other package installed. Each call is logged, so a test can

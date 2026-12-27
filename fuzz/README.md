@@ -36,8 +36,9 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `pack_sysroot` | `pack::stage_only` | A whole `--no-build` pack from a `--sysroot` root of crafted programs and libraries, for another architecture than the host's, so no `ldconfig` runs. It reaches the two checks of the finished image in `Loads::warnings`: whether the loader finds each library, and whether it opens the one that `pack` found. Some programs are marked as a PIE, some cases use `--require` and `--deny`, and some files name libraries in `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER` and `DT_AUXILIARY`. Asserts that no warning and no refusal holds a character that breaks a line, that a packed image holds each required name and no denied one (it can lack a required name that is only the `DT_SONAME` of a library found under another name), and that `resolver::other_loads` reads back the entries that glibc's loader takes. `pack` prints its warnings about those entries, so the target does not see which ones it leaves out. For the first two warnings of a pack that one `--add-file` alone fixes, the image has no file there, and a pack with that option does not give the warning again. If a warning says that a program loads another library, the image has both, and they are two files. If it blames the shared loader cache, the cache also lists the loaded path first. The program can lie in a host tree beside the root, with links into the root. Asserts that a library of that tree ships only if a file of the tree searches its folder or names it in a path. This check is off if the program has a raw search entry. Libraries can join at their own place in the image, and so can more programs. Asserts that each added file is at its place, and that where a file of the image needs a library of the root by its path there, without the root's prefix, the image has something at that path, unless an added file is where a folder must be. It does not notice a warning that is missing, except in the plain cases that it checks at its start. Structured input. |
 | `workflow_commands` | `actions::neutralise`, `neutralise_hook`, `Neutraliser`, `Checked`, `proc::quote_output`, `proc::LiveQuote` | The GitHub Actions workflow-command filters for scratchsmith's own output and for hook output. Asserts that no command survives, except a hook's line-leading `::add-mask::`. Also asserts that the result does not depend on how the input is split, and that JSON stays JSON. It also writes the input in chunks through `Checked`, the check of an archive on a stream in GitHub Actions. What reaches the stream must be a prefix of the input with no command. For lines up to 64 KiB, the check must refuse the input if, and only if, the filter changes it. When it refuses nothing, it must send the whole input. It also quotes the input as a child tool's output, whole in an error and in chunks as it comes. No line of the quote can pass for scratchsmith's own. |
 | `source_spec` | `fetch::parse_source_spec` | The `pack go` source spec: the package path checks, the program name, and the exact-version rule. Asserts that an accepted spec names one plain file in `/usr/local/bin` and an exact version, and that no refusal holds a character that breaks a line. |
-| `github_spec` | `fetch::github::parse_release_spec`, `release_url`, `Request::new` | What the user names for `pack github`: the source spec with the API address made from it, the release file, the program in it and the hash. Asserts that the address stays on the API's host, and that the tag is one path segment that reads back as given. An accepted request holds 64 hex digits. The program it names, if it names one, is one plain file for `/usr/local/bin`. An archive with no member given names none: `github_archive` covers that pick. No refusal holds a character that breaks a line. |
+| `github_spec` | `fetch::github::parse_release_spec`, `release_url`, `Request::new` | What the user names for `pack github`: the source spec with the API address made from it, the release file, the program in it, the hash, and the signer's pattern with the bundle. Asserts that the address stays on the API's host, and that the tag is one path segment that reads back as given. An accepted request holds 64 hex digits. The program it names, if it names one, is one plain file for `/usr/local/bin`. An accepted pattern starts with `^`, and the bundle has a plain name. An archive with no member given names none: `github_archive` covers that pick. No refusal holds a character that breaks a line. |
 | `github_release` | `fetch::github::parse_release`, `Release::asset` | The reader of the GitHub API's release JSON, and the pick of a file by name. Asserts that the pick has the name asked for, and that no error holds a character that breaks a line. |
+| `github_bundle` | `fetch::github::require_file_signature` | The check of the signature bundle that `pack github --asset-bundle` downloads, before cosign reads it. Asserts that an accepted bundle holds a signature of a file, no attestation and no key of cosign's older form, and that no error holds a character that breaks a line. |
 | `github_archive` | `fetch::github::extract_member` | The pick of one program out of a release's tar: paths, entry types, PAX records and cut-off archives. Asserts that the program's name is one plain file name, that its path is the one asked for, if any, and that no error holds a character that breaks a line. For an input with no PAX record, no sparse or raw entry type and at most 1024 bytes cut off, it also asserts that the program's bytes are those of the one regular file at that path. Structured input. |
 | `go_build_info` | `fetch::parse_build_info` | The reader of `go version -m` output for a program that `pack go` built: the Go version, the package path, the main module with its version and hash, and the dependencies. Asserts that each value equals the field of the line it comes from: the last `path` line, the last `mod` line, and every `dep` line in order. |
 | `bearer_realm` | `registry::bearer_in`, `registry::extract_challenge_param` | The read of a `WWW-Authenticate` line for the Bearer realm that a login asks for a token. Compares it with http-auth, the parser oci-client uses: where oci-client finds a Bearer challenge with a realm, scratchsmith must find a Bearer challenge with the same realm and service. On a miss, a password login goes to the registry as Basic auth, with no token exchange. Through 2.7.0, oci-client sent it to that realm with no https check. |
@@ -83,15 +84,16 @@ carries a character that breaks a line.
   copies files with fixed names, and those of a listing that `dpkg_reads` picks. Each one is opened
   by the walk that `walk_in_root` covers. What is left is the kind of each entry (a link, a FIFO, a
   folder, no permission) and the size limit, and the unit tests there hold a case for each.
-- `registry::token_realm`: the rule that a login goes only to an `https` realm, or to a loopback one
-  for a local registry. `bearer_realm` covers the read of the realm, and the `url` crate parses it.
-  The rule is one match on the scheme and the host, so a target can only repeat it. The unit test
-  `the_token_realm_must_be_https_except_on_loopback_for_a_local_registry` holds the cases.
-- `registry::redirected` and `follow`: a redirect to another origin drops the login. The only input
-  is the status and the `Location`, which the `url` crate parses. `redirected` then compares the two
-  origins, and a unit test in `src/registry.rs` holds the cases with another scheme, host or port.
-  `follow` needs a server that answers. A unit test runs it against two mock servers, with a way back
-  to the first one.
+- `registry::session::token_realm`: the rule that a login goes only to an `https` realm, or to a
+  loopback one for a local registry. `bearer_realm` covers the read of the realm, and the `url`
+  crate parses it. The rule is one match on the scheme and the host, so a target can only repeat it.
+  The unit test `the_token_realm_must_be_https_except_on_loopback_for_a_local_registry` holds the
+  cases.
+- `registry::session::redirected` and `follow`: a redirect to another origin drops the login. The
+  only input is the status and the `Location`, which the `url` crate parses. `redirected` then
+  compares the two origins, and a unit test in `src/registry/session/tests.rs` holds the cases with
+  another scheme, host or port. `follow` needs a server that answers. A unit test runs it against
+  two mock servers, with a way back to the first one.
 - `Openers::resolve_musl` in `src/pack/add_binary.rs`: `--sysroot` refuses a musl binary, so a target
   would need a musl loader on the host. `resolve_graph` covers the walk of an added musl library. For the
   same reason, no target reaches the musl half of the check in `src/pack/unfound.rs` for a second copy of
@@ -127,9 +129,10 @@ A target whose entry point parses a concrete format starts from a seed corpus. T
   rows, and two status stanzas.
 - `source_spec`: a module root at a tag, a `/v2` package at a pre-release, and a
   pseudo-version.
-- `github_spec`: a file that is the program itself, an archive with a member and a hash, and a
-  tag with a slash.
+- `github_spec`: a file that is the program itself, an archive with a member and a hash, a
+  tag with a slash, and a file with a signer.
 - `github_release`: a release with the file that the target asks for, and one without it.
+- `github_bundle`: a signature of a file, an attestation, and a bundle of cosign's older form.
 - `go_build_info`: the output for a tagged module with a hash and dependencies, and for a
   program built from a checkout.
 - `bearer_realm`: a registry's Bearer challenge, a Basic challenge before a Bearer one in one
@@ -178,6 +181,7 @@ cargo +nightly fuzz run dpkg_output -- -max_total_time=60
 cargo +nightly fuzz run source_spec -- -max_total_time=60
 cargo +nightly fuzz run github_spec -- -max_total_time=60
 cargo +nightly fuzz run github_release -- -max_total_time=60
+cargo +nightly fuzz run github_bundle -- -max_total_time=60
 cargo +nightly fuzz run go_build_info -- -max_total_time=60
 cd ..
 cargo llvm-cov --test fuzz_corpus_replay -- --ignored

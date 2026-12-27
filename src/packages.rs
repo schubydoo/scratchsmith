@@ -18,7 +18,7 @@
 use self::tool::{Deadline, Source};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -41,6 +41,22 @@ pub enum PackagesOutput {
     None,
 }
 
+/// Whether the kernel limits where the package tools can write under `--sysroot`
+/// (`--packages-confine`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive] // may gain values in a minor; not a stable exhaustive library API
+pub enum PackagesConfine {
+    /// No such limit.
+    #[default]
+    Off,
+    /// The limit where this host can give it, or else a warning.
+    Auto,
+    /// The limit, or a failed pack.
+    On,
+}
+
 /// Where the package data goes. Built from `--packages`; the default is `report,sbom`.
 ///
 /// A default output runs only where it has a reader: the text report drops `report`, and a
@@ -51,8 +67,9 @@ pub struct PackagesSelection {
     pub report: bool,
     pub sbom: bool,
     pub image: bool,
-    /// The user named the outputs. A default selection stays quiet on a host with no dpkg or rpm;
-    /// an explicit one warns, or fails when it asked for records (`requires_records`).
+    /// The user named the outputs. A default selection stays quiet on a host with no dpkg or rpm,
+    /// except with a scan gate and an apk database. An explicit one warns, or fails when it asked
+    /// for records (`requires_records`).
     pub explicit: bool,
 }
 
@@ -166,6 +183,8 @@ pub struct Owners {
     pub missed: Vec<String>,
     // `Database::elsewhere`.
     elsewhere: bool,
+    // `Database::confined`.
+    confined: bool,
     records: Records,
 }
 
@@ -210,15 +229,18 @@ pub struct Database {
     copy: Result<Option<db_copy::DbCopy>, String>,
     // For a private copy. A database that comes from anywhere can keep a tool busy for good.
     deadline: Option<Deadline>,
+    // For a private copy: the tools can write only there.
+    confined: bool,
     // The root keeps it at another path than this host's rpm does. Through 2.7.6, such a root had no
     // records, so a pack of it must not fail because the default selection cannot place them.
     elsewhere: bool,
-    /// What is wrong with a database that rpm still answers for.
-    pub warning: Option<String>,
+    /// What is wrong with a database that rpm still answers for: rpm finds a package there and can
+    /// name none. An empty database never sets it.
+    pub damaged: Option<String>,
 }
 
 impl Database {
-    fn open(manager: Manager, root: &Path, dir: &Path, spare: &[PathBuf]) -> Self {
+    fn open(manager: Manager, root: &Path, dir: &Path, spare: &[PathBuf], confined: bool) -> Self {
         let copy = if crate::resolver::is_host(root) {
             Ok(None)
         } else {
@@ -240,8 +262,9 @@ impl Database {
             manager,
             copy,
             deadline,
+            confined,
             elsewhere: false,
-            warning: None,
+            damaged: None,
         }
     }
 
@@ -255,6 +278,7 @@ impl Database {
         Ok(Source {
             root,
             deadline: self.deadline,
+            confined: self.confined,
         })
     }
 }
@@ -263,7 +287,7 @@ impl Database {
 /// carry the `rpm` tool with an empty database, and its files are dpkg's.
 #[must_use]
 pub fn manager() -> Option<Manager> {
-    database_in(Path::new("/"), &[]).map(|db| db.manager)
+    database_in(Path::new("/"), &[], false).map(|db| db.manager)
 }
 
 /// The database under `root`, the host's `/` or a `--sysroot` root, that this host's tools can
@@ -271,10 +295,10 @@ pub fn manager() -> Option<Manager> {
 /// lookup gives the reason. So does one that rpm fails on, or whose format it does not know. One
 /// that rpm reads as empty does not count, and some damaged ones read as empty. `spare` lists
 /// directories for the private copy when `$TMPDIR` cannot take it, where no other user can swap an
-/// entry of this one.
+/// entry of this one. `confined` lets the tools write only in that copy.
 #[must_use]
-pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
-    let dpkg = || Database::open(Manager::Dpkg, root, &admin_dir(root), spare);
+pub fn database_in(root: &Path, spare: &[PathBuf], confined: bool) -> Option<Database> {
+    let dpkg = || Database::open(Manager::Dpkg, root, &admin_dir(root), spare, confined);
     if dpkg_available_in(root) {
         return Some(dpkg());
     }
@@ -286,13 +310,13 @@ pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
                 .is_some_and(|status| !status.is_file())
             && tool_runs("dpkg-query")
     };
-    rpm_database_in(root, spare).or_else(|| odd_status().then(dpkg))
+    rpm_database_in(root, spare, confined).or_else(|| odd_status().then(dpkg))
 }
 
-fn rpm_database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
+fn rpm_database_in(root: &Path, spare: &[PathBuf], confined: bool) -> Option<Database> {
     use crate::rpm::Contents;
     let dir = rpm_dir_in(root)?;
-    let mut db = Database::open(Manager::Rpm, root, &dir, spare);
+    let mut db = Database::open(Manager::Rpm, root, &dir, spare, confined);
     db.elsewhere = crate::rpm::db_dir_in(root).is_some_and(|host_path| host_path != dir);
     let Ok(tools) = db.source() else {
         return Some(db);
@@ -305,8 +329,8 @@ fn rpm_database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
     let why = match crate::rpm::contents(tools) {
         Ok(Contents::Packages) => return Some(db),
         Ok(Contents::Unnamed) => {
-            db.warning = Some(format!(
-                "--packages: rpm names no package from the database in {}, which can be damaged",
+            db.damaged = Some(format!(
+                "rpm names no package from the database in {}, which can be damaged",
                 crate::display::printable(&dir)
             ));
             return Some(db);
@@ -431,8 +455,9 @@ pub fn owners(
         manager,
         copy: Ok(None),
         deadline: None,
+        confined: false,
         elsewhere: false,
-        warning: None,
+        damaged: None,
     };
     owners_in(&host, Path::new("/"), files, conventions, want_records)
 }
@@ -473,6 +498,7 @@ pub fn owners_in(
                 unasked: Vec::new(),
                 missed: found.missed,
                 elsewhere: db.elsewhere,
+                confined: db.confined,
                 records: Records::Rpm(headers),
             };
             match found.headers {
@@ -634,7 +660,7 @@ fn dpkg_owners(
         by_package.entry(package).or_default().extend(image_paths);
     }
     for (package, image) in conventions {
-        // Exit 1 is "no such package", which just means there is nobody to credit.
+        // "No" is no such package, which just means there is nobody to credit.
         //
         // `-W` also lists a package that is known and NOT installed (removed with its
         // configuration left behind, or never installed), so the status is checked. Only an
@@ -643,7 +669,7 @@ fn dpkg_owners(
             tools,
             &["-W", "-f", "${binary:Package}\\t${db:Status-Status}\\n"],
             &[package],
-            &[0, 1],
+            true,
         )?;
         for qualified in installed_packages(&known) {
             by_package
@@ -670,7 +696,7 @@ fn dpkg_owners(
             "${binary:Package}\\t${Package}\\t${Version}\\t${Architecture}\\t${source:Package}\\n",
         ],
         &qualified,
-        &[0],
+        false,
     )?;
     let mut packages = parse_show(&shown, &mut by_package);
     packages.sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
@@ -684,7 +710,7 @@ fn dpkg_owners(
     // disagree about what is in the image. A report-only pack reads none, as rpm's half does
     // (TASK-383).
     let mut records = if want_records {
-        parse_records(&dpkg_query(tools, &["-s"], &qualified, &[0])?)?
+        parse_records(&dpkg_query(tools, &["-s"], &qualified, false)?)?
     } else {
         Vec::new()
     };
@@ -697,6 +723,7 @@ fn dpkg_owners(
         unasked,
         missed: left_out(&refused, &rowless),
         elsewhere: false,
+        confined: false,
         records: Records::Dpkg(records),
     })
 }
@@ -760,8 +787,8 @@ fn search(root: &Path, tools: Source, host_paths: &[PathBuf]) -> Result<(OwnerPa
     // in order, read as the answer of one.
     let mut out = String::new();
     for run in crate::proc::exec_runs(&args, crate::proc::exec_args_budget()) {
-        // Exit 1 is normal: one path with no owner, and every found owner is still printed.
-        out.push_str(&dpkg_query(tools, &["-S"], run, &[0, 1])?);
+        // "No owner" is normal for some of the paths, and every found owner is still printed.
+        out.push_str(&dpkg_query(tools, &["-S"], run, true)?);
     }
     let (named, unnamed) = parse_search(&out);
     Ok((
@@ -841,9 +868,10 @@ pub struct DpkgParse {
     pub record_files: Vec<String>,
 }
 
-/// Run every reader of `dpkg-query` output over one text. A text-level entry point for
-/// fuzzing. The text comes from a tool on the build host, so it is not hostile in the usual
-/// case, but a package name from it becomes a file name in the image and a line of the report.
+/// Run the readers that take names from `dpkg-query` output over one text (not `said_no`, which
+/// only judges an exit 1). A text-level entry point for fuzzing. The text comes from a tool on the
+/// build host, so it is not hostile in the usual case, but a package name from it becomes a file
+/// name in the image and a line of the report.
 pub fn parse_dpkg_output(text: &str) -> DpkgParse {
     let (owners, _) = parse_search(text);
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -904,10 +932,10 @@ fn dpkg_command(root: &Path) -> Command {
     cmd
 }
 
-// Run dpkg-query and return its stdout. `ok` lists the exit codes that are an answer; any
-// other one is an error that carries dpkg's own words, so a broken database is never read
-// as "no packages".
-fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<String> {
+// Run dpkg-query and return its stdout. With `may_say_no`, exit 1 is an answer too, if it is
+// dpkg's own "no" (`said_no`). Any other failure is an error that carries dpkg's own words, so a
+// broken database is never read as "no packages".
+fn dpkg_query(from: Source, flags: &[&str], args: &[&str], may_say_no: bool) -> Result<String> {
     if args.is_empty() {
         return Ok(String::new());
     }
@@ -920,16 +948,69 @@ fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result
         // The output is parsed, and `DbCopy::explain` reads the messages, so the text must not
         // depend on the user's locale.
         .env("LC_ALL", "C");
-    let out = tool::output(&mut command, from.deadline)?;
-    if !out.status.code().is_some_and(|code| ok.contains(&code)) {
+    let out = tool::output(&mut command, from)?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let answered = match out.status.code() {
+        Some(0) => true,
+        Some(1) if may_say_no => said_no(&stdout, &String::from_utf8_lossy(&out.stderr), args),
+        _ => false,
+    };
+    if !answered {
         bail!(
             "dpkg-query {} failed ({}):{}",
             flags[0],
             out.ended(),
-            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
+            out.quoted(from.deadline)
         );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(stdout)
+}
+
+// Whether an exit 1 of `-S` or `-W` is dpkg's "no": it says so for at least one of `args`, and
+// each other one has a row on stdout. A wrapper around dpkg-query, or another program of that
+// name, can exit 1 for a failure of its own. Any other line, such as dpkg's warning about a
+// damaged record, does not count.
+fn said_no(stdout: &str, stderr: &str, args: &[&str]) -> bool {
+    // A wrapper that drops the messages (`2>/dev/null`) hides which one it is. Its answers were
+    // always taken, and for a program that no package owns they are right.
+    if stderr.trim().is_empty() {
+        return true;
+    }
+    let subject = |line| {
+        let after = |no| str::split_once(line, no).map(|(_, subject)| subject);
+        after("no path found matching pattern ")
+            .or_else(|| after("no packages found matching "))
+            .or_else(|| after("No packages found matching ")) // up to 1.16.4
+            // dpkg 1.15, for a path.
+            .or_else(|| line.strip_prefix("dpkg: ")?.strip_suffix(" not found."))
+    };
+    // Up to 1.16.4 the sentence ends in a full stop, so a subject counts without its last one too.
+    let no: HashSet<&str> = stderr
+        .split('\n')
+        .filter_map(subject)
+        .flat_map(|subject| [subject, subject.strip_suffix('.').unwrap_or(subject)])
+        .map(path_key)
+        .collect();
+    // A diversion's lines end in the path too, and can be all that dpkg has on it.
+    let rows: HashSet<&str> = stdout
+        .split('\n')
+        .filter_map(|line| Some(path_key(line.split_once(": /")?.1)))
+        .collect();
+    let mut keys = args.iter().map(|arg| path_key(arg));
+    keys.clone().any(|arg| no.contains(arg))
+        && keys.all(|arg| no.contains(arg) || rows.contains(arg))
+}
+
+// One key for each spelling of a path that dpkg can print, for `said_no`: a row has one `/` at the
+// start, however many were asked, and up to 1.17 the sentence has no `/` or `/.` at the end. A path
+// with a line break counts by its first line. Not `lines`, which cuts a `\r` that is part of the
+// name.
+fn path_key(name: &str) -> &str {
+    let mut name = name.split('\n').next().unwrap_or_default();
+    while let Some(cut) = name.strip_suffix('/').or_else(|| name.strip_suffix("/.")) {
+        name = cut;
+    }
+    name.trim_start_matches('/')
 }
 
 // Parse `dpkg-query -S` output into `(qualified package, path)` pairs: those whose name is a package
@@ -1224,7 +1305,8 @@ pub fn stage_records_in(
             // Headers from a `--sysroot` root can be anything, so their import has the limits of a
             // lookup, with a time of its own: other work of the pack comes between the two.
             let deadline = (!crate::resolver::is_host(root)).then(Deadline::start);
-            let files = crate::rpm::build_database(headers, deadline).map_err(skipped)?;
+            let files =
+                crate::rpm::build_database(headers, deadline, owners.confined).map_err(skipped)?;
             let db_dir = crate::rpm::db_dir_in(rootfs)
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
@@ -1480,7 +1562,7 @@ mod tests {
         assert!(err.is::<RecordsSkipped>(), "{err:#}");
         assert!(err.to_string().contains("did not finish within"), "{err:#}");
         let rootfs = dir.join("b");
-        let files = crate::rpm::build_database(b"headers", None).unwrap();
+        let files = crate::rpm::build_database(b"headers", None, false).unwrap();
         assert_eq!(files[0].1, b"headers");
         // A host with no os-release fails after the import.
         if let Err(err) = stage_records(&rootfs, &owners, &[]) {
@@ -1607,7 +1689,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         assert_eq!(db.manager, Manager::Dpkg);
         let image = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
         let files = vec![
@@ -1672,7 +1754,7 @@ mod tests {
             std::fs::rename(info("libfake1:arm64"), info(list)).unwrap();
             let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
             let files = [(root.join(lib), Path::new("/").join(lib))];
-            let db = database_in(&root, &[]).unwrap();
+            let db = database_in(&root, &[], false).unwrap();
             for records in [false, true] {
                 let owners = owners_in(&db, &root, &files, &[], records).unwrap();
                 assert!(owners.packages.is_empty(), "{:?}", owners.packages);
@@ -1898,7 +1980,7 @@ mod tests {
         let root = fresh("owners");
         std::fs::remove_file(root.join(admin).join("status")).unwrap();
         symlink(host.join("status"), root.join(admin).join("status")).unwrap();
-        let db = Database::open(Manager::Dpkg, &root, &admin_dir(&root), &[]);
+        let db = Database::open(Manager::Dpkg, &root, &admin_dir(&root), &[], false);
         let err = owners_in(&db, &root, &[], &[], true).unwrap_err();
         assert!(
             format!("{err:#}").contains("refusing the package database"),
@@ -1919,7 +2001,7 @@ mod tests {
             root.join("usr/lib/aarch64-linux-gnu/libfake.so.1"),
             PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1"),
         )];
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         let records = |want| match owners_in(&db, &root, &files, &[], want).unwrap().records {
             Records::Dpkg(r) => r.len(),
             Records::Rpm(_) => unreachable!(),
@@ -1950,7 +2032,7 @@ mod tests {
             rustix::fs::mknodat(rustix::fs::CWD, &at, fifo, mode, 0).unwrap();
             let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
             let files = [(root.join(lib), Path::new("/").join(lib))];
-            let db = database_in(&root, &[]).unwrap();
+            let db = database_in(&root, &[], false).unwrap();
             match owners_in(&db, &root, &files, &[], true) {
                 Ok(owners) => assert!(!refused && owners.packages.len() == 1, "{name}"),
                 Err(e) => {
@@ -1978,7 +2060,7 @@ mod tests {
         std::fs::write(info.join("format"), "99\n").unwrap();
         let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
         let files = [(root.join(lib), Path::new("/").join(lib))];
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         let err = owners_in(&db, &root, &files, &[], false).err().unwrap();
         let err = format!("{err:#}");
         assert!(err.contains("format"), "{err}");
@@ -1988,7 +2070,7 @@ mod tests {
     #[test]
     fn a_root_without_a_database_has_no_manager_and_no_os_release() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(database_in(tmp.path(), &[]).is_none());
+        assert!(database_in(tmp.path(), &[], false).is_none());
         let owners = Owners {
             records: Records::Dpkg(vec![("libx".into(), "Package: libx\n".into())]),
             ..Owners::default()
@@ -2615,7 +2697,7 @@ mod tests {
             root.join("usr/lib/libold.so.1"),
             PathBuf::from("/usr/lib/libold.so.1"),
         )];
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         let owners = owners_in(&db, &root, &files, &[], false).unwrap();
         assert!(
             owners
@@ -2625,6 +2707,57 @@ mod tests {
             "{:?}",
             owners.packages
         );
+    }
+
+    // TASK-1039. The sentences are those of real versions: 1.16.18 to 1.23.7, then 1.16.1 and 1.15.
+    #[test]
+    fn exit_1_of_dpkg_query_is_no_only_with_its_own_sentence() {
+        let no = |path: &str| format!("dpkg-query: no path found matching pattern {path}\n");
+        assert!(said_no("", &no("/x"), &["/x"]));
+        let both = no("/x") + &no("/y");
+        assert!(said_no("", &both, &["/x", "/y"]));
+        for package in [
+            "dpkg-query: no packages found matching ca-certificates\n",
+            "No packages found matching ca-certificates.\n",
+        ] {
+            assert!(said_no("", package, &["ca-certificates"]), "{package}");
+            assert!(!said_no("", package, &["other"]), "{package}");
+        }
+        for old in [
+            "dpkg-query: no path found matching pattern /x.\n",
+            "dpkg: /x not found.\n",
+        ] {
+            assert!(said_no("", old, &["/x"]), "{old}");
+        }
+        // DPKG_COLORS=always, and a path as dpkg 1.17 cuts it.
+        let bold = "\u{1b}[1mdpkg-query:\u{1b}[0m no path found matching pattern /x\n";
+        assert!(said_no("", bold, &["/x/."]));
+        assert!(said_no("", &no("/a\nb"), &["/a\nb"]));
+        assert!(said_no("", &no("/a\r"), &["/a\r"]));
+
+        // Rows beside the sentence, a diversion's too, and a warning before it.
+        let rows = "diversion by dash from: /bin/sh\ndiversion by dash to: /bin/sh.distrib\n\
+                    dash: /bin/sh\nlibc6:amd64, libc6:i386: /etc/x\n";
+        let warning = "dpkg-query: warning: files list file for package 'odd' missing; assuming \
+                       package has no files currently installed\n";
+        let asked = ["/x", "/bin/sh", "/bin/sh.distrib", "/etc/x"];
+        assert!(said_no(rows, &(warning.to_string() + &no("/x")), &asked));
+
+        // Another error is no answer, alone, with rows, or after the sentence for another path.
+        let locked = "dpkg-query: error: the database is locked\n";
+        assert!(!said_no("", locked, &["/x"]));
+        assert!(!said_no("", warning, &["/x"]));
+        assert!(!said_no(rows, locked, &["/bin/sh"]));
+        assert!(!said_no("", &(no("/x") + locked), &["/x", "/y"]));
+        assert!(!said_no("", &no("/xy"), &["/x"]));
+        assert!(!said_no("", "sh: dpkg: /x not found.\n", &["/x"]));
+        assert!(!said_no("", &no("/x"), &["/.x"]));
+        // A row has one slash at the start, however many were asked.
+        assert!(said_no(rows, &no("//x"), &["//x", "//bin/sh"]));
+
+        // A wrapper that drops the messages: taken as before.
+        assert!(said_no(rows, "", &["/x", "/bin/sh"]));
+        assert!(said_no("", "\n", &["/x"]));
     }
 
     // TASK-578. More `-S` paths than one exec can take (E2BIG): the owners are the same as
@@ -2640,6 +2773,7 @@ mod tests {
         let tools = Source {
             root: &root,
             deadline: None,
+            confined: false,
         };
         let (alone, _) = search(&root, tools, std::slice::from_ref(&owned)).unwrap();
         assert_eq!(
@@ -2667,6 +2801,30 @@ mod tests {
             Err(Some(libc::E2BIG))
         );
         assert_eq!(search(&root, tools, &host).unwrap().0, alone);
+    }
+
+    // TASK-1039. A `--sysroot` lookup keeps a limited part of the messages, and dpkg prints a line for
+    // each path with no owner. Cut, a right answer reads as a failed lookup.
+    #[test]
+    fn a_root_s_lookup_reads_every_no_owner_line() {
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        dpkg_root(&root);
+        let lib = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
+        let mut files = vec![(root.join(lib.strip_prefix("/").unwrap()), lib.clone())];
+        files.extend((0..2000).map(|i| {
+            let path = format!("opt/{i:060}");
+            (root.join(&path), Path::new("/").join(path))
+        }));
+        let bytes: usize = files.iter().map(|(_, image)| image.as_os_str().len()).sum();
+        assert!(bytes > crate::proc::STDERR_KEPT, "{bytes} bytes fit");
+        let db = database_in(&root, &[], false).unwrap();
+        assert!(db.source().unwrap().deadline.is_some());
+        let owners = owners_in(&db, &root, &files, &[], true).unwrap();
+        assert_eq!(owners.packages.len(), 1, "{:?}", owners.packages);
+        assert_eq!(owners.packages[0].files, [lib.to_string_lossy()]);
     }
 
     #[test]

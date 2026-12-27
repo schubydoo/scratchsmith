@@ -1,0 +1,15 @@
+# libFuzzer dictionary for github_bundle: the keys of a Sigstore bundle, and those of cosign's older
+# form.
+"{\"messageSignature\":{}}"
+"\"mediaType\":"
+"\"verificationMaterial\":"
+"\"messageSignature\":"
+"\"message_signature\":"
+"\"dsseEnvelope\":"
+"\"dsse_envelope\":"
+"\"base64Signature\":"
+"\"cert\":"
+"\"rekorBundle\":"
+"null"
+"{}"
+","

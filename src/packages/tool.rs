@@ -1,9 +1,11 @@
 //! Runs of dpkg-query, rpm and rpmdb for a lookup. The database of a `--sysroot` root can come
 //! from anywhere, so a tool that reads its private copy, or imports its headers, gets a time limit
-//! and a memory limit, and ends with scratchsmith. The host's own database has no such limit, and
+//! and a memory limit, writes only in its private directory if `--packages-confine` asks for that
+//! (`crate::confine`), and ends with scratchsmith. The host's own database has no such limit, and
 //! its `rpm` and `dpkg-query` get no SIGKILL: one can leave stale Berkeley DB locks (see
 //! `crate::rpm`). In a private directory those harm nobody.
 
+use super::PackagesConfine;
 use crate::rpm::{until_sent, Unsent};
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
@@ -23,6 +25,18 @@ const DPKG_MEMORY: u64 = 2 << 30;
 
 /// The most output of one run, far above the names of every package of a distribution.
 const MAX_OUTPUT: u64 = 32 << 20;
+
+/// How much of its messages a run with a deadline returns: the last of them. dpkg-query prints a
+/// line for each path that no package owns, and `packages::said_no` needs every one. The arguments
+/// of one exec (3 MiB at most, `proc::exec_args_budget`) make under 16 MiB of them, and dpkg prints
+/// its warnings first. So a longer text loses only warnings, and is not refused.
+fn messages_kept(program: &str) -> usize {
+    if program == "dpkg-query" {
+        32 << 20
+    } else {
+        crate::proc::STDERR_KEPT
+    }
+}
 
 /// When a lookup has to end.
 #[derive(Debug, Clone, Copy)]
@@ -122,6 +136,14 @@ impl Ran {
     pub(crate) fn ended(&self) -> String {
         ended(self.status, self.cap)
     }
+
+    /// The messages for an error. With a `deadline`, only the last `STDERR_KEPT` bytes count, however
+    /// many the run returned.
+    pub(crate) fn quoted(&self, deadline: Option<Deadline>) -> String {
+        let kept = deadline.map_or(usize::MAX, |_| crate::proc::STDERR_KEPT);
+        let from = self.stderr.len().saturating_sub(kept);
+        crate::proc::quote_output(&self.stderr[from..], crate::proc::QUOTED_LINES)
+    }
 }
 
 fn memory(program: &str) -> u64 {
@@ -140,11 +162,14 @@ fn limit() -> Duration {
     LIMIT
 }
 
-/// Where the tools read a database: the host's `/`, or a private copy with a deadline.
+/// Where the tools read or make a database: the host's `/`, or a private directory. That one has a
+/// deadline if what they read comes from a `--sysroot` root.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Source<'a> {
     pub(crate) root: &'a Path,
     pub(crate) deadline: Option<Deadline>,
+    /// With a deadline, the tools write only in `root` ([`limits_writes`]).
+    pub(crate) confined: bool,
 }
 
 impl Source<'static> {
@@ -152,14 +177,60 @@ impl Source<'static> {
         Source {
             root: Path::new("/"),
             deadline: None,
+            confined: false,
         }
     }
 }
 
-/// Put `command` in a group of its own that ends with scratchsmith, and cap its memory.
-pub(crate) fn confine(command: &mut Command) {
+/// Whether the tools on a private copy get the write limit that `mode` asks for. If this host cannot
+/// give it, `auto` warns and `on` fails.
+pub(crate) fn limits_writes(mode: PackagesConfine) -> Result<bool> {
+    if mode == PackagesConfine::Off {
+        return Ok(false);
+    }
+    // A library that the user preloads into each program, such as that of fakeroot or faketime, can
+    // need a connection or a file of its own, and ends the tool without it.
+    let preloads = std::env::var_os("LD_PRELOAD").is_some_and(|libraries| !libraries.is_empty());
+    let why = if preloads {
+        "LD_PRELOAD is set, and the library that it names can need more".to_string()
+    } else {
+        match crate::confine::probe() {
+            Ok(()) => return Ok(true),
+            Err(why) => format!("{why:#}"),
+        }
+    };
+    if mode == PackagesConfine::On {
+        bail!(
+            "--packages-confine on cannot limit where the package tools write: {why}. To run them \
+             without that limit, use --packages-confine off"
+        );
+    }
+    crate::stderr::once(format_args!(
+        "warning: --packages-confine auto does not limit where the package tools write: {why}"
+    ));
+    Ok(false)
+}
+
+/// Put `command` in a group of its own that ends with scratchsmith, cap its memory, and let it write
+/// only in the private directory of `from` if that is confined.
+pub(crate) fn confine(command: &mut Command, from: Source) -> Result<()> {
     crate::proc::own_group(command);
     cap_memory(command);
+    if from.confined {
+        write_only_in(command, from.root)?;
+    }
+    Ok(())
+}
+
+fn write_only_in(command: &mut Command, root: &Path) -> Result<()> {
+    // It can read everything. rpm's macros can name a file at any path, and so can a tool that is a
+    // script or is installed outside /usr. A macro file that rpm cannot read gives no error, only
+    // another answer, such as another place of the database.
+    let read = Path::new("/");
+    crate::confine::confine(command, &[read], &[root, Path::new("/dev/null")])?;
+    // SQLite, and a tool that is a shell script, can need a temporary file.
+    command.env("TMPDIR", root).env_remove("SQLITE_TMPDIR");
+    Ok(())
 }
 
 fn cap_memory(command: &mut Command) {
@@ -190,11 +261,11 @@ fn cap_memory(command: &mut Command) {
     }
 }
 
-/// `command`'s output, as `Command::output` gives it. With a `deadline`, a run past it, or one that
-/// prints more than `MAX_OUTPUT`, is stopped and is an error.
-pub(crate) fn output(command: &mut Command, deadline: Option<Deadline>) -> Result<Ran> {
+/// The output of `command`, which reads the database in `from`, as `Command::output` gives it. With a
+/// deadline, a run past it, or one that prints more than `MAX_OUTPUT`, is stopped and is an error.
+pub(crate) fn output(command: &mut Command, from: Source) -> Result<Ran> {
     let tool = command.get_program().to_string_lossy().into_owned();
-    match deadline {
+    match from.deadline {
         None => {
             let out = command.output();
             let out = out.with_context(|| format!("running {tool}"))?;
@@ -205,40 +276,42 @@ pub(crate) fn output(command: &mut Command, deadline: Option<Deadline>) -> Resul
                 cap: Cap(None),
             })
         }
-        Some(_) => match run(command, &tool, None, deadline) {
+        Some(_) => match run(command, &tool, None, from) {
             Err(e) if e.is::<PastLimit>() => bail!("{e:#}{WAY_OUT}"),
             ran => ran.map(|(out, _)| out),
         },
     }
 }
 
-/// Run a command that reads `input` and works in a private directory: it ends with scratchsmith,
-/// and only a `deadline` gives it the limits of [`output`]. The inner `Result` is that of the
-/// write to it.
+/// Run a command that reads `input` and works in a private directory, the root of `to`: it ends with
+/// scratchsmith, and only a deadline gives it the limits of [`output`]. The inner `Result` is that of
+/// the write to it.
 pub(crate) fn feed(
     command: &mut Command,
     tool: &str,
     input: &[u8],
-    deadline: Option<Deadline>,
+    to: Source,
 ) -> Result<(Ran, std::io::Result<()>)> {
-    run(command, tool, Some(input.to_vec()), deadline)
+    run(command, tool, Some(input.to_vec()), to)
 }
 
 fn run(
     command: &mut Command,
     tool: &str,
     input: Option<Vec<u8>>,
-    deadline: Option<Deadline>,
+    from: Source,
 ) -> Result<(Ran, std::io::Result<()>)> {
+    let deadline = from.deadline;
     let late = |deadline: Deadline| -> anyhow::Error {
         PastLimit(format!("{tool} was stopped, because {}", deadline.error())).into()
     };
     if let Some(deadline) = deadline.filter(|d| d.passed()) {
         return Err(late(deadline));
     }
-    crate::proc::own_group(command);
     if deadline.is_some() {
-        cap_memory(command);
+        confine(command, from)?;
+    } else {
+        crate::proc::own_group(command);
     }
     command.stdin(if input.is_some() {
         Stdio::piped()
@@ -311,11 +384,9 @@ fn pipes(
         let read = stdout.map(|pipe| pipe.take(most).read_to_end(&mut text));
         read.transpose().map(|_| text)
     })?;
-    let said = on_thread(move || {
-        stderr.map_or_else(Vec::new, |pipe| {
-            crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT)
-        })
-    })?;
+    let kept = messages_kept(tool);
+    let said =
+        on_thread(move || stderr.map_or_else(Vec::new, |pipe| crate::proc::read_tail(pipe, kept)))?;
     let fed = on_thread(move || match (stdin, input) {
         (Some(mut stdin), Some(input)) => stdin.write_all(&input),
         _ => Ok(()),
@@ -354,7 +425,8 @@ fn on_thread<T: Send + 'static>(
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::test_support::ended;
+    use crate::test_support::{ended, required};
+    use std::os::unix::process::CommandExt;
 
     fn sh(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
@@ -366,6 +438,16 @@ mod tests {
         Deadline::after(Duration::from_millis(500))
     }
 
+    // A private directory as the root of a run with the limits.
+    fn limited(root: &Path, deadline: Deadline) -> Source<'_> {
+        let deadline = Some(deadline);
+        Source {
+            root,
+            deadline,
+            confined: false,
+        }
+    }
+
     // The tool and what it started, which both would run on, are gone at the deadline. After it,
     // no tool starts.
     #[test]
@@ -373,9 +455,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pids = dir.path().join("pids");
         let script = "/bin/sleep 60 & echo $$ $! > \"$PIDS\"; echo row; wait";
-        let deadline = Some(soon());
+        let to = limited(dir.path(), soon());
         let started = Instant::now();
-        let err = output(sh(script).env("PIDS", &pids), deadline).unwrap_err();
+        let err = output(sh(script).env("PIDS", &pids), to).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(20));
         assert_eq!(
             err.to_string(),
@@ -386,33 +468,61 @@ mod tests {
             assert!(ended(pid.parse().unwrap()), "{pid} runs on");
         }
         std::fs::remove_file(&pids).unwrap();
-        output(sh(script).env("PIDS", &pids), deadline).unwrap_err();
+        output(sh(script).env("PIDS", &pids), to).unwrap_err();
         assert!(!pids.exists(), "a tool started after the deadline");
         // A tool that does not read its input cannot hold the pack either.
         let input = vec![0; 1 << 20];
-        let err = feed(&mut sh("exec /bin/sleep 60"), "it", &input, Some(soon())).unwrap_err();
+        let to = limited(dir.path(), soon());
+        let err = feed(&mut sh("exec /bin/sleep 60"), "it", &input, to).unwrap_err();
         assert!(err.to_string().starts_with("it was stopped"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(40));
     }
 
     #[test]
     fn a_run_in_time_gives_its_output_and_status() {
-        let limit = Deadline::after(Duration::from_mins(1));
-        let out = output(&mut sh("echo row; echo why >&2; exit 3"), Some(limit)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let limit = limited(dir.path(), Deadline::after(Duration::from_mins(1)));
+        let out = output(&mut sh("echo row; echo why >&2; exit 3"), limit).unwrap();
         assert_eq!(
             (&out.stdout[..], &out.stderr[..]),
             (&b"row\n"[..], &b"why\n"[..])
         );
         assert_eq!(out.status.code(), Some(3));
-        let (out, fed) = feed(&mut sh("/bin/cat"), "cat", b"headers", Some(limit)).unwrap();
+        let (out, fed) = feed(&mut sh("/bin/cat"), "cat", b"headers", limit).unwrap();
         assert_eq!(out.stdout, b"headers");
         fed.unwrap();
-        let err = output(&mut sh("exec /usr/bin/yes"), Some(limit)).unwrap_err();
+        let err = output(&mut sh("exec /usr/bin/yes"), limit).unwrap_err();
         assert_eq!(
             err.to_string(),
             "/bin/sh printed more than 32 MiB, so it was stopped. To pack without the lookup, use \
              --packages none"
         );
+    }
+
+    // The longer messages of a dpkg-query do not change what an error quotes.
+    #[test]
+    fn an_error_quotes_the_same_end_of_the_messages_however_many_are_kept() {
+        let limit = Some(Deadline::after(Duration::from_mins(1)));
+        let dir = tempfile::tempdir().unwrap();
+        let from = Source {
+            root: dir.path(),
+            deadline: limit,
+            confined: false,
+        };
+        let tool = dir.path().join("tool");
+        let script =
+            "#!/bin/sh\ni=0; while [ $i -lt 9000 ]; do echo \"message $i\"; i=$((i+1)); done >&2\n";
+        crate::test_support::write_program(&tool, script);
+        let run = |name: &str| {
+            let mut command = Command::new(&tool);
+            run(command.arg0(name), name, None, from).unwrap().0
+        };
+        let (dpkg, rpm) = (run("dpkg-query"), run("rpm"));
+        assert_eq!(rpm.stderr.len(), crate::proc::STDERR_KEPT);
+        assert!(dpkg.stderr.starts_with(b"message 0\n"));
+        assert!(dpkg.stderr.ends_with(&rpm.stderr));
+        assert_eq!(dpkg.quoted(limit), rpm.quoted(limit));
+        assert_ne!(dpkg.quoted(limit), dpkg.quoted(None));
     }
 
     // Only a run with a deadline is in a group of its own and has the limits. One on the host's own
@@ -421,15 +531,17 @@ mod tests {
     fn only_a_run_with_a_deadline_is_confined() {
         let script = "ulimit -d; ulimit -c; read -r _ _ _ _ group _ < /proc/$$/stat; \
                       [ \"$group\" = $$ ] && echo own || echo shared";
-        let told = |deadline| {
-            let out = output(&mut sh(script), deadline).unwrap();
+        let told = |from| {
+            let out = output(&mut sh(script), from).unwrap();
             String::from_utf8(out.stdout).unwrap()
         };
-        let confined = told(Some(Deadline::after(Duration::from_mins(1))));
+        let dir = tempfile::tempdir().unwrap();
+        let limit = Deadline::after(Duration::from_mins(1));
+        let confined = told(limited(dir.path(), limit));
         assert_eq!(confined, format!("{}\n0\nown\n", RPM_MEMORY >> 10));
         let plain = sh(script).output().unwrap();
         let plain = String::from_utf8(plain.stdout).unwrap();
-        assert_eq!(told(None), plain);
+        assert_eq!(told(Source::host()), plain);
         assert!(
             plain.ends_with("\nshared\n") && plain != confined,
             "{plain}"
@@ -443,8 +555,9 @@ mod tests {
         use rustix::process::{setrlimit, Resource, Rlimit};
         use std::os::unix::process::CommandExt;
         let named = "exit status: 3, with its memory limited to 256 MiB by scratchsmith";
-        let limit = Some(Deadline::after(Duration::from_mins(1)));
-        let failed = |lower: bool, deadline| {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = limited(dir.path(), Deadline::after(Duration::from_mins(1)));
+        let failed = |lower: bool, from| {
             let mut command = sh("ulimit -d; exit 3");
             if lower {
                 let own = Rlimit {
@@ -454,10 +567,10 @@ mod tests {
                 // SAFETY: one system call between fork and exec.
                 unsafe { command.pre_exec(move || Ok(setrlimit(Resource::Data, own)?)) };
             }
-            output(&mut command, deadline).unwrap()
+            output(&mut command, from).unwrap()
         };
         assert_eq!(failed(false, limit).ended(), named);
-        assert_eq!(failed(false, None).ended(), "exit status: 3");
+        assert_eq!(failed(false, Source::host()).ended(), "exit status: 3");
         let refused = failed(true, limit);
         if refused.stdout == b"262144\n" {
             assert_eq!(refused.ended(), named);
@@ -471,7 +584,7 @@ mod tests {
     #[test]
     fn a_fed_run_without_a_deadline_has_no_limits() {
         let script = "/bin/cat; ulimit -d; ulimit -c; /usr/bin/yes | /usr/bin/head -c 40000000";
-        let (out, fed) = feed(&mut sh(script), "it", b"in\n", None).unwrap();
+        let (out, fed) = feed(&mut sh(script), "it", b"in\n", Source::host()).unwrap();
         fed.unwrap();
         assert!(out.status.success() && out.stdout.len() > 40_000_000);
         let plain = sh("echo in; ulimit -d; ulimit -c").output().unwrap();
@@ -481,10 +594,43 @@ mod tests {
     // It holds the pipes, so without the kill the run would fail, and the process would run on.
     #[test]
     fn a_process_that_a_tool_left_in_its_group_is_killed() {
-        let limit = Some(Deadline::after(Duration::from_mins(1)));
+        let dir = tempfile::tempdir().unwrap();
+        let limit = limited(dir.path(), Deadline::after(Duration::from_mins(1)));
         let out = output(&mut sh("/bin/sleep 60 & echo $!"), limit).unwrap();
         let pid = String::from_utf8(out.stdout).unwrap();
         assert!(ended(pid.trim().parse().unwrap()), "{pid} runs on");
+    }
+
+    // Says whether a tool could write in its private directory and beside it, and names its TMPDIR.
+    const WRITES: &str = r#"echo x 2> /dev/null > "$DIR/private/f" && echo in
+        { echo x > "$DIR/beside"; } 2> /dev/null && echo out
+        read -r x < "$DIR/readable" && echo "$x ${TMPDIR-none} ${SQLITE_TMPDIR-none}""#;
+
+    #[test]
+    fn only_a_confined_run_is_held_to_its_private_directory() {
+        required!(crate::confine::check().ok(), "no Landlock with TCP rules");
+        let dir = tempfile::tempdir().unwrap();
+        let (private, beside) = (dir.path().join("private"), dir.path().join("beside"));
+        std::fs::create_dir(&private).unwrap();
+        std::fs::write(dir.path().join("readable"), "read\n").unwrap();
+        let minute = Deadline::after(Duration::from_mins(1));
+        for confined in [true, false] {
+            let mut command = sh(WRITES);
+            command.env("DIR", dir.path()).env("TMPDIR", "/t");
+            command.env("SQLITE_TMPDIR", "/s");
+            let from = Source {
+                confined,
+                ..limited(&private, minute)
+            };
+            let out = output(&mut command, from).unwrap();
+            let expected = if confined {
+                format!("in\nread {} none\n", private.display())
+            } else {
+                "in\nout\nread /t /s\n".to_string()
+            };
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+            assert_eq!(beside.exists(), !confined);
+        }
     }
 
     #[test]

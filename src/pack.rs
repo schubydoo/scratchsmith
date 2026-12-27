@@ -18,8 +18,9 @@ use self::add_binary::{
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::output::Output;
+pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
-    database_root, drop_unread_sbom, lookup_owners, report_packages, Readers,
+    database_root, drop_unread_sbom, limits_tool_writes, lookup_owners, report_packages, Readers,
 };
 use self::readable::Readable;
 use self::tag::image_tag;
@@ -603,15 +604,16 @@ fn workdir_warnings<'a>(
     })
 }
 
+// As `Loads::warnings`.
 fn library_warnings(
     loads: Option<&Loads>,
     dest: &Path,
     workdir: Option<&str>,
     opts: &PackOptions,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let env = &opts.image.env;
     let image = Image { dest, workdir, env };
-    loads.map_or(Vec::new(), |loads| loads.warnings(&image))
+    loads.map_or_else(Default::default, |loads| loads.warnings(&image))
 }
 
 // A warning when the kernel cannot open a relative PT_INTERP, which is staged under `/`.
@@ -968,6 +970,9 @@ pub struct PackOptions {
     pub runtime: crate::image::Runtime,
     /// Where the owning-package data for the bundled files goes (`--packages`).
     pub packages: PackagesSelection,
+    /// Whether the kernel limits where the tools behind `packages` write, with a `sysroot` other
+    /// than the host's `/` (`--packages-confine`).
+    pub packages_confine: packages::PackagesConfine,
     /// Warnings the caller found before the pack, such as a flag that has no effect. They lead
     /// the report's warnings.
     pub notes: Vec<String>,
@@ -1310,6 +1315,7 @@ fn finish_staging(
     let conventions = ca_convention(dest, opts, &extras, &db_root);
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
+    let confined = limits_tool_writes(opts, selection)?;
     match goes {
         Goes::To(_) if reads_tree || selection.image => output::room_for_tools(dest)?,
         Goes::Stays { warned: false, .. } if reads_tree => {
@@ -1329,7 +1335,7 @@ fn finish_staging(
         &conventions,
         selection,
         &db_root,
-        || packages::database_in(&db_root, &output::spare_dirs(near)),
+        || packages::database_in(&db_root, &output::spare_dirs(near), confined),
         readers,
         warnings,
     )?;
@@ -1782,7 +1788,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     )?;
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
-    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts));
+    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts).0);
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
@@ -1806,7 +1812,8 @@ struct StagedImage {
     tag: String,
     size: SizeReport,
     warnings: Vec<String>,
-    /// `StagedRootfs::will_not_start` and the `token_warnings` for every CPU, for the smoke-run.
+    /// `StagedRootfs::will_not_start`, the `token_warnings` for every CPU, and the second list of
+    /// `Loads::warnings`, for the smoke-run.
     will_not_start: Vec<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
@@ -1907,7 +1914,9 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
-    warnings.extend(library_warnings(loads.as_ref(), &dest, workdir, opts));
+    let (unfound, no_start) = library_warnings(loads.as_ref(), &dest, workdir, opts);
+    warnings.extend(unfound);
+    will_not_start.extend(no_start);
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
@@ -2083,9 +2092,9 @@ fn smoke_verdict(
         ));
     }
     // The pack already warned that the binary, an added binary or a staged library needs a
-    // version or a library path that the image lacks. The loader refuses that in the binary and
-    // the libraries it loads, which the check above caught, so what is left is an object the
-    // program did not load.
+    // version or a library that the image's loader does not find. The loader refuses that in the
+    // binary and the libraries it loads, which the check above caught, so what is left is an object
+    // the program did not load.
     if !will_not_start.is_empty() {
         let what = if outcome.start_unproven() {
             "This will not start"
@@ -2452,6 +2461,7 @@ mod tests {
                 digest: None,
                 builder: "host:go1.24.7".into(),
                 verified: vec![],
+                signer: None,
                 cgo: None,
                 confinement: None,
             },
@@ -3862,6 +3872,7 @@ mod tests {
                 digest: None,
                 builder: String::new(),
                 verified: vec![],
+                signer: None,
                 cgo: None,
                 confinement: None,
             },

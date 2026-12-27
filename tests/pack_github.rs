@@ -28,11 +28,16 @@ fn stderr(out: &Output) -> String {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one table
 fn refusals_exit_2_before_any_request() {
     let hash = ["--sha256", HASH];
     let tool = ["--asset", "tool"];
     let github = ["github", "o/r@v1"];
-    let cases: [(&[&[&str]], &str); 16] = [
+    let signer = ["--asset-certificate-identity", "me@example.com"];
+    let issuer = ["--asset-certificate-oidc-issuer", "https://i.example"];
+    let bundle = ["--asset-bundle", "tool.sigstore.json"];
+    let pattern = |pattern| ["--asset-certificate-identity-regexp", pattern];
+    let cases: [(&[&[&str]], &str); 26] = [
         (&[&github], "--asset <NAME>"),
         (&[&github, &hash], "--asset <NAME>"),
         (&[&github, &tool], "--sha256 <HEX>"),
@@ -79,6 +84,51 @@ fn refusals_exit_2_before_any_request() {
             &[&github, &tool, &hash, &["--asset-member", "t"]],
             "is neither",
         ),
+        (
+            &[&github, &tool, &hash, &signer, &issuer],
+            "also needs the name of the release file that holds the signature. Pass --asset-bundle",
+        ),
+        (
+            &[&github, &tool, &hash, &signer, &bundle],
+            "Pass --asset-certificate-oidc-issuer",
+        ),
+        (
+            &[&github, &tool, &hash, &issuer, &bundle],
+            "Pass --asset-certificate-identity",
+        ),
+        (
+            &[
+                &github,
+                &tool,
+                &hash,
+                &signer,
+                &pattern("^me"),
+                &issuer,
+                &bundle,
+            ],
+            "both name the signer",
+        ),
+        (
+            &[&github, &tool, &hash, &pattern("me@"), &issuer, &bundle],
+            "the pattern me@ does not start with ^",
+        ),
+        (
+            &[&github, &tool, &hash, &pattern("^me)|(a"), &issuer, &bundle],
+            "the pattern ^me)|(a is not a valid regular expression",
+        ),
+        (
+            &[&github, &tool, &hash, &pattern("^(me"), &issuer, &bundle],
+            "does not take the pattern ^(me: unclosed group",
+        ),
+        (
+            &[&github, &tool, &signer, &issuer, &bundle],
+            "--sha256 <HEX>",
+        ),
+        (
+            &[&["go", "a.com/b@v1.0.0"], &signer, &issuer, &bundle],
+            "this is pack go. Drop them",
+        ),
+        (&[&["./app"], &bundle], "is a file to pack, not a source"),
     ];
     for (args, says) in cases {
         let args = args.concat();
@@ -89,6 +139,7 @@ fn refusals_exit_2_before_any_request() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one table
 fn the_config_names_the_same_file_and_a_flag_wins() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("c.toml");
@@ -97,7 +148,9 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
     let pinned = format!("{github}{file}sha256 = \"{HASH}\"\n");
     let go = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\n";
     let connects = "connecting to api.github.com";
-    let cases: [(String, &[&str], i32, &str); 13] = [
+    let signer =
+        "asset-certificate-identity-regexp = \"^me@\"\nasset-certificate-oidc-issuer = \"i\"\n";
+    let cases: [(String, &[&str], i32, &str); 16] = [
         (pinned.clone(), &[], 1, connects),
         (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
         (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
@@ -141,10 +194,30 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
             2,
             "has `ecosystem = \"go\"`. Drop them",
         ),
+        (
+            format!("{pinned}{signer}"),
+            &[],
+            2,
+            "Pass --asset-bundle, or set `asset-bundle` in [fetch]",
+        ),
+        // The check for cosign comes before the request.
+        (
+            format!("{pinned}{signer}asset-bundle = \"t.json\"\n"),
+            &["--asset-certificate-identity", "me@example.com"],
+            1,
+            "needs cosign, so nothing was downloaded: cosign not found",
+        ),
+        (
+            format!("{go}asset-bundle = \"t.json\"\n"),
+            &[],
+            2,
+            "are for `github`",
+        ),
     ];
     for (body, args, code, says) in cases {
         std::fs::write(&config, &body).unwrap();
         let out = scratchsmith()
+            .env("PATH", tmp.path())
             .args(["pack", "--config"])
             .arg(&config)
             .args(args)
