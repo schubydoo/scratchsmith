@@ -4869,6 +4869,48 @@ fn a_program_whose_added_library_gets_another_library_is_named() {
     check(&["open", "b"], &[12, 12], &[]);
 }
 
+// TASK-1082. The image holds the library `sys/libd.so` only at its DST, and at `sys/libd.so` the soname
+// link to `liba.so.1`. So one file is at the places of two libraries, and each name must get the right one.
+#[test]
+fn a_link_at_the_place_of_a_library_does_not_take_the_name_of_its_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    for sub in ["sys", "bin"] {
+        std::fs::create_dir(dir.join(sub)).unwrap();
+    }
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(p("lib.c"), "int lib(void){return 0;}").unwrap();
+    std::fs::write(p("m.c"), "int main(void){return 0;}").unwrap();
+    let rpath = format!("-Wl,--disable-new-dtags,-rpath,{}", p("sys"));
+    let library = |name: &str, more: &[&str]| {
+        let out = p(&format!("sys/{name}"));
+        let own = ["-shared", "-fPIC", "-o", &out, &p("lib.c"), &rpath];
+        cc(&[&own[..], &["-Wl,--no-as-needed"], more].concat());
+        out
+    };
+    library("liba.so.1", &["-Wl,-soname,libd.so"]);
+    // `libmid.so` needs both names, in this order.
+    let d = library("libd.so", &[]);
+    let stub = library("stub.so", &["-Wl,-soname,liba.so.1"]);
+    let mid = library("libmid.so", &["-L", &p("sys"), "-l:libd.so", &stub]);
+    library("libd.so", &["-L", &p("sys"), "-l:libmid.so"]);
+    cc(&["-o", &p("bin/open"), &p("m.c"), "-ldl", &rpath]);
+    let added = format!("{d}:/opt/plugin.so");
+    let warning = format!(
+        "in the image, /opt/plugin.so, opened by {}, loads {d} for `libd.so`, not /opt/plugin.so, which \
+         `pack` found for it, because the links to libraries there are not all those of the host. To \
+         change that, put a copy of that file, named `libd.so`, in another directory, and list that \
+         directory first in the RPATH of {mid}, or in its RUNPATH if it has one.",
+        p("bin/open")
+    );
+    // The order of a hash map differs in each run.
+    for _ in 0..20 {
+        let (_, warnings) = library_warnings_of(&dir, &["open"], &["--add-binary", &added]);
+        let warnings: Vec<_> = warnings.iter().filter(|w| w.contains(" for `")).collect();
+        assert_eq!(warnings, [&warning]);
+    }
+}
+
 // The cache has no entry for a name that is no soname, so the loader finds it in a default directory.
 #[test]
 fn a_name_that_only_a_default_directory_has_gives_no_warning() {
