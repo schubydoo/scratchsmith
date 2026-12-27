@@ -1695,6 +1695,11 @@ archive that <code>tar --sparse</code> wrote, are in <a href="../security-change
 <td>Update the packages in the root, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
 </tr>
 <tr>
+<td>2.8.0</td>
+<td><code>--packages image</code>, and <code>--packages sbom</code> with <code>--sbom</code> or <code>--scan</code>, fail if <a href="../reference/#up-to-277-a-dpkg-lookup-that-failed-with-exit-code-1">the dpkg lookup failed with exit code 1</a></td>
+<td>Fix what dpkg's message in the error names</td>
+</tr>
+<tr>
 <td>2.7.7</td>
 <td><code>--scan-fail-on</code> fails for an image with a Nix database if <code>$TMPDIR</code> <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">is missing or cannot be written</a></td>
 <td>Set <code>TMPDIR</code> to a writable directory with more room</td>
@@ -1934,6 +1939,9 @@ says what to write instead.</p>
 <p>The main new features, newest first. The <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a>
 has all of them.</p>
 <ul>
+<li><strong>2.8:</strong> <code>pack github</code> can check <a href="../pack-go/#check-who-signed-the-file">who signed the file</a>.
+  <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> limits where the package
+  tools can write with <code>--sysroot</code>. <code>unpack</code> reports <a href="../inspect/#the-unpack-json-report">file capabilities</a>.</li>
 <li><strong>2.7:</strong> <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>pack github</code></a> packs a file of a GitHub release.
   <a href="../pack-go/#build-with-cgo"><code>--cgo-confine</code></a> limits what a cgo build can read. The container images are
   also on Docker Hub.</li>
@@ -2094,7 +2102,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td><a href="#lint-gate-static-relro">A <code>lint</code> RELRO gate that a static program without glibc or Android's libc passes</a>, such as a musl one, with <code>--fail-on no-relro</code> or <code>partial-relro</code></td>
 <td>2.8.0</td>
 <td>The gate fails</td>
-<td>No such gate, or a link that is dynamic or with glibc 2.31 or later</td>
+<td>No such gate, or a link that is dynamic or with glibc 2.31 or later. For <code>partial-relro</code>, also <code>-z now</code>, and a static PIE if static</td>
 </tr>
 <tr>
 <td><a id="packages-confine-default"></a><code>--sysroot</code> with no <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> (or <code>packages-confine</code> key)</td>

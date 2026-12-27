@@ -1501,7 +1501,7 @@ RELRO, use <code>--fail-on partial-relro</code>.</p>
 <p>A static musl program, such as a default Rust musl build, has no working RELRO, whatever the linker flags are.
 Use only <code>no-nx</code>, and <code>no-pie</code> for a static PIE: the RELRO gates
 <a href="../deprecations/#lint-gate-static-relro">will fail in 3.0</a>. For RELRO, link dynamically, or statically with
-glibc 2.31 or later.</p>
+glibc 2.31 or later. For <code>partial-relro</code>, also link with <code>-z now</code>, and a static program as a static PIE.</p>
 <ul>
 <li><strong>A failed gate exits <code>1</code>.</strong> The gates of <code>pack</code>, except <code>--smoke</code>, run before the delivery. So a pack
   that fails one of them loads, writes and pushes no image. <code>--smoke</code> runs after the load, so the image
