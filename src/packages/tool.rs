@@ -227,7 +227,7 @@ fn write_only_in(command: &mut Command, root: &Path) -> Result<()> {
     // script or is installed outside /usr. A macro file that rpm cannot read gives no error, only
     // another answer, such as another place of the database.
     let read = Path::new("/");
-    crate::confine::confine(command, &[read], &[root, Path::new("/dev/null")])?;
+    crate::confine::confine(command, &[read], &[], &[root, Path::new("/dev/null")])?;
     // SQLite, and a tool that is a shell script, can need a temporary file.
     command.env("TMPDIR", root).env_remove("SQLITE_TMPDIR");
     Ok(())

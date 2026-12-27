@@ -104,7 +104,7 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   `2` with `pack go` or `[fetch]` until you pass `--no-hooks` or set `enabled = false`.
 
 The `[fetch]` table of `scratchsmith.toml` can name the same build, with `ecosystem = "go"`,
-`source`, `cgo` and `cgo-confine` (see [Configuration](configuration.md)). A path, `pack go`
+`source`, `cgo`, `cgo-confine` and `cgo-confine-read` (see [Configuration](configuration.md)). A path, `pack go`
 or `pack github` on the command line replaces it. `pack go` builds for Linux on the host's
 architecture only. The `:toolbox` image has no Go, so run `pack go` on a host that has it.
 
@@ -216,12 +216,26 @@ through Go's own resolver.
 
     It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
     cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
-    conda, fails the build.
+    conda, fails the build, unless you [name its folder](#a-compiler-outside-the-system-folders).
 
-    With `--format json`, `source.confinement` is then `{"landlock": 4}`, the version of the
-    Landlock rules that it used, also on a kernel with a later one. It is null for a build that was not
+    With `--format json`, `source.confinement` is then `{"landlock": 4, "extra_read": []}`:
+    `landlock` is the version of the Landlock rules that it used, also on a kernel with a later one,
+    and `extra_read` lists the folders of `--cgo-confine-read`. It is null for a build that was not
     confined, for example because a source on the command line replaced a `[fetch]` table with
     `cgo-confine = true`. `source.cgo` says whether cgo was on.
+
+- <a id="a-compiler-outside-the-system-folders"></a>**A compiler outside the system folders.**
+  `--cgo-confine-read DIR` (from 2.8) lets the confined build also read a folder and run programs from
+  it, but not write there. Repeat it for more folders:
+
+    ```sh
+    CC=/opt/llvm/bin/clang scratchsmith pack go example.com/tool@v1.0.0 \
+      --cgo --cgo-confine --cgo-confine-read /opt/llvm
+    ```
+
+    The code that is built can copy everything in the folder into the image. So name the smallest
+    folder that works, and never your home folder. `/`, a path that is no folder, or the option without
+    `--cgo-confine` exits `2`. The report lists each folder by its real path, after symlinks.
 
 - **What the confinement does not stop.** The C code can still copy what the build reads, such
   as a private module in your module cache. If code gets past the compiler flags that Go allows
@@ -247,7 +261,7 @@ through Go's own resolver.
   program, which packs by musl's rules. On a host of another architecture whose C compiler
   targets musl, such as arm64 Alpine, the program would be one that scratchsmith cannot pack,
   so `--cgo` is refused before the build, with exit code `1`.
-- **Only for a Go source.** `--cgo` or `--cgo-confine` with a path to a file or with `pack github`
+- **Only for a Go source.** `--cgo`, `--cgo-confine` or `--cgo-confine-read` with a path to a file or with `pack github`
   exits `2`, since there is nothing to build.
 
 <details markdown="1">

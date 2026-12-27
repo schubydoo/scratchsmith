@@ -5,6 +5,7 @@
 
 pub mod github;
 
+use crate::confine::Folder;
 use crate::display::{escape_if_line_breaking, quoted, quoted_char, quoted_list};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -304,6 +305,8 @@ pub struct SourceReport {
 pub struct Confinement {
     /// The Landlock version whose rules it used. The kernel can have a later one.
     pub landlock: u32,
+    /// The folders of `--cgo-confine-read`, each by its real path when it was opened.
+    pub extra_read: Vec<String>,
 }
 
 /// What the pack needs to know about a fetched program.
@@ -423,14 +426,15 @@ fn go_env_json<T: serde::de::DeserializeOwned>(command: &mut Command) -> Result<
 }
 
 /// Build `spec` with the host Go toolchain into a fresh temporary directory: for Linux on this
-/// host's architecture, with the local toolchain only, and with cgo as `cgo` says.
+/// host's architecture, with the local toolchain only, and with cgo as `cgo` says. A confined build
+/// can also read `folders`.
 ///
 /// # Errors
 ///
 /// Fails when Go is missing or runs on another OS, when `go install` fails or runs past its time
 /// limit, and when it did not build the one program that `spec` names. With `cgo`, a musl host that
 /// is not `x86_64` is refused too, and so is a confined build on a kernel that cannot confine it.
-pub fn fetch_go(spec: &SourceSpec, cgo: Cgo) -> Result<Fetched> {
+pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, folders: &[Folder]) -> Result<Fetched> {
     let started = Instant::now();
     let env = go_env()?;
     check_go_host(&env, cgo)?;
@@ -441,7 +445,8 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo) -> Result<Fetched> {
     let dir = crate::tempdir::private_tempdir("scratchsmith-go-")
         .context("creating a directory for the Go build")?;
     let target = format!("{}@{}", spec.package, spec.version);
-    let binary = go_install(&target, &spec.name, &env, cgo, dir.path(), GO_INSTALL_LIMIT)?;
+    let (name, limit) = (&spec.name, GO_INSTALL_LIMIT);
+    let binary = go_install(&target, name, &env, cgo, folders, dir.path(), limit)?;
     let info = build_info(&binary)?;
     if info.path != spec.package {
         bail!(
@@ -479,6 +484,10 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo) -> Result<Fetched> {
         cgo: Some(cgo != Cgo::Off),
         confinement: (cgo == Cgo::Confined).then(|| Confinement {
             landlock: crate::confine::NEEDED_VERSION.into(),
+            extra_read: folders
+                .iter()
+                .map(|folder| folder.path().to_string_lossy().into_owned())
+                .collect(),
         }),
     };
     let labels = vec![
@@ -530,6 +539,7 @@ fn go_install(
     name: &str,
     env: &GoEnv,
     cgo: Cgo,
+    folders: &[Folder],
     dir: &Path,
     limit: Duration,
 ) -> Result<PathBuf> {
@@ -551,11 +561,11 @@ fn go_install(
         let mut dry_run = go_command();
         dry_run.args(["install", "-n", target]).envs(settings);
         crate::supplychain::run_captured(dry_run, "go install -n", &go_hint(), limit)?;
-        confine_build(&mut command, &all, dir)?;
+        confine_build(&mut command, &all, folders, dir)?;
         let hint =
             ". With --cgo-confine the build reads little more than the system's folders such \
-                    as /usr, the Go root and the module cache, so it finds no compiler, header or \
-                    library elsewhere. It also gets few of your environment variables: --verbose \
+                    as /usr, the Go root, the module cache and the folders that --cgo-confine-read \
+                    names, so it finds no compiler, header or library elsewhere. It also gets few of your environment variables: --verbose \
                     names those that it does not get, or gets with another value";
         (command, hint)
     } else {
@@ -702,6 +712,7 @@ const PASSED_VARIABLES: [&str; 26] = [
 fn confine_build(
     command: &mut Command,
     settings: &BTreeMap<String, String>,
+    folders: &[Folder],
     dir: &Path,
 ) -> Result<()> {
     let modules = Path::new(setting(settings, "GOMODCACHE")?);
@@ -765,7 +776,8 @@ fn confine_build(
     let clang = clang_settings(Path::new("/etc"));
     let clang = clang.iter().map(PathBuf::as_path).collect::<Vec<_>>();
     let read = [&read[..], &clang, &[modules, &sumdb]].concat();
-    crate::confine::confine(command, &read, &[dir, Path::new("/dev/null")])
+    let write = [dir, Path::new("/dev/null")];
+    crate::confine::confine(command, &read, folders, &write)
         .context("confining the cgo build with Landlock")
 }
 
@@ -1558,7 +1570,16 @@ func main() {
         }
         let dir = tempfile::tempdir().unwrap();
         let env = GoEnv::default();
-        let err = go_install("a.com/b@v1.0.0", "b", &env, Cgo::Off, dir.path(), LIMIT).unwrap_err();
+        let err = go_install(
+            "a.com/b@v1.0.0",
+            "b",
+            &env,
+            Cgo::Off,
+            &[],
+            dir.path(),
+            LIMIT,
+        )
+        .unwrap_err();
         assert!(
             err.to_string()
                 .starts_with("go install did not finish within 1 second"),

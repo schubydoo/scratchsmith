@@ -6,12 +6,14 @@
 //! read the database of a `--sysroot` root (`packages::tool`). `libc` has the numbers of these system
 //! calls but no wrappers for them.
 
+use crate::error::UsageError;
 use anyhow::{bail, Context, Result};
+use std::fs::File;
 use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // From linux/landlock.h.
@@ -66,6 +68,40 @@ struct PathBeneathAttr {
     parent_fd: i32,
 }
 
+/// A folder of `--cgo-confine-read`. It stays open from its check to its rule, so a swap of the
+/// path in between cannot widen the access.
+#[derive(Debug)]
+pub struct Folder {
+    dir: File,
+    path: PathBuf,
+}
+
+impl Folder {
+    /// Open the folder at `path`. `/` is told by its inode, whatever path leads there: a rule on it
+    /// allows every file, also through a bind mount.
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        const OPTION: &str = "--cgo-confine-read (or `cgo-confine-read` in [fetch])";
+        let shown = crate::display::printable(path);
+        let dir = open(path, libc::O_DIRECTORY)
+            .map_err(|e| UsageError(format!("{OPTION} cannot open the folder {shown}: {e}")))?;
+        let inode = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+        if inode(dir.metadata()?) == inode(std::fs::metadata("/")?) {
+            bail!(UsageError(format!(
+                "{OPTION} names the root folder with {shown}, so the build could read every file. \
+                 Name the smallest folder that holds the compiler, header or library"
+            )));
+        }
+        let path = std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+            .with_context(|| format!("reading where {shown} leads (is /proc mounted?)"))?;
+        Ok(Self { dir, path })
+    }
+
+    /// Its real path when it was opened.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// Fail unless this kernel can give the whole confinement.
 pub(crate) fn check() -> Result<()> {
     check_version(version())
@@ -109,7 +145,7 @@ pub(crate) fn probe() -> Result<()> {
     if let Some(found) = too_old(version()) {
         bail!("it needs Landlock version {NEEDED_VERSION}, from Linux 6.7, and {found}");
     }
-    let ruleset = rules(&[Path::new("/")], &[Path::new("/dev/null")])?;
+    let ruleset = rules(&[Path::new("/")], &[], &[Path::new("/dev/null")])?;
     // The open files belong to every thread, so this names none of them.
     let confined = std::thread::Builder::new()
         .spawn(move || restrict(&ruleset, libc::c_uint::MAX))
@@ -121,18 +157,24 @@ pub(crate) fn probe() -> Result<()> {
 }
 
 /// Confine `command`'s child, and all that it starts, to these paths and what is under them: it
-/// can read `read`, and read and write `write`. It cannot connect out over plain TCP, and gets no
-/// open file but its standard streams. It can read what a pipe or a memfd there holds, so give it
-/// streams of its own (`proc::Output::Step`). A path that does not exist gets no rule.
-pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) -> Result<()> {
-    let ruleset = rules(read, write)?;
+/// can read `read` and `folders`, and read and write `write`. It cannot connect out over plain
+/// TCP, and gets no open file but its standard streams. It can read what a pipe or a memfd there
+/// holds, so give it streams of its own (`proc::Output::Step`). A path that does not exist gets no
+/// rule.
+pub(crate) fn confine(
+    command: &mut Command,
+    read: &[&Path],
+    folders: &[Folder],
+    write: &[&Path],
+) -> Result<()> {
+    let ruleset = rules(read, folders, write)?;
     // SAFETY: the closure runs in the child between fork and exec, and `restrict` makes only system
     // calls, which allocate nothing and take no lock.
     unsafe { command.pre_exec(move || restrict(&ruleset, 3)) };
     Ok(())
 }
 
-fn rules(read: &[&Path], write: &[&Path]) -> Result<OwnedFd> {
+fn rules(read: &[&Path], folders: &[Folder], write: &[&Path]) -> Result<OwnedFd> {
     let attr = RulesetAttr {
         handled_access_fs: HANDLED,
         handled_access_net: NET_BIND_TCP | NET_CONNECT_TCP,
@@ -149,10 +191,17 @@ fn rules(read: &[&Path], write: &[&Path]) -> Result<OwnedFd> {
     let fd = i32::try_from(checked(fd).context("creating the Landlock rules")?)?;
     // SAFETY: the kernel just returned this descriptor (close-on-exec), and nothing else owns it.
     let ruleset = unsafe { OwnedFd::from_raw_fd(fd) };
+    let allowing = |path: &Path| format!("allowing {}", crate::display::printable(path));
     let rules = read.iter().map(|path| (path, READ));
     for (path, access) in rules.chain(write.iter().map(|path| (path, WRITE))) {
-        add_rule(&ruleset, path, access)
-            .with_context(|| format!("allowing {}", crate::display::printable(path)))?;
+        let file = match open(path, 0) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            opened => opened.with_context(|| allowing(path))?,
+        };
+        add_rule(&ruleset, &file, access).with_context(|| allowing(path))?;
+    }
+    for Folder { dir, path } in folders {
+        add_rule(&ruleset, dir, READ).with_context(|| allowing(path))?;
     }
     Ok(ruleset)
 }
@@ -181,15 +230,15 @@ fn restrict(ruleset: &OwnedFd, first: libc::c_uint) -> std::io::Result<()> {
     Ok(())
 }
 
-fn add_rule(ruleset: &OwnedFd, path: &Path, access: u64) -> Result<()> {
-    let opened = std::fs::OpenOptions::new()
+// A handle that only names the file.
+fn open(path: &Path, flags: libc::c_int) -> std::io::Result<File> {
+    std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_PATH)
-        .open(path);
-    let file = match opened {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        opened => opened?,
-    };
+        .custom_flags(libc::O_PATH | flags)
+        .open(path)
+}
+
+fn add_rule(ruleset: &OwnedFd, file: &File, access: u64) -> Result<()> {
     let is_dir = file.metadata()?.is_dir();
     let attr = PathBeneathAttr {
         allowed_access: if is_dir { access } else { access & ON_A_FILE },
@@ -250,12 +299,16 @@ mod tests {
     // The exit code of a shell script run under rules that let it read the system and `ro`, and
     // write `rw`.
     fn run(script: &str, dir: &Path) -> Option<i32> {
+        run_with(script, dir, &[])
+    }
+
+    fn run_with(script: &str, dir: &Path, folders: &[Folder]) -> Option<i32> {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]).current_dir(dir);
         let system = ["/usr", "/bin", "/lib", "/lib64", "/no/such/path"].map(Path::new);
         let (ro, rw) = (dir.join("ro"), dir.join("rw"));
         let read: Vec<&Path> = system.into_iter().chain([ro.as_path()]).collect();
-        confine(&mut command, &read, &[&rw, Path::new("/dev/null")]).unwrap();
+        confine(&mut command, &read, folders, &[&rw, Path::new("/dev/null")]).unwrap();
         command.output().unwrap().status.code()
     }
 
@@ -296,6 +349,39 @@ mod tests {
         assert_eq!(kept, "text");
     }
 
+    // TASK-761. The rule is for the folder that was checked, not for what its path leads to later.
+    #[test]
+    fn an_extra_folder_can_be_read_and_run_but_not_written_even_after_a_swap() {
+        required!(check().ok(), "no Landlock with TCP rules");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["ro", "rw", "cc", "secret"] {
+            std::fs::create_dir(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join("f"), "text").unwrap();
+        }
+        crate::test_support::write_program(&dir.join("cc/tool"), "#!/bin/sh\nexit 7\n");
+        std::os::unix::fs::symlink("cc", dir.join("link")).unwrap();
+        let folders = [Folder::open(&dir.join("link/../link")).unwrap()];
+        assert_eq!(folders[0].path(), dir.canonicalize().unwrap().join("cc"));
+        assert_ne!(run("cat cc/f", dir), Some(0));
+        assert_eq!(run_with("cat cc/f && ls cc", dir, &folders), Some(0));
+        assert_eq!(run_with("cc/tool", dir, &folders), Some(7));
+        for write in [
+            "echo x > cc/f",
+            "echo x > cc/new",
+            "rm cc/f",
+            "mkdir cc/d",
+            "mv cc/f rw/g",
+        ] {
+            assert_ne!(run_with(write, dir, &folders), Some(0), "{write}");
+        }
+
+        std::fs::rename(dir.join("cc"), dir.join("moved")).unwrap();
+        std::fs::rename(dir.join("secret"), dir.join("cc")).unwrap();
+        assert_ne!(run_with("cat cc/f", dir, &folders), Some(0));
+        assert_eq!(run_with("cat moved/f", dir, &folders), Some(0));
+    }
+
     #[test]
     fn a_confined_child_gets_no_inherited_pipe() {
         required!(check().ok(), "no Landlock with TCP rules");
@@ -315,7 +401,7 @@ mod tests {
             }
             if confined {
                 let read = ["/usr", "/bin", "/lib", "/lib64"].map(Path::new);
-                confine(&mut command, &read, &[]).unwrap();
+                confine(&mut command, &read, &[], &[]).unwrap();
             }
             command.output().unwrap()
         };
@@ -347,7 +433,7 @@ mod tests {
                 .args(["a_connection_to_the_port_in_the_environment", "--nocapture"])
                 .env(PORT, &port);
             if confined {
-                confine(&mut command, &[Path::new("/")], &[]).unwrap();
+                confine(&mut command, &[Path::new("/")], &[], &[]).unwrap();
             }
             command.output().unwrap()
         };

@@ -18,6 +18,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](pack-go.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](pack-go.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. For `go`, name only a module you trust, with cgo on or off. |
 | `fetch.cgo` | `--cgo` | For `go`: build the program with cgo on. Set it only for code you trust. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
 | `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the `fetch.cgo` build with Landlock. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
+| `fetch.cgo-confine-read` | `--cgo-confine-read` | For `go`: folders that the `fetch.cgo-confine` build can read too (list, and repeatable). See [Go and GitHub sources](pack-go.md#a-compiler-outside-the-system-folders). |
 | `fetch.asset` | `--asset` | For `github`: the release file's exact name. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
 | `fetch.asset-member` | `--asset-member` | For `github`: the program's path in the archive. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
 | `fetch.sha256` | `--sha256` | For `github`: the file's SHA-256, 64 hex digits, with or without `sha256:` in front. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
@@ -141,6 +142,7 @@ ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
 # cgo = true                    # build with cgo on: a dynamic program on the host's libc
 # cgo-confine = true            # confine that build (Linux 6.7 or later)
+# cgo-confine-read = ["/opt/llvm"]  # let it read this folder too
 ```
 
 A source on the command line replaces the whole `[fetch]` table. If the table sets `cgo` and you
