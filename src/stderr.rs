@@ -22,7 +22,7 @@ pub fn new_run() {
     SAID.take();
 }
 
-/// [`line`], but once per run: a pack can stage twice, and a deprecation has to be a single line.
+/// [`line()`], but once per run: a pack can stage twice, and a deprecation has to be a single line.
 pub fn once(text: std::fmt::Arguments) {
     let text = text.to_string();
     if SAID.with_borrow_mut(|said| said.insert(text.clone())) {
