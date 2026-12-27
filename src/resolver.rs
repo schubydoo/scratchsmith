@@ -2935,6 +2935,7 @@ struct Looked {
     shortest: HashMap<u64, usize>,
     // For the walks of the directories.
     way: Way,
+    folders: Folders,
     // The bytes of `Found::real`.
     real_bytes: usize,
     // The lookups of a name since `names` last grew.
@@ -3380,14 +3381,19 @@ impl SearchPath {
             let Some(dir) = reading.and_then(|reading| self.dir(reading, by)) else {
                 continue;
             };
+            let known = looked.folders.dir(by.root, &dir.path);
             let way = &mut looked.way;
             way.through_file = false;
-            let real = real_by(by.root, &dir.path, way);
+            let real = match &known {
+                RealDir::Missing => None,
+                RealDir::At(real) => Some(real.to_path_buf()),
+                RealDir::Unsure => real_by(by.root, &dir.path, way),
+            };
             // One walk tells both for a path in the root.
             let in_root = !is_host(by.root) && dir.path.starts_with(by.root);
             let through_file = in_root && way.through_file;
             let real = real.and_then(|real| {
-                if in_root {
+                if in_root || matches!(known, RealDir::At(_)) {
                     return Some(real);
                 }
                 if !is_host(by.root) || !real.is_absolute() {
@@ -3412,8 +3418,11 @@ impl SearchPath {
                 // Where the name of a file makes a path too long, a shorter one can open it.
                 let first = len < before && before.saturating_add(FILE_NAME_MAX) >= PATH_MAX;
                 let real = (first && dir.cpu_entry(by).is_none()).then_some(real);
-                let real = real
-                    .and_then(|real| known_real(by.root, &dir.path, real, &mut looked.real_bytes));
+                let bytes = &mut looked.real_bytes;
+                let real = real.and_then(|real| match known {
+                    RealDir::At(real) => is_kept(&dir.path, &real, bytes).then_some(real),
+                    _ => known_real(by.root, &dir.path, real, bytes),
+                });
                 looked.found.push(Found {
                     place,
                     first,
@@ -4134,6 +4143,7 @@ fn walk_glibc_once(
         passed_file: Cell::new(false),
         lines: RefCell::default(),
         named: NamedDirs::default(),
+        default_dirs: OnceCell::new(),
     };
     walk.log(|| {
         format!(
@@ -4217,6 +4227,8 @@ struct GlibcWalk<'a> {
     passed_file: Cell<bool>,
     lines: RefCell<Vec<String>>,
     named: NamedDirs,
+    // The default directories of a `--sysroot` root that exist, each with its `known_real`.
+    default_dirs: OnceCell<Vec<(PathBuf, Option<std::rc::Rc<Path>>)>>,
 }
 
 // A library of another arch, with its warning less the effect, which waits for the whole walk: a
@@ -4609,7 +4621,25 @@ impl<'a> GlibcWalk<'a> {
             dir.gap.is_none() && opens(self.root())
         });
         let own = own.map(|dir| dir.path);
-        own.chain(self.sysroot.default_dirs.iter().cloned())
+        own.chain(self.default_dirs(GLIBC_HWCAPS))
+    }
+
+    // The default directories that can have a file with the bare `name`.
+    fn default_dirs<'o>(&'o self, name: &'o str) -> impl Iterator<Item = PathBuf> + 'o {
+        let (root, all) = (self.root(), &self.sysroot.default_dirs);
+        let known = self.default_dirs.get_or_init(|| {
+            // Those of the host lead through a link or two at most.
+            let there = |dir: &&PathBuf| is_host(root) || exists_in(root, dir);
+            let real = |dir: &Path| walk_real(root, dir, &mut Way::default(), &mut 0);
+            let real = |dir| (!is_host(root)).then(|| real(dir)).flatten();
+            let dirs = all.iter().filter(there);
+            dirs.map(|dir| (dir.clone(), real(dir))).collect()
+        });
+        let lacks = move |real: &std::rc::Rc<Path>| surely_lacks(root, real, name);
+        let known = known
+            .iter()
+            .filter(move |(_, real)| !real.as_ref().is_some_and(lacks));
+        known.map(|(dir, _)| dir.clone())
     }
 
     // `$PLATFORM` has no value here, so the entry is searched with the token gone and a
@@ -4951,7 +4981,7 @@ impl<'a> GlibcWalk<'a> {
                 self.in_whole_dirs(declared, soname, dirs, &mut not_taken)
             })
             .or_else(|| {
-                let dirs = &self.sysroot.default_dirs;
+                let dirs = self.default_dirs(soname);
                 find_fitting(soname, dirs, root, &fits, &mut skipped)
             })
             .or_else(|| {
@@ -6837,8 +6867,16 @@ fn goes_through_file(root: &Path, path: &Path) -> bool {
     way.through_file
 }
 
-// The most bytes of real paths that one search path keeps.
+// The most bytes of real paths that one search path keeps, without those that `is_kept` does not count.
 const REAL_BYTES_MAX: usize = 1 << 16;
+
+// Whether there is room for `real`, the real path of `dir`. One of a usual length that is no longer than
+// the path as written is free.
+fn is_kept(dir: &Path, real: &Path, bytes: &mut usize) -> bool {
+    let free = dir.as_os_str().len().min(256);
+    *bytes += real.as_os_str().len().saturating_sub(free);
+    *bytes <= REAL_BYTES_MAX
+}
 
 // `real`, where the walk of `dir` ends, for `surely_lacks`. `None` if it saves nothing, if `bytes` gets
 // too large, or if it can be another directory: the text of a link in `/proc` need not lead where the
@@ -6850,8 +6888,7 @@ fn known_real(
     bytes: &mut usize,
 ) -> Option<std::rc::Rc<Path>> {
     use rustix::fs::{statx, AtFlags, StatxFlags, CWD};
-    let sum = *bytes + real.as_os_str().len();
-    if real == dir || sum > REAL_BYTES_MAX {
+    if real == dir || !is_kept(dir, &real, bytes) {
         return None;
     }
     let id = |path: &Path| {
@@ -6870,7 +6907,6 @@ fn known_real(
     } else {
         dir.starts_with(root)
     };
-    *bytes = sum;
     same.then(|| real.into())
 }
 
@@ -6925,6 +6961,75 @@ impl NamedDirs {
             dirs.insert(dir.to_path_buf(), real);
         }
         found
+    }
+}
+
+// Where a directory is.
+#[derive(Clone)]
+enum RealDir {
+    Missing,
+    // The real path, as in `known_real`.
+    At(std::rc::Rc<Path>),
+    // Only a look-up of the path as written tells.
+    Unsure,
+}
+
+// The folders that hold the directories of a search path, each walked when it comes again. A long path
+// often has many directories in one folder.
+#[derive(Clone, Default)]
+struct Folders {
+    known: HashMap<PathBuf, OnceCell<RealDir>>,
+    asked: usize,
+}
+
+impl Folders {
+    // Where the directory `dir` is, by its real folder.
+    fn dir(&mut self, root: &Path, dir: &Path) -> RealDir {
+        const FOLDERS_MAX: usize = 16;
+        // An ordinary search path has no more.
+        const FEW: usize = 8;
+        self.asked += 1;
+        let (Some(folder), Some(name)) = (dir.parent(), dir.file_name()) else {
+            return RealDir::Unsure;
+        };
+        let bytes = dir.as_os_str().as_bytes();
+        // Not `name/` or `name/.`, which need more than the name.
+        let plain = bytes.len() < PATH_MAX && bytes.ends_with(name.as_bytes());
+        if self.asked <= FEW || !plain || !folder.starts_with(root) {
+            return RealDir::Unsure;
+        }
+        let Some(known) = self.known.get(folder) else {
+            if self.known.len() >= FOLDERS_MAX {
+                self.known.clear();
+            }
+            self.known.insert(folder.to_path_buf(), OnceCell::new());
+            return RealDir::Unsure;
+        };
+        let known = known.get_or_init(|| {
+            // Then nothing is in it.
+            if !exists_in(root, folder) {
+                return RealDir::Missing;
+            }
+            let mut way = Way::default();
+            let inside = folder.strip_prefix(root).unwrap_or(folder);
+            let real = walk_links(root, inside, None, &mut way).filter(|_| !way.through_file);
+            let real = real.and_then(|real| {
+                if real == folder {
+                    return Some(real.into());
+                }
+                known_real(root, folder, real, &mut 0)
+            });
+            real.map_or(RealDir::Unsure, RealDir::At)
+        });
+        let RealDir::At(folder) = known else {
+            return known.clone();
+        };
+        let at = folder.join(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => RealDir::At(at.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => RealDir::Missing,
+            _ => RealDir::Unsure,
+        }
     }
 }
 

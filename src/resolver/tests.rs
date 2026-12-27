@@ -2888,6 +2888,97 @@ fn a_directory_behind_links_is_searched_as_its_path_says() {
     }
 }
 
+#[test]
+fn a_folder_with_many_entries_is_walked_once() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (first, last) = (base.join("real/d20/libx.so"), base.join("real/d30/liby.so"));
+    let (linked, exe) = (base.join("else/libown.so"), base.join("exe"));
+    for file in [&first, &last, &linked, &exe, &base.join("real/file")] {
+        touch(file);
+    }
+    for i in 0..40 {
+        std::fs::create_dir_all(base.join(format!("real/d{i}"))).unwrap();
+    }
+    symlink("../else", base.join("real/link")).unwrap();
+    symlink("real", base.join("to")).unwrap();
+    for (root, prefix) in [(Path::new("/"), base.to_str().unwrap()), (&base, "")] {
+        // `gone` holds nothing, and `d25` twice is one directory.
+        let names = (0..40).map(|i| format!("to/d{i}"));
+        let others = ["to/file", "to/link", "to/d25"].map(str::to_owned);
+        let gone = (0..40).map(|i| format!("gone/d{i}"));
+        let entries: Vec<_> = names.chain(others).chain(gone).collect();
+        let entries = entries.iter().map(|entry| format!("{prefix}/{entry}"));
+        let search = entries.collect::<Vec<_>>().join(":");
+        for loader in BOTH_LOADERS.map(|loader| format!("/no{loader}")) {
+            let run = |search: &str| {
+                let libs =
+                    [&first, &last, &linked].map(|lib| (lib.clone(), elf(&[], &[], &[], None)));
+                let mut infos = HashMap::from(libs);
+                let needed = ["libx.so", "libno.so", "liby.so", "libown.so"];
+                infos.insert(exe.clone(), elf(&needed, &[], &[search], Some(&loader)));
+                LOOKUPS.set(0);
+                let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos });
+                (LOOKUPS.get(), res.unwrap())
+            };
+            let (all, res) = run(&search);
+            let mut found: Vec<_> = res.libs.iter().map(|lib| &lib.path).collect();
+            found.sort();
+            assert_eq!(found, [&linked, &first, &last], "{loader} {prefix}");
+            assert!(res.missing.iter().any(|name| name == "libno.so"));
+            assert!(all < 55, "{loader} {prefix}: {all}");
+        }
+    }
+    // Only a look-up by the path as written tells what a folder that cannot be searched holds.
+    let shut = base.join("shut");
+    std::fs::create_dir_all(shut.join("d")).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut folders = Folders::default();
+    let told = (0..20).map(|_| folders.dir(Path::new("/"), &shut.join("d")));
+    let told: Vec<_> = told.collect();
+    let is_root = shut.join("d").exists();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(is_root || told.iter().all(|at| matches!(at, RealDir::Unsure)));
+}
+
+#[test]
+fn a_default_directory_behind_links_is_searched_as_its_path_says() {
+    use std::os::unix::fs::symlink;
+    for (links, found) in [(38, true), (40, false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (lib, exe) = (base.join("far/libx.so"), base.join("exe"));
+        for file in [&lib, &exe] {
+            touch(file);
+        }
+        for i in 0..links {
+            symlink(format!("s{}", i + 1), base.join(format!("s{i}"))).unwrap();
+        }
+        symlink("far", base.join(format!("s{links}"))).unwrap();
+        symlink("s0", base.join("lib")).unwrap();
+        let run = |needed: &[&str]| {
+            let mut infos = HashMap::from([(lib.clone(), elf(&[], &[], &[], None))]);
+            infos.insert(
+                exe.clone(),
+                elf(needed, &[], &[], Some("/no/ld-linux-x86-64.so.2")),
+            );
+            LOOKUPS.set(0);
+            let res = resolve_with(&exe, &Sysroot::new(&base), &[], &MapSource { infos });
+            (LOOKUPS.get(), res.unwrap())
+        };
+        let res = run(&["libx.so"]).1;
+        assert_eq!(!res.libs.is_empty(), found, "{links}: {:?}", res.missing);
+        let many: Vec<String> = (0..50).map(|i| format!("libm{i}.so")).collect();
+        let needed: Vec<&str> = many.iter().map(String::as_str).collect();
+        let (all, res) = run(&needed);
+        assert!(needed
+            .iter()
+            .all(|name| res.missing.iter().any(|m| m == name)));
+        assert!(all < 40, "{links}: {all}");
+    }
+}
+
 // The text of a link in `/proc` can name another directory than the link leads to.
 #[test]
 fn a_link_whose_text_is_not_its_target_gives_no_real_directory() {
@@ -2946,7 +3037,7 @@ fn a_search_looks_no_further_than_the_directory_with_the_library() {
         touch(file);
     }
     let search = (0..100).fold("$ORIGIN/a:$ORIGIN/b".to_owned(), |list, i| {
-        list + &format!(":$ORIGIN/no/{i}")
+        list + &format!(":$ORIGIN/no{i}/x")
     });
     let run = |needed: &[&str], search: &str, runpath: bool| {
         let lists = [search];
