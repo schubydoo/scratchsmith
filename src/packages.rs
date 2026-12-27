@@ -924,7 +924,7 @@ fn dpkg_query(from: Source, flags: &[&str], args: &[&str], may_say_no: bool) -> 
             "dpkg-query {} failed ({}):{}",
             flags[0],
             out.ended(),
-            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
+            out.quoted(from.deadline)
         );
     }
     Ok(stdout)
@@ -940,38 +940,41 @@ fn said_no(stdout: &str, stderr: &str, args: &[&str]) -> bool {
     if stderr.trim().is_empty() {
         return true;
     }
-    // One key for each spelling dpkg can print: up to 1.17 it cuts `/` and `/.` off the end, and
-    // the sentence of 1.16.1 ends in a full stop. A path with a line break counts by its first
-    // line. Not `lines`, which cuts a `\r` that is part of the name.
-    let key = |name: &str| -> String {
-        let line = name.split('\n').next().unwrap_or_default();
-        line.trim_matches(['/', '.']).to_string()
+    let subject = |line| {
+        let after = |no| str::split_once(line, no).map(|(_, subject)| subject);
+        after("no path found matching pattern ")
+            .or_else(|| after("no packages found matching "))
+            .or_else(|| after("No packages found matching ")) // up to 1.16.4
+            // dpkg 1.15, for a path.
+            .or_else(|| line.strip_prefix("dpkg: ")?.strip_suffix(" not found."))
     };
-    let subject = |line: &str| {
-        [
-            "no path found matching pattern ",
-            "no packages found matching ",
-            "No packages found matching ", // up to 1.16.1
-        ]
-        .iter()
-        .find_map(|no| Some(key(line.split_once(no)?.1)))
-        // dpkg 1.15, for a path.
-        .or_else(|| {
-            let path = line.strip_prefix("dpkg: ")?.strip_suffix(" not found.")?;
-            Some(key(path))
-        })
-    };
-    let no: HashSet<String> = stderr.split('\n').filter_map(subject).collect();
-    // A diversion's lines end in the path too, and can be all that dpkg has on it.
-    let rows: HashSet<String> = stdout
+    // Up to 1.16.4 the sentence ends in a full stop, so a subject counts without its last one too.
+    let no: HashSet<&str> = stderr
         .split('\n')
-        .filter_map(|line| Some(key(line.split_once(": /")?.1)))
+        .filter_map(subject)
+        .flat_map(|subject| [subject, subject.strip_suffix('.').unwrap_or(subject)])
+        .map(path_key)
         .collect();
-    let keys: Vec<String> = args.iter().map(|arg| key(arg)).collect();
-    keys.iter().any(|arg| no.contains(arg))
-        && keys
-            .iter()
-            .all(|arg| no.contains(arg) || rows.contains(arg))
+    // A diversion's lines end in the path too, and can be all that dpkg has on it.
+    let rows: HashSet<&str> = stdout
+        .split('\n')
+        .filter_map(|line| Some(path_key(line.split_once(": /")?.1)))
+        .collect();
+    let mut keys = args.iter().map(|arg| path_key(arg));
+    keys.clone().any(|arg| no.contains(arg))
+        && keys.all(|arg| no.contains(arg) || rows.contains(arg))
+}
+
+// One key for each spelling of a path that dpkg can print, for `said_no`: a row has one `/` at the
+// start, however many were asked (`--add-file //etc/x` keeps both), and up to 1.17 the sentence has
+// no `/` or `/.` at the end. A path with a line break counts by its first line. Not `lines`, which
+// cuts a `\r` that is part of the name.
+fn path_key(name: &str) -> &str {
+    let mut name = name.split('\n').next().unwrap_or_default();
+    while let Some(cut) = name.strip_suffix('/').or_else(|| name.strip_suffix("/.")) {
+        name = cut;
+    }
+    name.trim_start_matches('/')
 }
 
 // Parse `dpkg-query -S` output into `(qualified package, path)` pairs: those whose name is a package
@@ -2710,7 +2713,10 @@ mod tests {
         assert!(!said_no(rows, locked, &["/bin/sh"]));
         assert!(!said_no("", &(no("/x") + locked), &["/x", "/y"]));
         assert!(!said_no("", &no("/xy"), &["/x"]));
-        assert!(!said_no("", "sh: dpkg: /y not found.\n", &["/x"]));
+        assert!(!said_no("", "sh: dpkg: /x not found.\n", &["/x"]));
+        assert!(!said_no("", &no("/x"), &["/.x"]));
+        // A row has one slash at the start, however many were asked.
+        assert!(said_no(rows, &no("//x"), &["//x", "//bin/sh"]));
 
         // A wrapper that drops the messages: taken as before.
         assert!(said_no(rows, "", &["/x", "/bin/sh"]));
@@ -2757,6 +2763,30 @@ mod tests {
             Err(Some(libc::E2BIG))
         );
         assert_eq!(search(&root, tools, &host).unwrap().0, alone);
+    }
+
+    // TASK-1039. A `--sysroot` lookup keeps a limited part of the messages, and dpkg prints a line for
+    // each path with no owner. Cut, a right answer reads as a failed lookup.
+    #[test]
+    fn a_root_s_lookup_reads_every_no_owner_line() {
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        dpkg_root(&root);
+        let lib = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
+        let mut files = vec![(root.join(lib.strip_prefix("/").unwrap()), lib.clone())];
+        files.extend((0..2000).map(|i| {
+            let path = format!("opt/{i:060}");
+            (root.join(&path), Path::new("/").join(path))
+        }));
+        let bytes: usize = files.iter().map(|(_, image)| image.as_os_str().len()).sum();
+        assert!(bytes > crate::proc::STDERR_KEPT, "{bytes} bytes fit");
+        let db = database_in(&root, &[]).unwrap();
+        assert!(db.source().unwrap().deadline.is_some());
+        let owners = owners_in(&db, &root, &files, &[], true).unwrap();
+        assert_eq!(owners.packages.len(), 1, "{:?}", owners.packages);
+        assert_eq!(owners.packages[0].files, [lib.to_string_lossy()]);
     }
 
     #[test]

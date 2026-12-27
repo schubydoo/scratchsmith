@@ -538,13 +538,14 @@ happens without one depends on what you asked for:
 | `--packages` with `sbom`, and neither `--sbom` nor `--scan` | The pack works and warns. Nothing reads the records, so scratchsmith does not ask for them |
 
 A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. An explicit
-`sbom` or `image` fails as above. `dpkg-query` exits with code 1 both for a file that no package owns and
-for some errors, so scratchsmith reads its messages:
+`sbom` or `image` fails as above. `dpkg-query` exits with code 1 if no package owns one of the files, and
+with code 2 for a fatal error. But a wrapper script, or another program named `dpkg-query`, can exit with
+code 1 for an error of its own. So at code 1, scratchsmith reads the messages:
 
-- If dpkg's own message says that no package owns the file, or that the package is not there, that is an
-  answer, and the lookup goes on.
-- With any other message, the lookup fails, and the warning or the error quotes the message.
-- With no message at all, as from a wrapper script that hides them, it counts as an answer.
+- If dpkg names an owner, or says that there is none, for every file asked about, the lookup goes on, also
+  with other messages beside it.
+- Otherwise the lookup fails, and the warning or the error quotes the messages.
+- With no message at all, as from a wrapper that hides them, the lookup goes on.
 
 An rpm database can be damaged, or in a format that this host's `rpm` does not know:
 
