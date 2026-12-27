@@ -1995,7 +1995,7 @@ const KEYS: [&str; 19] = [
     "GNU.sparse.name",
     "GNU.sparse.map",
 ];
-const VALUES: [&[u8]; 28] = [
+const VALUES: [&[u8]; 30] = [
     b"",
     b"0",
     b"3",
@@ -2019,6 +2019,9 @@ const VALUES: [&[u8]; 28] = [
     b"a\nb",
     b"\n",
     b"a\n\nb",
+    // File capabilities of version 2, with a newline in them, and of version 3.
+    b"\x01\0\0\x02\n\x20\0\0\0\0\0\0\0\x02\0\0\0\0\0\0",
+    b"\0\0\0\x03\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\xe8\x03\0\0",
     // From here on, a line of the value is a record to the tar crate.
     b"a\n12 path=tar",
     b"a\n10 size=3",
@@ -2338,7 +2341,27 @@ impl PaxEntry {
             let sure = last(&records, key).is_some() || !seen(&records) && !seen(&by_tar);
             assert!(!sure || reported == id, "{key}: {id:?} is not reported");
         }
+        let mut files = report.file_capabilities.iter();
+        let file = files.find(|file| inside(file.path.as_os_str().as_bytes()) == name);
+        assert_capabilities(&records, file.map(|file| file.permitted));
     }
+}
+
+// The `permitted` set in the report must be the one that Go sets on the file.
+fn assert_capabilities(records: &Records, permitted: Option<u64>) {
+    let key = format!("{XATTR}security.capability");
+    let value = records.iter().rfind(|(k, _)| *k == key.as_bytes());
+    // The kernel takes one length for each version, which is in the fourth byte.
+    let value = value.map(|(_, value)| *value).filter(|value| {
+        [(12, 1), (20, 2), (24, 3)]
+            .iter()
+            .any(|(len, version)| value.len() == *len && value[3] == *version)
+    });
+    assert_eq!(
+        permitted.map(|set| set.to_le_bytes()[..4].to_vec()),
+        value.map(|value| value[4..8].to_vec()),
+        "other file capabilities"
+    );
 }
 
 // The records as the tar crate finds them, one a line up to an empty one.
@@ -2638,6 +2661,10 @@ fn a_sound_pax_entry_unpacks() {
         ],
         // Only tar sees an owner.
         vec![record(b"comment", b"a\n8 uid=5")],
+        vec![record(
+            b"SCHILY.xattr.security.capability",
+            b"\x01\0\0\x02\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        )],
     ];
     for records in headers {
         let entry = PaxEntry {

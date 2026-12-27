@@ -1,8 +1,8 @@
 use super::*;
-use crate::report::{PrivilegedPath, UnpackReport};
+use crate::report::{FileCapabilities, PrivilegedPath, UnpackReport};
 use crate::unpack::fixtures::{
-    archive_of_layers, assert_escaped, file, pax, raw_name, tar_entries, tar_of, tar_of_raw_names,
-    tar_raw, tar_shapes, tar_with_modes, EVIL, TAR,
+    archive_of_layers, assert_escaped, file, pax, pax_bytes, raw_name, tar_entries, tar_of,
+    tar_of_raw_names, tar_raw, tar_shapes, tar_with_modes, EVIL, TAR,
 };
 use crate::unpack::run;
 use std::io::Cursor;
@@ -1754,7 +1754,7 @@ fn an_entry_drops_the_link_record_of_its_inode_number() {
     std::fs::create_dir(&dir).unwrap();
     let id = DirId::of(&rustix::fs::stat(&dir).unwrap());
     let mut applied = Applied::default();
-    applied.linked.insert(id, None);
+    applied.linked.insert(id, (None, None));
     applied.aufs_files.insert(id);
     let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o755)]);
     apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
@@ -2372,4 +2372,199 @@ fn each_device_and_fifo_of_the_final_image_gets_a_warning() {
             wrote("/run/pipe", "FIFO"),
         ]
     );
+}
+
+const CAPABILITY: &str = "SCHILY.xattr.security.capability";
+
+// A version 2 value with the low half of the permitted set, in effect.
+fn permits(permitted: u32) -> Vec<u8> {
+    let words = [0x0200_0001, permitted, 0, 0, 0];
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+// An entry with a capability attribute of `value`.
+fn capable(value: &[u8], entry: (tar::Header, Vec<u8>)) -> Vec<(tar::Header, Vec<u8>)> {
+    vec![pax_bytes(&[(CAPABILITY, value)]), entry]
+}
+
+fn link_as(target: &str, name: &str, kind: tar::EntryType) -> (tar::Header, Vec<u8>) {
+    let mut link = file(name, b"");
+    link.0.set_entry_type(kind);
+    link.0.set_link_name(target).unwrap();
+    link
+}
+
+// The path and the permitted set of each file with capabilities that `layers` leave.
+fn capabilities_of(layers: Vec<Vec<(tar::Header, Vec<u8>)>>) -> Vec<(String, u64)> {
+    let report = report_of(layers);
+    assert_eq!(report.warnings, [""; 0]);
+    let files = report.file_capabilities.into_iter();
+    files
+        .map(|file| (file.path.display().to_string(), file.permitted))
+        .collect()
+}
+
+#[test]
+fn the_report_gives_the_file_capabilities_of_the_final_image() {
+    let with = |bits, name| capable(&permits(bits), file(name, b"x"));
+    let has = |path: &str, bits| (path.to_owned(), bits);
+    let report = report_of(vec![with(1 << 13, "ping")]);
+    assert_eq!(
+        report.file_capabilities,
+        [FileCapabilities {
+            path: "/ping".into(),
+            permitted: 1 << 13,
+            inheritable: 0,
+            effective: true,
+            root_id: None,
+        }]
+    );
+    assert_eq!(report.privileged_paths, []);
+
+    let first = || [with(1, "a"), with(2, "d/b"), with(4, "d/e/c")].concat();
+    assert_eq!(
+        capabilities_of(vec![first()]),
+        [has("/a", 1), has("/d/b", 2), has("/d/e/c", 4)]
+    );
+    for (second, left) in [
+        // Replaced, with other capabilities, with none, and by a directory or link.
+        (
+            with(8, "a"),
+            vec![has("/a", 8), has("/d/b", 2), has("/d/e/c", 4)],
+        ),
+        (
+            vec![file("a", b"y")],
+            vec![has("/d/b", 2), has("/d/e/c", 4)],
+        ),
+        (vec![dir("a")], vec![has("/d/b", 2), has("/d/e/c", 4)]),
+        (
+            vec![link_as("a", "d", tar::EntryType::Symlink)],
+            vec![has("/a", 1)],
+        ),
+        // A directory entry keeps what is in the directory.
+        (
+            vec![dir("d")],
+            vec![has("/a", 1), has("/d/b", 2), has("/d/e/c", 4)],
+        ),
+        (
+            vec![file(".wh.a", b"")],
+            vec![has("/d/b", 2), has("/d/e/c", 4)],
+        ),
+        (vec![file(".wh.d", b"")], vec![has("/a", 1)]),
+        (vec![file("d/.wh..wh..opq", b"")], vec![has("/a", 1)]),
+    ] {
+        let name = second[0].0.path().unwrap().into_owned();
+        assert_eq!(capabilities_of(vec![first(), second]), left, "{name:?}");
+    }
+}
+
+#[test]
+fn only_a_regular_file_has_file_capabilities() {
+    let one = permits(1);
+    let mut fifo = file("fifo", b"");
+    fifo.0.set_entry_type(tar::EntryType::Fifo);
+    let symlink = link_as("dir", "sym", tar::EntryType::Symlink);
+    let hard = |target, name| capable(&one, link_as(target, name, tar::EntryType::Link));
+    let entries = [dir("dir"), fifo, symlink].map(|entry| capable(&one, entry));
+    let layer = [entries.concat(), hard("sym", "hard"), hard("fifo", "pipe")].concat();
+    assert_eq!(report_of(vec![layer]).file_capabilities, []);
+}
+
+// As measured with Docker 29: it sets the owner through each link, for which the kernel drops the
+// capabilities of the file, and then sets those of the link's entry.
+#[test]
+fn a_hard_link_entry_gives_its_capabilities_to_every_name_of_the_file() {
+    let link = |target, name| link_as(target, name, tar::EntryType::Link);
+    let first = capable(&permits(1), file("a", b"x"));
+    let has = |path: &str, bits| (path.to_owned(), bits);
+    let both = |bits| vec![has("/a", bits), has("/b", bits)];
+    let set = capable(&permits(2), link("a", "b"));
+    for (then, left) in [
+        (vec![link("a", "b")], vec![]),
+        (set.clone(), both(2)),
+        ([set.clone(), vec![link("b", "c")]].concat(), vec![]),
+    ] {
+        assert_eq!(capabilities_of(vec![[first.clone(), then].concat()]), left);
+    }
+    // A name that goes leaves the file as it is, and one that is replaced is another file.
+    for (last, left) in [
+        (file(".wh.b", b""), has("/a", 2)),
+        (file("a", b"y"), has("/b", 2)),
+    ] {
+        let layers = vec![first.clone(), set.clone(), vec![last]];
+        assert_eq!(capabilities_of(layers), [left]);
+    }
+}
+
+#[test]
+fn file_capabilities_come_from_the_record_that_a_runtime_reads() {
+    let mut global = pax_bytes(&[(CAPABILITY, &permits(1))]);
+    global.0.set_entry_type(tar::EntryType::XGlobalHeader);
+    let layer = vec![
+        // Go applies no record of a global header.
+        global,
+        file("global", b""),
+        pax_bytes(&[("LIBARCHIVE.xattr.security.capability", &permits(1))]),
+        file("other", b""),
+        pax_bytes(&[(CAPABILITY, &permits(1)), (CAPABILITY, &permits(2))]),
+        file("twice", b""),
+        // CAP_DAC_OVERRIDE and CAP_FOWNER are a newline.
+        pax_bytes(&[(CAPABILITY, &permits(0x0a))]),
+        file("newline", b""),
+    ];
+    assert_eq!(
+        capabilities_of(vec![layer]),
+        [("/newline".to_owned(), 0x0a), ("/twice".to_owned(), 2)]
+    );
+}
+
+#[test]
+fn a_capability_value_that_does_not_decode_warns() {
+    let bad = |name: &str| capable(&permits(1)[..19], file(name, b"x"));
+    let mut layer = [bad(EVIL), bad("gone"), bad("later")].concat();
+    layer.extend(capable(&permits(1), file("good", b"x")));
+    let last = vec![file(".wh.gone", b""), file("later", b"x")];
+    let warning = |more| {
+        format!(
+            "unpack cannot decode the file capabilities (security.capability) of \
+             \"/evil\\nerror: forged\\u{{1b}}[2J\"{more}, so the report lacks them"
+        )
+    };
+    let report = report_of(vec![layer.clone()]);
+    assert_eq!(report.warnings, [warning(" and 2 more")]);
+    let report = report_of(vec![layer, last]);
+    assert_eq!(report.warnings, [warning("")]);
+    assert_eq!(report.file_capabilities.len(), 1);
+}
+
+// Past its limit the record takes no more, and nothing fails.
+#[test]
+fn the_record_of_file_capabilities_has_a_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = [
+        capable(&permits(3), file("f", b"x")),
+        vec![link_as("f", "g", tar::EntryType::Link)],
+        capable(&permits(3), file("h", b"x")),
+    ]
+    .concat();
+    let cost = 2 + CAPABILITY_COST + 2 * CAPABILITY_NAME_COST;
+    for (left, held) in [(cost - 1, 0), (cost, 1), (2 * cost, 2)] {
+        let mut applied = Applied {
+            capability_bytes: MAX_RECORD_BYTES - left,
+            ..Applied::default()
+        };
+        apply_layer(
+            Cursor::new(tar_raw(layer.clone())),
+            tmp.path(),
+            &mut applied,
+        )
+        .unwrap();
+        assert_eq!(applied.capabilities.len(), held, "{left}");
+        let warned: Vec<_> = applied.capability_warnings().collect();
+        let lost =
+            "the image has more file capabilities than unpack can record, so the report lacks some";
+        assert_eq!(warned, vec![lost; usize::from(held < 2)], "{left}");
+        // This record leaves the ones that exit 1 as they were.
+        assert_eq!(applied.recorded, 4);
+    }
 }

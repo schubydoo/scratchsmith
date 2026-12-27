@@ -56,7 +56,7 @@ pub(super) const MAX_MARKER_DIRS: u64 = 100_000;
 // The most bytes of image paths that the setuid/setgid, held directory-mode, device and FIFO, hard
 // link name, AUFS file and PAX global header records may take in all, with a fixed charge for each
 // such header (TASK-351, TASK-862). The links of the archive itself are held to it too, on their
-// own (TASK-852).
+// own (TASK-852), and so are the file capabilities, which only warn past it.
 pub(super) const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 
 // The most a pipe may yield in all. A pipe reports no length to bound the entries by, and every

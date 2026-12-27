@@ -1684,27 +1684,37 @@ fn config_of_layer(layer: &[u8]) -> Vec<u8> {
         .unwrap()
 }
 
+fn append_owned(
+    ar: &mut tar::Builder<Vec<u8>>,
+    name: &str,
+    (mode, uid, gid): (u32, u64, u64),
+    body: &[u8],
+) {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(body.len() as u64);
+    header.set_mode(mode);
+    header.set_uid(uid);
+    header.set_gid(gid);
+    ar.append_data(&mut header, name, body).unwrap();
+}
+
 // An OCI archive of one layer, from (path, mode, uid, gid).
 fn archive_of_owned(files: &[(&str, u32, u64, u64)]) -> Vec<u8> {
-    let blob = |ar: &mut tar::Builder<Vec<u8>>, name: &str, owner: (u32, u64, u64), body: &[u8]| {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(owner.0);
-        header.set_uid(owner.1);
-        header.set_gid(owner.2);
-        ar.append_data(&mut header, name, body).unwrap();
-    };
     let mut layer = tar::Builder::new(Vec::new());
     for &(name, mode, uid, gid) in files {
-        blob(&mut layer, name, (mode, uid, gid), b"x");
+        append_owned(&mut layer, name, (mode, uid, gid), b"x");
     }
-    let layer = layer.into_inner().unwrap();
-    let config = config_of_layer(&layer);
+    archive_of_layer(&layer.into_inner().unwrap())
+}
+
+// An OCI archive of one uncompressed layer.
+fn archive_of_layer(layer: &[u8]) -> Vec<u8> {
+    let config = config_of_layer(layer);
     let manifest = serde_json::to_vec(&serde_json::json!({
         "config": { "digest": format!("sha256:{}", sha256_hex(&config)) },
         "layers": [{
             "mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{}", sha256_hex(&layer)),
+            "digest": format!("sha256:{}", sha256_hex(layer)),
         }],
     }))
     .unwrap();
@@ -1714,12 +1724,57 @@ fn archive_of_owned(files: &[(&str, u32, u64, u64)]) -> Vec<u8> {
     .unwrap();
     let mut archive = tar::Builder::new(Vec::new());
     let plain = (0o644, 0, 0);
-    blob(&mut archive, "index.json", plain, &index);
-    for body in [&manifest, &config, &layer] {
+    append_owned(&mut archive, "index.json", plain, &index);
+    for body in [&manifest, &config, layer] {
         let name = format!("blobs/sha256/{}", sha256_hex(body));
-        blob(&mut archive, &name, plain, body);
+        append_owned(&mut archive, &name, plain, body);
     }
     archive.into_inner().unwrap()
+}
+
+#[test]
+fn unpack_shows_file_capabilities_and_exits_0() {
+    let mut layer = tar::Builder::new(Vec::new());
+    // cap_net_raw in effect, and the same cut short.
+    let value = b"\x01\0\0\x02\0\x20\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    for (name, value) in [("ping", &value[..]), ("cut", &value[..8])] {
+        layer
+            .append_pax_extensions([("SCHILY.xattr.security.capability", value)])
+            .unwrap();
+        append_owned(&mut layer, name, (0o755, 0, 0), b"x");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("image.tar");
+    std::fs::write(&archive, archive_of_layer(&layer.into_inner().unwrap())).unwrap();
+    let out = run(&[
+        "unpack",
+        "--format",
+        "json",
+        archive.to_str().unwrap(),
+        tmp.path().join("out").to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [
+            "warning: unpack cannot decode the file capabilities (security.capability) of \"/cut\", so \
+             the report lacks them",
+            "warning: did not set the file capabilities of \"/ping\" (permitted cap_net_raw, inheritable \
+             none, effective yes)"
+        ]
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["file_capabilities"],
+        serde_json::json!([{
+            "path": "/ping",
+            "permitted": ["cap_net_raw"],
+            "inheritable": [],
+            "effective": true,
+            "root_id": null,
+        }])
+    );
 }
 
 #[test]
