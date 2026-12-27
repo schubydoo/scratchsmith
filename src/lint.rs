@@ -74,7 +74,7 @@ fn read(path: &Path) -> Result<Vec<u8>> {
         .with_context(|| format!("reading {}", crate::display::printable(path)))
 }
 
-// The posture, and the one that 3.0 will report. `path` only names the file in the error.
+// The two `postures` of the file. `path` only names it in the error.
 fn analyze_read(path: &Path, bytes: &[u8]) -> Result<(Hardening, Hardening)> {
     let elf = Elf::parse(bytes)
         .with_context(|| format!("parsing {}", crate::display::printable(path)))?;
@@ -84,13 +84,39 @@ fn analyze_read(path: &Path, bytes: &[u8]) -> Result<(Hardening, Hardening)> {
             crate::display::printable(path)
         );
     }
-    let hardening = analyze_elf(&elf);
+    Ok(postures(&elf))
+}
+
+// The posture, and the one that 3.0 will report.
+fn postures(elf: &Elf) -> (Hardening, Hardening) {
+    let hardening = analyze_elf(elf);
     let next = Hardening {
-        canary: has_dynsym(&elf, |symbol, name| is_import(symbol) && is_canary(name)),
-        fortify: has_dynsym(&elf, |symbol, name| is_import(symbol) && is_fortified(name)),
+        relro: if is_static_without_glibc(elf, hardening.pie) {
+            Relro::None
+        } else {
+            hardening.relro
+        },
+        canary: has_dynsym(elf, |symbol, name| is_import(symbol) && is_canary(name)),
+        fortify: has_dynsym(elf, |symbol, name| is_import(symbol) && is_fortified(name)),
         ..hardening
     };
-    Ok((hardening, next))
+    (hardening, next)
+}
+
+/// Whether this is a program with no loader, whose own start code would have to protect the RELRO
+/// range, and it has neither note of the start code that does: glibc's ABI tag (glibc protects it
+/// since 2.31, which the note does not tell) or Android's. musl's start code does not. A shared
+/// library has no `DF_1_PIE`, and its loader protects it.
+fn is_static_without_glibc(elf: &Elf, pie: bool) -> bool {
+    const ABI_TAG: u64 = 1; // Android's note has the same type
+    let has_loader = elf
+        .program_headers
+        .iter()
+        .any(|ph| ph.p_type == program_header::PT_INTERP);
+    let protects = |(name, kind): (&[u8], _)| {
+        kind == ABI_TAG && matches!(name, b"GNU\0" | b"Android\0" | b"LinuxBionic\0")
+    };
+    (elf.header.e_type == header::ET_EXEC || pie) && !has_loader && !elf.notes().any(protects)
 }
 
 /// Why the kernel or a loader could read the file in another way than `Elf` does, if one could.
@@ -126,7 +152,7 @@ pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
     let elf = Elf::parse(bytes).ok()?;
     loads_in_another_way(&elf, bytes)
         .is_none()
-        .then(|| analyze_elf(&elf))
+        .then(|| postures(&elf).0)
 }
 
 /// Whether a kernel could load the file by a layout other than the declared one, which is the one
@@ -364,6 +390,19 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
              fortify-headers leave no symbol to find, so the gate always fails. Drop no-fortify \
              for musl binaries.",
             crate::display::printable(binary)
+        ));
+    }
+    let of_relro = [Gate::NoRelro, Gate::PartialRelro].map(gate_name);
+    let (relro, turned): (Vec<_>, Vec<_>) =
+        turned.into_iter().partition(|gate| of_relro.contains(gate));
+    if !relro.is_empty() {
+        crate::stderr::line(format_args!(
+            "warning: {} passes --fail-on {}, but it is a static program without glibc, such as a \
+             musl one, which seldom protects its RELRO range. This is deprecated, and 3.0 will report \
+             no RELRO for it, so the gate will fail. Drop the gate, or link the program dynamically, \
+             or statically with glibc 2.31 or later",
+            crate::display::printable(binary),
+            relro.join(" and "),
         ));
     }
     if !turned.is_empty() {
@@ -667,6 +706,41 @@ mod tests {
             ((true, true), Relro::Partial),
         ] {
             assert_eq!(relro(layout, &[wraps]), want, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn the_notes_of_each_layout_tell_glibc_from_musl() {
+        for (is_64, little) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (table, word) = if is_64 { (64, 8) } else { (52, 4) };
+            let next = |kind: u64| {
+                // The first of the two entries becomes a PT_NOTE of a note that has this type.
+                let mut b = with_relro((is_64, little), &[(0, 0), (0x3000, 0x1000)]);
+                let end = b.len();
+                b.resize(end + 32, 0);
+                b[end + 12..][..4].copy_from_slice(b"GNU\0");
+                for (at, len, v) in [
+                    (16, 2, 2), // ET_EXEC
+                    (table, 4, u64::from(program_header::PT_NOTE)),
+                    (table + word, word, end as u64),
+                    (table + 4 * word, word, 32),
+                    (end, 4, 4),
+                    (end + 4, 4, 16),
+                    (end + 8, 4, kind),
+                ] {
+                    let (le, be) = (v.to_le_bytes(), v.to_be_bytes());
+                    b[at..at + len].copy_from_slice(if little {
+                        &le[..len]
+                    } else {
+                        &be[8 - len..]
+                    });
+                }
+                let (now, next) = analyze_read(Path::new("app"), &b).unwrap();
+                assert_eq!(now.relro, Relro::Partial);
+                next.relro
+            };
+            assert_eq!(next(1), Relro::Partial, "{is_64} {little}");
+            assert_eq!(next(3), Relro::None, "{is_64} {little}");
         }
     }
 
