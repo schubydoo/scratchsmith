@@ -1450,8 +1450,8 @@ and <code>tool</code> was setuid already but now belongs to root:</p>
 <a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>&gt; {"path":"/usr/bin/tool","mode":"4755","uid":0,"gid":0}
 <a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>&gt; {"path":"/usr/bin/wall","mode":"4755","uid":0,"gid":5}
 </code></pre></div>
-<p>This does not compare file capabilities, which can also give a program root's rights. <code>unpack</code> does
-not report them.</p>
+<p>File capabilities can also give a program root's rights. Compare the <code>file_capabilities</code> lists too. Equal
+lists prove nothing unless <code>file_capabilities_complete</code> is <code>true</code> in both reports.</p>
 <p>A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become <code>\xNN</code>, and a backslash, a quote or a control character in it is
 escaped too. Another file can have the escaped text as its real name. The two then look the same in
@@ -1582,6 +1582,13 @@ bits, with the mode and the owner that the image gives it. The <code>privileged_
 <code>--format json</code> lists the same ones. A hard link entry sets the mode and owner of the file it
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.</p>
+<p><code>unpack</code> does not set file capabilities (the attribute <code>security.capability</code>) either. It prints one
+warning line for each regular file in the final image that has them, and lists it in the
+<code>file_capabilities</code> field. If that list can be wrong or incomplete, it warns, and
+<code>file_capabilities_complete</code> is <code>false</code>. A hard link entry gives its capabilities, or none, to every
+name of its file.
+To require an image without file capabilities, run
+<code>jq -e '.file_capabilities_complete and .file_capabilities == []'</code> on the report.</p>
 <p><code>unpack</code> writes an empty file in place of a device or FIFO, and prints one warning line on standard
 error for each one in the final image, with its path and type. It also warns about:</p>
 <ul>
@@ -1639,10 +1646,10 @@ run a refused image until you know who built it, or that the cause of the refusa
   (see <a href="#an-archive-that-also-holds-a-manifestjson-for-docker-load">An archive that also holds a <code>manifest.json</code> for <code>docker load</code></a>)</li>
 </ul>
 <p><code>unpack</code> applies the limits that <a href="#the-limits-of-unpack">The limits of <code>unpack</code></a> lists. A limit
-also exits <code>1</code>, and its error names the limit. Only the one for the directories of whiteouts warns
-instead. The other limits are a hard ceiling, not a sign of a crafted image. An honest image cannot be
-unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over 2050 MiB, or all layers
-together are over 16 GiB.</p>
+also exits <code>1</code>, and its error names the limit. Only the ones for the directories of whiteouts and for
+file capabilities warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
+honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over
+2050 MiB, or all layers together are over 16 GiB.</p>
 <details>
 <summary>
 <h3 id="what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive<a class="headerlink" href="#what-unpack-refuses-in-a-layer-or-an-archive" title="Permanent link">&para;</a></h3>
@@ -1769,6 +1776,10 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 <td>64 MiB</td>
 </tr>
 <tr>
+<td>The paths of files with capabilities, 128 bytes for each, and 32 for each capability</td>
+<td>64 MiB</td>
+</tr>
+<tr>
 <td>The names of the links that the archive itself stores, and 80 bytes for each link, in all</td>
 <td>64 MiB</td>
 </tr>
@@ -1806,7 +1817,7 @@ and can remove the tree that a failed unpack leaves. A finished tree keeps the i
 need <code>chmod -R u+w</code> before <code>rm -rf</code>.</p>
 <p>Combine <code>unpack</code> with <code>diff</code> to compare two images: unpack both, then run
 <code>scratchsmith diff old new</code>. <a href="#diff-two-builds">Diff two builds</a> also shows how to compare setuid
-bits and owners. To pack against the root of a distro image, see
+bits, owners and file capabilities. To pack against the root of a distro image, see
 <a href="../platforms/#a-root-from-a-distro-image">A root from a distro image</a>.</p>
 <details>
 <summary>
@@ -1844,6 +1855,14 @@ bits and owners. To pack against the root of a distro image, see
 <tr>
 <td><code>privileged_paths</code></td>
 <td>The same paths without symlinks, on which the bits have no effect. Each has its <code>path</code>, <code>mode</code> (such as <code>"4755"</code>), <code>uid</code> and <code>gid</code> in the image. An owner is <code>null</code> when <code>unpack</code> cannot tell it from the entry. Treat <code>null</code> as root. A <code>path</code> that is not UTF-8 is escaped as in the <code>diff</code> report, and a backslash in any other <code>path</code> shows as <code>\\</code>, so a <code>path</code> can differ from its <code>stripped_setid</code> entry</td>
+</tr>
+<tr>
+<td><code>file_capabilities</code></td>
+<td>The regular files in the final image with file capabilities. Each has its <code>path</code>, escaped as in <code>privileged_paths</code>, <code>permitted</code> and <code>inheritable</code> (lists such as <code>["cap_net_raw"]</code>), <code>effective</code>, and <code>root_id</code>, which is <code>null</code> before version 3 of the attribute. An unnamed capability shows its number, such as <code>"cap_41"</code></td>
+</tr>
+<tr>
+<td><code>file_capabilities_complete</code></td>
+<td><code>true</code> if <code>file_capabilities</code> names every such file. <code>false</code>, with a warning, if a value cannot be decoded, <a href="#the-limits-of-unpack">the limit</a> left a file out, or container runtimes can disagree about a file</td>
 </tr>
 </tbody>
 </table>
