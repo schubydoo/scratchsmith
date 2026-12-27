@@ -33,6 +33,8 @@ report. With exit `1`, it depends on the command:
 - `pack --oci-archive /dev/stdout` writes the archive to standard output, and then the report.
 - The reports of `pack`, `graph` and `index` have a list `warnings`. The other commands print warnings
   only to standard error. A warning is text for people, so do not compare it with a fixed text.
+- The report of `graph` also has a list [`notes`](inspect.md#the-graph-json-report) (from 2.8). A note is
+  no warning, so a job that fails on any warning can leave the notes out.
 - A hook gets its data in [two variables](ci.md#the-variables-that-a-hook-gets).
 
 This section describes what the commands do now.
