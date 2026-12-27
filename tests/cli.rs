@@ -7816,6 +7816,53 @@ fn a_failed_package_lookup_warns_unless_the_records_need_it() {
     );
 }
 
+// TASK-1039. Exit 1 is also dpkg's "no owner", so 2.7.7 packed this with an empty list and no warning.
+#[test]
+fn a_dpkg_lookup_that_exits_1_with_its_own_error_is_a_failed_lookup() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    common::check_locked_dpkg_lookup(tmp.path(), &[], bin.as_ref());
+
+    // The question about ca-certificates is one of its own, and so is its failure.
+    let bundle = std::path::Path::new("/etc/ssl/certs/ca-certificates.crt");
+    if !bundle.exists() {
+        skip_required("no CA bundle on this host");
+        return;
+    }
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("dpkg-query"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let wrapper = format!(
+        "case \"$*\" in *'-- ca-certificates') echo 'no answer today' >&2; exit 1;; esac\n\
+         exec '{}' \"$@\"",
+        real.display()
+    );
+    let tools = fake_tools(tmp.path(), &[("dpkg-query", &wrapper)]);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--no-build", "--ca-certs", "--packages", "image"])
+        .arg("-o")
+        .arg(tmp.path().join("certs"))
+        .arg(bin)
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("dpkg-query -W failed (exit status: 1)")
+            && stderr.contains("no answer today"),
+        "{stderr}"
+    );
+}
+
 const BLIND_GATE: &str = "warning: the scan gate does not see the packages: ";
 const NO_FINDINGS: &str = r#"echo '{"matches":[]}'"#;
 
@@ -7896,6 +7943,11 @@ fn a_scan_gate_without_the_dpkg_records_warns_of_3_0() {
         (Some("exit 1"), &[], no_tool),
         (
             Some("[ \"$1\" = --version ] && exit 0\nexit 2"),
+            &[],
+            "package lookup failed: dpkg-query -S failed",
+        ),
+        (
+            Some("[ \"$1\" = --version ] && exit 0\necho 'no answer today' >&2\nexit 1"),
             &[],
             "package lookup failed: dpkg-query -S failed",
         ),

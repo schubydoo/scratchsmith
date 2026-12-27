@@ -361,6 +361,22 @@ This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
 
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.7.7: a dpkg lookup that failed with exit code 1
+
+</summary>
+
+Up to 2.7.7, `pack` with `--packages image`, or with `--packages sbom` and `--sbom` or `--scan`, could
+exit `0` with an empty package list and no warning, although `dpkg-query` had failed with an error of its
+own and exit code 1. dpkg uses that code for a file that no package owns too. From 2.8.0, scratchsmith also
+[reads dpkg's message](check-image.md#hosts-with-no-package-database), and such a run exits `1`. The default
+selection and `--packages report` still exit `0`, now with a warning. This shipped as a fix under the
+wrong-exit-`0` rule.
+
+</details>
+
 ## How scratchsmith escapes a path in its messages
 
 scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
