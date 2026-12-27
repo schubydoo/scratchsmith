@@ -428,8 +428,8 @@ These cases are about the root that you name with `--sysroot`.
   databases](platforms.md#packages-from-the-database-of-the-root), such as one with a link out of the
   root or over 4 GiB. An explicit `sbom` or `image` in `--packages` (or the `packages` key) then exits
   `1`. Otherwise the pack warns and names no packages.
-- **Also hits:** an absolute link to a file of the root itself, a directory that you cannot list, or no
-  place with room for the copy.
+- **Also hits:** a directory that you cannot list, or no place with room for the copy. From 2.6.0 through
+  2.7.7, also an absolute link to a file of the root itself. Since 2.8.0, that file is read.
 - **What to do:** put the real file in place of the link, make the directory readable, or set `TMPDIR` to
   a directory with room. Or pack with `--packages none`.
 
