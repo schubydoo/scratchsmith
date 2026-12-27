@@ -3602,6 +3602,33 @@ fn a_foreign_cache_keeps_a_directory_name_with_a_line_break() {
     assert!(entries.iter().any(|e| e.path == lib.as_bytes()));
 }
 
+// A link of the user can make one directory of two that tini's files use.
+#[test]
+fn two_files_of_tini_at_one_path_are_an_error() {
+    for is_link in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, dest) = (tmp.path().join("from"), tmp.path().join("dest"));
+        for dir in ["from/a", "from/b", "dest/b"] {
+            fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        fs::write(from.join("a/x"), "one").unwrap();
+        if is_link {
+            fs::write(from.join("b/y"), "two").unwrap();
+            std::os::unix::fs::symlink("y", from.join("b/x")).unwrap();
+        } else {
+            fs::write(from.join("b/x"), "two").unwrap();
+        }
+        std::os::unix::fs::symlink("b", dest.join("a")).unwrap();
+        let before = entries_of(&dest).unwrap();
+        let err = stage_absent(&from, &dest, None, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("something else at /b/x"), "{err}");
+        remove_added(&dest, &before).unwrap();
+        assert_eq!(entries_of(&dest).unwrap(), before);
+    }
+}
+
 // The same for the search path file of musl.
 #[test]
 fn a_directory_name_with_a_line_break_adds_no_line_to_the_musl_path_file() {

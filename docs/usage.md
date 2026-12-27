@@ -167,7 +167,8 @@ The pack warns and stages in the output directory itself in these cases:
 
 - `$TMPDIR` is the output directory, or the pack cannot make the private folder.
 - strip, upx, ldconfig, syft or grype fails on the tree in the private folder. The pack then runs a
-  second time, and a tool that fails again fails the pack. There is no second run after a time limit,
+  second time, and a tool that fails again fails the pack. If strip or ldconfig fails on the files of
+  [a dynamic tini](configure-image.md#add-an-init), the pack only warns. There is no second run after a time limit,
   for a missing tool, or when `--scan-fail-on` or a severity limit in grype's own configuration
   refuses the tree.
 - An entry of your own takes a name of the tree before the pack copies it, in a directory that neither

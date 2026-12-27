@@ -1057,6 +1057,15 @@ impl<'a> Search<'a> {
     }
 }
 
+/// Why the image's ld.so.cache cannot be read, or `None` if it can or there is none. The
+/// warnings are silent if it cannot.
+pub(super) fn cache_error(dest: &Path) -> Option<anyhow::Error> {
+    match read_cache(dest) {
+        Ok(bytes) => ldcache::index(&bytes?).err(),
+        Err(why) => Some(why),
+    }
+}
+
 // The image's ld.so.cache, if it has one. An added file can stand in its place.
 fn read_cache(dest: &Path) -> Result<Option<Vec<u8>>> {
     // Far above the cache of any image: an entry takes about 100 bytes.
@@ -1107,5 +1116,6 @@ mod tests {
         large.set_len((4 << 20) + 1).unwrap();
         let err = read_cache(&dest).unwrap_err().to_string();
         assert!(err.contains("larger than"), "{err}");
+        assert_eq!(cache_error(&dest).unwrap().to_string(), err);
     }
 }
