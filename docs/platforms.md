@@ -39,7 +39,7 @@ What changes for a musl binary:
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
   no `--cacert` flag.
 - **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
-  The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the pack warns.
+  The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the default warns.
 
 ## Pack against a sysroot
 
@@ -156,7 +156,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An rpm database is read from the path that this host's `rpm` uses (in your home on Ubuntu), or
   else from `/var/lib/rpm` or `/usr/lib/sysimage/rpm` under `DIR`.
 - A root with no database names no packages. An explicit `report` warns, and an explicit
-  `sbom` or `image` fails the pack.
+  `sbom` or `image` fails the pack. With a scan gate, the default warns about an apk root.
 - The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
   to a private directory in `$TMPDIR`, and the tool reads that copy. So the lookup does not change
   `DIR`. The copy has no link that leads out of it and no `DB_CONFIG` file of Berkeley DB, so neither

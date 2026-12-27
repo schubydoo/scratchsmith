@@ -98,7 +98,8 @@ pub fn skip_required(reason: &str) {
 /// - **The inverse gate.** `init_without_tini_fails_clearly` skips because tini IS present. The
 ///   test proves the failure path, so it runs only where the tool is missing.
 /// - **Not proven for the runner.** `unshare --map-auto`, which gives a test a second user, needs
-///   `newuidmap` and a range in `/etc/subuid`.
+///   `newuidmap` and a range in `/etc/subuid`. An overlay mount in a user namespace needs a kernel
+///   that allows it and a file system that can be a lower layer.
 // libtest captures the print macros only, not a write to std::io::stderr().
 #[allow(clippy::disallowed_macros)]
 pub fn skip_optional(reason: &str) {

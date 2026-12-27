@@ -182,7 +182,8 @@ scratchsmith step. For the gates alone, leave out the `args` line:
 
 - All packages of the distribution, on a host with no dpkg or rpm database, such as Alpine or the
   `:toolbox` image, or with `--packages report` or `none`. The scan does not see glibc or OpenSSL as
-  packages then, so the gate can pass. With an apk database, a pack with a gate warns. See
+  packages then, so the gate can pass. With an apk database, a pack with a gate warns, except
+  with `--packages none`. See
   [Name the packages behind the bundled files](#name-the-packages-behind-the-bundled-files).
 - Those packages too, if the host has a database but no tool to read it, the lookup or the records fail, or
   `rpm` names no package from [a damaged database](#hosts-with-no-package-database).

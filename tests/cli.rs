@@ -8099,6 +8099,7 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
     };
     let unowned = "echo 'file x is not owned by any package'; exit 1";
     let owned = r"printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n'";
+    let nameless = r"printf '\t0\t1\t1\tx\ta-1-1.src.rpm\n'";
     for in_root in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
@@ -8120,6 +8121,7 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
         for (name, provider, owner, damaged, announced) in [
             ("damaged", ":", unowned, true, true),
             ("damaged, with an owner", ":", owned, true, false),
+            ("damaged, with a nameless owner", ":", nameless, true, true),
             ("empty", "exit 1", unowned, false, false),
             ("good", "echo rpm", unowned, false, false),
         ] {
@@ -8128,6 +8130,10 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
             if name == "empty" && !in_root && dpkg {
                 continue;
             }
+            // The export's one header: its name is at offset 0, "a", or at 1, the end of that string.
+            let mut header = std::fs::read(&rpm.headers).unwrap();
+            header[27] = u8::from(owner == nameless);
+            std::fs::write(&rpm.headers, header).unwrap();
             rpm.answer(&format!(
                 "  --version) ;;\n  *\"--whatprovides rpm\") {provider} ;;\n  *\"-qa \"*) ;;\n  *\"-qf \"*) {owner} ;;"
             ));
@@ -8237,6 +8243,15 @@ fn a_scan_gate_on_a_root_with_an_apk_database_warns() {
 // The host's own `/lib`, with an apk database laid over it in a mount namespace.
 #[test]
 fn a_scan_gate_on_a_host_with_an_apk_database_warns() {
+    let mut can = Command::new("unshare");
+    if !can
+        .args(["-rm", "true"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let over = base.join("over");
@@ -8259,7 +8274,7 @@ fn a_scan_gate_on_a_host_with_an_apk_database_warns() {
     };
     let can = mounted("/bin/true").output();
     if !can.is_ok_and(|out| out.status.success()) {
-        skip_optional("this host lets no user mount an overlay");
+        skip_optional("cannot mount an overlay in a user namespace");
         return;
     }
     let pack = || mounted(env!("CARGO_BIN_EXE_scratchsmith"));

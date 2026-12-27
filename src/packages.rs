@@ -67,8 +67,9 @@ pub struct PackagesSelection {
     pub report: bool,
     pub sbom: bool,
     pub image: bool,
-    /// The user named the outputs. A default selection stays quiet on a host with no dpkg or rpm;
-    /// an explicit one warns, or fails when it asked for records (`requires_records`).
+    /// The user named the outputs. A default selection stays quiet on a host with no dpkg or rpm,
+    /// except with a scan gate and an apk database. An explicit one warns, or fails when it asked
+    /// for records (`requires_records`).
     pub explicit: bool,
 }
 

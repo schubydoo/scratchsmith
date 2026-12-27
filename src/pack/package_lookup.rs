@@ -94,9 +94,10 @@ impl Readers {
     }
 
     // The same for a damaged rpm database. rpm can still name the owner of a file there, and then the
-    // scan sees that package.
+    // scan sees that package. It can miss an owner without a name.
     fn warn_of_damage(self, damaged: Option<&str>, selection: PackagesSelection, owners: &Owners) {
-        let blind = selection.needs_records() && owners.packages.is_empty();
+        let mut names = owners.packages.iter().map(|package| &package.name);
+        let blind = selection.needs_records() && names.all(|name| crate::rpm::is_nameless(name));
         if let Some(why) = damaged.filter(|_| blind) {
             self.warn_of_blind_gate(why);
         }
