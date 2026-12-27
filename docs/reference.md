@@ -45,7 +45,9 @@ the same between releases. Four of its rules matter for a script:
   [fix a wrong exit `0`](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
   (the run then exits `1`) or to
   [close a security hole](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
-  (`1` or `2`). `pack go --cgo-confine` can also stop more in a minor release.
+  (`1` or `2`). `pack go --cgo-confine` can also stop more in a minor release. A bug fix can correct what
+  the image holds or what `pack` finds in it, and then a gate on it, such as `--max-size` or
+  `--scan-fail-on`, can give another result.
   [Upgrade within 2.x](deprecations.md#upgrade-within-2x) lists the likely cases.
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,

@@ -205,6 +205,9 @@ A change that breaks one of these is wrong, even with every test green:
   Each use of the fix of a wrong exit `0` needs a `patch` changeset that names the old and the new code,
   and an entry in [History of the exit codes](docs/reference.md#history-of-the-exit-codes).
 
+  A fix of what the image holds, or of what `pack` finds in it, can change the result of a gate such as
+  `--max-size` or `--scan-fail-on`. That is no contract break, but its changeset names the effect.
+
 ## Making a change
 
 1. **Fork the repo and branch from `main`.** All PRs target `main`. Use a short prefixed name
