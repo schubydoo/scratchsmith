@@ -2228,7 +2228,9 @@ although they have known vulnerabilities. The warning comes for a dpkg or rpm da
 <li><code>rpm</code> finds a package in a damaged database but names none for the bundled files, also with an
   explicit <code>sbom</code> or <code>image</code>. Restore the database, or pack on another host.
   <a href="../check-image/#hosts-with-no-package-database">Other damage</a> can give no such warning.</li>
-<li>An <code>--add-file</code> or a kept link is at the path of the records. Give it another path in the image.</li>
+<li>An <code>--add-file</code> or a kept link is at the path of the records. Give it another path in the image. At a
+  directory that leads to them, it <a href="../check-image/#when-the-package-records-cannot-be-written">fails most of these packs</a>
+  already.</li>
 </ul>
 <p>The warning names any other cause.</p>
 </details>

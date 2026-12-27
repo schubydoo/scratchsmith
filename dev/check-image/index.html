@@ -1927,10 +1927,14 @@ Without it, a scanner cannot match a package to an advisory.</p>
   <code>sbom</code> or <code>image</code> that you set then fails the pack, and the error says which output to
   remove. The default <code>sbom</code> leaves the records out and prints a warning, and the pack goes
   on. The SBOM and the scan then see no package records.</li>
-<li>A link or a file in place of <code>/etc</code> or of a parent directory of the rpm records also fails the default.
-  With <code>--sysroot</code>, the default gives that warning instead if the root's database is at another path than
-  this host's <code>rpm</code> uses. For the rpm records, it also does if the host's path is neither <code>/var/lib/rpm</code>
-  nor <code>/usr/lib/sysimage/rpm</code>, as on Ubuntu.</li>
+<li>For a link or a file in place of <code>/etc</code> or of a directory that leads to the records, the default gives the
+  same warning. But if the scan has a <a href="#the-configuration-of-syft-and-grype">limit</a>, also one of grype's own,
+  the pack exits <code>1</code>. It also does if grype does not report whether it has a limit. To scan without the
+  packages, set <code>--packages report</code>.</li>
+<li>With <code>--sysroot</code>, a scan with a limit goes on in some of these cases, and <code>--scan-fail-on</code> prints the
+  <a href="../deprecations/#gate-without-package-records">deprecation</a>. It does if the root's rpm database is at another
+  path than this host's <code>rpm</code> uses. For the rpm records, it also does if the host's path is neither
+  <code>/var/lib/rpm</code> nor <code>/usr/lib/sysimage/rpm</code>, as on Ubuntu.</li>
 </ul>
 </details>
 <details>
