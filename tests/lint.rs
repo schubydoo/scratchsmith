@@ -217,7 +217,7 @@ const NOW: u64 = 1;
 const PIE: u64 = 0x0800_0000;
 const PROPERTY: u32 = 5;
 
-// The lines that start with `warning: ` for the file `name`, whose report and exit code are those of
+// The lines that start with `warning: ` for the file at `path`, whose report and exit code are those of
 // 2.7: the violations are `failed`.
 fn relro_warnings(path: &Path, gates: &[&str], relro: &str, failed: &[&str]) -> Vec<String> {
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -278,6 +278,46 @@ fn a_relro_gate_that_a_static_program_without_glibc_passes_warns_of_3_0() {
     assert_eq!(lines, [want(&path, "no-relro")]);
 }
 
+// A program that both kinds of gate pass wrongly gets one line for each kind.
+#[test]
+fn a_relro_gate_and_an_own_symbol_gate_give_a_line_each() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, own) = (tmp.path().join("own.c"), tmp.path().join("own"));
+    std::fs::write(
+        &src,
+        "void __stack_chk_fail(void){for(;;);}\nint main(void){return 0;}",
+    )
+    .unwrap();
+    let paths = [&src, Path::new("-o"), &own].map(|p| p.to_str().unwrap().to_string());
+    let flags = [
+        "-pie",
+        "-fPIE",
+        "-rdynamic",
+        "-fno-stack-protector",
+        "-Wl,-z,relro,-z,now",
+    ];
+    cc(&[&paths[..], &flags.map(ToString::to_string)].concat());
+    // Without the loader's and the notes' headers, it reads as a static PIE without glibc.
+    let mut bytes = std::fs::read(&own).unwrap();
+    let table = usize::try_from(u64::from_le_bytes(bytes[32..40].try_into().unwrap())).unwrap();
+    let count = usize::from(u16::from_le_bytes(bytes[56..58].try_into().unwrap()));
+    for at in (0..count).map(|n| table + n * 56) {
+        let kind = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        if [PT_INTERP, PT_NOTE].contains(&kind) {
+            bytes[at..at + 4].fill(0);
+        }
+    }
+    std::fs::write(&own, bytes).unwrap();
+    let lines = relro_warnings(&own, &["no-canary", "no-relro"], "full", &[]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("passes --fail-on no-relro, but"));
+    assert!(lines[1].contains("passes --fail-on no-canary only through"));
+}
+
 #[test]
 fn a_relro_gate_warns_only_for_a_static_program_without_glibc() {
     let tmp = tempfile::tempdir().unwrap();
@@ -312,6 +352,10 @@ fn a_relro_gate_warns_only_for_a_static_program_without_glibc() {
         (
             "android",
             program(None, &note(b"Android\0", 1, &[35; 4], 4), &[]),
+        ),
+        (
+            "bionic",
+            program(None, &note(b"LinuxBionic\0", 1, &[35; 4], 4), &[]),
         ),
         ("dynamic-musl", dynamic),
     ] {

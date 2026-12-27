@@ -87,8 +87,9 @@ A Go program built with `CGO_ENABLED=0 go build` is not PIE and has no RELRO, so
 `no-relro`. For it, use only `--fail-on no-nx`.
 
 A static musl program, such as a default Rust musl build, has no working RELRO, whatever the linker flags are.
-Use only `no-pie` and `no-nx`: the RELRO gates [will fail in 3.0](deprecations.md#lint-gate-static-relro). For
-RELRO, link dynamically, or statically with glibc 2.31 or later.
+Use only `no-nx`, and `no-pie` for a static PIE: the RELRO gates
+[will fail in 3.0](deprecations.md#lint-gate-static-relro). For RELRO, link dynamically, or statically with
+glibc 2.31 or later.
 
 - **A failed gate exits `1`.** The gates of `pack`, except `--smoke`, run before the delivery. So a pack
   that fails one of them loads, writes and pushes no image. `--smoke` runs after the load, so the image
@@ -177,7 +178,8 @@ scratchsmith step. For the gates alone, leave out the `args` line:
     args: --push ghcr.io/you/app:${{ github.ref_name }} --sign
 ```
 
-- For a Go program built with `CGO_ENABLED=0`, use only `--fail-on no-nx`.
+- For a Go program built with `CGO_ENABLED=0`, use only `--fail-on no-nx`. For a static musl program, leave
+  out `--fail-on no-relro`.
 - The action has no input for `lint` and does not put scratchsmith on the `PATH`, so the job installs it for
   that step.
 - The shell commands of these steps were tested on their own. The whole workflow was not run.
