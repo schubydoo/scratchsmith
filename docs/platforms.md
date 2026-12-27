@@ -212,9 +212,10 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
   if nothing reads the packages, no tool runs, so they do nothing.
 - The packages in the report, the SBOM and the image stay the same.
 - Their `TMPDIR` is the private directory, and they cannot connect over plain TCP.
+  [A newer kernel stops more](pack-go.md#what-the-kernel-adds), such as Unix sockets and UDP.
 - **What it does not stop.** The tools still get your environment variables, so also a token such as
   `GITHUB_TOKEN`. They can read every file that you can, change a file's metadata, such as its permissions,
-  and use Unix sockets, such as Docker's.
+  and before Linux 7.1 use Unix sockets, such as Docker's.
   The other gaps of [`--cgo-confine`](pack-go.md#build-with-cgo) apply too.
 - If a tool cannot start under the limit after all, the lookup fails. It never runs without the limit.
   As without the option, a failed lookup fails the pack only if you asked for `sbom` or `image`.
