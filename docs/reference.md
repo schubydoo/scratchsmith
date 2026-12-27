@@ -105,8 +105,8 @@ the same between releases. Four of its rules matter for a script:
   with `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave
   them. Also from 2.8: `cgo` (`true` or `false`, whether the build had cgo
   on, or null for `github`) and `confinement`: null, or with `--cgo-confine` an object with `landlock`,
-  the version of the Landlock rules that confined the build, such as `4`, and `extra_read`, the real
-  paths of the `--cgo-confine-read` folders.
+  the version of [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as
+  `6`, and `extra_read`, the real paths of the `--cgo-confine-read` folders.
 - `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
   pack in CI, or to turn the phases into the spans of a build trace.
 
