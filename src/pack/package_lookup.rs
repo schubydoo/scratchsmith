@@ -105,13 +105,12 @@ impl Readers {
         }
     }
 
-    /// Say what waited, for a scan whose grype has a limit of its own (decision-256). Returns the
-    /// warning for the report.
-    pub(super) fn warn_of_own_limit(self) -> Option<String> {
+    /// Say what waited, for a scan whose grype has a limit of its own (decision-256).
+    pub(super) fn warn_of_own_limit(self, warnings: &mut Vec<String>) {
         for line in self.blind {
             crate::stderr::once(format_args!("{line}"));
         }
-        self.apk
+        warnings.extend(self.apk);
     }
 
     // The same for a damaged rpm database. rpm can still name the owner of a file there, and then the
@@ -152,13 +151,18 @@ impl Readers {
         if selection.explicit {
             return Some(no_database_warning(apk, whose));
         }
-        self.apk = (apk && selection.sbom).then(|| {
-            format!(
-                "--packages: {whose} uses apk, which `--packages` does not read yet, so the scan gate \
-                 does not see the packages. Set --packages none to pack without this warning"
-            )
-        });
-        self.apk.take_if(|_| self.gate)
+        if !apk || !selection.sbom {
+            return None;
+        }
+        let warning = format!(
+            "--packages: {whose} uses apk, which `--packages` does not read yet, so the scan gate \
+             does not see the packages. Set --packages none to pack without this warning"
+        );
+        if self.gate {
+            return Some(warning);
+        }
+        self.apk = Some(warning);
+        None
     }
 }
 
@@ -190,12 +194,13 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //   damaged rpm database that names no package only warns, with the same deprecation under a gate;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
-//   rpm 4.11 goes quietly, if there is no scan gate; any other cause warns, since the SBOM and
-//   the scan see no packages.
+//   rpm 4.11 goes quietly, if there is no scan gate and no limit of grype's own; any other cause
+//   warns, since the SBOM and the scan see no packages.
 //   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
 //   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
 //   same reason. So are records that need a directory where the image has a link or a file, but a
-//   scan gate then fails the pack, except for the `--sysroot` roots where `stage_records_in` gives
+//   scan gate then fails the pack, and so does a limit of grype's own or a grype that does not
+//   report its limit, except for the `--sysroot` roots where `stage_records_in` gives
 //   `RecordsSkipped`. A write error in the output tree still fails the pack.
 //
 // `root` is where the database is read: the host's `/`, or the `--sysroot` root.

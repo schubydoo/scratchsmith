@@ -79,15 +79,16 @@ fn maybe_sbom(
 // of its database that it could not write is only a warning, if grype can go on without it.
 // Only grype's report tells of a limit in grype's own configuration. So a pack whose package records
 // have no place in the image (`Readers::blocked`) fails here for one, and `readers` says only here what
-// it held back. Returns the warnings beside the summary.
+// it held back.
 fn maybe_scan(
     rootfs: &Path,
     databases: &NixDatabases,
     scan: Option<&ScanRequest>,
     readers: Readers,
-) -> Result<(Option<ScanSummary>, Vec<String>)> {
+    warnings: &mut Vec<String>,
+) -> Result<Option<ScanSummary>> {
     let Some(req) = scan else {
-        return Ok((None, Vec::new()));
+        return Ok(None);
     };
     // TASK-790: low room alone never fails, but here grype would miss each Nix package unseen.
     let without_copy = req.gate().and_then(|_| databases.without_copy());
@@ -139,11 +140,11 @@ fn maybe_scan(
         bail!("--scan-fail-on cannot pass this pack: {why}");
     }
     // Not for a grype that does not report its limit: most users of one have none.
-    let held = (own_limit == OwnLimit::Set).then(|| readers.warn_of_own_limit());
-    Ok((
-        Some(summary),
-        held.flatten().into_iter().chain(warning).collect(),
-    ))
+    if own_limit == OwnLimit::Set {
+        readers.warn_of_own_limit(warnings);
+    }
+    warnings.extend(warning);
+    Ok(Some(summary))
 }
 
 fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
@@ -1412,9 +1413,8 @@ fn finish_staging(
     })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let ((scan, said), ms) = timed(|| maybe_scan(tree, &databases, opts.scan.as_ref(), readers))?;
+    let (scan, ms) = timed(|| maybe_scan(tree, &databases, opts.scan.as_ref(), readers, warnings))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
-    warnings.extend(said);
     warnings.extend(view.and_then(View::close));
     readable.map_or(Ok(()), Readable::restore)?;
     Ok(Finished {

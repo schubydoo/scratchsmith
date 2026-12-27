@@ -371,8 +371,8 @@ choose another `DST` or leave the entry out.
 
 Without the package records, the scan does not see glibc or OpenSSL as packages, so the gate can pass
 although they have known vulnerabilities. A limit of grype's own, such as `GRYPE_FAIL_ON_SEVERITY`, is a
-gate here too: it gives the same warning, and 3.0 fails the pack. The warning comes for a dpkg or rpm
-database if:
+gate here too, if grype reports it: it gives the same warning, and 3.0 fails the pack. The warning comes
+for a dpkg or rpm database if:
 
 - This host has no `dpkg-query` or `rpm` that works, as in the `:toolbox` image. Pack on a host that has it.
 - The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set

@@ -7921,19 +7921,26 @@ fn a_dpkg_lookup_that_exits_1_with_its_own_error_is_a_failed_lookup() {
 
 const BLIND_GATE: &str = "warning: the scan gate does not see the packages: ";
 const NO_FINDINGS: &str = r#"echo '{"matches":[]}'"#;
-// Reports the limit of its own configuration as grype does: the variable, or else the file. The file is
-// one line. `OLD_GRYPE` leaves the field out.
+// Reports the limit of its own configuration as grype does: the variable, also an empty one, or else the
+// file. The file is one line. `OLD_GRYPE` leaves the field out.
 const GRYPE_WITH_LIMIT: &str = r#"[ -z "$OLD_GRYPE" ] || { echo '{"matches":[]}'; exit; }
 limit=$GRYPE_FAIL_ON_SEVERITY
 file=${GRYPE_CONFIG:-$HOME/.grype.yaml}
-[ -n "$limit" ] || [ ! -f "$file" ] || read -r _ limit < "$file"
+[ -n "${GRYPE_FAIL_ON_SEVERITY+x}" ] || [ ! -f "$file" ] || read -r _ limit < "$file"
 echo "{\"matches\":[],\"descriptor\":{\"configuration\":{\"fail-on-severity\":\"$limit\"}}}""#;
 
 // Pack with a scan in `dir`, with only the fakes of `tools` on the `PATH`, once for each way to select
 // the packages. A gate, or a limit of grype's own (TASK-1061), goes on without the package records and
 // names 3.0, if it is the default selection that has none (TASK-914). Each run exits 0 and prints a JSON
-// report. The grype of `tools` is `GRYPE_WITH_LIMIT`.
-fn check_blind_gate(dir: &std::path::Path, tools: &std::path::Path, extra: &[&str], why: &str) {
+// report. The grype of `tools` is `GRYPE_WITH_LIMIT`. What `Readers` does with a line does not depend on
+// its cause, so one cause takes `all` rows, and the others the first four.
+fn check_blind_gate(
+    dir: &std::path::Path,
+    tools: &std::path::Path,
+    extra: &[&str],
+    why: &str,
+    all: bool,
+) {
     let project = dir.join("project");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join(".grype.yaml"), "fail-on-severity: high\n").unwrap();
@@ -7945,23 +7952,23 @@ fn check_blind_gate(dir: &std::path::Path, tools: &std::path::Path, extra: &[&st
     let none = ("HOME", dir.to_str().unwrap());
     for (n, (cwd, flags, own_limit, warns)) in [
         (dir, "--no-build --scan-fail-on high", none, true),
-        // The gate of a project's grype file.
-        (&*project, "--no-build --scan", none, true),
         (dir, "--no-build --scan", none, false),
-        (dir, "--no-build --sbom --scan", none, false),
+        (dir, "--no-build --scan", variable, true),
         (
             dir,
             "--no-build --scan-fail-on high --packages report",
             none,
             false,
         ),
+        // The gate of a project's grype file.
+        (&*project, "--no-build --scan", none, true),
+        (dir, "--no-build --sbom --scan", none, false),
         (
             dir,
             "--no-build --scan-fail-on high --packages none",
             none,
             false,
         ),
-        (dir, "--no-build --scan", variable, true),
         (dir, "--no-build --scan", ("GRYPE_CONFIG", file), true),
         (dir, "--no-build --scan", ("HOME", home), true),
         (dir, "--no-build --sbom --scan", variable, true),
@@ -7976,6 +7983,7 @@ fn check_blind_gate(dir: &std::path::Path, tools: &std::path::Path, extra: &[&st
         (dir, "--no-build --scan", ("OLD_GRYPE", "1"), false),
     ]
     .into_iter()
+    .take(if all { usize::MAX } else { 4 })
     .enumerate()
     {
         let out = tempfile::tempdir_in(dir).unwrap();
@@ -8062,11 +8070,11 @@ fn a_scan_gate_without_the_dpkg_records_warns_of_3_0() {
         let fakes = [("grype", GRYPE_WITH_LIMIT), ("syft", FAKE_SYFT)];
         let fakes: Vec<_> = fakes.into_iter().chain(query).collect();
         let tools = fake_tools_dir(tmp.path(), &fakes);
-        check_blind_gate(tmp.path(), &tools, extra, why);
+        check_blind_gate(tmp.path(), &tools, extra, why, false);
     }
 }
 
-// rpm 4.11 has no `--exportdb`, which stays quiet without a gate.
+// rpm 4.11 has no `--exportdb`, which stays quiet without a gate and a limit of grype's own.
 #[test]
 fn a_scan_gate_without_the_rpm_records_warns_of_3_0() {
     if small_fixture().is_none() {
@@ -8090,11 +8098,11 @@ esac"#;
     ];
     let tools = fake_tools_dir(tmp.path(), &fakes);
     let why = "the package records failed: rpmdb --exportdb failed (exit status: 1)";
-    check_blind_gate(tmp.path(), &tools, &[], why);
+    check_blind_gate(tmp.path(), &tools, &[], why, true);
 }
 
 // grype fails on the private tree, so the pack stages again in the output directory. A deprecation with
-// the same text in both stages is still a single line.
+// the same text in both stages is still a single line, also one that waits for grype's report.
 #[test]
 fn a_pack_that_stages_twice_warns_of_3_0_once() {
     if small_fixture().is_none() {
@@ -8107,30 +8115,31 @@ fn a_pack_that_stages_twice_warns_of_3_0_once() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let grype = format!(
-        "case \"$*\" in *{}/out*) {NO_FINDINGS} ;; *) echo 'error: no' >&2; exit 1 ;; esac",
+        "case \"$*\" in *{}/out*) {GRYPE_WITH_LIMIT} ;; *) echo 'error: no' >&2; exit 1 ;; esac",
         tmp.path().display()
     );
     let tools = fake_tools_dir(tmp.path(), &[("grype", &grype), ("upx", "exit 0")]);
-    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-        .args([
-            "pack",
-            "--no-build",
-            "--upx",
-            "--scan-fail-on",
-            "high",
-            "-o",
-        ])
-        .arg(tmp.path().join("out"))
-        .arg(small_fixture().unwrap())
-        .current_dir(tmp.path())
-        .env("PATH", &tools)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert!(stderr.contains("grype failed"), "one stage only: {stderr}");
-    for line in [BLIND_GATE, "--upx with --sbom or --scan is deprecated"] {
-        assert_eq!(stderr.matches(line).count(), 1, "{line}: {stderr}");
+    for (flags, own_limit) in [(&["--scan-fail-on", "high"][..], ""), (&["--scan"], "high")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--upx", "-o"])
+            .arg(tmp.path().join(format!("out{own_limit}")))
+            .args(flags)
+            .arg(small_fixture().unwrap())
+            .current_dir(tmp.path())
+            .env("PATH", &tools)
+            .env("GRYPE_FAIL_ON_SEVERITY", own_limit)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        assert!(stderr.contains("grype failed"), "one stage only: {stderr}");
+        for line in [BLIND_GATE, "--upx with --sbom or --scan is deprecated"] {
+            assert_eq!(
+                stderr.matches(line).count(),
+                1,
+                "{flags:?} {line}: {stderr}"
+            );
+        }
     }
 }
 
@@ -8178,6 +8187,8 @@ fn scan_warnings(mut pack: Command, extra: &[&str], about: &str) -> (String, Vec
         .arg(out.path().join("out"))
         .args(extra)
         .current_dir(out.path())
+        .env("HOME", out.path())
+        .env_remove("GRYPE_CONFIG")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&packed.stderr).into_owned();
@@ -8190,6 +8201,7 @@ fn scan_warnings(mut pack: Command, extra: &[&str], about: &str) -> (String, Vec
 
 // TASK-1049. rpm finds a package in a damaged database and cannot name it. An empty database gives no
 // error either, and has no package to miss.
+#[allow(clippy::too_many_lines)] // One table, for each root, database and selection.
 #[test]
 fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
     let Some(id) = small_fixture() else {
@@ -8287,6 +8299,21 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
                     Vec::from_iter(warning.clone()),
                     "{in_root} {name} {extra:?}"
                 );
+            }
+            // The records of the nameless package have no free path either: two causes, two lines.
+            if owner == nameless {
+                let at = if in_root {
+                    "/var/lib/rpm"
+                } else {
+                    rpm.db.to_str().unwrap()
+                };
+                let add = format!("{}:{at}/rpmdb.sqlite", program.display());
+                let (stderr, _) = pack(&["--scan", "--add-file", &add], "high");
+                let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+                assert_eq!(named.len(), 2, "{in_root}: {stderr}");
+                assert_eq!(named[0], line);
+                let second = format!("{BLIND_GATE}cannot record packages: {at}/rpmdb.sqlite is ");
+                assert!(named[1].starts_with(&second), "{}", named[1]);
             }
         }
     }

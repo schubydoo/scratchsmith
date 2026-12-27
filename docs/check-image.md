@@ -296,7 +296,7 @@ With `--scan` or `--scan-fail-on`, these limits can fail the pack:
 |---|---|---|
 | `--scan-fail-on` | yes | yes |
 | `fail-on-severity` in the project's grype file | yes | yes |
-| `GRYPE_FAIL_ON_SEVERITY`, a file named in `GRYPE_CONFIG`, or your own `~/.grype.yaml` | yes | no, `pack` only warns |
+| `GRYPE_FAIL_ON_SEVERITY`, a file named in `GRYPE_CONFIG`, or your own configuration, such as `~/.grype.yaml` | yes | no, `pack` only warns |
 
 - The project's `fail-on-severity` does not turn the scan on. With `--scan`, it gates like the same value
   of `--scan-fail-on`. If you pass both, the stricter of the two wins.
