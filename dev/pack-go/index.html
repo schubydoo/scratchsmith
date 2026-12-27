@@ -1160,9 +1160,10 @@ exits <code>1</code> and says how to build a Go program instead. The other ecosy
 <p><strong>A static program.</strong> With cgo off, which is the default, the program is static. The image gets
   no loader, no libraries and no <code>ld.so.cache</code>, and the pack does not need <code>ldconfig</code>, so it works
   on Alpine too. With an <code>--include</code> library, or an <code>--add-binary</code> library that brings libraries of
-  its own, the image still gets the cache, so that pack still needs <code>ldconfig</code>. With neither, the
-  pack stages no NSS module, since a static program links no libc, and prints a warning that says so.
-  That warning is expected. The image still gets <code>/etc/passwd</code> and <code>/etc/group</code>.</p>
+  its own, the image still gets the cache, so that pack still needs <code>ldconfig</code>. A dynamic tini
+  <a href="../configure-image/#add-an-init">brings a loader and libraries too</a>. Without an <code>--include</code> or
+  <code>--add-binary</code> library, the pack stages no NSS module, since a static program links no libc, and
+  prints a warning that says so. That warning is expected. The image still gets <code>/etc/passwd</code> and <code>/etc/group</code>.</p>
 </li>
 <li><strong>Code you trust.</strong> Every <code>pack go</code> build runs the Go tools as you on files that the authors of
   the module and its dependencies wrote, and only <a href="#build-with-cgo"><code>--cgo --cgo-confine</code></a> limits

@@ -1481,7 +1481,7 @@ added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and 
 </tr>
 <tr>
 <td><a href="#gate-on-libraries"><code>pack --require</code></a></td>
-<td>the image does not hold that library</td>
+<td>the image does not hold that library, or only a dynamic tini needs it</td>
 </tr>
 <tr>
 <td><a href="../configure-image/#limit-the-size-of-the-image"><code>pack --max-size</code></a></td>
@@ -2153,8 +2153,9 @@ one:</p>
 <a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--require<span class="w"> </span>libseccomp.so.2<span class="w"> </span>./app<span class="w">  </span><span class="c1"># fail if seccomp is missing</span>
 </code></pre></div>
 <p>Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
-shared libraries added with <code>--add-binary</code> are all in scope. A library matches by every name it
-has in the image:</p>
+shared libraries added with <code>--add-binary</code> are all in scope. <code>--deny</code> also covers the files that come
+with <a href="../configure-image/#add-an-init">a dynamic tini</a>, and <code>--require</code> does not. A library matches by
+every name it has in the image:</p>
 <ul>
 <li>each soname it was asked for</li>
 <li>the last part of a soname that is a path</li>
@@ -2162,9 +2163,9 @@ has in the image:</p>
 <li>its file name</li>
 </ul>
 <p>So a binary that names <code>libssl.so.3</code> by a path or by another link is still caught by
-<code>--deny libssl.so.3</code>. Read the library names from <code>scratchsmith graph</code>. The NSS modules and the
-libraries of an <code>--add-binary</code> program are not in <code>graph</code>, so read those from the pack report. The
-same keys work in <code>scratchsmith.toml</code> as <code>deny</code> and <code>require</code>.</p>
+<code>--deny libssl.so.3</code>. Read the library names from <code>scratchsmith graph</code>. The NSS modules, the
+libraries of an <code>--add-binary</code> program and the files of a dynamic tini are not in <code>graph</code>, so read
+those from the pack report. The same keys work in <code>scratchsmith.toml</code> as <code>deny</code> and <code>require</code>.</p>
 
 
 

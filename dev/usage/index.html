@@ -1740,7 +1740,8 @@ syft gets <code>dir:</code> and the path of the tree. grype gets the path with <
 <ul>
 <li><code>$TMPDIR</code> is the output directory, or the pack cannot make the private folder.</li>
 <li>strip, upx, ldconfig, syft or grype fails on the tree in the private folder. The pack then runs a
-  second time, and a tool that fails again fails the pack. There is no second run after a time limit,
+  second time, and a tool that fails again fails the pack. If strip or ldconfig fails on the files of
+  <a href="../configure-image/#add-an-init">a dynamic tini</a>, the pack only warns. There is no second run after a time limit,
   for a missing tool, or when <code>--scan-fail-on</code> or a severity limit in grype's own configuration
   refuses the tree.</li>
 <li>An entry of your own takes a name of the tree before the pack copies it, in a directory that neither

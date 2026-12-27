@@ -1309,7 +1309,8 @@ private tree. Usage says
 <li>Extra files, from flags such as
    <a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code>, <code>--tz</code></a>,
    <a href="../configure-image/#add-an-init"><code>--init</code></a>, <a href="../configure-image/#add-a-host-file"><code>--add-file</code></a> and
-   <a href="../configure-image/#stage-a-locale"><code>--locale</code></a>.</li>
+   <a href="../configure-image/#stage-a-locale"><code>--locale</code></a>. Then what a dynamic tini loads, with
+   <code>--strip</code> and <code>--deny</code> for these files.</li>
 <li>The <a href="../check-image/#name-the-packages-behind-the-bundled-files">package lookup</a>, <code>--packages</code>.</li>
 <li>The <a href="../configure-image/#limit-the-size-of-the-image">size gate</a>, <code>--max-size</code>.</li>
 <li>The <a href="../check-image/">SBOM</a>, then the
@@ -1501,8 +1502,8 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   library there. <a href="../deprecations/#deprecated-input-shapes">3.0 refuses it</a>. The cache that
   Scratchsmith writes for another architecture still holds it.</li>
 <li><strong>No loader cache.</strong> A musl binary gets no cache and no NSS. A static binary has no loader to read a
-  cache, so it gets none and <code>ldconfig</code> does not run. The exceptions are an <code>--include</code> library, and
-  an <code>--add-binary</code> library that brings libraries of its own.</li>
+  cache, so it gets none and <code>ldconfig</code> does not run. The exceptions are an <code>--include</code> library, an
+  <code>--add-binary</code> library that brings libraries of its own, and a dynamic glibc tini from <code>--init</code>.</li>
 <li><strong>Soname links.</strong> For a glibc image, Scratchsmith makes a link named for each library's soname
   next to the library, but not for a file that only <code>--add-file</code> or <code>--add-binary</code> brings.
   An <code>--add-binary</code> library that no other file in the image needs gets a link only where a library that

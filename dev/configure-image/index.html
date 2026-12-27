@@ -1554,9 +1554,11 @@ the container runs with <code>--read-only</code>.</p>
 <h2 id="add-an-init">Add an init<a class="headerlink" href="#add-an-init" title="Permanent link">&para;</a></h2>
 <p><code>--init</code> copies tini to <code>/tini</code> in the image and sets the ENTRYPOINT to <code>/tini -- &lt;entrypoint&gt;</code>,
 so tini runs as pid 1. It takes the first static tini it finds, and looks for <code>tini-static</code>
-first. A dynamic <code>tini</code> packs with a warning. If the image does not also hold its loader and
-libraries, that tini does not start. With <code>--sysroot</code>, tini comes from the root, as
-<a href="../platforms/#pack-against-a-sysroot">Pack against a sysroot</a> explains.</p>
+first. For a dynamic <code>tini</code>, <code>pack</code> also stages its loader and libraries if the image lacks them,
+and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. No file that the image already
+has changes. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason.
+That tini may not start. With <code>--sysroot</code>, tini comes from the root,
+as <a href="../platforms/#pack-against-a-sysroot">Pack against a sysroot</a> explains.</p>
 <h2 id="add-a-host-file">Add a host file<a class="headerlink" href="#add-a-host-file" title="Permanent link">&para;</a></h2>
 <p>A scratch image starts empty. A program that reads a configuration file, a template, or a data
 file at runtime needs that file copied in. For the CA bundle or the time zone, use <code>--ca-certs</code> or

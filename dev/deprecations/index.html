@@ -1654,6 +1654,11 @@ archive that <code>tar --sparse</code> wrote, are in <a href="../security-change
 <tbody>
 <tr>
 <td>2.8.0</td>
+<td>With only a dynamic tini, <a href="../configure-image/#add-an-init"><code>--init</code></a> also stages the loader and libraries that the image lacks. So <code>--max-size</code>, <code>--deny</code> or <code>--scan-fail-on</code> can fail</td>
+<td>Install <code>tini-static</code>, or change the gate</td>
+</tr>
+<tr>
+<td>2.8.0</td>
 <td>With <code>--sysroot</code>, <code>pack</code> reads a package database <a href="../security-changes/#sysroot-package-database">behind an absolute link to a file or directory in the root</a>. So <code>--scan-fail-on</code> also checks the packages of these roots</td>
 <td>Update the packages in the root, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
 </tr>
