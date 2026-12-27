@@ -1403,6 +1403,11 @@ the <code>packages</code> input to <code>none</code>.</p>
 <td>Where to record the distribution packages that own the bundled files, comma-separated: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. See <a href="../check-image/#name-the-packages-behind-the-bundled-files">Check the image</a>. With a 1.x <code>version</code>, the default is <code>report</code>.</td>
 </tr>
 <tr>
+<td><code>packages-confine</code></td>
+<td><code>off</code></td>
+<td>With <code>sysroot</code>, let the tools that read the root's package database write only in a private directory: <code>off</code>, <code>auto</code>, or <code>on</code>. If the runner cannot do that, <code>on</code> fails the pack, and <code>auto</code> warns and goes on without the limit. Both fail the pack without a <code>sysroot</code> other than <code>/</code>. See <a href="../platforms/#limit-where-the-package-tools-can-write">Platforms</a>. Needs scratchsmith v2.8.0 or later.</td>
+</tr>
+<tr>
 <td><code>max-size</code></td>
 <td></td>
 <td>If the packed image exceeds this size, such as <code>25MB</code> or <code>512KiB</code>, the job fails. See <a href="../configure-image/#limit-the-size-of-the-image">Configure the image</a>.</td>
