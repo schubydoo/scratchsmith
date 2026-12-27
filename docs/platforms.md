@@ -39,7 +39,7 @@ What changes for a musl binary:
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
   no `--cacert` flag.
 - **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
-  The report says null there, as on any host with no dpkg or rpm database.
+  The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the pack warns.
 
 ## Pack against a sysroot
 

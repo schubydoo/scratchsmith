@@ -375,6 +375,8 @@ although they have known vulnerabilities. The warning comes for a dpkg or rpm da
 - This host has no `dpkg-query` or `rpm` that works, as in the `:toolbox` image. Pack on a host that has it.
 - The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
   `--packages report` to scan without the packages.
+- `rpm` finds a package in a damaged database but can name none. Restore the
+  database, or pack on another host. [Other damage](check-image.md#hosts-with-no-package-database) can give no such warning.
 - An `--add-file` or a kept link is at the path of the records. Give it another path in the image.
 
 The warning names any other cause.

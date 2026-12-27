@@ -477,9 +477,9 @@ upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a
 Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. That
 image has no dpkg and no rpm database, so `--packages` has no data there. The `packages` field
 is `null`. An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom` output
-that you set fails too. The default stays quiet, except with a scan gate and
-[a `--sysroot` with a database](deprecations.md#gate-without-package-records). The toolbox has no Go
-either, so `pack go` exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
+that you set fails too. The default stays quiet, except with a scan gate. That gives a
+warning, or a [deprecation](deprecations.md#gate-without-package-records) for a `--sysroot` that has a
+database. The toolbox has no Go either, so `pack go` exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
 path, or run `pack go` on that host.
 
 The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini

@@ -8070,6 +8070,199 @@ fn a_scan_gate_names_a_root_whose_rpm_database_has_no_tool() {
     }
 }
 
+// Pack `bin` with a scan and the flags of `extra`, and return stderr and the warnings of the report that
+// hold `about`. The pack must exit 0.
+fn scan_warnings(mut pack: Command, extra: &[&str], about: &str) -> (String, Vec<String>) {
+    let out = tempfile::tempdir().unwrap();
+    let packed = pack
+        .args(["pack", "--no-build", "--format", "json", "-o"])
+        .arg(out.path().join("out"))
+        .args(extra)
+        .current_dir(out.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&packed.stderr).into_owned();
+    assert_eq!(packed.status.code(), Some(0), "{extra:?}: {stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+    let all = report["warnings"].as_array().unwrap().iter();
+    let said = all.map(|w| w.as_str().unwrap().to_string());
+    (stderr, said.filter(|w| w.contains(about)).collect())
+}
+
+// TASK-1049. rpm finds a package in a damaged database and cannot name it. An empty database gives no
+// error either, and has no package to miss.
+#[test]
+fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
+    let Some(id) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let unowned = "echo 'file x is not owned by any package'; exit 1";
+    let owned = r"printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n'";
+    for in_root in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let rpm = common::fake_rpm(&base);
+        // For a root, the call starts with `--root`.
+        let export = r#"/bin/cat "$FAKE_HEADERS""#;
+        rpm.exportdb(&format!("{export} ;;\n  --root) {export}"));
+        fake_tools_dir(&base, &[("grype", NO_FINDINGS)]);
+        let root = base.join("root");
+        let program = root.join("program");
+        let root_db = root.join("var/lib/rpm");
+        std::fs::create_dir_all(&root_db).unwrap();
+        std::fs::create_dir(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/os-release"), "ID=x\n").unwrap();
+        std::fs::write(&program, tiny_static_elf()).unwrap();
+        let db = if in_root { &root_db } else { &rpm.db };
+        std::fs::write(db.join("rpmdb.sqlite"), "x").unwrap();
+        // The answers for the provider of rpm and for the owner of a file.
+        for (name, provider, owner, damaged, announced) in [
+            ("damaged", ":", unowned, true, true),
+            ("damaged, with an owner", ":", owned, true, false),
+            ("empty", "exit 1", unowned, false, false),
+            ("good", "echo rpm", unowned, false, false),
+        ] {
+            // On a dpkg host, the pack then names that database, which has no tool on this `PATH`.
+            let dpkg = std::path::Path::new("/var/lib/dpkg/status").exists();
+            if name == "empty" && !in_root && dpkg {
+                continue;
+            }
+            rpm.answer(&format!(
+                "  --version) ;;\n  *\"--whatprovides rpm\") {provider} ;;\n  *\"-qa \"*) ;;\n  *\"-qf \"*) {owner} ;;"
+            ));
+            let pack = |extra: &[&str]| {
+                let mut command = rpm.command();
+                if in_root {
+                    command.env("FAKE_DB", "/var/lib/rpm");
+                    let of_root = [&["--sysroot", root.to_str().unwrap()], extra].concat();
+                    let of_root = [&of_root[..], &[program.to_str().unwrap()]].concat();
+                    return scan_warnings(command, &of_root, "names no package from");
+                }
+                scan_warnings(command, &[extra, &[id]].concat(), "names no package from")
+            };
+            let why = format!(
+                "rpm names no package from the database in {}, which can be damaged",
+                db.display()
+            );
+            let (stderr, said) = pack(&["--scan-fail-on", "high"]);
+            let line = format!(
+                "{BLIND_GATE}{why}. A pack that goes on like this is deprecated, and 3.0 will fail it. \
+                 Fix the cause, or set --packages report to scan without them"
+            );
+            let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+            let want = if announced { vec![&*line] } else { vec![] };
+            assert_eq!(named, want, "{in_root} {name}");
+            let want = if damaged {
+                vec![format!("--packages: {why}")]
+            } else {
+                vec![]
+            };
+            assert_eq!(said, want, "{in_root} {name}");
+            // No gate, or a selection of the user. An explicit `sbom` cannot use an empty database.
+            let gate = ["--scan-fail-on", "high", "--packages"];
+            let explicit = [&gate[..], &["sbom"]].concat();
+            let report = [&gate[..], &["report"]].concat();
+            let mut quiet = vec![&["--scan"][..], &report];
+            if name != "empty" {
+                quiet.push(&explicit);
+            }
+            for extra in quiet {
+                let (stderr, said) = pack(extra);
+                assert!(
+                    !stderr.contains("3.0"),
+                    "{in_root} {name} {extra:?}: {stderr}"
+                );
+                assert_eq!(said, want, "{in_root} {name} {extra:?}");
+            }
+        }
+    }
+}
+
+// TASK-1050. The scan cannot see the packages of an apk database, and that is no deprecation.
+fn check_apk_gate(whose: &str, pack: impl Fn() -> Command, args: &[&str]) {
+    let gate = format!(
+        "--packages: {whose} uses apk, which `--packages` does not read yet, so the scan gate does \
+         not see the packages. Set --packages none to pack without this warning"
+    );
+    let report = format!(
+        "--packages: {whose} uses apk, which `--packages` does not read yet, so the report names \
+         no packages"
+    );
+    for (flags, want) in [
+        (&["--scan-fail-on", "high"][..], vec![gate]),
+        (&["--scan"], vec![]),
+        (
+            &["--scan-fail-on", "high", "--packages", "report"],
+            vec![report],
+        ),
+        (&["--scan-fail-on", "high", "--packages", "none"], vec![]),
+    ] {
+        let (stderr, said) = scan_warnings(pack(), &[flags, args].concat(), "apk");
+        assert_eq!(said, want, "{flags:?}");
+        assert!(
+            !stderr.contains("3.0") && !stderr.contains(BLIND_GATE),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_scan_gate_on_a_root_with_an_apk_database_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
+    std::fs::write(root.join("lib/apk/db/installed"), "P:musl\n").unwrap();
+    let program = root.join("program");
+    std::fs::write(&program, tiny_static_elf()).unwrap();
+    let tools = fake_tools_dir(&base, &[("grype", NO_FINDINGS)]);
+    let pack = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        command.env("PATH", &tools);
+        command
+    };
+    let whose = format!("--sysroot {}", root.display());
+    let args = [
+        "--sysroot",
+        root.to_str().unwrap(),
+        program.to_str().unwrap(),
+    ];
+    check_apk_gate(&whose, pack, &args);
+}
+
+// The host's own `/lib`, with an apk database laid over it in a mount namespace.
+#[test]
+fn a_scan_gate_on_a_host_with_an_apk_database_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let over = base.join("over");
+    std::fs::create_dir_all(over.join("apk/db")).unwrap();
+    std::fs::write(over.join("apk/db/installed"), "P:musl\n").unwrap();
+    let program = base.join("program");
+    std::fs::write(&program, tiny_static_elf()).unwrap();
+    let tools = fake_tools_dir(&base, &[("grype", NO_FINDINGS)]);
+    let lib = std::fs::canonicalize("/lib").unwrap();
+    let script = format!(
+        "mount -t overlay overlay -o 'lowerdir={}:{lib}' '{lib}' && PATH='{}' && exec \"$0\" \"$@\"",
+        over.display(),
+        tools.display(),
+        lib = lib.display(),
+    );
+    let mounted = |program: &str| {
+        let mut command = Command::new("unshare");
+        command.args(["-rm", "sh", "-c", &script, program]);
+        command
+    };
+    let can = mounted("/bin/true").output();
+    if !can.is_ok_and(|out| out.status.success()) {
+        skip_optional("this host lets no user mount an overlay");
+        return;
+    }
+    let pack = || mounted(env!("CARGO_BIN_EXE_scratchsmith"));
+    check_apk_gate("this host", pack, &[program.to_str().unwrap()]);
+}
+
 #[test]
 fn the_default_sbom_retry_on_dpkg_asks_again_and_warns() {
     // TASK-450 keeps the rpm owners when only their records fail. dpkg's half is unchanged: a
