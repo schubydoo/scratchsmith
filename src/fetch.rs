@@ -303,7 +303,7 @@ pub struct SourceReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Confinement {
-    /// The Landlock version whose rules it used. The kernel can have a later one.
+    /// The newest Landlock version whose rules it used. The kernel can have a later one.
     pub landlock: u32,
     /// The folders of `--cgo-confine-read`, each by its real path when it was opened.
     pub extra_read: Vec<String>,
@@ -438,9 +438,10 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, folders: &[Folder]) -> Result<Fetch
     let started = Instant::now();
     let env = go_env()?;
     check_go_host(&env, cgo)?;
-    if cgo == Cgo::Confined {
-        crate::confine::check()?;
-    }
+    let landlock = match cgo {
+        Cgo::Confined => Some(crate::confine::check()?),
+        _ => None,
+    };
     let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
     let dir = crate::tempdir::private_tempdir("scratchsmith-go-")
         .context("creating a directory for the Go build")?;
@@ -482,8 +483,8 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, folders: &[Folder]) -> Result<Fetch
         },
         signer: None,
         cgo: Some(cgo != Cgo::Off),
-        confinement: (cgo == Cgo::Confined).then(|| Confinement {
-            landlock: crate::confine::NEEDED_VERSION.into(),
+        confinement: landlock.map(|landlock| Confinement {
+            landlock,
             extra_read: folders
                 .iter()
                 .map(|folder| folder.path().to_string_lossy().into_owned())

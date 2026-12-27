@@ -535,7 +535,7 @@ pub struct PackArgs {
     /// Confine the --cgo build with Landlock: it reads little more than the system's folders such
     /// as /usr, the Go root and the module cache, writes only its temporary directory and
     /// /dev/null, cannot connect out over plain TCP, and gets few of your environment variables.
-    /// Needs Linux 6.7 or later, and fails without it.
+    /// Needs Linux 6.7 or later, and fails without it. A newer kernel stops more, such as UDP.
     #[arg(long)]
     pub cgo_confine: bool,
     /// Let the --cgo-confine build also read this folder, and run programs from it, e.g. for a
