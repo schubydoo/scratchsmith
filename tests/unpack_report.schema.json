@@ -1,5 +1,43 @@
 {
   "$defs": {
+    "FileCapabilities": {
+      "properties": {
+        "effective": {
+          "type": "boolean"
+        },
+        "inheritable": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "type": "string"
+        },
+        "permitted": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "root_id": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "effective",
+        "inheritable",
+        "path",
+        "permitted",
+        "root_id"
+      ],
+      "type": "object"
+    },
     "PrivilegedPath": {
       "properties": {
         "gid": {
@@ -39,6 +77,15 @@
     "dir": {
       "type": "string"
     },
+    "file_capabilities": {
+      "items": {
+        "$ref": "#/$defs/FileCapabilities"
+      },
+      "type": "array"
+    },
+    "file_capabilities_complete": {
+      "type": "boolean"
+    },
     "files": {
       "format": "uint",
       "minimum": 0,
@@ -67,6 +114,8 @@
   },
   "required": [
     "dir",
+    "file_capabilities",
+    "file_capabilities_complete",
     "files",
     "layers",
     "privileged_paths",

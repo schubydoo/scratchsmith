@@ -193,6 +193,8 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
         files: 1,
         stripped_setid: vec![],
         privileged_paths: vec![],
+        file_capabilities: vec![],
+        file_capabilities_complete: true,
         warnings: vec![],
     }
     .to_text();

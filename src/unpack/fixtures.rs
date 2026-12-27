@@ -103,15 +103,21 @@ pub(super) fn raw_name(name: &[u8], body: &[u8]) -> (tar::Header, Vec<u8>) {
 }
 
 pub(super) fn pax(records: &[(&str, &str)]) -> (tar::Header, Vec<u8>) {
+    let records: Vec<_> = records.iter().map(|(k, v)| (*k, v.as_bytes())).collect();
+    pax_bytes(&records)
+}
+
+pub(super) fn pax_bytes(records: &[(&str, &[u8])]) -> (tar::Header, Vec<u8>) {
     let mut body = Vec::new();
     for (k, v) in records {
-        let rest = format!(" {k}={v}\n");
+        let rest = [format!(" {k}=").as_bytes(), v, b"\n"].concat();
         // The length counts its own digits.
         let mut len = rest.len();
         while len != rest.len() + len.to_string().len() {
             len = rest.len() + len.to_string().len();
         }
-        body.extend_from_slice(format!("{len}{rest}").as_bytes());
+        body.extend_from_slice(len.to_string().as_bytes());
+        body.extend_from_slice(&rest);
     }
     let mut h = tar::Header::new_ustar();
     h.set_path("pax").unwrap();

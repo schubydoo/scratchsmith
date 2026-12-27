@@ -18,6 +18,14 @@ fn unpack_report_schema_is_stable() {
             uid: Some(0),
             gid: None,
         }],
+        file_capabilities: vec![FileCapabilities {
+            path: "/usr/bin/ping".into(),
+            permitted: 1 << 13 | 1 << 7 | 1 << 40 | 1 << 41 | 1 << 63,
+            inheritable: 0,
+            effective: true,
+            root_id: None,
+        }],
+        file_capabilities_complete: true,
         warnings: vec!["not in the JSON".into()],
     };
     let json = serde_json::to_value(&report).unwrap();
@@ -25,6 +33,8 @@ fn unpack_report_schema_is_stable() {
         sorted_keys(&json),
         [
             "dir",
+            "file_capabilities",
+            "file_capabilities_complete",
             "files",
             "layers",
             "privileged_paths",
@@ -35,6 +45,23 @@ fn unpack_report_schema_is_stable() {
     assert_eq!(
         json["privileged_paths"],
         serde_json::json!([{ "path": "/usr/bin/su", "mode": "4755", "uid": 0, "gid": null }])
+    );
+    let names = [
+        "cap_setuid",
+        "cap_net_raw",
+        "cap_checkpoint_restore",
+        "cap_41",
+        "cap_63",
+    ];
+    assert_eq!(
+        json["file_capabilities"],
+        serde_json::json!([{
+            "path": "/usr/bin/ping",
+            "permitted": names,
+            "inheritable": [],
+            "effective": true,
+            "root_id": null,
+        }])
     );
 }
 
@@ -49,6 +76,8 @@ fn the_text_counts_entries() {
             files,
             stripped_setid: vec![],
             privileged_paths: vec![],
+            file_capabilities: vec![],
+            file_capabilities_complete: true,
             warnings: vec![],
         };
         report.to_text()
@@ -83,4 +112,27 @@ fn a_privileged_path_reads_differently_from_every_other_name() {
     assert_eq!((path.as_str(), mode.as_str()), (r"/a\xfe", "2011"));
     assert!(warning.contains("\"/a\u{fffd}\" (mode 2011,"), "{warning}");
     assert_eq!(shown("/\u{e9}".as_bytes(), 0o4755).0, "/\u{e9}");
+}
+
+#[test]
+fn file_capabilities_show_an_escaped_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let shown = |name: &[u8], root_id| {
+        let file = FileCapabilities {
+            path: std::ffi::OsStr::from_bytes(name).into(),
+            permitted: 1 << 13 | 1 << 41,
+            inheritable: 0,
+            effective: false,
+            root_id,
+        };
+        let json = serde_json::to_value(&file).unwrap();
+        (json["path"].as_str().unwrap().to_owned(), file.warning())
+    };
+    assert_eq!(shown(br"/a\xfe", None).0, r"/a\\xfe");
+    assert_eq!(shown(b"/a\xfe", None).0, r"/a\xfe");
+    assert_eq!(
+        shown(b"/a\nerror: forged", Some(1000)).1,
+        "did not set the file capabilities of \"/a\\nerror: forged\" (permitted cap_net_raw cap_41, \
+         inheritable none, effective no, root ID 1000)"
+    );
 }
