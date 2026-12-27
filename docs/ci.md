@@ -529,7 +529,7 @@ signature as the [verifying docs](verifying.md#the-toolbox-image) show for the t
 
 A pack with `--oci-archive` or `--push` needs no root user, no capability and no container engine. Run
 these steps as a normal user, in an empty folder. They pack the host's `id`. For your own program, change
-only the first line.
+the first line, and read the notes on libraries below.
 
 ```sh
 program=/usr/bin/id
@@ -572,7 +572,9 @@ docker stop test-registry
 - The three `/host` mounts replace the mount of the whole host above, so your home and `/etc` stay out.
   If the host has no `/lib64`, leave that mount out, because Docker would create the folder. If the
   program's `RPATH` or `RUNPATH` names another absolute folder, such as `/opt/foo`, add
-  `-v /opt/foo:/host/opt/foo:ro`.
+  `-v /opt/foo:/host/opt/foo:ro`. If it uses `$ORIGIN`, add that mount too, and pack the program from there:
+  `/host/opt/foo/bin/app` in place of `"/$name"`. Otherwise the pack can fail, or take a library of the
+  toolbox. If a library is a link through `/etc/alternatives`, mount that folder too.
   A static program needs no `/host` mount and no `--sysroot`.
 - `cache/` keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.
 - The toolbox has no `dpkg-query` or `rpm`, so the SBOM and the scan name only what syft and grype find in
@@ -584,7 +586,7 @@ docker stop test-registry
   out and mount a login as in the example above.
 
 `--smoke` runs the packed image, so it needs a container engine. Give it the socket and the socket's group.
-This command also leaves the image `scratchsmith/id:packed` in the engine:
+This command also leaves the image in the engine, here `scratchsmith/id:packed`:
 
 ```sh
 limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro --network none \
