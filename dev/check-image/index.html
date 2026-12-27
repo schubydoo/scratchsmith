@@ -1577,9 +1577,11 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <ul>
 <li>All packages of the distribution, on a host with no dpkg or rpm database, such as Alpine or the
   <code>:toolbox</code> image, or with <code>--packages report</code> or <code>none</code>. The scan does not see glibc or OpenSSL as
-  packages then, so the gate can pass. See
+  packages then, so the gate can pass. With an apk database, a pack with a gate warns, except
+  with <code>--packages none</code>. See
   <a href="#name-the-packages-behind-the-bundled-files">Name the packages behind the bundled files</a>.</li>
-<li>Those packages too, if the host has a database but no tool to read it, or the lookup or the records fail.
+<li>Those packages too, if the host has a database but no tool to read it, the lookup or the records fail, or
+  <code>rpm</code> names no package from <a href="#hosts-with-no-package-database">a damaged database</a>.
   That is <a href="../deprecations/#gate-without-package-records">deprecated</a>: 3.0 fails a pack with a gate.</li>
 <li>A library that no package of the host owns, if grype does not know its file.</li>
 <li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
@@ -1948,7 +1950,7 @@ happens without one depends on what you asked for:</p>
 <tbody>
 <tr>
 <td>Nothing (the default)</td>
-<td><code>packages</code> is <code>null</code>, and the SBOM and the scan see no packages. No warning</td>
+<td><code>packages</code> is <code>null</code>, and the SBOM and the scan see no packages. No warning, except with a scan gate and an apk database. 3.0 does not fail that pack</td>
 </tr>
 <tr>
 <td><code>--packages report</code></td>
@@ -1982,11 +1984,14 @@ code 1 for an error of its own. So at code 1, scratchsmith reads the messages:</
 <p>An rpm database can be damaged, or in a format that this host's <code>rpm</code> does not know:</p>
 <ul>
 <li>If <code>rpm</code> finds the package that provides <code>rpm</code> but can name no package, the pack warns, also for an
-  explicit <code>sbom</code> or <code>image</code>, and goes on with what <code>rpm</code> answers for each file.</li>
+  explicit <code>sbom</code> or <code>image</code>, and goes on with what <code>rpm</code> answers for each file. If it then names no
+  package, a pack with a scan gate also prints a <a href="../deprecations/#gate-without-package-records">deprecation</a>,
+  except with <code>--packages report</code>.</li>
 <li>Otherwise, if <code>rpm</code> ends with an error and names no package, or makes a new database beside the old
   one because it does not know the format, the lookup fails. The default and <code>report</code> then warn, and
   an explicit <code>sbom</code> or <code>image</code> fails as above.</li>
-<li><code>rpm</code> reads some damaged databases as empty, with no error. An empty database counts as none.</li>
+<li><code>rpm</code> reads some damaged databases as empty, with no error. An empty database counts as none.
+  Scratchsmith cannot tell the two apart, so the default prints no warning, also with a scan gate.</li>
 <li>The pack also warns, with the same exit code, if <code>rpm</code> gives no usable answer for a file, gives no
   name for a package, or finds no owner for any file although it was asked about the C library.
   Packages can then be missing from the report, the SBOM or the scan.</li>

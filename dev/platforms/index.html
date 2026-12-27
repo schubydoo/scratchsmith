@@ -1207,7 +1207,7 @@ resolves the libraries by musl's rules, which
   <a href="../configure-image/#add-ca-certificates-or-the-time-zone">links the first to it</a>, as Alpine does, so TLS works with
   no <code>--cacert</code> flag.</li>
 <li><strong><code>--packages</code>.</strong> An Alpine host keeps an apk database, which <code>--packages</code> does not read yet.
-  The report says null there, as on any host with no dpkg or rpm database.</li>
+  The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the default warns.</li>
 </ul>
 <h2 id="pack-against-a-sysroot">Pack against a sysroot<a class="headerlink" href="#pack-against-a-sysroot" title="Permanent link">&para;</a></h2>
 <p>By default the libraries, the loader and the NSS modules come from the host's <code>/</code>. With
@@ -1320,7 +1320,7 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <li>An rpm database is read from the path that this host's <code>rpm</code> uses (in your home on Ubuntu), or
   else from <code>/var/lib/rpm</code> or <code>/usr/lib/sysimage/rpm</code> under <code>DIR</code>.</li>
 <li>A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
-  <code>sbom</code> or <code>image</code> fails the pack.</li>
+  <code>sbom</code> or <code>image</code> fails the pack. With a scan gate, the default warns about an apk root.</li>
 <li>The tool never opens the database under <code>DIR</code>. Scratchsmith copies the files that the tool needs
   to a private directory in <code>$TMPDIR</code>, and the tool reads that copy. So the lookup does not change
   <code>DIR</code>. The copy has no link that leads out of it and no <code>DB_CONFIG</code> file of Berkeley DB, so neither

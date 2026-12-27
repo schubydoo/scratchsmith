@@ -2001,7 +2001,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td><code>/srv/root/etc/app.conf:/etc/app.conf</code></td>
 </tr>
 <tr>
-<td><a href="#gate-without-package-records"><code>--scan-fail-on</code> when the scan cannot see the packages</a>, with the default <code>--packages</code>. The limit in a project's grype file counts too</td>
+<td><a href="#gate-without-package-records"><code>--scan-fail-on</code> when the scan cannot see the packages</a>, with the default <code>--packages</code>, or for a damaged rpm database also with <code>sbom</code> or <code>image</code>. The limit in a project's grype file counts too</td>
 <td>2.8.0</td>
 <td>Fails the pack</td>
 <td>Fix the cause that the warning names, or set <code>--packages report</code> to scan without the packages</td>
@@ -2225,6 +2225,9 @@ although they have known vulnerabilities. The warning comes for a dpkg or rpm da
 <li>This host has no <code>dpkg-query</code> or <code>rpm</code> that works, as in the <code>:toolbox</code> image. Pack on a host that has it.</li>
 <li>The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
   <code>--packages report</code> to scan without the packages.</li>
+<li><code>rpm</code> finds a package in a damaged database but names none for the bundled files, also with an
+  explicit <code>sbom</code> or <code>image</code>. Restore the database, or pack on another host.
+  <a href="../check-image/#hosts-with-no-package-database">Other damage</a> can give no such warning.</li>
 <li>An <code>--add-file</code> or a kept link is at the path of the records. Give it another path in the image.</li>
 </ul>
 <p>The warning names any other cause.</p>
