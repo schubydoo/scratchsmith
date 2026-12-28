@@ -287,7 +287,9 @@ impl Grant {
             Grant::Anonymous { url, endpoint } => {
                 let request = http.get(url.clone()).build().map_err(with_shown_url);
                 let res = match request {
-                    Ok(request) => follow(http, request, Some(endpoint), None).await,
+                    Ok(request) => follow(http, request, Some(endpoint), None)
+                        .await
+                        .map(|(res, _)| res),
                     Err(e) => Err(e.into()),
                 };
                 res.map_err(|e| registry_error(anyhow::Error::from_boxed(e)))
@@ -331,6 +333,8 @@ impl Grant {
 struct Held {
     first: HeaderValue,
     now: HeaderValue,
+    // How many exchanges failed.
+    failed: u32,
     grant: Grant,
     http: reqwest::Client,
 }
@@ -350,9 +354,15 @@ fn bearer_header(token: &str, endpoint: &str) -> Result<HeaderValue> {
     Ok(value)
 }
 
+// The token that a request went out with, and `Held::failed` at that time.
+struct Sent {
+    token: HeaderValue,
+    failed: u32,
+}
+
 // Put the newest token in `request`, if it carries the first one, and return it. oci-client puts that
 // one only on a request to the registry.
-async fn put_token(renewal: &Renewal, request: &mut reqwest::Request) -> Option<HeaderValue> {
+async fn put_token(renewal: &Renewal, request: &mut reqwest::Request) -> Option<Sent> {
     let held = renewal.lock().await;
     let held = held.as_ref()?;
     let sent = request.headers_mut().get_mut(AUTHORIZATION)?;
@@ -360,24 +370,29 @@ async fn put_token(renewal: &Renewal, request: &mut reqwest::Request) -> Option<
         return None;
     }
     *sent = held.now.clone();
-    Some(held.now.clone())
+    Some(Sent {
+        token: held.now.clone(),
+        failed: held.failed,
+    })
 }
 
 // The token to try after the registry refused `refused`: a new one, or the one that another request got
-// since. Requests that are refused together wait here for one exchange. `None` if it fails. The refusal
-// then stands: to go on without the login could push under no name.
-async fn next_token(
-    renewal: &Renewal,
-    refused: &HeaderValue,
-    endpoint: &str,
-) -> Option<HeaderValue> {
+// since. Requests that are refused together wait here for one exchange. `None` if it fails, for all of
+// them, or each would wait for a silent token server in turn. The refusal then stands: to go on without
+// the login could push under no name. A request sent after the failure tries again, because the token
+// server can be back by then, as after a refused blob check, which does not stop a push.
+async fn next_token(renewal: &Renewal, refused: &Sent, endpoint: &str) -> Option<HeaderValue> {
     let mut held = renewal.lock().await;
     let held = held.as_mut()?;
-    if held.now == *refused {
+    if held.now == refused.token {
+        if held.failed != refused.failed {
+            return None;
+        }
         let token = held.grant.token(&held.http).await;
         match token.and_then(|token| bearer_header(&token, endpoint)) {
             Ok(token) => held.now = token,
             Err(e) => {
+                held.failed += 1;
                 let why = format!("{e:#}");
                 let why = crate::display::escape_if_line_breaking(&why);
                 crate::stderr::once(format_args!(
@@ -1319,6 +1334,7 @@ pub(super) fn open_session(reference: &Reference, access: Access) -> Result<Sess
             *renewal.lock().await = grant.map(|grant| Held {
                 now: first.clone(),
                 first,
+                failed: 0,
                 grant,
                 http,
             });
@@ -1365,17 +1381,20 @@ fn with_shown_url(mut e: reqwest::Error) -> reqwest::Error {
 ///
 /// With `https_of`, the registry that the request is for, a redirect from https that `leaves_https`
 /// refuses is an error, and its target is not asked. `silence` warns about each address on the way.
+///
+/// With the answer comes whether the last request, which got it, still carried the login.
 async fn follow(
     client: &reqwest::Client,
     mut request: reqwest::Request,
     https_of: Option<&str>,
     silence: Option<&Arc<Silence>>,
-) -> std::result::Result<reqwest::Response, BoxError> {
+) -> std::result::Result<(reqwest::Response, bool), BoxError> {
     let home = request.url().clone();
     let https_of = https_of.filter(|_| home.scheme() == "https");
     let mut followed = 0;
     loop {
         let again = request.try_clone();
+        let login = request.headers().contains_key(AUTHORIZATION);
         let answer = silence::execute(client, request, silence)
             .await
             .map_err(with_shown_url)?;
@@ -1386,7 +1405,7 @@ async fn follow(
             .and_then(|l| std::str::from_utf8(l.as_bytes()).ok())
             .and_then(|l| answer.url().join(l).ok());
         let (301 | 302 | 303 | 307 | 308, Some(to), Some(again)) = (status, to, again) else {
-            return Ok(answer);
+            return Ok((answer, login));
         };
         if https_of.is_some_and(|endpoint| leaves_https(endpoint, &to)) {
             return Err(refused_redirect(&to).into());
@@ -1449,7 +1468,8 @@ fn redirected(
 /// `access` can limit an answer (`Access::answer_limit`).
 ///
 /// If the registry itself refuses a token that scratchsmith got (`Held`) with a 401, the request goes out
-/// once more with the next token. A 401 to that one is the answer.
+/// once more with the next token. A 401 to that one is the answer. After a redirect to another origin
+/// the request has no token, also back at the registry, so a 401 there says nothing about the token.
 async fn registry_transport(
     session: Arc<Transport>,
     request: transport::Request,
@@ -1485,16 +1505,15 @@ async fn registry_transport(
         let https_of = (!any_scheme).then_some(endpoint.as_str());
         let sent = put_token(renewal, &mut request).await;
         let again = sent.and_then(|sent| Some((sent, request.try_clone()?)));
-        let answer = follow(client, request, https_of, silence).await?;
+        let (answer, login) = follow(client, request, https_of, silence).await?;
         match again {
             Some((sent, mut again))
-                if answer.status() == reqwest::StatusCode::UNAUTHORIZED
-                    && answer.url().origin() == again.url().origin() =>
+                if login && answer.status() == reqwest::StatusCode::UNAUTHORIZED =>
             {
                 match next_token(renewal, &sent, endpoint).await {
                     Some(token) => {
                         again.headers_mut().insert(AUTHORIZATION, token);
-                        follow(client, again, https_of, silence).await?
+                        follow(client, again, https_of, silence).await?.0
                     }
                     None => answer,
                 }
