@@ -1808,7 +1808,8 @@ non-blocking and its reader is slow, the pack fails, with exit 1.</p>
 <code>DOCKER_CONFIG</code> to its directory, as the <a href="../ci/#gitlab-ci">GitLab job</a> does.</p>
 <ul>
 <li>With no login for the registry, <code>--push</code>, <code>index</code> and <code>verify</code> go on anonymously.</li>
-<li>A Docker configuration file that cannot be read or parsed counts as no login, with no warning.</li>
+<li>A Docker configuration file that cannot be read or parsed counts as no login, with a warning. A missing
+  one gives no warning.</li>
 <li>If a credential helper fails, the command stops and names the registry.</li>
 <li>A registry on another machine needs HTTPS. Scratchsmith has no option for an insecure remote registry.</li>
 </ul>
@@ -1968,7 +1969,7 @@ the file that needs the library, with links followed, and not at the current dir
 <li>Check that the token may write. GHCR needs <code>write:packages</code>.</li>
 <li>
 <p>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
-   valid JSON. A file that <code>pack</code> cannot read counts as no login, with no warning.</p>
+   valid JSON. A file that <code>pack</code> cannot read or parse counts as no login, with a warning.</p>
 <p>Then do the steps that fit your job:</p>
 </li>
 <li>

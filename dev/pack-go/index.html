@@ -1495,6 +1495,8 @@ each architecture, so give each architecture a <a href="../configuration/#profil
 </code></pre></div>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
 </code></pre></div>
+<p>A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
+keys. <code>--asset</code> with a file that is no archive also drops the table's <code>asset-member</code>.</p>
 <h3 id="check-who-signed-the-file">Check who signed the file<a class="headerlink" href="#check-who-signed-the-file" title="Permanent link">&para;</a></h3>
 <p>From 2.8, <code>pack github</code> can also check who signed the release file, if the release has a signature for
 that same file. You need <a href="https://github.com/sigstore/cosign">cosign</a> 2.6 or later:</p>

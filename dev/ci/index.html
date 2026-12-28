@@ -1370,8 +1370,8 @@ a GitLab runner.</p>
   <code>base64</code>, <code>ldconfig</code> for a glibc program, and the libraries of your program. GitLab itself needs a
   shell and <code>grep</code> in it.</li>
 <li><code>--sbom</code> needs <code>syft</code> in the job image, and <code>--scan</code> needs <code>grype</code>.</li>
-<li>If the login file is missing or is not valid JSON, <code>pack</code> goes on with no login and no warning. A
-  registry that needs a login then refuses the push with the code <code>401</code>.</li>
+<li>If the login file is missing, <code>pack</code> goes on with no login and no warning. If the file cannot be read or is
+  not valid JSON, it warns and goes on. A registry that needs a login then refuses the push with the code <code>401</code>.</li>
 <li>For a registry whose certificate comes from a private CA, see
   <a href="../reference/#registry-connections">Registry connections</a>.</li>
 </ul>
