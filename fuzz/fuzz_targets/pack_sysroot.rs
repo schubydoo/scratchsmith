@@ -22,11 +22,12 @@
 //!
 //! The program can lie in a host tree beside the root, with links into the root and libraries of its own.
 //! Such a library ships only if the program, or a library of that tree, searches its folder or names it in
-//! a path. The root can have a library and a program at the paths of two files of that tree, so two
-//! libraries have one place in the image. More programs, and libraries at their own place in the image, can
-//! join. The image has each file of `--add-binary` at its place. Where a file of the image needs a library by its path there, without the
-//! root's prefix, the image has a file or a link at that path, unless an added file is where a folder must
-//! be. This leaves out a file of `--add-file`, and a tini that `pack` could not complete.
+//! a path. The root can have a library at the path of one of that tree, with an added program that finds
+//! it, so two libraries have one place in the image. More programs, and libraries at their own place in the
+//! image, can join. The image has each file of `--add-binary` at its place. Where a file of the image needs
+//! a library by its path there, without the root's prefix, the image has a file or a link at that path,
+//! unless an added file is where a folder must be. This leaves out a file of `--add-file`, and a tini that
+//! `pack` could not complete.
 //!
 //! The root can have a dynamic tini for `--init`, and links and libraries for `--add-file`, with each of
 //! the `--symlinks` modes. A pack without `--init` shows what the image had before tini came. Each of its
@@ -1278,8 +1279,8 @@ fn check_host_tree(dir: u8, name: u8) {
     assert!(packs(vec![Entry::Origin, Entry::Beside(dir)]));
 }
 
-// The program in the host tree and the one at its path in the root each have their own library `name` in the
-// folder `dir`. The image has one place for both, and keeps that of the added program.
+// The program in the host tree and the added one of the root each have their own library `name`, at one path
+// in the folder `dir`. The image has one place for both, and keeps that of the added program.
 fn check_shared_place(dir: u8, name: u8) {
     let case = Case {
         program: Object {

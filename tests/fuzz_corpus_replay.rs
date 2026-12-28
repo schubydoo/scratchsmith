@@ -43,7 +43,7 @@ fn replay_parse_elf_info() {
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_analyze_hardening() {
     for b in corpus("analyze_hardening") {
-        let _ = scratchsmith::lint::hardening_from_bytes(&b);
+        let _ = scratchsmith::lint::postures_from_bytes(&b);
     }
 }
 
