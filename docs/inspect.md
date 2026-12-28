@@ -324,7 +324,9 @@ warning line on standard error for each file or directory in the final image tha
 bits, with the mode and the owner that the image gives it. The `privileged_paths` field of
 `--format json` lists the same ones. A hard link entry sets the mode and owner of the file it
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
-names, and a plain link to a setuid file makes the file plain, so neither name is listed.
+names, and a plain link to a setuid file makes the file plain, so neither name is listed. If a later
+layer changes a file that way, some container runtimes leave its other names as they were. The report
+then lists each of those names with every setuid and setgid bit that it can have, and `unpack` warns.
 
 `unpack` does not set file capabilities (the attribute `security.capability`) either. It prints one
 warning line for each regular file in the final image that has them, and lists it in the
@@ -353,6 +355,15 @@ error for each one in the final image, with its path and type. It also warns abo
     - an opaque whiteout above the directory of an earlier whiteout that has no entry. That directory stays,
       empty, unless another whiteout of the layer deletes it.
     - an opaque whiteout beneath a file of a lower layer. A directory replaces that file.
+    - a whiteout in a directory that an earlier whiteout of the layer deletes, such as `d/n/.wh.q` after
+      `.wh.d`. The unpacked tree has no such directory, and some container runtimes show it, empty.
+- A layer that some or all container runtimes refuse, although `unpack` reads it. Each warning names the
+  first such entry of the image:
+    - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
+      `unpack` writes a plain file.
+    - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
+      storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay loads it,
+      with the files that `unpack` shows.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
@@ -521,6 +532,13 @@ Fedora image, `unpack` sets it only after the last layer. So a user who is not r
 and can remove the tree that a failed unpack leaves. A finished tree keeps the image's modes, so it may
 need `chmod -R u+w` before `rm -rf`.
 
+A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
+`0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
+already there, keep their mode.
+
+A file, FIFO or device whose tar entry has a blank mode gets the mode `0000`, as in Docker and podman. We
+know of no tool that writes one. If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it.
+
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
 bits, owners and file capabilities. To pack against the root of a distro image, see
@@ -542,7 +560,7 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 | `layers` | How many layers were applied |
 | `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too |
 | `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
-| `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
+| `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 | `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective`, and `root_id`, which is `null` before version 3 of the attribute. An unnamed capability shows its number, such as `"cap_41"` |
 | `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false`, with a warning, if a value cannot be decoded, [the limit](#the-limits-of-unpack) left a file out, or container runtimes can disagree about a file |
 

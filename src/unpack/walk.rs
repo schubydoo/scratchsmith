@@ -40,6 +40,68 @@ pub(super) fn chmod_fd(fd: &OwnedFd, mode: u32, shown_path: &Path) -> Result<()>
     })
 }
 
+// Give the directory behind `fd`, which is at `image` and in `parent`, the mode `mode`. `new` says that
+// unpack just made it. A user who can write in the parent can put another directory there before the open. A
+// new directory holds nothing, so where this finds something in one, unpack stops.
+pub(super) fn set_dir_mode(
+    parent: impl AsFd,
+    fd: &OwnedFd,
+    new: bool,
+    mode: u32,
+    image: &Path,
+) -> Result<()> {
+    if dir_mode(fd, image)? == mode {
+        return Ok(());
+    }
+    let shown_image = || shown(image.display(), SHOWN_MAX);
+    let empty = || match is_empty(fd) {
+        // Under some umasks and default ACLs, a new directory cannot be listed yet.
+        Err(rustix::io::Errno::ACCESS) if closes_new_dirs(parent) => Ok(true),
+        read => read.with_context(|| format!("reading {}", shown_image())),
+    };
+    if new && !empty()? {
+        bail!(
+            "another directory took the place of {} while unpacking, so unpack stopped",
+            shown_image()
+        );
+    }
+    chmod_fd(fd, mode, image)
+}
+
+// Whether the owner cannot list a new directory in `parent` until it has its mode. As in the kernel, a
+// default ACL of `parent` decides, and only without one the umask. `false` if this cannot tell.
+fn closes_new_dirs(parent: impl AsFd) -> bool {
+    use rustix::io::Errno;
+    static UMASK: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    // The umask call can only read it by changing it, for every thread.
+    let umask = || {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let umask = status.lines().find_map(|l| l.strip_prefix("Umask:"))?;
+        u32::from_str_radix(umask.trim(), 8).ok()
+    };
+    // As large as an attribute can be. `parent` is an O_PATH handle, which fgetxattr refuses.
+    let mut acl = vec![0; 1 << 16];
+    let path = format!("/proc/self/fd/{}", parent.as_fd().as_raw_fd());
+    let owner = match rustix::fs::getxattr(path, c"system.posix_acl_default", &mut acl[..]) {
+        // After a header of 4 bytes, each entry has a tag, 1 for the owner, the permissions and an ID.
+        Ok(len) => acl[..len].get(4..).and_then(|entries| {
+            let owner = entries.as_chunks::<8>().0.iter().find(|e| e[0] == 1)?;
+            Some(u32::from(owner[2]))
+        }),
+        Err(Errno::NODATA | Errno::NOTSUP) => UMASK.get_or_init(umask).map(|mask| !mask >> 6),
+        Err(_) => None,
+    };
+    owner.is_some_and(|may| may & 0o5 != 0o5)
+}
+
+// The mode of the directory behind `fd`.
+pub(super) fn dir_mode(fd: &OwnedFd, image: &Path) -> Result<u32> {
+    let stat = rustix::fs::fstat(fd)
+        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
+    #[allow(clippy::useless_conversion)] // the field type differs between targets
+    Ok(u32::from(stat.st_mode) & 0o7777)
+}
+
 // Open `rel` under `root` as if `root` were `/`. It gives what the walk gives: a symlink is followed
 // by its text (an absolute one restarts at `root`, and `..` stops there), as the image sees it.
 // `open_dir_in_root_at` tries `open_at_once` first, and the walk opens each part relative to the
@@ -220,8 +282,13 @@ fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
         if made == 0 && !matches!(new, Ok(1)) {
             return Ok(None);
         }
-        made += new.with_context(opening)?;
-        dir = Some(open_dir_handle(at, name).with_context(opening)?);
+        let new = new.with_context(opening)?;
+        made += new;
+        let fd = open_dir_handle(at, name).with_context(opening)?;
+        if new == 1 {
+            set_dir_mode(at, &fd, true, UNLISTED_DIR, part(0, end))?;
+        }
+        dir = Some(fd);
         from = end + 1;
     }
     Ok(dir.filter(|_| made > 0).map(|dir| Walked {
@@ -258,10 +325,16 @@ pub(super) fn make_marker_dir(
             made.last = end;
             #[cfg(test)]
             MARKER_DIRS_MADE.with(|n| n.set(n.get() + new));
-            open_dir_handle(at, name)
+            Ok((new, open_dir_handle(at, name)?))
         });
         dir = match next {
-            Ok(fd) => Some(fd),
+            Ok((new, fd)) => {
+                if new == 1 {
+                    let part = Path::new(OsStr::from_bytes(&bytes[..end]));
+                    set_dir_mode(at, &fd, true, UNLISTED_DIR, part)?;
+                }
+                Some(fd)
+            }
             Err(Errno::NAMETOOLONG | Errno::INVAL | Errno::ILSEQ | Errno::MLINK) => {
                 return Ok(false)
             }
@@ -420,7 +493,7 @@ fn opening_in(root: &Path, rel: &Path) -> String {
 // Walk `rel` from the root, one part at a time. `Walk::Make` refuses to make more than
 // MAX_DIRS_PER_ENTRY directories, and every walk refuses a resolved image path past MAX_IMAGE_PATH
 // (TASK-351, 352). With `own`, the walk refuses to follow a symlink not in it (TASK-430).
-fn walk_in_root_at(
+pub(super) fn walk_in_root_at(
     root: Root<'_>,
     rel: &Path,
     mode: Walk,
@@ -469,8 +542,9 @@ fn walk_in_root_at(
                         shown(rel.display(), SHOWN_MAX)
                     );
                 }
-                new_dirs += make_dir(at, &name).with_context(opening)?;
-                open_path(at, &name).with_context(opening)?
+                let (new, fd) = make_and_open(at, &name, opening)?;
+                new_dirs += new;
+                fd
             }
             Err(Errno::NOENT) => return Ok(None),
             Err(e) => return Err(e).with_context(opening),
@@ -607,6 +681,20 @@ impl Chain {
     }
 }
 
+// Make the part `name` of a walked path in `at` and open it. Returns also what `make_dir` does.
+fn make_and_open(
+    at: BorrowedFd<'_>,
+    name: &OsStr,
+    opening: impl Fn() -> String,
+) -> Result<(usize, OwnedFd)> {
+    let new = make_dir(at, name).with_context(&opening)?;
+    let fd = open_path(at, name).with_context(&opening)?;
+    if new == 1 {
+        set_dir_mode(at, &fd, true, UNLISTED_DIR, Path::new(name)).with_context(opening)?;
+    }
+    Ok((new, fd))
+}
+
 // One part of a walked path: O_PATH, never through a symlink.
 fn open_path(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<OwnedFd> {
     use rustix::fs::{Mode, OFlags};
@@ -620,10 +708,15 @@ fn open_path(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<OwnedFd> {
     )
 }
 
+// The mode that container runtimes give a directory that a layer needs but does not list, whatever their
+// umask.
+const UNLISTED_DIR: u32 = 0o755;
+
 // Make the directory `name` in `at`. Returns how many directories that made: none if something has
-// that name by now, which can be a link, so open the result with O_NOFOLLOW.
+// that name by now, which can be a link, so open the result with O_NOFOLLOW. The umask can take bits
+// off, so `set_dir_mode` comes next for one that this made.
 pub(super) fn make_dir(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<usize> {
-    make_dir_with(at, name, 0o777)
+    make_dir_with(at, name, UNLISTED_DIR)
 }
 
 // `make_dir` with a mode, from which the kernel takes the umask off.
@@ -796,6 +889,41 @@ pub(super) fn clear_dir(dir: &OwnedFd, shown_dir: &Path) -> Result<()> {
         rustix::fs::unlinkat(at, &done.name, AtFlags::REMOVEDIR).with_context(removing)?;
         shown_path.pop();
     }
+}
+
+// Remove the directories of `path` that end at `ends`, each in the one before it, from the deepest up. It
+// stops at one that is not empty, or that has another place by now: `unpack` did not put that there.
+pub(super) fn remove_empty_dirs(root: Root<'_>, path: &[u8], ends: &[usize]) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType};
+    use rustix::io::Errno;
+    let part = |to: usize| Path::new(OsStr::from_bytes(&path[..to]));
+    let mut below: Option<OwnedFd> = None;
+    for &end in ends.iter().rev() {
+        let gone = part(end);
+        let removing = || format!("removing {}", shown(gone.display(), SHOWN_MAX));
+        let dir = match below.take() {
+            Some(dir) => dir,
+            None => match open_dir_in_root_at(root, gone, Walk::Strict)? {
+                Some(walked) => walked.dir,
+                None => continue,
+            },
+        };
+        let Some(name) = gone.file_name() else { break };
+        let up = open_path(dir.as_fd(), OsStr::new("..")).with_context(removing)?;
+        let id = DirId::of(&rustix::fs::fstat(&dir).with_context(removing)?);
+        match stat_nofollow(&up, name, root.path)? {
+            Some(stat)
+                if FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+                    && DirId::of(&stat) == id => {}
+            _ => break,
+        }
+        match rustix::fs::unlinkat(&up, name, AtFlags::REMOVEDIR) {
+            Ok(()) | Err(Errno::NOENT) => below = Some(up),
+            Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOTDIR) => break,
+            Err(e) => return Err(e).with_context(removing),
+        }
+    }
+    Ok(())
 }
 
 // Whether the directory `dir` holds nothing. `dir` may be an O_PATH handle.

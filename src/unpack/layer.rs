@@ -1,20 +1,23 @@
 //! Apply one layer to the target directory: its whiteouts, then its entries, with the records of
 //! setuid and setgid bits, file capabilities, modes, devices and links that `unpack` keeps across layers.
 
-use super::headers::{device_number, file_capability, fuse_origin, go_owner, Capability};
+use super::headers::{
+    device_number, file_capability, fuse_origin, go_owner, is_refused_type, Capability,
+};
 use super::limits::{
     escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_MARKER_DIRS, MAX_RECORD_BYTES, SHOWN_MAX,
 };
 use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, is_opaque,
-    read_paths_two_ways, scan_layer, still_absent, HeaderDir, LayerPlan, MarkerDir,
+    read_paths_two_ways, scan_layer, still_absent, Entries, HeaderDir, LayerPlan, MarkerDir,
 };
 use super::sorted::{ends_above, ends_part, shared_len};
 use super::tar_guard::Described;
 use super::walk::{
-    chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, make_marker_dir,
+    chmod_fd, clear_dir, dir_mode, held_root, make_dir_in_root, make_dir_with, make_marker_dir,
     open_dir_handle, open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at,
-    stat_nofollow, DirId, MarkerParts, Root, Walk, Walked, AUFS_DIRS,
+    remove_empty_dirs, set_dir_mode, stat_nofollow, walk_in_root_at, DirId, MarkerParts, Root,
+    Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -39,6 +42,16 @@ pub(super) struct SetId {
 }
 
 impl SetId {
+    // The rights of both, where runtimes disagree which one a file has. An owner that differs is `None`.
+    fn or(self, other: Self) -> Self {
+        Self {
+            mode: self.mode | other.mode,
+            uid: self.uid.filter(|_| self.uid == other.uid),
+            gid: self.gid.filter(|_| self.gid == other.gid),
+            symlink: false,
+        }
+    }
+
     // What the entry gives its path, or `None` without a setuid or setgid bit.
     fn of(header: &tar::Header, read: &RefCell<Described>) -> Option<Self> {
         if header.mode().unwrap_or(0) & 0o6000 == 0 {
@@ -106,12 +119,28 @@ fn capability_cost(image: &Path, capability: Capability) -> u64 {
     image.as_os_str().len() as u64 + CAPABILITY_COST + CAPABILITY_NAME_COST * u64::from(names)
 }
 
-// What the last entry of a hard-linked file gave it.
+// What the last entry of a hard-linked file gave it, for storage that unpacks over the layers below.
 struct Linked {
     setid: Option<SetId>,
     capability: Option<Capability>,
     // The first layer that linked it.
     layer: usize,
+}
+
+// A hard-linked file as a mounted overlay has it, of which one file on disk can hold several (TASK-1062).
+// A link of a later layer makes a new file of its two names there, with the mode and owner of the link's
+// entry, and each other name keeps the old one.
+struct Copy {
+    layer: usize,
+    setid: Option<SetId>,
+}
+
+// A name that a hard link entry gave or used: the file on disk that it then named, and the place of its
+// `Copy` in `Applied::copies`.
+#[derive(Clone, Copy)]
+struct LinkedName {
+    file: DirId,
+    copy: usize,
 }
 
 // What extraction remembers across layers, keyed by image path.
@@ -157,10 +186,14 @@ pub(super) struct Applied {
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
     // and its target share, so whether that file is setuid or setgid is the last such entry's
     // word, for every name of it. So are its capabilities, as the kernel drops them when the owner is
-    // set. `linked_names` holds each target and link name with the file that it last named as one, and
-    // `linked` the setuid or setgid state and the capabilities that the last entry gave each file, by its
+    // set. `linked_names` holds each target and link name with the file that it last named as one,
+    // and `linked` the setuid or setgid state and the capabilities that the last entry gave each file, by its
     // identity. `settle_links` puts the files that still have a name in `linked_left`.
-    linked_names: std::collections::BTreeMap<PathBuf, DirId>,
+    linked_names: std::collections::BTreeMap<PathBuf, LinkedName>,
+    copies: Vec<Copy>,
+    // The first name whose setuid or setgid state or owner runtimes can disagree about, as a message shows
+    // it, and how many more there are.
+    setid_unsure: Option<(String, usize)>,
     linked_left: HashSet<DirId>,
     linked: HashMap<DirId, Linked>,
     // The files that a layer stored in the AUFS link directory (see `Kept`), by identity. Later
@@ -176,6 +209,10 @@ pub(super) struct Applied {
     marker_dir_refused: Option<String>,
     // Why runtimes can show different files for a layer (`LayerPlan::differs`), for the first such one.
     differs: Option<String>,
+    // The warnings about the first entry of a type that Docker and podman refuse, and about the first hard
+    // link whose layer overlay storage cannot load.
+    refused_type: Option<String>,
+    lower_target: Option<String>,
 }
 
 // The most AUFS directories that the warning about them names.
@@ -203,7 +240,7 @@ fn origin_warning(dest: &Path, applied: &Applied) -> Option<String> {
         else {
             return true;
         };
-        let linked = || applied.linked_names.get(&named).copied();
+        let linked = || applied.linked_names.get(&named).map(|name| name.file);
         let file = file_at(&named).or_else(|| linked().filter(|f| applied.linked_left.contains(f)));
         file.is_some() && file != file_at(image)
     };
@@ -370,10 +407,75 @@ impl Applied {
         let unsure = self.capabilities_unsure.as_deref().map(|file| {
             format!(
                 "container runtimes can disagree about the file capabilities of {file} or of another \
-                 name of that file, so the report can lack some"
+                 name of that file, so the report can be wrong about them"
             )
         });
         first.into_iter().chain(lost).chain(unsure)
+    }
+
+    fn setid_warning(&self) -> Option<String> {
+        let (file, more) = self.setid_unsure.as_ref()?;
+        let more = match more {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        Some(format!(
+            "container runtimes can disagree about the mode or owner of {file}{more}, as a later layer \
+             changes them through another name of the file, so the report lists each setuid or setgid bit \
+             that one of them can give"
+        ))
+    }
+
+    // Record the hard link `image` to `target`, which both name `file` now, and that its entry gave `setid`.
+    fn link_names(
+        &mut self,
+        file: DirId,
+        target: &Path,
+        image: &Path,
+        setid: Option<SetId>,
+    ) -> Result<()> {
+        let had = self.linked_names.get(target);
+        // Without a `linked` record, the name is of an older file whose inode number this one took.
+        let had = had.filter(|had| had.file == file && self.linked.contains_key(&file));
+        let layer = self.layer;
+        let copy = match had.map(|had| had.copy) {
+            Some(copy) if self.copies[copy].layer == layer => {
+                self.copies[copy].setid = setid;
+                copy
+            }
+            _ => {
+                self.copies.push(Copy { layer, setid });
+                self.copies.len() - 1
+            }
+        };
+        for path in [target, image] {
+            let name = LinkedName { file, copy };
+            if self.linked_names.insert(path.to_path_buf(), name).is_none() {
+                self.record(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    // The setuid or setgid state for the report of a name whose file on disk has `last`, and on a mounted
+    // overlay `own`.
+    fn settle_setid(
+        &mut self,
+        image: &Path,
+        own: Option<SetId>,
+        last: Option<SetId>,
+    ) -> Option<SetId> {
+        if own == last {
+            return last;
+        }
+        match &mut self.setid_unsure {
+            Some((_, more)) => *more += 1,
+            none => *none = Some((shown(image.display(), SHOWN_MAX), 0)),
+        }
+        match (own, last) {
+            (Some(own), Some(last)) => Some(own.or(last)),
+            _ => own.or(last),
+        }
     }
 
     // Record the `origin` of the entry at `image`, if it names another path. An entry that names
@@ -474,6 +576,9 @@ impl Applied {
             .chain(differs)
             .chain(lost)
             .chain(refused)
+            .chain(self.refused_type.clone())
+            .chain(self.lower_target.clone())
+            .chain(self.setid_warning())
             .chain(self.capability_warnings()))
     }
 
@@ -592,10 +697,10 @@ pub(super) fn apply_layer<R: Read + Seek>(
     make_marker_dirs(dest, &marker_dirs, applied)?;
     apply_whiteouts(dest, &plain, applied)?;
     applied.differs = applied.differs.take().or(differs);
+    applied.refused_type = applied.refused_type.take().or(scan.refused_type);
     applied.layer += 1;
 
     // Pass 2: real files (skip the whiteout markers themselves).
-    let mut count = 0usize;
     tar.rewind().context("reading the layer again")?;
     let guard = super::bound_tar_meta(tar, "a layer");
     let described = guard.entry();
@@ -613,6 +718,9 @@ pub(super) fn apply_layer<R: Read + Seek>(
         fast: true,
         kept: HashMap::new(),
         globals: scan.globals,
+        entries: &scan.entries,
+        count: 0,
+        moved: HashSet::new(),
         described,
     };
     for entry in ar.entries()? {
@@ -626,9 +734,9 @@ pub(super) fn apply_layer<R: Read + Seek>(
             continue;
         }
         pass.extract_entry(&mut e, &path, applied)?;
-        count += 1;
+        pass.count += 1;
     }
-    Ok(count)
+    Ok(pass.count)
 }
 
 // Honor the whiteout markers that `read_paths_two_ways` gives.
@@ -726,14 +834,11 @@ impl Unsure<'_> {
         let MarkerParts { first, last } = self.made;
         let goes =
             |end: &usize| !stays(*end) && *end <= last && first.is_some_and(|first| *end >= first);
-        if let Some(end) = ends_above(bytes).chain([bytes.len()]).find(goes) {
-            let gone = Path::new(OsStr::from_bytes(&bytes[..end]));
-            let parent = gone.parent().unwrap_or(Path::new(""));
-            let found = open_dir_in_root_at(root, parent, Walk::Strict)?;
-            if let (Some(Walked { dir, .. }), Some(name)) = (found, gone.file_name()) {
-                remove_at(&dir, name, &root.path.join(parent))?;
-            }
-        }
+        let ends: Vec<usize> = ends_above(bytes)
+            .chain([bytes.len()])
+            .filter(goes)
+            .collect();
+        remove_empty_dirs(root, bytes, &ends)?;
         self.made.first = first.filter(|first| stays(*first));
         if let Some((aside, image, _)) = self.aside.take_if(|(.., end)| !stays(*end)) {
             aside
@@ -778,6 +883,13 @@ fn inode_at(at: Place<'_>) -> Result<DirId> {
     rustix::fs::statat(at.parent, at.name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
         .map(|stat| DirId::of(&stat))
         .with_context(|| format!("stat {}", shown(at.image.display(), SHOWN_MAX)))
+}
+
+// The identity of `file`, which is at `image`.
+fn id_of(file: &OwnedFd, image: &Path) -> Result<DirId> {
+    rustix::fs::fstat(file)
+        .map(|stat| DirId::of(&stat))
+        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))
 }
 
 // The start of the name of the directory in which AUFS keeps the files that have hard links. Docker
@@ -849,6 +961,11 @@ struct Extraction<'a> {
     // The names of the layer's PAX global headers that come after an entry or whiteout. None lies
     // beneath another: pass 1 refused that.
     globals: BTreeSet<PathBuf>,
+    // The paths of the layer's entries as written, how many of them it wrote so far, and the files among
+    // those that landed at another path, through a link of the layer.
+    entries: &'a Entries,
+    count: usize,
+    moved: HashSet<DirId>,
     // The bytes before the entry that tar handed out last.
     described: Rc<RefCell<Described>>,
 }
@@ -905,7 +1022,7 @@ impl Extraction<'_> {
         let setid = SetId::of(e.header(), &self.described);
         applied.mark_setid(&image, setid)?;
         // On anything else, capabilities do nothing.
-        let capability = (kind.is_file() || kind.is_hard_link())
+        let capability = (kind.is_file() || kind.is_hard_link() || is_refused_type(kind))
             .then(|| file_capability(&self.described.borrow()))
             .flatten();
         applied.mark_capability(&image, capability);
@@ -916,6 +1033,9 @@ impl Extraction<'_> {
         if kind.is_hard_link() {
             let (target, file) = hard_link_in_root(root, e, path, at)?;
             self.check_aufs_link(e, path, at, &target, capability, applied)?;
+            if applied.lower_target.is_none() {
+                applied.lower_target = self.lower_target(e, path, &target, &file)?;
+            }
             let given = (setid, capability, origin);
             link_mode(e, &image, &target, &file, given, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
@@ -929,16 +1049,28 @@ impl Extraction<'_> {
             // (a full host path past PATH_MAX failed, TASK-251), and a symlink swapped into the
             // path after the walk cannot move the write. `chmod_fd` already relies on /proc.
             let target = Path::new(&format!("/proc/self/fd/{}", parent.as_raw_fd())).join(&name);
-            e.unpack(&target).map_err(escape_tar_err).with_context(|| {
+            let unpacked = e.unpack(&target).map_err(escape_tar_err).with_context(|| {
                 format!(
                     "extracting {} through /proc/self/fd (is /proc mounted?)",
                     shown(image.display(), SHOWN_MAX)
                 )
             })?;
+            // tar leaves a file its default mode where it cannot read one. `read_two_ways` passed only a
+            // mode that Go reads as 0, and Docker sets that.
+            if let (tar::Unpacked::File(file), Err(_)) = (unpacked, e.header().mode()) {
+                rustix::fs::fchmod(&file, rustix::fs::Mode::empty()).with_context(|| {
+                    format!("setting the mode of {}", shown(image.display(), SHOWN_MAX))
+                })?;
+            }
             self.note_inode(at, kind.is_symlink(), keep, applied)?;
         }
         if !kind.is_hard_link() {
             applied.mark_node(&image, Node::of(e.header()))?;
+        }
+        // Without that warning, the target of a hard link is a file of the layer too. After it, none is needed.
+        if applied.lower_target.is_none() && !kind.is_dir() && image.strip_prefix("/") != Ok(&*rel)
+        {
+            self.moved.insert(inode_at(at)?);
         }
         if keep {
             applied.record(&image)?;
@@ -951,6 +1083,43 @@ impl Extraction<'_> {
             self.kept.insert(name, kept);
         }
         Ok(())
+    }
+
+    // The warning about the hard link `e` to the `file` at `target` in the image, if overlay storage cannot
+    // load its layer (TASK-1098). Docker and podman unpack each layer there into a directory of its own, so the
+    // link finds only what its layer wrote before it, and follows only links of that layer. Storage that
+    // unpacks over the layers below finds the file that `unpack` finds.
+    fn lower_target<R: Read>(
+        &self,
+        e: &tar::Entry<'_, R>,
+        path: &Path,
+        target: &Path,
+        file: &OwnedFd,
+    ) -> Result<Option<String>> {
+        let (src, parent, name) = hard_link_rel(e, path)?;
+        let landed = target.strip_prefix("/").unwrap_or(target);
+        // The walk that found the target took any link, and this one fails at a link of a lower layer.
+        let through_lower = landed != parent.join(name)
+            && self.root.as_ref().is_some_and(|fd| {
+                let (path, fd) = (self.dest.canon, fd.as_fd());
+                let own = Some(&self.own_links);
+                walk_in_root_at(Root { path, fd }, &parent, Walk::Strict, own).is_err()
+            });
+        let why = if through_lower {
+            "reaches its target through a symlink of a lower layer"
+        } else if self.entries.has_in_first(self.count, landed)
+            || self.moved.contains(&id_of(file, target)?)
+        {
+            return Ok(None);
+        } else {
+            "has a file of a lower layer as its target"
+        };
+        Ok(Some(format!(
+            "overlay storage, as Docker and podman normally use it, cannot load a layer of the image: its \
+             hard link {} to {} {why}",
+            shown(path.display(), SHOWN_MAX),
+            shown(src.display(), SHOWN_MAX)
+        )))
     }
 
     // Bring the records of files by identity up to date with the entry just written at `at`, which is
@@ -1170,15 +1339,7 @@ fn link_mode<R: Read>(
     let mode = stored & 0o7777 & !0o6000;
     chmod_fd(file, mode, image)?;
     let id = DirId::of(&stat);
-    for path in [target, image] {
-        if applied
-            .linked_names
-            .insert(path.to_path_buf(), id)
-            .is_none()
-        {
-            applied.record(path)?;
-        }
-    }
+    applied.link_names(id, target, image, setid)?;
     let capability = capability.filter(|_| !applied.nodes.contains_key(target));
     let before = applied.linked.get(&id);
     let layer = before.map_or(applied.layer, |file| file.layer);
@@ -1198,14 +1359,15 @@ fn link_mode<R: Read>(
 }
 
 // Give every name of a hard-linked file the setuid or setgid state, the capabilities and the origin that
-// the last entry set on that file. A name that a later entry replaced or a whiteout deleted is another file now, or
+// the last entry set on that file. Where a mounted overlay keeps an earlier state, the name gets the rights
+// of both. A name that a later entry replaced or a whiteout deleted is another file now, or
 // none, and keeps what its own entry said. So does a name whose parent now resolves through a
 // symlink to another directory, as it names the file only by that path, and a name that is a
 // directory now: a hard-linked file never is, but a new directory can reuse its inode.
 pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<()> {
     use rustix::fs::{AtFlags, FileType};
     let names = std::mem::take(&mut applied.linked_names);
-    for image in names.keys() {
+    for (image, name_of) in &names {
         let (Some(parent), Some(name)) = (image.parent(), image.file_name()) else {
             continue;
         };
@@ -1233,7 +1395,14 @@ pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<(
         }
         let id = DirId::of(&stat);
         if let Some(file) = applied.linked.get(&id) {
-            let (setid, capability) = (file.setid, file.capability);
+            let (last, capability) = (file.setid, file.capability);
+            // A name that is no longer of the file that its record says has no state of its own.
+            let own = if name_of.file == id {
+                applied.copies[name_of.copy].setid
+            } else {
+                last
+            };
+            let setid = applied.settle_setid(image, own, last);
             applied.mark_setid(image, setid)?;
             applied.mark_capability(image, capability);
             applied.linked_left.insert(id);
@@ -1272,9 +1441,6 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
 // by path, and what is at that path can be a link by then. Here the mode goes to the directory that
 // was opened, never through a link.
 //
-// A user who can write in the parent can put another directory there before the open. A new directory
-// holds nothing, so where this finds something in one, unpack stops.
-//
 // When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
 // record it for `restore_dir_modes` and leave the directory open to its owner until then.
 fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
@@ -1290,20 +1456,7 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
         .with_context(|| format!("opening {}", shown_image()))?;
     #[cfg(test)]
     tests::step();
-    if dir_mode(&fd, image)? != open {
-        let empty = || match is_empty(&fd) {
-            // Under some umasks and default ACLs, a new directory cannot be listed yet.
-            Err(rustix::io::Errno::ACCESS) if closes_new_dirs(at.parent) => Ok(true),
-            read => read.with_context(|| format!("reading {}", shown_image())),
-        };
-        if new == 1 && !empty()? {
-            bail!(
-                "another directory took the place of {} while unpacking, so unpack stopped",
-                shown_image()
-            );
-        }
-        chmod_fd(&fd, open, image)?;
-    }
+    set_dir_mode(at.parent, &fd, new == 1, open, image)?;
     if wanted & 0o700 == 0o700 {
         applied.dir_modes.remove(image);
     } else if applied
@@ -1314,40 +1467,6 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
         applied.record(image)?;
     }
     Ok(())
-}
-
-// Whether the owner cannot list a new directory in `parent` until it has its mode. As in the kernel, a
-// default ACL of `parent` decides, and only without one the umask. `false` if this cannot tell.
-fn closes_new_dirs(parent: &OwnedFd) -> bool {
-    use rustix::io::Errno;
-    static UMASK: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    // The umask call can only read it by changing it, for every thread.
-    let umask = || {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let umask = status.lines().find_map(|l| l.strip_prefix("Umask:"))?;
-        u32::from_str_radix(umask.trim(), 8).ok()
-    };
-    // As large as an attribute can be. `parent` is an O_PATH handle, which fgetxattr refuses.
-    let mut acl = vec![0; 1 << 16];
-    let path = format!("/proc/self/fd/{}", parent.as_raw_fd());
-    let owner = match rustix::fs::getxattr(path, c"system.posix_acl_default", &mut acl[..]) {
-        // After a header of 4 bytes, each entry has a tag, 1 for the owner, the permissions and an ID.
-        Ok(len) => acl[..len].get(4..).and_then(|entries| {
-            let owner = entries.as_chunks::<8>().0.iter().find(|e| e[0] == 1)?;
-            Some(u32::from(owner[2]))
-        }),
-        Err(Errno::NODATA | Errno::NOTSUP) => UMASK.get_or_init(umask).map(|mask| !mask >> 6),
-        Err(_) => None,
-    };
-    owner.is_some_and(|may| may & 0o5 != 0o5)
-}
-
-// The mode of the directory behind `fd`.
-fn dir_mode(fd: &OwnedFd, image: &Path) -> Result<u32> {
-    let stat = rustix::fs::fstat(fd)
-        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
-    #[allow(clippy::useless_conversion)] // the field type differs between targets
-    Ok(u32::from(stat.st_mode) & 0o7777)
 }
 
 // Set each held-back directory mode, children before parents: `Path` orders by component, so

@@ -3,8 +3,8 @@
 
 use super::blobs::SPOOL_BUF;
 use super::headers::{
-    device_number, global_header_names, is_sparse, overlay_attribute, read_two_ways,
-    refuse_zero_byte,
+    device_number, global_header_names, is_refused_type, is_sparse, overlay_attribute,
+    read_two_ways, refuse_zero_byte,
 };
 use super::limits::{
     escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
@@ -74,6 +74,8 @@ pub(super) struct LayerScan {
     // The names of those before every entry and whiteout. A runtime acts on them before it writes
     // anything of this layer, so what the layer adds does not count.
     pub(super) leading: BTreeSet<PathBuf>,
+    // The warning about the first entry of a type that Docker and podman refuse.
+    pub(super) refused_type: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -202,6 +204,15 @@ impl Entries {
         Beneath::new(&self.list, |entry: &LayerEntry| self.path(entry))
     }
 
+    // Whether `path` is one of the first `n` entries of the tar.
+    pub(super) fn has_in_first(&self, n: usize, path: &Path) -> bool {
+        let path = path.as_os_str().as_bytes();
+        let found = self
+            .list
+            .binary_search_by(|entry| path_order(self.path(entry), path));
+        found.is_ok_and(|at| (self.list[at].first as usize) < n)
+    }
+
     // The number of paths.
     pub(super) fn len(&self) -> usize {
         self.list.len()
@@ -313,6 +324,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut entries = Entries::default();
     let mut globals = BTreeSet::new();
     let mut leading = BTreeSet::new();
+    let mut refused_type = None;
     for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, "a layer")? {
@@ -356,8 +368,20 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
                     shown(path.display(), SHOWN_MAX)
                 );
             }
-            if e.header().entry_type().is_hard_link() {
+            let kind = e.header().entry_type();
+            if kind.is_hard_link() {
                 hard_link_rel(&e, &path)?;
+            }
+            // Runtimes look at the type of a marker only after its name, so one of these is no such entry.
+            if is_refused_type(kind) {
+                refused_type.get_or_insert_with(|| {
+                    format!(
+                        "Docker and podman refuse a layer of the image: its entry {} has the tar type \
+                         \"{}\", which they do not unpack",
+                        shown(path.display(), SHOWN_MAX),
+                        kind.as_byte().escape_ascii()
+                    )
+                });
             }
             // tar fails on it in the second pass, but `extract_entry` skips one that names the root.
             if e.header().entry_type().is_symlink()
@@ -396,6 +420,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         entries,
         globals,
         leading,
+        refused_type,
     })
 }
 
@@ -701,11 +726,10 @@ pub(super) fn read_paths_two_ways<'a>(
     if let Some((_, err)) = refused {
         return Err(err);
     }
-    if !marker_dirs.is_empty() {
-        let deleted = in_deleted_dir(markers, &by_path);
-        let mut made_for = made_for.into_iter();
-        marker_dirs.retain(|_| made_for.next().is_none_or(|at| !deleted[at]));
-    }
+    let (deleted, left_behind) = in_deleted_dir(markers, &by_path);
+    let mut made_for = made_for.into_iter();
+    marker_dirs.retain(|_| made_for.next().is_none_or(|at| !deleted[at]));
+    differs = differs.or(left_behind);
     let sure_to_make = entries_two_ways(&scan.entries, &mut lower)?;
     let honored = markers.iter().zip(honored);
     let honored = honored.filter_map(|(path, honor)| honor.then_some(path.as_path()));
@@ -789,10 +813,19 @@ impl MarkerDir<'_> {
 // does not make its directory, wherever the two stand in the tar: overlay storage shows none, or cannot load
 // the layer (TASK-1081). The other marker makes the directory above, if that is absent. `by_path` has the
 // places of the markers, sorted by path.
-fn in_deleted_dir(markers: &[PathBuf], by_path: &[usize]) -> Vec<bool> {
-    // For the first marker beneath a deleted directory, how many lie there.
-    let mut beneath = vec![0; markers.len()];
-    for marker in markers.iter().filter(|marker| !is_opaque(marker)) {
+//
+// Also why runtimes can show different files, if they can (TASK-1083). A runtime that applies a layer file by
+// file makes the directory of a marker again after an earlier one deleted it, and keeps it, empty, unless a
+// later marker deletes it too. If a later opaque one clears a directory above it, `MarkerDir::differs` has
+// given a reason already.
+fn in_deleted_dir(markers: &[PathBuf], by_path: &[usize]) -> (Vec<bool>, Option<String>) {
+    // Each deleted directory with markers beneath it: the first of them by path, how many there are, and the
+    // marker that deletes it.
+    let mut dirs = Vec::new();
+    for (by, marker) in markers.iter().enumerate() {
+        if is_opaque(marker) {
+            continue;
+        }
         let Ok(name) = named_by(marker) else { continue };
         let target = marker.with_file_name(OsStr::from_bytes(name));
         let mut inside = Beneath::new(by_path, |at| markers[*at].as_os_str().as_bytes());
@@ -800,18 +833,43 @@ fn in_deleted_dir(markers: &[PathBuf], by_path: &[usize]) -> Vec<bool> {
         // A marker can have the path of the target itself, as `.wh.x` has for `.wh..wh.x`. Its directory
         // is the one above.
         if let [first, ..] = inside.below() {
-            beneath[*first] = inside.below().len().max(beneath[*first]);
+            dirs.push((*first, inside.below().len(), by));
         }
     }
-    // Two such directories lie apart, or one holds the other.
-    let mut left = 0_usize;
     let mut deleted = vec![false; markers.len()];
-    for &at in by_path {
-        left = left.max(beneath[at]);
-        deleted[at] = left > 0;
-        left = left.saturating_sub(1);
+    let mut differs = None;
+    if dirs.is_empty() {
+        return (deleted, differs);
     }
-    deleted
+    let mut place = vec![0; markers.len()];
+    for (at, &marker) in by_path.iter().enumerate() {
+        place[marker] = at;
+    }
+    // Two such directories lie apart, or one holds the other and comes first.
+    dirs.sort_unstable_by_key(|&(first, count, _)| (place[first], std::cmp::Reverse(count)));
+    let mut dirs = dirs.into_iter().peekable();
+    // The directories that hold the marker at hand: where each ends, and the last marker in the tar that
+    // deletes it or one above it.
+    let mut above: Vec<(usize, usize)> = Vec::new();
+    for (at, &marker) in by_path.iter().enumerate() {
+        while above.pop_if(|(end, _)| *end <= at).is_some() {}
+        while let Some((_, count, by)) = dirs.next_if(|(first, ..)| *first == marker) {
+            let last = above.last().map_or(by, |(_, last)| by.max(*last));
+            above.push((at + count, last));
+        }
+        let Some(&(_, last)) = above.last() else {
+            continue;
+        };
+        deleted[marker] = true;
+        if differs.is_none() && last < marker {
+            differs = Some(format!(
+                "the whiteout {} comes after {}, which deletes its directory",
+                shown(markers[marker].display(), SHOWN_MAX),
+                shown(markers[last].display(), SHOWN_MAX)
+            ));
+        }
+    }
+    (deleted, differs)
 }
 
 // The directory of each opaque marker, with the place of that marker, sorted. The last marker of a

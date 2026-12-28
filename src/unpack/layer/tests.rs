@@ -389,6 +389,92 @@ fn a_directory_that_the_umask_closes_to_its_owner_gets_its_mode() {
     rustix::process::umask(usual);
 }
 
+// Another user can put a directory, or a file in one, where unpack made one. Neither goes with the rest.
+#[test]
+fn a_marker_directory_that_holds_something_is_not_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("t");
+    let parts = |first, last| MarkerParts {
+        first: Some(first),
+        last,
+    };
+    let clean_up = |made, next| {
+        let mut held = None;
+        let root = held_root(&mut held, &dest, Path::new("k")).unwrap();
+        let mut unsure = Unsure { made, aside: None };
+        unsure
+            .clean_up(root, Path::new("k/a/b/c"), Path::new(next))
+            .unwrap();
+        unsure.made.first
+    };
+    for (file, b_stays) in [("k/a/b/c/f", true), ("k/a/f", false)] {
+        std::fs::create_dir_all(dest.join("k/a/b/c")).unwrap();
+        std::fs::write(dest.join(file), b"theirs").unwrap();
+        assert_eq!(clean_up(parts(3, 7), ""), None);
+        assert_eq!(std::fs::read(dest.join(file)).unwrap(), b"theirs");
+        assert_eq!(dest.join("k/a/b").exists(), b_stays);
+        std::fs::remove_file(dest.join(file)).unwrap();
+    }
+    std::fs::create_dir_all(dest.join("k/a/b/c")).unwrap();
+    // The next path shares `k/a`, and the last part was never made.
+    std::fs::remove_dir(dest.join("k/a/b/c")).unwrap();
+    assert_eq!(clean_up(parts(3, 7), "k/a/x"), Some(3));
+    assert!(dest.join("k/a").exists() && !dest.join("k/a/b").exists());
+    assert_eq!(clean_up(parts(3, 3), ""), None);
+    assert!(dest.join("k").exists() && !dest.join("k/a").exists());
+}
+
+// TASK-1099. Docker and podman give 0755 to each directory that a layer needs but does not list, also to one
+// that only a whiteout makes. The target, and a directory that is there already, keep their mode.
+#[test]
+fn a_directory_that_the_layer_does_not_list_gets_mode_0755_under_any_umask() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    const CHILD: &str = "SCRATCHSMITH_TEST_UNLISTED_DIRS";
+    if std::env::var_os(CHILD).is_none() {
+        let test = "unpack::layer::tests::\
+                    a_directory_that_the_layer_does_not_list_gets_mode_0755_under_any_umask";
+        crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+        return;
+    }
+    let first = tar_entries(&[
+        ("a/b/c", Regular, 0o644, ""),
+        ("s/u/l", Symlink, 0o777, "x"),
+        ("h/i/l", Link, 0o644, "a/b/c"),
+        // Through a link of the layer, which takes the walk.
+        ("way", Symlink, 0o777, "real"),
+        ("real/", Directory, 0o711, ""),
+        ("way/v/w/f", Regular, 0o644, ""),
+        ("listed/", Directory, 0o700, ""),
+    ]);
+    let second = tar_entries(&[
+        ("w/x/.wh.y", Regular, 0o644, ""),
+        ("o/p/.wh..wh..opq", Regular, 0o644, ""),
+        ("listed/f", Regular, 0o644, ""),
+        ("there/n/f", Regular, 0o644, ""),
+    ]);
+    let layers = [(TAR, &first[..]), (TAR, &second)];
+    let made = [
+        "a", "a/b", "s", "s/u", "h", "h/i", "real/v", "real/v/w", "w", "w/x", "o", "o/p", "there/n",
+    ];
+    for umask in [0, 0o022, 0o077] {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = archive_of_layers(tmp.path(), &layers);
+        let out = tmp.path().join("out");
+        let usual = rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask));
+        std::fs::create_dir_all(out.join("there")).unwrap();
+        let done = run(&archive, &out);
+        rustix::process::umask(usual);
+        done.unwrap();
+        for path in made {
+            assert_eq!(mode_of(&out.join(path)), 0o755, "{path} under {umask:o}");
+        }
+        let kept = [("", 0o777 & !umask), ("there", 0o777 & !umask)];
+        for (path, mode) in kept.into_iter().chain([("listed", 0o700), ("real", 0o711)]) {
+            assert_eq!(mode_of(&out.join(path)), mode, "{path} under {umask:o}");
+        }
+    }
+}
+
 // TASK-996: a default ACL that closes new directories to their owner stops no unpack, and one that does
 // not close them opens no other directory.
 #[test]
@@ -399,11 +485,13 @@ fn a_directory_that_a_default_acl_closes_to_its_owner_gets_its_mode() {
         if !set_default_acl(tmp.path(), owner) {
             return crate::test_support::skip_optional("the file system has no ACLs");
         }
-        let mut layer = vec![("a/", dir, 0o755), ("a/b/", dir, 0o711), ("c/", dir, 0o500)];
-        // The owner can work in a directory that has no entry of its own only with these permissions.
-        if owner == 3 {
-            layer.push(("p/d/", dir, 0o750));
-        }
+        // `p` has no entry of its own.
+        let layer = [
+            ("a/", dir, 0o755),
+            ("a/b/", dir, 0o711),
+            ("c/", dir, 0o500),
+            ("p/d/", dir, 0o750),
+        ];
         let mut applied = Applied::default();
         let layer_tar = tar_with_modes(&layer);
         apply_layer(Cursor::new(&layer_tar), tmp.path(), &mut applied)
@@ -1280,6 +1368,138 @@ fn a_deleted_hard_link_leaves_its_owner_on_the_file() {
         vec![owned(".wh.link", 0o644, 0, 0)],
     ]);
     assert_eq!(report.privileged_paths, [privileged("/tool", 0o4755, 0, 0)]);
+}
+
+// TASK-1062. Runtimes that apply a layer over a mounted overlay, such as rootless Docker 29, copy the file for
+// the two names of a later link, and storage without overlay changes it for all. Overlay storage
+// loads none of these with a second layer.
+#[test]
+#[allow(clippy::too_many_lines)] // One table of cases.
+fn a_later_link_that_changes_a_file_leaves_its_other_names_their_earlier_rights() {
+    let file = |mode, uid| owned("a", mode, uid, 0);
+    let suid = || vec![file(0o4755, 0), link_to("b", "a", 0o4755, 0)];
+    let plain = || vec![file(0o755, 0), link_to("b", "a", 0o755, 0)];
+    let warning = |names: &str| {
+        format!(
+            "container runtimes can disagree about the mode or owner of {names}, as a later layer changes \
+             them through another name of the file, so the report lists each setuid or setgid bit that one \
+             of them can give"
+        )
+    };
+    let root = |path, mode| privileged(path, mode, 0, 0);
+    let any = |path| PrivilegedPath {
+        uid: None,
+        ..root(path, 0o4755)
+    };
+    let c = |mode, uid| link_to("c", "a", mode, uid);
+    let cases = [
+        // The mode loses the bit, gets it, or gets another one.
+        (
+            vec![suid(), vec![c(0o755, 0)]],
+            vec![root("/b", 0o4755)],
+            Some("\"/b\""),
+        ),
+        (
+            vec![plain(), vec![c(0o4755, 0)]],
+            vec![root("/a", 0o4755), root("/b", 0o4755), root("/c", 0o4755)],
+            Some("\"/b\""),
+        ),
+        (
+            vec![suid(), vec![c(0o2750, 0)]],
+            vec![root("/a", 0o2750), root("/b", 0o6755), root("/c", 0o2750)],
+            Some("\"/b\""),
+        ),
+        // Another owner, and then the first one again, which some runtimes give every name.
+        (
+            vec![suid(), vec![c(0o4755, 5)]],
+            vec![
+                privileged("/a", 0o4755, 5, 0),
+                any("/b"),
+                privileged("/c", 0o4755, 5, 0),
+            ],
+            Some("\"/b\""),
+        ),
+        (
+            vec![
+                suid(),
+                vec![c(0o4755, 5)],
+                vec![link_to("d", "c", 0o4755, 0)],
+            ],
+            vec![
+                any("/a"),
+                root("/b", 0o4755),
+                root("/c", 0o4755),
+                root("/d", 0o4755),
+            ],
+            Some("\"/a\""),
+        ),
+        // An owner goes with the bits, so without them the other owner does not count.
+        (
+            vec![
+                vec![file(0o4755, 1000), link_to("b", "a", 0o4755, 1000)],
+                vec![c(0o755, 0)],
+            ],
+            vec![privileged("/b", 0o4755, 1000, 0)],
+            Some("\"/b\""),
+        ),
+        (
+            vec![
+                vec![file(0o755, 5), link_to("b", "a", 0o755, 5)],
+                vec![c(0o4755, 0)],
+            ],
+            vec![root("/a", 0o4755), root("/b", 0o4755), root("/c", 0o4755)],
+            Some("\"/b\""),
+        ),
+        // Several names, and two links of the later layer, which share its copy.
+        (
+            vec![
+                [suid(), vec![link_to("e", "b", 0o4755, 0)]].concat(),
+                vec![c(0o4755, 0), link_to("d", "c", 0o755, 0)],
+            ],
+            vec![root("/b", 0o4755), root("/e", 0o4755)],
+            Some("\"/b\" and 1 more"),
+        ),
+        // The layer lists every name again, or deletes or replaces the others.
+        (
+            vec![suid(), vec![c(0o755, 0), link_to("b", "a", 0o755, 0)]],
+            vec![],
+            None,
+        ),
+        (
+            vec![suid(), vec![c(0o755, 0), owned(".wh.b", 0, 0, 0)]],
+            vec![],
+            None,
+        ),
+        (
+            vec![suid(), vec![c(0o755, 0), owned("b", 0o755, 0, 0)]],
+            vec![],
+            None,
+        ),
+        // Nothing changes, or only the mode and owner of a file without the bits.
+        (
+            vec![suid(), vec![c(0o4755, 0)]],
+            vec![root("/a", 0o4755), root("/b", 0o4755), root("/c", 0o4755)],
+            None,
+        ),
+        (vec![plain(), vec![c(0o700, 5)]], vec![], None),
+        // A file with one name so far, and links of one layer.
+        (vec![vec![file(0o4755, 0)], vec![c(0o755, 0)]], vec![], None),
+        (vec![[suid(), vec![c(0o755, 0)]].concat()], vec![], None),
+    ];
+    for (at, (layers, paths, unsure)) in cases.into_iter().enumerate() {
+        let loads = layers.len() == 1;
+        let report = report_of(layers);
+        assert_eq!(report.privileged_paths, paths, "case {at}");
+        // The names agree with the older list.
+        let names: Vec<_> = paths.iter().map(|p| p.path.display().to_string()).collect();
+        assert_eq!(report.stripped_setid, names, "case {at}");
+        let (links, others): (Vec<_>, Vec<_>) = report
+            .warnings
+            .into_iter()
+            .partition(|text| text.starts_with(LOWER_TARGET));
+        assert_eq!(links.len(), usize::from(!loads), "case {at}");
+        assert_eq!(others, Vec::from_iter(unsure.map(warning)), "case {at}");
+    }
 }
 
 #[test]
@@ -2399,9 +2619,16 @@ fn link_as(target: &str, name: &str, kind: tar::EntryType) -> (tar::Header, Vec<
     link
 }
 
+const LOWER_TARGET: &str =
+    "overlay storage, as Docker and podman normally use it, cannot load a layer of \
+                            the image: its hard link ";
+
 // The path and the permitted set of each file with capabilities that `layers` leave.
 fn capabilities_of(layers: Vec<Vec<(tar::Header, Vec<u8>)>>) -> Vec<(String, u64)> {
-    let report = report_of(layers);
+    let mut report = report_of(layers);
+    report
+        .warnings
+        .retain(|text| !text.starts_with(LOWER_TARGET));
     assert_eq!(report.warnings, [""; 0]);
     assert!(report.file_capabilities_complete);
     let files = report.file_capabilities.into_iter();
@@ -2596,7 +2823,7 @@ fn unsure_capabilities(layers: Vec<Vec<(tar::Header, Vec<u8>)>>, file: &str) -> 
     let report = report_of(layers);
     let warning = format!(
         "container runtimes can disagree about the file capabilities of \"{file}\" or of another name \
-         of that file, so the report can lack some"
+         of that file, so the report can be wrong about them"
     );
     assert!(report.warnings.contains(&warning), "{:?}", report.warnings);
     assert!(!report.file_capabilities_complete);
@@ -2736,6 +2963,270 @@ fn a_hard_link_with_a_blank_mode_gives_its_file_mode_0() {
         assert_eq!(report.stripped_setid, ["/again", "/f", "/h"]);
         let privileged: Vec<_> = report.privileged_paths.iter().map(|p| &p.path).collect();
         assert_eq!(privileged, ["/again", "/f", "/h"]);
+    }
+}
+
+// TASK-1098. No tested Docker or podman loads such a layer.
+#[test]
+fn an_entry_of_a_type_that_runtimes_refuse_gets_a_warning_and_its_records() {
+    let typed = |kind: u8, name: &str, mode| {
+        let mut entry = owned(name, mode, 7, 8);
+        entry.0.set_entry_type(tar::EntryType::new(kind));
+        entry
+    };
+    let warning = |name: &str, kind: &str| {
+        format!(
+            "Docker and podman refuse a layer of the image: its entry \"{name}\" has the tar type \
+             \"{kind}\", which they do not unpack"
+        )
+    };
+    for (kind, text) in [(b'7', "7"), (b'V', "V"), (b'"', "\\\""), (0xff, "\\xff")] {
+        let report = report_of(vec![vec![typed(kind, "a", 0o644)]]);
+        assert_eq!(report.warnings, [warning("a", text)]);
+        assert_eq!((report.files, report.privileged_paths.len()), (1, 0));
+        // The first of several is named, also if a later layer takes it away.
+        let layers = vec![
+            [
+                vec![typed(kind, "s", 0o4755)],
+                capable(&permits(1), typed(kind, "c", 0o755)),
+            ]
+            .concat(),
+            vec![typed(b'7', "d", 0o755), file(".wh.s", b"")],
+        ];
+        let report = report_of(layers.clone());
+        assert_eq!(report.warnings, [warning("s", text)]);
+        assert!(report.file_capabilities_complete);
+        let files: Vec<_> = report
+            .file_capabilities
+            .iter()
+            .map(|f| (&f.path, f.permitted))
+            .collect();
+        assert_eq!(files, [(&PathBuf::from("/c"), 1)], "{text}");
+        let report = report_of(layers[..1].to_vec());
+        assert_eq!(
+            report.privileged_paths,
+            [privileged("/s", 0o4755, 7, 8)],
+            "{text}"
+        );
+        // Runtimes read a whiteout by its name, whatever its type.
+        let report = report_of(vec![
+            vec![file("a", b"")],
+            vec![typed(kind, ".wh.a", 0o644)],
+        ]);
+        assert_eq!(report.warnings, [""; 0], "{text}");
+    }
+    // The old type of a plain file, and each other type that runtimes unpack.
+    let kinds = [
+        tar::EntryType::Regular,
+        tar::EntryType::Directory,
+        tar::EntryType::Symlink,
+    ];
+    let mut layer: Vec<_> = kinds
+        .map(|kind| link_as("t", &format!("{kind:?}"), kind))
+        .into();
+    layer.push(typed(0, "old", 0o644));
+    layer.push(link_as("old", "hard", tar::EntryType::Link));
+    assert_eq!(report_of(vec![layer]).warnings, [""; 0]);
+}
+
+// TASK-1098. Overlay storage of Docker and podman unpacks each layer on its own, so it finds no target that
+// only a lower layer holds. Rootless Docker 29 and storage without overlay load these with the files that
+// unpack shows.
+#[test]
+fn a_hard_link_to_a_lower_file_or_through_a_lower_link_gets_a_warning() {
+    let hard = |name, target| link_as(target, name, tar::EntryType::Link);
+    let real = || file("real/f", b"new");
+    let lower = || {
+        vec![
+            file("real/f", b"old"),
+            file("real/g", b"old"),
+            symlink("link", "real"),
+            symlink("sym", "real/f"),
+        ]
+    };
+    let plain = "has a file of a lower layer as its target";
+    let through = "reaches its target through a symlink of a lower layer";
+    for (layer, want) in [
+        (vec![hard("x", "real/f")], Some(("x", "real/f", plain))),
+        (vec![hard("x", "sym")], Some(("x", "sym", plain))),
+        (vec![hard("x", "link/f")], Some(("x", "link/f", through))),
+        (
+            vec![dir("real"), real(), hard("x", "link/f")],
+            Some(("x", "link/f", through)),
+        ),
+        (
+            vec![dir("real"), real(), hard("x", "real/g")],
+            Some(("x", "real/g", plain)),
+        ),
+        // The layer writes the target only after the link.
+        (
+            vec![hard("x", "real/f"), real()],
+            Some(("x", "real/f", plain)),
+        ),
+        // The first of several is named.
+        (
+            vec![hard("x", "real/f"), hard("y", "link/f")],
+            Some(("x", "real/f", plain)),
+        ),
+        // Through a link of the layer to one of a lower layer.
+        (
+            vec![real(), symlink("own", "link"), hard("x", "own/f")],
+            Some(("x", "own/f", through)),
+        ),
+        // The layer holds all that these need.
+        (vec![real(), hard("x", "real/f")], None),
+        (vec![real(), hard("x", "/real/./f"), hard("y", "x")], None),
+        (
+            vec![real(), symlink("own", "real"), hard("x", "own/f")],
+            None,
+        ),
+        (
+            vec![
+                dir("n"),
+                symlink("own", "n"),
+                file("own/f", b""),
+                hard("x", "n/f"),
+            ],
+            None,
+        ),
+        (
+            vec![
+                dir("n"),
+                symlink("own", "n"),
+                file("own/f", b""),
+                hard("x", "own/f"),
+            ],
+            None,
+        ),
+        (
+            vec![dir("link"), file("link/f", b""), hard("x", "link/f")],
+            None,
+        ),
+        (vec![symlink("l", "gone"), hard("x", "l")], None),
+    ] {
+        let want: Vec<_> = want
+            .iter()
+            .map(|(link, target, why)| format!("{LOWER_TARGET}\"{link}\" to \"{target}\" {why}"))
+            .collect();
+        let shape: Vec<_> = layer
+            .iter()
+            .map(|(header, _)| header.path().unwrap())
+            .collect();
+        assert_eq!(
+            report_of(vec![lower(), layer.clone()]).warnings,
+            want,
+            "{shape:?}"
+        );
+    }
+    // In one layer, and in the first of two.
+    let own = || [lower(), vec![hard("x", "link/f"), hard("y", "sym")]].concat();
+    assert_eq!(report_of(vec![own()]).warnings, [""; 0]);
+    assert_eq!(
+        report_of(vec![own(), vec![file("z", b"")]]).warnings,
+        [""; 0]
+    );
+}
+
+// Overlay storage finds the target of a link that the layer itself holds, whatever way its links lead
+// there. Some runtimes refuse the rows that store a path twice, for that reason alone.
+#[test]
+fn a_hard_link_to_a_file_of_its_own_layer_gets_no_warning() {
+    let hard = |name, target| link_as(target, name, tar::EntryType::Link);
+    let fifo = |name| link_as("x", name, tar::EntryType::Fifo);
+    let base = || {
+        vec![
+            dir("n"),
+            symlink("own", "n"),
+            file("real/f", b"x"),
+            hard("own/h", "real/f"),
+        ]
+    };
+    for more in [
+        vec![hard("y", "n/h")],
+        vec![hard("y", "own/h")],
+        vec![hard("own/i", "n/h"), hard("n/j", "own/i"), hard("y", "n/j")],
+        // Through a second link, an absolute one, one with `..`, and another name of a link.
+        vec![
+            symlink("two", "own"),
+            hard("two/i", "own/h"),
+            hard("y", "n/i"),
+        ],
+        vec![
+            symlink("abs", "/n"),
+            hard("abs/i", "own/h"),
+            hard("y", "/n/i"),
+        ],
+        vec![
+            symlink("real/up", "../n"),
+            hard("real/up/i", "n/h"),
+            hard("y", "n/i"),
+        ],
+        vec![hard("own2", "own"), hard("own2/i", "n/h"), hard("y", "n/i")],
+        // A directory, link or FIFO that lands elsewhere, and a file that the layer has twice.
+        vec![file("own/d/f", b""), hard("y", "n/d/f")],
+        vec![symlink("own/s", "h"), hard("y", "n/s"), hard("z", "y")],
+        vec![fifo("own/p"), hard("own/q", "n/p"), hard("y", "n/q")],
+        vec![file("own/h", b"new"), hard("y", "n/h")],
+        vec![
+            file("real/f", b"new"),
+            hard("y", "real/f"),
+            hard("z", "own/h"),
+        ],
+        // The other names are gone.
+        vec![file("real", b""), hard("y", "n/h")],
+        vec![
+            file(".wh..wh.plnk/1.2", b""),
+            hard("own/i", ".wh..wh.plnk/1.2"),
+            hard("y", ".wh..wh.plnk/1.2"),
+        ],
+    ] {
+        let layer = [base(), more].concat();
+        let shape: Vec<_> = layer
+            .iter()
+            .map(|(header, _)| header.path().unwrap())
+            .collect();
+        let lower = vec![
+            file("real/f", b"old"),
+            file("n/h", b"old"),
+            file("n/i", b"old"),
+        ];
+        for layers in [vec![layer.clone()], vec![lower, layer.clone()]] {
+            let mut warnings = report_of(layers).warnings;
+            warnings.retain(|text| text.starts_with(LOWER_TARGET));
+            assert_eq!(warnings, [""; 0], "{shape:?}");
+        }
+    }
+}
+
+// TASK-1117. Docker and podman give mode 0 to each of these.
+#[test]
+fn a_file_or_device_with_a_blank_mode_gets_mode_0() {
+    use tar::EntryType::{Block, Char, Fifo, Regular, Symlink};
+    for mode in [[0; 8], [b' '; 8]] {
+        let blank = |name, kind| {
+            let (mut entry, body) = node(name, kind, *b"0000001\0", *b"0000003\0");
+            entry.as_old_mut().mode = mode;
+            (entry, body)
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut full, _) = blank("full", Regular);
+        full.set_size(1);
+        let layer = raw_layer(vec![
+            (full, b"x".to_vec()),
+            blank("empty", Regular),
+            blank("fifo", Fifo),
+            blank("char", Char),
+            blank("block", Block),
+            blank_mode("link", Symlink, "listed", mode),
+            owned("listed", 0o640, 0, 0),
+        ]);
+        apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+        for name in ["full", "empty", "fifo", "char", "block"] {
+            assert_eq!(mode_of(&tmp.path().join(name)), 0, "{name} {mode:?}");
+        }
+        // Nothing reaches the target of a symlink.
+        assert_eq!(mode_of(&tmp.path().join("listed")), 0o640);
+        assert_eq!(std::fs::metadata(tmp.path().join("full")).unwrap().len(), 1);
     }
 }
 
