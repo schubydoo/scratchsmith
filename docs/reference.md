@@ -688,12 +688,11 @@ address, also not to one on your own host:
 - The check if the registry has a blob: scratchsmith uploads the blob.
 
 A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it can redirect these requests to any
-`http` address.
-See [Security changes](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address).
+`http` address. See [Security changes](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address).
 
-Without a login, except at Docker Hub, scratchsmith asks `/v2/` for the token server too. If that server is on another host than
-the registry, scratchsmith asks it for an anonymous token. For a registry with `https`, scratchsmith sends
-these requests, and each redirect of them, only to `https` addresses. The host can be any, also one in
+Without a login, for a registry other than Docker Hub, scratchsmith asks `/v2/` for the token server too. If
+that server is on another host than the registry, scratchsmith asks it for an anonymous token. For a
+registry with `https`, scratchsmith sends these requests, and each redirect of them, only to `https` addresses. The host can be any, also one in
 your own network. If scratchsmith refuses an address, or the request for the token fails, scratchsmith
 prints a warning with the reason and goes on without a token. The command then fails only if the registry
 needs one. At Docker Hub, or a token server at the registry's own address, there is no such warning about the

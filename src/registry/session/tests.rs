@@ -128,6 +128,16 @@ fn a_generic_registry_client_error_reads_as_plain_text() {
     assert_eq!(registry_error(err).to_string(), r#"a \"b\" https://h/"#);
 }
 
+#[test]
+fn a_registry_error_shows_the_text_of_each_cause_once() {
+    let cause = std::io::Error::other(anyhow::anyhow!("refused").context("connect"));
+    let err = OciDistributionError::TransportError(Box::new(cause));
+    assert_eq!(
+        registry_error(err).to_string(),
+        "HTTP transport error: connect: refused"
+    );
+}
+
 // TASK-815. Each error on the way of a login, for a realm or a redirect with a secret in it.
 // `{port}` is the mock's port.
 #[test]

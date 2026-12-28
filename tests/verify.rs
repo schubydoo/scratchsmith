@@ -18,6 +18,10 @@ const INDEX_MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
 const PATTERN: &str = r"^https://github\.com/you/app/\.github/workflows/release\.yml@";
 
+// Its `)` closes no group.
+const BAD_PATTERN: &str = "^a)|(b";
+const BAD_PATTERN_ERROR: &str = "error: the pattern ^a)|(b is not a valid regular expression";
+
 fn digest_of(body: &str) -> String {
     format!("sha256:{}", common::sha256_hex(body.as_bytes()))
 }
@@ -81,7 +85,8 @@ fn verify(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         .env("PATH", fake_tools(dir, &[("cosign", FAKE_COSIGN)]))
         .env("ASKED", dir.join("asked"))
         // No Docker config, so the registry read is anonymous.
-        .env("HOME", dir);
+        .env("HOME", dir)
+        .env_remove("DOCKER_CONFIG");
     for (key, value) in env {
         cmd.env(key, value);
     }
@@ -378,6 +383,170 @@ fn a_usage_refusal_exits_2_before_cosign_runs() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
         assert_eq!(asked(tmp.path()), "", "{args:?}: cosign was called");
     }
+}
+
+#[test]
+fn a_pattern_with_an_unmatched_parenthesis_exits_1_before_any_request() {
+    let (rt, server) = mock_registry();
+    let tag = format!("{}/app:1", server.address());
+    let requests = || rt.block_on(server.received_requests()).unwrap().len();
+    let run = |pattern| {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = [
+            &tag,
+            "--certificate-identity-regexp",
+            pattern,
+            "--certificate-oidc-issuer",
+            ISSUER,
+        ];
+        let out = verify(tmp.path(), &args, &[]);
+        (out.status.code(), text(&out).1, asked(tmp.path()))
+    };
+    let (code, stderr, asked) = run(BAD_PATTERN);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.starts_with(BAD_PATTERN_ERROR), "{stderr}");
+    assert_eq!(requests(), 0, "the registry was asked");
+    assert_eq!(asked, "", "cosign was called");
+    // The count sees a request.
+    assert_eq!(run(PATTERN).0, Some(0));
+    assert!(requests() > 0);
+}
+
+// With `--sbom`, the refusal of an index (exit 2) comes first, and that needs the registry.
+#[test]
+fn with_sbom_an_index_is_refused_before_an_invalid_pattern() {
+    let (_rt, server) = mock_registry();
+    let host = server.address().to_string();
+    for (image, code, says) in [
+        (
+            format!("{host}/app:multi"),
+            2,
+            format!("error: {host}/app:multi is an image index."),
+        ),
+        (format!("{host}/app:1"), 1, BAD_PATTERN_ERROR.to_string()),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = [
+            &image,
+            "--certificate-identity-regexp",
+            BAD_PATTERN,
+            "--certificate-oidc-issuer",
+            ISSUER,
+            "--sbom",
+        ];
+        let out = verify(tmp.path(), &args, &[]);
+        let (_, stderr) = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{stderr}");
+        assert!(stderr.starts_with(&says), "{stderr}");
+        assert_eq!(asked(tmp.path()), "version\n", "no check ran");
+    }
+}
+
+// It counts as no login, and the exit code is the one without it.
+#[test]
+fn a_docker_config_that_cannot_be_read_warns_once() {
+    let (_rt, server) = mock_registry();
+    let local = format!("{}/app:1", server.address());
+    // Docker Hub's login is looked up under two names. The proxy keeps the request on this host.
+    let hub = "docker.io/you/app:1";
+    // `None` for the content makes a folder, which root cannot read as a file either.
+    for (content, warns) in [
+        (Some("{\"auths\": s3cret"), true),
+        (Some("{\"auths\": \"s3cret\"}"), true),
+        (None, true),
+        (Some("{}"), false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config.json");
+        match content {
+            Some(content) => std::fs::write(&config, content).unwrap(),
+            None => std::fs::create_dir(&config).unwrap(),
+        }
+        let dir = tmp.path().to_str().unwrap();
+        for (image, code) in [(local.as_str(), 0), (hub, 1)] {
+            let (stderr, got) = verify_with_config(tmp.path(), image, dir);
+            assert_eq!(got, Some(code), "{content:?} {image}: {stderr}");
+            let warning = format!(
+                "warning: the Docker configuration {} cannot be read or parsed, so scratchsmith \
+                 goes on without a login\n",
+                config.display()
+            );
+            assert_eq!(
+                stderr.matches(&warning).count(),
+                usize::from(warns),
+                "{content:?} {image}: {stderr}"
+            );
+            assert!(!stderr.contains("s3cret"), "{stderr}");
+        }
+    }
+    // A link to nothing, as to a secret that is not mounted.
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing", tmp.path().join("config.json")).unwrap();
+    let (stderr, got) = verify_with_config(tmp.path(), &local, tmp.path().to_str().unwrap());
+    assert_eq!(got, Some(0), "{stderr}");
+    assert!(stderr.contains("cannot be read or parsed"), "{stderr}");
+    // No file: a folder that is not there, one with no file, and a path that is no folder.
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("missing");
+    for dir in [missing.as_path(), tmp.path(), Path::new("/dev/null")] {
+        let (stderr, got) = verify_with_config(tmp.path(), &local, dir.to_str().unwrap());
+        assert_eq!(got, Some(0), "{stderr}");
+        assert!(!stderr.contains("Docker configuration"), "{stderr}");
+    }
+}
+
+fn verify_with_config(dir: &Path, image: &str, config: &str) -> (String, Option<i32>) {
+    let args = [
+        image,
+        "--certificate-identity",
+        "me@example.com",
+        "--certificate-oidc-issuer",
+        ISSUER,
+    ];
+    let env = [
+        ("DOCKER_CONFIG", config),
+        ("HTTPS_PROXY", "http://127.0.0.1:1"),
+        ("https_proxy", "http://127.0.0.1:1"),
+        ("NO_PROXY", "127.0.0.1"),
+        ("no_proxy", "127.0.0.1"),
+    ];
+    let out = verify(dir, &args, &env);
+    (text(&out).1, out.status.code())
+}
+
+#[test]
+fn a_wrong_digest_is_reported_once() {
+    use wiremock::matchers::{method, path};
+    let (rt, server) = mock_registry();
+    let asked_for = format!("sha256:{}", "1".repeat(64));
+    let answer = wiremock::ResponseTemplate::new(200)
+        .set_body_raw(IMAGE_MANIFEST, "application/vnd.oci.image.manifest.v1+json");
+    rt.block_on(
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!("/v2/app/manifests/{asked_for}")))
+            .respond_with(answer)
+            .mount(&server),
+    );
+    let image = format!("{}/app@{asked_for}", server.address());
+    let tmp = tempfile::tempdir().unwrap();
+    let id = ["--certificate-identity", "x"];
+    let args = [
+        &[image.as_str()][..],
+        &id,
+        &["--certificate-oidc-issuer", ISSUER],
+    ]
+    .concat();
+    let out = verify(tmp.path(), &args, &[]);
+    let (_, stderr) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "error: pulling the manifest for {image}: Digest error: Invalid digest. Expected \
+             {asked_for}, got {}\n",
+            digest_of(IMAGE_MANIFEST)
+        )
+    );
 }
 
 #[test]
