@@ -25,7 +25,8 @@
 ///   jobs that run the suite on a PR.
 /// - `ci.yml` allows unprivileged user namespaces in those two jobs, so `unshare -r` works for
 ///   `tests/differential.rs` and `tests/differential_musl.rs`, and a pid namespace inside one
-///   (`unshare -Urpf --mount-proc`) for the PID 1 signal test in `src/proc.rs`.
+///   (`unshare -Urpf --mount-proc`) for the PID 1 signal test in `src/proc.rs`. Under `unshare -rm`,
+///   the kernel lets it mount a `ramfs`, which has no ACLs, for a test in `tests/pack.rs`.
 /// - `ci.yml` installs `musl-tools` in those two jobs, which gives `musl-gcc`, musl's loader
 ///   at `/lib/ld-musl-x86_64.so.1` and its `libc.so`.
 /// - A dpkg database (`dpkg-query` and `/var/lib/dpkg/status`) ships on `ubuntu-latest`, which
@@ -43,7 +44,9 @@
 /// - `ci.yml` installs `cosign` in both suite jobs, for the test in `tests/pack.rs` that signs a
 ///   pushed image with a local key.
 /// - Both suite jobs and `msrv` run as the runner's non-root user, so a directory with mode `000`
-///   is unreadable.
+///   is unreadable. That user is in more groups than its own, as the Docker tests run without
+///   `sudo`, so a test can give a file another group.
+/// - The temporary directory of `ubuntu-latest` is on ext4, which has POSIX ACLs.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
 /// - `openssl` ships on `ubuntu-latest`, for the test server in `src/registry/session/tests.rs`
 ///   whose certificate is not trusted, and for the certificate of `https_front`.

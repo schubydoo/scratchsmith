@@ -22,9 +22,9 @@ mod common;
 use common::differential::{chroot_available, in_rootfs, run, text};
 use common::{
     cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
-    skip_optional, skip_required, small_fixture, small_program, static_cc_available,
-    strip_available, syft_available, tool_available, unique_name, upx_available, walk_contains,
-    DockerCleanup, FAKE_SYFT,
+    skip_optional, skip_required, small_fixture, small_fixture_str, small_program,
+    static_cc_available, strip_available, syft_available, tool_available, unique_name,
+    upx_available, walk_contains, DockerCleanup, FAKE_SYFT,
 };
 
 // One Docker test of a process at a time: they share the daemon, and the smoke runs have time
@@ -104,6 +104,139 @@ fn scan_runs_or_fails_with_a_clear_error() {
         assert!(!out.status.success(), "missing grype must fail, not skip");
         assert!(String::from_utf8_lossy(&out.stderr).contains("grype not found"));
     }
+}
+
+// `unshare -r` maps only one user and one group, so the kernel refuses to give the archive any other
+// one, and shows each other group as one number. With `--map-auto`, that number is a group too.
+#[test]
+fn an_archive_that_cannot_keep_the_group_of_the_old_file_loses_bits_and_warns() {
+    let Some(app) = small_fixture_str() else {
+        return skip_required("no small fixture");
+    };
+    let own = rustix::process::getegid();
+    let groups = rustix::process::getgroups().unwrap();
+    let Some(other) = groups.into_iter().find(|group| *group != own) else {
+        return skip_required("this user is in one group only");
+    };
+    if !replaces_with_fewer_bits(&["-r"], app, own.as_raw(), other.as_raw()) {
+        return skip_required("no unprivileged user namespace for `unshare -r`");
+    }
+    let all = ["--map-auto", "--map-root-user"];
+    if !replaces_with_fewer_bits(&all, app, own.as_raw(), other.as_raw()) {
+        skip_optional("no `unshare --map-auto`");
+    }
+}
+
+// `false` if this host has no `unshare` with these flags.
+fn replaces_with_fewer_bits(flags: &[&str], app: &str, own: u32, other: u32) -> bool {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    const ACL: &str = "system.posix_acl_access";
+    let unshare = |program: &str| {
+        let mut command = Command::new("unshare");
+        command.args(flags).arg(program);
+        command
+    };
+    if !unshare("true").output().is_ok_and(|o| o.status.success()) {
+        return false;
+    }
+    // `may` for the entry `tag`, a user (2) or a group (8) that has no mapping, and read for all others.
+    let acl = |tag: u8, may: u8| {
+        let all = u32::MAX;
+        let named = (tag, may, 3_999_999_999);
+        let mut entries = [
+            (1, 6, all),
+            (4, 4, all),
+            named,
+            (0x10, 4, all),
+            (0x20, 4, all),
+        ];
+        entries.sort_by_key(|entry| entry.0);
+        let mut acl = vec![2, 0, 0, 0];
+        for (tag, may, id) in entries {
+            acl.extend([tag, 0, may, 0]);
+            acl.extend(u32::to_le_bytes(id));
+        }
+        acl
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("app.tar");
+    let bin = env!("CARGO_BIN_EXE_scratchsmith");
+    for (old, new, of_dir, of_file, acl) in [
+        (0o640, 0o600, own, other, None),
+        (0o664, 0o644, own, other, None),
+        (0o644, 0o644, own, other, None),
+        (0o640, 0o600, other, other, None),
+        (0o604, 0o600, own, other, None),
+        (0o644, 0o644, own, own, Some(acl(2, 4))),
+        (0o644, 0o600, own, own, Some(acl(2, 0))),
+        (0o644, 0o600, own, own, Some(acl(8, 0))),
+    ] {
+        chown(tmp.path(), None, Some(of_dir)).unwrap();
+        let setgid = PermissionsExt::from_mode(0o2700);
+        std::fs::set_permissions(tmp.path(), setgid).unwrap();
+        std::fs::write(&out, "the previous archive").unwrap();
+        chown(&out, None, Some(of_file)).unwrap();
+        std::fs::set_permissions(&out, PermissionsExt::from_mode(old)).unwrap();
+        if let Some(acl) = &acl {
+            let flags = rustix::fs::XattrFlags::empty();
+            match rustix::fs::setxattr(&out, ACL, acl, flags) {
+                Err(rustix::io::Errno::NOTSUP) => {
+                    skip_required("the file system has no ACLs");
+                    return true;
+                }
+                set => set.unwrap(),
+            }
+        }
+        // The second pack replaces the archive of the first, which has nothing more to lose.
+        for warns in [old != new, false] {
+            let packed = run(unshare(bin).args(["pack", app, "--oci-archive"]).arg(&out));
+            assert!(packed.status.success(), "{}", text(&packed));
+            let said = String::from_utf8_lossy(&packed.stderr);
+            let want = format!(
+                "warning: could not keep the group or the ACL of the old {}, so the new \
+                 archive has mode {new:o} and not {old:o}. To let others read it, use chmod. To \
+                 let only a group read it, first use chgrp to give it a group that you are in\n",
+                out.display()
+            );
+            let case = format!("{flags:?} {old:o} {of_dir} {of_file} {acl:?}: {said}");
+            assert_eq!(said.contains(&want), warns, "{case}");
+            assert_eq!(said.contains("could not keep"), warns, "{case}");
+            let meta = std::fs::metadata(&out).unwrap();
+            assert_eq!((meta.mode() & 0o7777, meta.gid()), (new, of_dir), "{case}");
+            let kept = rustix::fs::getxattr(&out, ACL, &mut [0; 256][..]);
+            assert_eq!(kept, Err(rustix::io::Errno::NODATA), "{case}");
+        }
+        std::fs::remove_file(&out).unwrap();
+    }
+    true
+}
+
+#[test]
+fn a_replaced_archive_on_a_file_system_without_acls_keeps_its_permission_bits() {
+    let Some(app) = small_fixture_str() else {
+        return skip_required("no small fixture");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let on_ramfs = |script: &str| {
+        let mut command = Command::new("unshare");
+        let mount = "mount -t ramfs none \"$1\" && cd \"$1\" && ";
+        command
+            .args(["-rm", "sh", "-c", &format!("{mount}{script}"), "sh"])
+            .arg(tmp.path())
+            .args([env!("CARGO_BIN_EXE_scratchsmith"), app]);
+        command
+    };
+    if !on_ramfs("true").output().is_ok_and(|o| o.status.success()) {
+        return skip_required("no ramfs in an unprivileged user namespace");
+    }
+    let replace =
+        "echo old > app.tar && chmod 640 app.tar && \"$2\" pack \"$3\" --oci-archive app.tar \
+                   >/dev/null && stat -c %a app.tar";
+    let out = run(&mut on_ramfs(replace));
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(out.stdout, b"640\n", "{}", text(&out));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!said.contains("could not keep"), "{said}");
 }
 
 #[test]

@@ -17,6 +17,7 @@ an input since that version.
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
 | 2.9.2 | `verify` | [An empty identity or issuer](#an-empty-identity-or-issuer), whatever version of cosign you have | `1` |
+| 2.9.2 | `pack` | `--oci-archive`: a replaced archive that [cannot keep the group or ACL of the old file](#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file) can get fewer permissions | warning |
 | 2.9.2 | `unpack` | `privileged_paths` keeps the setuid and setgid bits of [a file that a later layer links again](#a-setuid-file-that-a-later-layer-links-again) | none |
 | 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address): a redirect of an upload, a manifest push, a manifest read by its tag or `/v2/`, or a token server for an anonymous token | `1`, or a warning if the command can go on |
 | 2.9.1 | `pack`, `index`, `verify` | [A manifest or image config over 16 MiB](#a-manifest-or-image-config-over-16-mib-from-a-registry) from a registry: a manifest for `index` and `verify`, an image config for `index`. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address | `1` |
@@ -659,6 +660,27 @@ image.
 - **Also hits:** an archive on a pipe that holds such text by chance, about once in each 5 to 6 MiB.
 - **What to do:** give `--oci-archive` a file path. [An archive on a
   stream](ci.md#an-archive-on-a-stream-in-github-actions) has the details.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### An OCI archive that cannot keep the group or ACL of the old file
+
+</summary>
+
+- **Changed in:** 2.9.2
+- **Before:** through 2.9.1, `pack --oci-archive` over an existing file kept its permission bits, but
+  the archive had the group of a new file and lost the ACL of the old one.
+- **Now:** the archive keeps the group and the access ACL too. If `pack` cannot keep one of them, the
+  archive has no ACL. Its group and all other users then both get only the permissions that the old file
+  gave to its group, to all other users, and to each user and group that its ACL names, or none if `pack`
+  cannot read the ACL. If this changes the bits, a warning names the archive. The exit code is the same.
+- **Also hits:** a shared directory where you replace the archive of another user, whose group you are not
+  in. A group, or all other users, that could read the new archive before can then no longer read it.
+- **What to do:** set the bits with `chmod`. For one group only, first use `chgrp` to give the archive a
+  group that you are in. Later packs normally keep both.
 
 </details>
 
