@@ -332,8 +332,9 @@ pub struct Cli {
     #[arg(long, value_enum, value_name = "SHELL")]
     pub completions: Option<Shell>,
     /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
-    /// check of a push, a stored registry login that is not used, and the environment variables
-    /// that a --cgo-confine build does not get, or gets with another value.
+    /// check of a push, a stored registry login that is not used, a refused registry token that was
+    /// replaced, and the environment variables that a --cgo-confine build does not get, or gets
+    /// with another value.
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]
@@ -418,8 +419,9 @@ pub struct PackArgs {
     #[arg(long = "healthcheck", value_name = "CMD", allow_hyphen_values = true)]
     pub healthcheck: Vec<String>,
     /// Strip symbols from the binary and libraries (strip --strip-unneeded; for another
-    /// architecture, the target's binutils strip or llvm-strip). Of a program from
-    /// --add-binary, only the libraries are stripped.
+    /// architecture, the target's binutils strip or llvm-strip). A file from
+    /// --add-binary keeps its symbols, unless pack also stages it at the same path as a
+    /// library of the image.
     #[arg(long)]
     pub strip: bool,
     /// Compress the packed binary with UPX (it self-decompresses at runtime). Not with
