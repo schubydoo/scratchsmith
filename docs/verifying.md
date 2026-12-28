@@ -180,7 +180,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 
 - **Identity:** give exactly one of `--certificate-identity` (an exact value) and
   `--certificate-identity-regexp` (a pattern). An empty identity or issuer
-  [is refused](security-changes.md#an-empty-identity-or-issuer), whatever version of cosign you have.
+  [is refused](security-changes.md#an-empty-identity-or-issuer) with exit `1`, whatever version of cosign
+  you have. An empty pattern exits `2`.
 - **What the pattern accepts:** the pattern above ends after the `@`, so it accepts every branch and tag of
   that workflow. To accept only version tags, end it with
   `@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$`. To accept one branch, end it with `@refs/heads/main$`.
@@ -212,7 +213,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   does, under the same rules (see [Reference](reference.md#registry-connections)).
 
 It exits `0` when every check passed, `1` when a check failed or could not run (for example the
-image is not found), and `2` when the command line is refused.
+image is not found) or the identity or issuer is empty, and `2` when the command line is refused for
+another reason.
 
 A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.

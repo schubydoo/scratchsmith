@@ -917,7 +917,7 @@ A realm is the token server that a registry names for logins.
   `--certificate-identity` or `--certificate-oidc-issuer`. Through 2.9.1, `verify` then could exit `0`
   for another signer.
 - **Now:** `verify` refuses an empty value itself and exits `1`, whatever version of cosign you have. The
-  error names the empty option.
+  error names the empty option. `--sbom` on an index and a bad image reference still exit `2`.
 - **Also hits:** a job whose variable for one of the two is not set, or that leaves the issuer empty to
   accept any issuer.
 - **What to do:** set both values. [With `scratchsmith verify`](verifying.md#with-scratchsmith-verify) shows
