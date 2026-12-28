@@ -78,3 +78,13 @@ jobs:
           # whole resolve -> stage -> assemble path plus ldconfig work inside the toolbox.
           docker run --rm scratchsmith-toolbox:ci pack --oci-archive /tmp/out.oci.tar /usr/bin/id
           echo "toolbox packed /usr/bin/id daemonlessly"
+      # verify looks the digest up in the registry itself and then runs cosign, so this proves that
+      # both find certificates in the image. It needs no login, because the image is public.
+      - name: The toolbox reaches a registry with its own certificates
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh scratchsmith-toolbox:ci -c 'test -s "$SSL_CERT_FILE"' \
+            || { echo "::error::SSL_CERT_FILE of the toolbox names no file with content"; exit 1; }
+          docker run --rm scratchsmith-toolbox:ci verify ghcr.io/schubydoo/scratchsmith:latest \
+            --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com

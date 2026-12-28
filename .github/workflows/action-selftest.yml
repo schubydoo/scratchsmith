@@ -848,6 +848,28 @@ jobs:
           [ -n "$ROOTFS" ] || { echo "::error::the pack with a hook's workflow commands set no rootfs output"; exit 1; }
           echo "$REPORT" | jq -e '.staged_dir' >/dev/null || { echo "::error::the report output did not parse after the hook's commands"; exit 1; }
           echo "the pack survived a hook's workflow commands"
+      # Each output must arrive whole, and the action must remove the folder of its download.
+      - name: Make a temporary directory for the next step
+        run: mkdir "$RUNNER_TEMP/selftest-tmp"
+      - name: Pack into a directory with a line break in its name → rootfs
+        id: lines
+        uses: $/
+        env:
+          TMPDIR: ${{ runner.temp }}/selftest-tmp
+        with:
+          binary: /usr/bin/id
+          output: "./staged-lines/one\nrootfs=two"
+      - name: Assert the rootfs output is the whole path and no download is left
+        env:
+          IMAGE: ${{ steps.lines.outputs.image }}
+          ROOTFS: ${{ steps.lines.outputs.rootfs }}
+        run: |
+          set -euo pipefail
+          [ "$ROOTFS" = $'./staged-lines/one\nrootfs=two' ] || { echo "::error::the rootfs output is not the whole path"; printf '%s\n' "$ROOTFS"; exit 1; }
+          [ -z "$IMAGE" ] || { echo "::error::a pack with output set the image output"; exit 1; }
+          left="$(find "$RUNNER_TEMP/selftest-tmp" -name 'checksums.txt*')"
+          [ -z "$left" ] || { echo "::error::the action left its download behind"; echo "$left"; exit 1; }
+          echo "outputs and temporary folder verified"
       # version picks the release to download. This step is LAST on purpose: every step above
       # runs the default release, and an older binary must not be the one they exercise. An
       # older release than the default proves the input is honored and not just accepted.

@@ -334,6 +334,8 @@ also these:
 - `scripts/check_markdown_links.py`: checks the links in the Markdown files that lead to a file or
   heading of this repository, and that no old anchor in `scripts/docs_anchors.txt` is lost
 - `scripts/check_changesets.py`: checks the changesets
+- `scripts/check_output_writes.py`: checks that no value written to `$GITHUB_OUTPUT` or
+  `$GITHUB_ENV` can hold a line break that starts a new entry
 
 Where one of the scripts cannot be sure, it only warns. Any other fault fails the `lint` job.
 
