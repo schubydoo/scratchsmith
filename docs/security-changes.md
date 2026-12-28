@@ -16,6 +16,7 @@ an input since that version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
+| 2.9.3 | `graph` | With `--sysroot`, a [search path file of musl's loader over 1 MiB](#sysroot-musl-path-file-past-its-limit) | `1` |
 | 2.9.2 | `verify` | [An empty identity or issuer](#an-empty-identity-or-issuer), whatever version of cosign you have | `1` |
 | 2.9.2 | `pack` | `--oci-archive`: a replaced archive that [cannot keep the group or ACL of the old file](#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file) can get fewer permissions | warning |
 | 2.9.2 | `unpack` | `privileged_paths` keeps the setuid and setgid bits of [a file that a later layer links again](#a-setuid-file-that-a-later-layer-links-again) | warning |
@@ -414,6 +415,25 @@ image.
 
 - **Also hits:** a far larger database than usual (20,000 dpkg packages take a few seconds).
 - **What to do:** pack with `--packages none`.
+
+</details>
+
+<details markdown="1" id="sysroot-musl-path-file-past-its-limit">
+<summary markdown="block">
+
+### A `--sysroot` search path file of musl's loader past its limit
+
+</summary>
+
+- **Changed in:** 2.9.3
+- **Before:** through 2.9.2, `graph` read the root's `/etc/ld-musl-<arch>.path` whole, whatever its size.
+  A crafted file of 16 MiB took 1.6 GB of memory, and a larger one could take all memory of the host.
+- **Now:** for a musl program, `graph` exits `1` and names the file if it holds more than 1 MiB before its
+  first NUL byte, where musl stops reading. The host's own file has no limit. `pack` takes no musl program
+  with `--sysroot`.
+- **Also hits:** a valid file with more than 1 MiB of directories, which musl's loader reads. No normal
+  root has one.
+- **What to do:** remove the directories that the program does not need, or repeats, from the file.
 
 </details>
 

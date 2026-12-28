@@ -3767,13 +3767,30 @@ fn find_fitting(
 // an ELF, or cannot be read, fits here, and the checks after the pick report it as before. A
 // path that is not a regular file is never opened: a FIFO with no writer blocks the open.
 fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
+    has_arch(source, root, path, |info| info.has_arch_of(binary))
+}
+
+// `arch_fits`, and glibc's loader takes the byte order and the ARM float type too. Only for the choice
+// between copies: a misfit in these two gets no warning.
+fn loader_takes(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
+    has_arch(source, root, path, |info| {
+        info.has_arch_of(binary) && info.has_abi_of(binary)
+    })
+}
+
+fn has_arch(
+    source: &dyn LinkInfoSource,
+    root: &Path,
+    path: &Path,
+    fits: impl Fn(&ElfInfo) -> bool,
+) -> bool {
     #[cfg(test)]
     let _swapped = tests::swap_before("arch_fits");
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return true;
     }
     match source.read_regular_in(root, path) {
-        Ok(Some(info)) => info.is_64 == binary.is_64 && info.machine == binary.machine,
+        Ok(Some(info)) => fits(&info),
         _ => true,
     }
 }
@@ -3794,6 +3811,38 @@ fn arch_label(is_64: bool, machine: u16) -> String {
         if is_64 { 64 } else { 32 },
         goblin::elf::header::machine_to_str(machine)
     )
+}
+
+// A warning for each name in `resolution` that ends in `/` or `/.` after a file. No loader opens such a
+// path, nor does the kernel, but the walks find the file in a `--sysroot` root. On the host they do not.
+fn slash_warnings(resolution: &Resolution) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if resolution.sysroot.is_host() {
+        return warnings;
+    }
+    let end = |name: &str| ["/", "/."].into_iter().find(|end| name.ends_with(end));
+    let interp = resolution.interpreter.as_ref();
+    let interp = interp.map(|interp| interp.image_path.to_string_lossy());
+    if let Some((interp, end)) = interp.and_then(|interp| Some((interp.clone(), end(&interp)?))) {
+        warnings.push(format!(
+            "the loader path `{}` ends in `{end}` after a file, so the kernel cannot open it and the \
+             program cannot start. Link the program with a loader path without that end",
+            escape_for_display(&interp)
+        ));
+    }
+    for edge in &resolution.edges {
+        let Some(end) = end(&edge.soname).filter(|_| edge.declared && edge.to.is_some()) else {
+            continue;
+        };
+        let warning = format!(
+            "{} needs `{}`, which ends in `{end}` after a file, so the loader cannot open the library. \
+             Link it with a name without that end",
+            printable(&edge.from),
+            escape_for_display(&edge.soname)
+        );
+        push_unique(&mut warnings, warning);
+    }
+    warnings
 }
 
 // Reroot an absolute path inside the sysroot. Paths already under the root (e.g.

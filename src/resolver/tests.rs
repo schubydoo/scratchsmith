@@ -792,6 +792,8 @@ pub(super) fn elf(
         soname: None,
         is_64: true,
         machine: goblin::elf::header::EM_X86_64,
+        big_endian: false,
+        arm_float: 0,
         uses_dlopen: false,
         loader_name: None,
         e_type: goblin::elf::header::ET_DYN,
@@ -2429,6 +2431,7 @@ fn a_cached_copy_is_found_and_read_in_the_root() {
         "libfoo.so.1",
         &[root.join("d")],
         &spy,
+        &|_| true,
         &mut not_cached,
         &root,
     );
@@ -6643,7 +6646,14 @@ fn a_whole_string_dir_copy_ldconfig_would_not_cache_keeps_no_pin() {
     let once = OnceSource::new(&pinning);
     let mut not_cached = NotTaken::default();
     let dirs = [root.join("a:b")];
-    let found = find_cached("libfoo.so.1", &dirs, &once, &mut not_cached, &root);
+    let found = find_cached(
+        "libfoo.so.1",
+        &dirs,
+        &once,
+        &|_| true,
+        &mut not_cached,
+        &root,
+    );
     assert_eq!(found, None);
     assert_eq!(not_cached.hints.len(), 1, "{:?}", not_cached.hints);
     assert!(
@@ -6665,6 +6675,212 @@ fn a_library_of_another_class_is_skipped_and_the_search_goes_on() {
         res.missing.is_empty() && res.arch_warnings.is_empty(),
         "{res:?}"
     );
+}
+
+// The copy that a program takes, by its folder, and the warnings. The program needs libx.so, has the
+// facts of `program` and searches `runpaths`. Each copy is at `<folder>/libx.so`, a link to a file
+// beside it.
+fn copy_taken(
+    program: &ElfInfo,
+    runpaths: &[&str],
+    copies: &[(&str, ElfInfo)],
+) -> (String, Vec<String>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = root.join("app/exe");
+    touch(&exe);
+    let mut infos = HashMap::new();
+    for (dir, info) in copies {
+        let file = root.join(dir).join("libx.so.1.0");
+        touch(&file);
+        std::os::unix::fs::symlink("libx.so.1.0", root.join(dir).join("libx.so")).unwrap();
+        infos.insert(file, info.clone());
+    }
+    let program = ElfInfo {
+        needed: vec!["libx.so".into()],
+        runpaths: runpaths.iter().map(ToString::to_string).collect(),
+        ..program.clone()
+    };
+    infos.insert(exe.clone(), program);
+    let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
+    assert!(res.missing.is_empty(), "{res:?}");
+    let [lib] = &res.libs[..] else {
+        panic!("not one library: {res:?}");
+    };
+    let dir = lib.path.parent().unwrap().strip_prefix(root).unwrap();
+    (dir.display().to_string(), res.arch_warnings)
+}
+
+fn arm(arm_float: u32) -> ElfInfo {
+    ElfInfo {
+        is_64: false,
+        machine: goblin::elf::header::EM_ARM,
+        arm_float,
+        ..elf(&[], &[], &[], None)
+    }
+}
+
+// TASK-1106. Debian's loader skips such a copy, so a good one later on the path loads. With no good
+// one, the pick is the one of 2.9.2, with no warning.
+#[test]
+fn a_library_of_another_byte_order_or_float_type_is_the_last_choice() {
+    const SOFT: u32 = 0x200;
+    const HARD: u32 = 0x400;
+    let x86 = elf(&[], &[], &[], None);
+    let big = ElfInfo {
+        big_endian: true,
+        ..x86.clone()
+    };
+    for (program, first, second, taken) in [
+        (&x86, &big, Some(&x86), "a"),
+        (&x86, &big, None, "b"),
+        (&x86, &big, Some(&big), "b"),
+        // The first copy of the right machine, as before.
+        (&x86, &elf_32(), Some(&big), "a"),
+        (&arm(HARD), &arm(SOFT), Some(&arm(HARD)), "a"),
+        (&arm(SOFT), &arm(HARD), Some(&arm(SOFT)), "a"),
+        (&arm(HARD), &arm(SOFT), None, "b"),
+        (&arm(HARD), &arm(0), Some(&arm(HARD)), "b"),
+        (&arm(SOFT), &arm(0), Some(&arm(SOFT)), "b"),
+        (&arm(0), &arm(SOFT), Some(&arm(HARD)), "b"),
+    ] {
+        let mut copies = vec![("b", first.clone())];
+        copies.extend(second.map(|info| ("a", info.clone())));
+        let got = copy_taken(program, &["/b:/a"], &copies);
+        assert_eq!(got, (taken.into(), vec![]), "{first:?} {second:?}");
+    }
+}
+
+// TASK-1106. ldconfig caches no library of another CPU, so ld.so goes on to the default folders.
+#[test]
+fn a_copy_of_another_cpu_in_a_colon_dir_is_the_last_choice() {
+    let x86 = elf(&[], &[], &[], None);
+    let arm64 = elf_aarch64();
+    let got = copy_taken(
+        &x86,
+        &["/x:y"],
+        &[("x:y", arm64.clone()), ("usr/lib", x86.clone())],
+    );
+    assert_eq!(got, ("usr/lib".into(), vec![]));
+    // ldconfig caches this one by the name of its link. The walk takes it where it finds no other.
+    let by_link = ElfInfo {
+        soname: Some("libx.so.1".into()),
+        ..x86.clone()
+    };
+    let lists = ["/c:d", "/x:y"];
+    let got = copy_taken(
+        &x86,
+        &lists,
+        &[("x:y", arm64.clone()), ("c:d", by_link.clone())],
+    );
+    assert_eq!(got, ("c:d".into(), vec![]));
+    let arm64_by_link = ElfInfo {
+        soname: Some("libx.so.1".into()),
+        ..arm64.clone()
+    };
+    let got = copy_taken(&x86, &lists, &[("x:y", arm64_by_link), ("c:d", by_link)]);
+    assert_eq!(got, ("c:d".into(), vec![]));
+    // Alone, or before one of another CPU in a default folder, it is the pick, with the warning.
+    let alone = vec![("x:y", arm64.clone())];
+    let mut both = alone.clone();
+    both.push(("usr/lib", elf_32()));
+    // 2.9.2 took it before a copy that the search skipped.
+    let mut after = alone.clone();
+    after.push(("x", elf_32()));
+    for copies in [alone, both, after] {
+        let (taken, warnings) = copy_taken(&x86, &["/x:y"], &copies);
+        assert_eq!(taken, "x:y");
+        let [warning] = &warnings[..] else {
+            panic!("{warnings:?}");
+        };
+        assert!(warning.contains("the only copy found, which is a 64-bit AARCH64"));
+    }
+}
+
+#[test]
+fn the_byte_order_and_the_arm_float_type_come_from_the_header() {
+    let info = |machine: u16, flags: u32| {
+        let mut bytes = dso_bytes(machine, [], vec![0]);
+        bytes[48..52].copy_from_slice(&flags.to_le_bytes());
+        parse_elf_info(&bytes).unwrap()
+    };
+    let arm = goblin::elf::header::EM_ARM;
+    assert_eq!(info(arm, 0x0500_0400).arm_float, 0x400);
+    assert_eq!(info(arm, 0x0500_0200).arm_float, 0x200);
+    assert_eq!(info(arm, 0x0500_0002).arm_float, 0);
+    // The bits have another meaning before EABI version 5, and on another machine.
+    assert_eq!(info(arm, 0x0400_0400).arm_float, 0);
+    assert_eq!(
+        info(goblin::elf::header::EM_X86_64, 0x0500_0400).arm_float,
+        0
+    );
+    assert!(!info(arm, 0).big_endian);
+    let mut big = b"\x7fELF\x02\x02\x01".to_vec();
+    big.resize(16, 0);
+    for half in [3u16, 183] {
+        big.extend(half.to_be_bytes());
+    }
+    big.extend(1u32.to_be_bytes());
+    big.resize(52, 0);
+    for half in [64u16, 56, 0, 64, 0, 0] {
+        big.extend(half.to_be_bytes());
+    }
+    let big = parse_elf_info(&big).unwrap();
+    assert!(big.big_endian && big.machine == 183, "{big:?}");
+}
+
+// The names that end in a slash, with the loader of `interp`.
+fn warnings_for_slashes(interp: &str, needed: &[&str]) -> Resolution {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let (exe, loader) = (root.join("app/exe"), root.join("lib/ld.so"));
+    let musl = root.join("lib/ld-musl-x86_64.so.1");
+    let lib = root.join("opt/libx.so");
+    for path in [&exe, &loader, &musl, &lib] {
+        touch(path);
+    }
+    let leaf = || elf(&[], &[], &[], None);
+    let infos = HashMap::from([
+        (exe.clone(), elf(needed, &[], &[], Some(interp))),
+        (loader, leaf()),
+        (musl, leaf()),
+        (lib, leaf()),
+    ]);
+    resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap()
+}
+
+// TASK-1106. No loader opens such a name, and the walk in a root finds the file.
+#[test]
+fn a_name_that_ends_in_a_slash_warns_in_a_root() {
+    let musl = "/lib/ld-musl-x86_64.so.1";
+    for (interp, name, loader_warns) in [
+        ("/lib/ld.so", "/opt/libx.so/", false),
+        ("/lib/ld.so", "/opt/libx.so/.", false),
+        (musl, "/opt/libx.so/", false),
+        ("/lib/ld.so/", "/opt/libx.so", true),
+    ] {
+        let res = warnings_for_slashes(interp, &[name]);
+        assert!(res.missing.is_empty() && res.libs.len() == 1, "{res:?}");
+        let [warning] = &res.arch_warnings[..] else {
+            panic!("{interp} {name}: {res:?}");
+        };
+        let effect = if loader_warns {
+            "the loader path `/lib/ld.so/` ends in `/` after a file, so the kernel cannot open it and \
+             the program cannot start"
+        } else {
+            "after a file, so the loader cannot open the library"
+        };
+        assert!(warning.contains(effect), "{warning}");
+        // Not a deprecation.
+        assert!(
+            res.deprecated.is_empty() && !warning.contains("3.0"),
+            "{res:?}"
+        );
+    }
+    for interp in ["/lib/ld.so", musl] {
+        let res = warnings_for_slashes(interp, &["/opt/libx.so"]);
+        assert!(res.arch_warnings.is_empty(), "{res:?}");
+    }
 }
 
 #[test]

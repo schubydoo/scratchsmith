@@ -108,6 +108,8 @@ impl Facts {
             soname: self.soname,
             is_64: self.is_64,
             machine: self.machine,
+            big_endian: false,
+            arm_float: 0,
             uses_dlopen: false,
             loader_name: None,
             // ET_EXEC (2) or ET_DYN (3); goblin is not a dependency of this workspace.
@@ -484,11 +486,14 @@ fn check(scn: Scenario) -> Vec<String> {
     }
     if let Some(bytes) = &scn.musl_path_file {
         let bytes = &bytes[..bytes.len().min(4096)];
-        // Every entry is one directory: not empty, and with no separator or NUL in it.
+        // Every entry is one absolute directory, listed once, with no separator or NUL in it.
+        let mut seen = HashSet::new();
         for entry in parse_musl_path_file(bytes) {
             let raw = entry.as_os_str().as_encoded_bytes();
             assert!(
-                !raw.is_empty() && !raw.iter().any(|b| matches!(b, b':' | b'\n' | 0)),
+                raw.starts_with(b"/")
+                    && seen.insert(raw.to_vec())
+                    && !raw.iter().any(|b| matches!(b, b':' | b'\n' | 0)),
                 "path file entry {}",
                 entry.display()
             );
@@ -510,6 +515,8 @@ fn check(scn: Scenario) -> Vec<String> {
             soname: None,
             is_64: true,
             machine: 0,
+            big_endian: false,
+            arm_float: 0,
             uses_dlopen: false,
             loader_name: None,
             // ET_CORE (4) or ET_DYN (3).

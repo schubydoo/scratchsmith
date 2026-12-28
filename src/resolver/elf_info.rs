@@ -49,6 +49,11 @@ pub struct ElfInfo {
     pub is_64: bool,
     /// ELF machine (`e_machine`). Drives `$PLATFORM` and the default lib triplet.
     pub machine: u16,
+    /// Whether the byte order (`EI_DATA`) is big-endian.
+    pub big_endian: bool,
+    /// `EF_ARM_ABI_FLOAT_SOFT` and `EF_ARM_ABI_FLOAT_HARD` of a 32-bit ARM file with EABI version 5,
+    /// the only ones that have them. 0 for a file that says neither.
+    pub arm_float: u32,
     /// References `dlopen` or `dlmopen` — its runtime plugins are NOT in the dependency
     /// graph, so resolution can be incomplete (the user may need `--include`).
     pub uses_dlopen: bool,
@@ -66,6 +71,18 @@ pub struct ElfInfo {
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
     pub libc: Option<Libc>,
+}
+
+// The bits of `ElfInfo::arm_float`: soft and hard.
+const ARM_FLOAT: u32 = 0x200 | 0x400;
+
+fn arm_float(machine: u16, flags: u32) -> u32 {
+    let eabi5 = flags & 0xff00_0000 == 0x0500_0000;
+    if machine == goblin::elf::header::EM_ARM && eabi5 {
+        flags & ARM_FLOAT
+    } else {
+        0
+    }
 }
 
 /// A C library, as the musl backend tells one from another. The JSON reports name it
@@ -106,6 +123,17 @@ impl ElfInfo {
         self.interpreter.clone_from(&other.interpreter);
         self.loader_name.clone_from(&other.loader_name);
         self.plain_loader = other.plain_loader;
+    }
+
+    pub(super) fn has_arch_of(&self, program: &ElfInfo) -> bool {
+        self.is_64 == program.is_64 && self.machine == program.machine
+    }
+
+    // Whether glibc's loader takes this file for `program`, by the byte order and the ARM float type.
+    // Debian's and Ubuntu's loader skips a file that differs, and upstream's stops there. A file with
+    // neither float flag fits both types (`VALID_FLOAT_ABI`).
+    pub(super) fn has_abi_of(&self, program: &ElfInfo) -> bool {
+        self.big_endian == program.big_endian && self.arm_float | program.arm_float != ARM_FLOAT
     }
 
     // The name by which the loader knows itself.
@@ -402,6 +430,8 @@ pub(super) fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
         soname,
         is_64: elf.is_64,
         machine: elf.header.e_machine,
+        big_endian: !elf.little_endian,
+        arm_float: arm_float(elf.header.e_machine, elf.header.e_flags),
         uses_dlopen: references_dlopen(&elf),
         e_type: elf.header.e_type,
         pie: flags_1 & DF_1_PIE != 0,

@@ -7,9 +7,9 @@ use super::{
     find_lib, from_build, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
     load_interpreter, loaded_at_start, locate, lookups_max, names_of, names_token, open_dir,
     open_flags_in, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
-    started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo, Folders, GoblinSource, Hit,
-    Libc, LinkInfoSource, OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView,
-    StartFile, Sysroot, WalkItem, Way, REFUSED_LIBRARY,
+    slash_warnings, started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo, Folders,
+    GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, RealDir, Resolution, ResolvedLib,
+    RpathView, StartFile, Sysroot, WalkItem, Way, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -18,6 +18,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::hash::{BuildHasher, RandomState};
+use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -70,16 +71,53 @@ impl MuslSearch {
 
 /// The entries of a musl search path file, such as `/etc/ld-musl-x86_64.path`, in order. musl
 /// reads the file as one C string, so it ends at the first NUL, and splits it on `:` and on
-/// newlines, skipping empty entries (`path_open`). The bytes come from the host and are not
-/// trusted: any input gives a list, never a panic.
+/// newlines, skipping empty entries (`path_open`). A relative entry names a directory under the
+/// program's working directory, which cannot be known here, so it is left out, and so is a repeat.
+/// The bytes are not trusted: any input gives a list, never a panic.
 #[must_use]
 pub fn parse_musl_path_file(bytes: &[u8]) -> Vec<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let text = bytes.split(|&b| b == 0).next().unwrap_or_default();
-    text.split(|&b| b == b':' || b == b'\n')
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| PathBuf::from(std::ffi::OsStr::from_bytes(entry)))
-        .collect()
+    let listed = read_path_file(bytes, usize::MAX);
+    listed.ok().flatten().unwrap_or_default()
+}
+
+// `parse_musl_path_file` of what `file` gives, which is never in memory whole. `None` if the text up
+// to the first NUL is over `max` bytes.
+fn read_path_file(mut file: impl BufRead, max: usize) -> std::io::Result<Option<Vec<PathBuf>>> {
+    let (mut dirs, mut seen) = (Vec::new(), HashSet::new());
+    let (mut entry, mut len) = (Vec::new(), 0_usize);
+    loop {
+        let chunk = match file.fill_buf() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            chunk => chunk?,
+        };
+        let read = chunk.len();
+        let nul = chunk.iter().position(|&b| b == 0);
+        let text = &chunk[..nul.unwrap_or(read)];
+        len = len.saturating_add(text.len());
+        if len > max {
+            return Ok(None);
+        }
+        let ends = nul.is_some() || read == 0;
+        for &b in text.iter().chain(ends.then_some(&b'\n')) {
+            if b != b':' && b != b'\n' {
+                // The first byte tells that an entry is relative, so the rest of it is not kept.
+                if entry.first().is_none_or(|&first| first == b'/') {
+                    entry.push(b);
+                }
+                continue;
+            }
+            // By its bytes: two paths that `Path` calls equal can differ in whether they open.
+            if entry.starts_with(b"/") && !seen.contains(&entry) {
+                dirs.push(OsStr::from_bytes(&entry).into());
+                seen.insert(std::mem::take(&mut entry));
+            }
+            entry.clear();
+        }
+        if ends {
+            return Ok(Some(dirs));
+        }
+        file.consume(read);
+    }
 }
 
 // The `<ARCH>` of a loader named `ld-musl-<ARCH>.so.1`, from its last path part.
@@ -103,9 +141,19 @@ fn musl_path_file(interp: &OsStr, arch: &str) -> PathBuf {
     path.into()
 }
 
+// The most that a path file under a `--sysroot` root may hold up to its first NUL. The walk needs far
+// more memory than the file has bytes: 1.6 GB for 16 MiB in 2.9.2.
+const PATH_FILE_MAX: usize = 1 << 20;
+
 // The system search path, as image dirs.
-fn musl_system_dirs(root: &Path, path_file: &Path) -> Vec<PathBuf> {
-    let listed = listed_dirs(root, path_file);
+fn musl_system_dirs(root: &Path, path_file: &Path) -> Result<Vec<PathBuf>> {
+    // The host's own file is the user's.
+    let max = if is_host(root) {
+        usize::MAX
+    } else {
+        PATH_FILE_MAX
+    };
+    let listed = listed_dirs(root, path_file, max)?;
     crate::verbose::line(|| match &listed {
         None => format!(
             "{} does not exist, so musl searches {}",
@@ -118,7 +166,7 @@ fn musl_system_dirs(root: &Path, path_file: &Path) -> Vec<PathBuf> {
             dirs_for_display(dirs)
         ),
     });
-    or_defaults(listed)
+    Ok(or_defaults(listed))
 }
 
 fn or_defaults(listed: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
@@ -126,25 +174,26 @@ fn or_defaults(listed: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
 }
 
 // The dirs of a path file. `None` if it is missing. A file that exists and cannot be read as a regular
-// file gives nothing, as musl then searches nothing. A relative entry names a directory under the
-// program's working directory, which cannot be known here, so it is left out.
-fn listed_dirs(root: &Path, path_file: &Path) -> Option<Vec<PathBuf>> {
+// file gives nothing, as musl then searches nothing. One over `max` bytes is an error.
+fn listed_dirs(root: &Path, path_file: &Path, max: usize) -> Result<Option<Vec<PathBuf>>> {
     let host = reroot(root, path_file);
     // Opened inside the root, without waiting on a FIFO, and checked on the open file
     // (TASK-562).
     let opened = open_in(root, &host, true).and_then(|file| Ok((file.metadata()?, file)));
-    let entries = match opened {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Ok((meta, mut file)) if meta.is_file() => {
-            let mut bytes = Vec::new();
-            match std::io::Read::read_to_end(&mut file, &mut bytes) {
-                Ok(_) => parse_musl_path_file(&bytes),
-                Err(_) => Vec::new(),
-            }
-        }
-        _ => Vec::new(),
+    let read = match opened {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok((meta, file)) if meta.is_file() => read_path_file(BufReader::new(file), max),
+        _ => return Ok(Some(Vec::new())),
     };
-    Some(entries.into_iter().filter(|d| d.is_absolute()).collect())
+    let Some(dirs) = read.unwrap_or_else(|_| Some(Vec::new())) else {
+        bail!(
+            "{} holds more than 1 MiB before its first NUL byte. It is the search path file of \
+             musl's loader, and that is the limit for one under a --sysroot root. Remove the \
+             entries that the program does not need",
+            printable(&host)
+        );
+    };
+    Ok(Some(dirs))
 }
 
 /// The system search path that musl's loader has for the program `info` in the image at `dest`. Prints
@@ -152,7 +201,8 @@ fn listed_dirs(root: &Path, path_file: &Path) -> Option<Vec<PathBuf>> {
 pub(crate) fn musl_image_dirs(dest: &Path, info: &ElfInfo) -> Vec<PathBuf> {
     let arch = info.interpreter.as_deref().and_then(musl_arch);
     let file = arch.and_then(|arch| Some(musl_path_file(info.loader_calls_itself()?, arch)));
-    or_defaults(file.and_then(|file| listed_dirs(dest, &file)))
+    // With no limit, so it never fails.
+    or_defaults(file.and_then(|file| listed_dirs(dest, &file, usize::MAX).ok().flatten()))
 }
 
 // A `DT_NEEDED` name that musl's loader answers itself, with no search: `lib` and then `c.`,
@@ -1036,7 +1086,7 @@ pub(super) fn resolve_musl(
         .unwrap_or(OsStr::new(interp));
     let path_file = musl_path_file(own_name, arch);
     // Each system dir as the image names it, and as it sits under the sysroot.
-    let system: Vec<(PathBuf, PathBuf)> = musl_system_dirs(sysroot.root.path(), &path_file)
+    let system: Vec<(PathBuf, PathBuf)> = musl_system_dirs(sysroot.root.path(), &path_file)?
         .into_iter()
         .map(|dir| (reroot(sysroot.root.path(), &dir), dir))
         .collect();
@@ -1750,6 +1800,8 @@ impl<'a> MuslWalk<'a> {
         self.resolution
             .deprecated
             .clone_from(&self.resolution.arch_warnings);
+        let warnings = slash_warnings(&self.resolution);
+        self.resolution.arch_warnings.extend(warnings);
         self.resolution.musl = Some(self.search);
         (self.resolution, self.loaded)
     }
