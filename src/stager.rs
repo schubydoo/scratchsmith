@@ -3200,10 +3200,21 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
             Err(e) => return Err(e).with_context(|| format!("reading {}", printable(path))),
         };
         let mut magic = [0u8; 4];
-        if file.read_exact_at(&mut magic, 0).is_err() || magic != ELF_MAGIC {
-            continue;
-        }
         let reading = || format!("reading {}", printable(path));
+        match file.read_exact_at(&mut magic, 0) {
+            Ok(()) if magic == ELF_MAGIC => {}
+            Ok(()) => continue,
+            // Too short for an ELF, or refused only now, as a network file system can do.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(e).with_context(reading),
+        }
         // The size is read once: bytes appended later are not read, and a file cut short
         // fails the read.
         let size = file.metadata().with_context(reading)?.len();

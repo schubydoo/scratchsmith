@@ -3712,6 +3712,25 @@ fn a_staged_file_this_user_may_not_read_is_skipped_as_ldconfig_skips_it() {
     result.unwrap();
 }
 
+// TASK-1104: address 0 of a process is never mapped, so a read of this regular file gives EIO. The
+// check took that for a file that is no ELF.
+#[test]
+fn a_read_error_fails_the_soname_check() {
+    let mem = Path::new("/proc/self/mem");
+    let err = format!("{:#}", refuse_climbing_sonames(mem).unwrap_err());
+    assert!(err.starts_with("reading /proc/self/mem: "), "{err}");
+    assert!(err.contains("os error 5"), "{err}");
+}
+
+#[test]
+fn the_soname_check_skips_a_short_file_and_one_that_is_no_elf() {
+    let tmp = tempfile::tempdir().unwrap();
+    make_file(&tmp.path().join("etc/empty"), b"");
+    make_file(&tmp.path().join("etc/short"), b"\x7fE");
+    make_file(&tmp.path().join("etc/text"), b"hosts: files dns\n");
+    refuse_climbing_sonames(tmp.path()).unwrap();
+}
+
 // F65: a soname link that cannot be made names the soname and the path on the way, and both
 // come from the soname, so its control characters are escaped.
 #[test]
