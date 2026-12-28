@@ -881,6 +881,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#up-to-292-a-library-that-could-not-be-read-for-the-loader-cache" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.9.2: a library that could not be read for the loader cache
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1469,6 +1480,17 @@
     <span class="md-ellipsis">
       
         Up to 2.7.7: a dpkg lookup that failed with exit code 1
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#up-to-292-a-library-that-could-not-be-read-for-the-loader-cache" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.9.2: a library that could not be read for the loader cache
       
     </span>
   </a>
@@ -2066,6 +2088,17 @@ exit <code>0</code> with an empty package list and no warning, although <code>dp
 own and exit code 1. dpkg uses that code for a file that no package owns too. From 2.8.0, scratchsmith also
 <a href="../check-image/#hosts-with-no-package-database">reads dpkg's message</a>, and such a run exits <code>1</code>. The default
 selection and <code>--packages report</code> still exit <code>0</code>, now with a warning. This shipped as a fix under the
+wrong-exit-<code>0</code> rule.</p>
+</details>
+<details>
+<summary>
+<h3 id="up-to-292-a-library-that-could-not-be-read-for-the-loader-cache">Up to 2.9.2: a library that could not be read for the loader cache<a class="headerlink" href="#up-to-292-a-library-that-could-not-be-read-for-the-loader-cache" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Up to 2.9.2, <code>pack</code> could exit <code>0</code> with no message although a read of a staged library, or of its
+directory, had failed, for example because of a disk error. The check of the library's soname then
+skipped it, or it got no soname link, and with a loader for another architecture no entry in
+<code>ld.so.cache</code>. From 2.9.3, <code>pack</code> names the file and exits <code>1</code>. A file that you have no permission to
+read is still skipped, because <code>ldconfig</code> cannot read it either. This shipped as a fix under the
 wrong-exit-<code>0</code> rule.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
