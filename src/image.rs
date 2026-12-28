@@ -271,8 +271,8 @@ pub fn write_oci_archive(
 fn fewer_bits(out: &Path, old: u32, new: u32) -> String {
     format!(
         "warning: could not keep the group or the ACL of the old {}, so the new archive \
-         has mode {new:03o} and not {old:03o}. To let others read it, use chgrp to give it a group \
-         that you are in, and then chmod",
+         has mode {new:03o} and not {old:03o}. To let others read it, use chmod. To let only a group \
+         read it, first use chgrp to give it a group that you are in",
         printable(out)
     )
 }
@@ -314,10 +314,9 @@ impl OldAccess {
     }
 
     // Give the group and the ACL to `new`, a file of mode 0600, and return the mode that it can have.
-    // The group comes first, as the ACL sets the bits too. Without the old group, its members count
-    // as others and another group takes its place, so both keep only what both had. Without the old ACL,
-    // the group bits go, as they are only its mask, and whoever it names counts as others too. An ACL on
-    // `new` before this is the default ACL of the directory.
+    // The group comes first, as the ACL sets the bits too. Without one of them, whoever the old file
+    // named can count as the group or as others, so both get only what all of them could do. An ACL on
+    // `new` before this is the default ACL of the directory. If it stays, group bits would be its mask.
     fn give_to(&self, new: &std::fs::File) -> std::io::Result<u32> {
         use rustix::io::Errno;
         use std::os::unix::fs::MetadataExt;
@@ -342,23 +341,24 @@ impl OldAccess {
             rustix::fs::fremovexattr(new, ACCESS_ACL),
             Ok(()) | Err(Errno::NODATA | Errno::NOTSUP)
         );
-        let others = match &self.acl {
-            Ok(None) if same_group => 7,
-            Ok(None) => self.mode >> 3 & 7,
-            Ok(Some(acl)) => least_access(acl).unwrap_or(0),
-            Err(_) => 0,
+        let mode = if same_group && self.acl == Ok(None) {
+            self.mode
+        } else {
+            let least = match &self.acl {
+                Ok(None) => self.mode >> 3,
+                Ok(Some(acl)) => least_access(acl).unwrap_or(0),
+                Err(_) => 0,
+            };
+            let shared = least & self.mode & 7;
+            self.mode & 0o700 | shared << 3 | shared
         };
-        let group = match (bare && self.acl == Ok(None), same_group) {
-            (true, true) => 7,
-            (true, false) => self.mode & 7,
-            (false, _) => 0,
-        };
-        Ok(self.mode & (0o700 | group << 3 | others))
+        Ok(if bare { mode } else { mode & !0o070 })
     }
 }
 
 // What the owning group and each user and group that `acl` names could all do: the permissions that are
-// in each of these entries and in the mask. `None` if this is not such an ACL.
+// in each of these entries and in the mask. `None` if it cannot be read as one, or has no owning group
+// or mask.
 fn least_access(acl: &[u8]) -> Option<u32> {
     // A version, then entries of a tag, permissions and an ID, all little-endian.
     let (entries, rest) = acl.strip_prefix(&[2, 0, 0, 0])?.as_chunks::<8>();
@@ -1450,11 +1450,11 @@ mod tests {
             (0o606, foreign, Ok(None), 0o600),
             (0o646, foreign, Ok(None), 0o644),
             // An ACL for the group, for one user and as the mask.
-            (0o644, foreign, named(4, 4, 4), 0o604),
+            (0o644, foreign, named(4, 4, 4), 0o644),
             (0o644, foreign, named(4, 0, 4), 0o600),
             (0o644, foreign, named(0, 4, 4), 0o600),
             (0o604, foreign, named(4, 4, 0), 0o600),
-            (0o666, foreign, named(6, 4, 6), 0o604),
+            (0o666, foreign, named(6, 4, 6), 0o644),
             (0o644, own, broken(), 0o600),
             (0o644, own, unread(), 0o600),
             (0o604, own, Ok(None), 0o604),

@@ -212,16 +212,14 @@ only you can open.
 A replaced archive keeps the permission bits, the group and the access ACL of the old file, also while
 it is written. It gets no setuid, setgid or sticky bit, and no ACL from the directory. Its owner is that
 of a new file. If `pack` cannot keep the group or the ACL, for example because you are not in the group,
-the new archive has no ACL, and can have fewer permission bits:
+the new archive has no ACL. Its group and all other users then both get only the permissions that the old
+file gave to its group, to all other users, and to each user and group that its ACL names. So `0644`
+stays, and `0640` and `0604` become `0600`. If the ACL shut out one user, or `pack` cannot read it, only
+the owner keeps access.
 
-- The group and all other users keep only the permissions that both had. So `0640` and `0604` become
-  `0600`, and `0644` stays.
-- If the old file had an ACL, the group gets no permission at all. All other users keep only the
-  permissions that the ACL also gave the group and each user and group that it names, or none if `pack`
-  cannot read the ACL.
-
-If this changes the bits, a warning names the archive, and the exit code is the same. Use `chgrp` to give
-the archive a group that you are in, and then set its bits with `chmod`. Later packs normally keep both.
+If this changes the bits, a warning names the archive, and the exit code is the same. To give access
+again, set the bits with `chmod`. For one group only, first use `chgrp` to give the archive a group that
+you are in. Later packs normally keep both.
 
 <details markdown="1">
 <summary markdown="block">

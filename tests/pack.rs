@@ -109,7 +109,7 @@ fn scan_runs_or_fails_with_a_clear_error() {
 // `unshare -r` maps only one user and one group, so the kernel refuses to give the archive any other
 // one, and shows each other group as one number. With `--map-auto`, that number is a group too.
 #[test]
-fn an_archive_that_cannot_keep_the_group_of_the_old_file_drops_its_group_bits_and_warns() {
+fn an_archive_that_cannot_keep_the_group_of_the_old_file_loses_bits_and_warns() {
     let Some(app) = small_fixture_str() else {
         return skip_required("no small fixture");
     };
@@ -139,10 +139,10 @@ fn replaces_with_fewer_bits(flags: &[&str], app: &str, own: u32, other: u32) -> 
     if !unshare("true").output().is_ok_and(|o| o.status.success()) {
         return false;
     }
-    // Read for the entry `tag`, a user (2) or a group (8) that has no mapping, and for all others.
-    let acl = |tag: u8| {
+    // `may` for the entry `tag`, a user (2) or a group (8) that has no mapping, and read for all others.
+    let acl = |tag: u8, may: u8| {
         let all = u32::MAX;
-        let named = (tag, 4, 3_999_999_999);
+        let named = (tag, may, 3_999_999_999);
         let mut entries = [
             (1, 6, all),
             (4, 4, all),
@@ -167,8 +167,9 @@ fn replaces_with_fewer_bits(flags: &[&str], app: &str, own: u32, other: u32) -> 
         (0o644, 0o644, own, other, None),
         (0o640, 0o600, other, other, None),
         (0o604, 0o600, own, other, None),
-        (0o644, 0o604, own, own, Some(acl(2))),
-        (0o644, 0o604, own, own, Some(acl(8))),
+        (0o644, 0o644, own, own, Some(acl(2, 4))),
+        (0o644, 0o600, own, own, Some(acl(2, 0))),
+        (0o644, 0o600, own, own, Some(acl(8, 0))),
     ] {
         chown(tmp.path(), None, Some(of_dir)).unwrap();
         let setgid = PermissionsExt::from_mode(0o2700);
@@ -193,8 +194,8 @@ fn replaces_with_fewer_bits(flags: &[&str], app: &str, own: u32, other: u32) -> 
             let said = String::from_utf8_lossy(&packed.stderr);
             let want = format!(
                 "warning: could not keep the group or the ACL of the old {}, so the new \
-                 archive has mode {new:o} and not {old:o}. To let others read it, use chgrp to give \
-                 it a group that you are in, and then chmod\n",
+                 archive has mode {new:o} and not {old:o}. To let others read it, use chmod. To \
+                 let only a group read it, first use chgrp to give it a group that you are in\n",
                 out.display()
             );
             let case = format!("{flags:?} {old:o} {of_dir} {of_file} {acl:?}: {said}");
