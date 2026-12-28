@@ -542,7 +542,7 @@ pub(super) fn walk_in_root_at(
                         shown(rel.display(), SHOWN_MAX)
                     );
                 }
-                let (new, fd) = make_and_open(at, &name, rel, opening)?;
+                let (new, fd) = make_and_open(at, &name, opening)?;
                 new_dirs += new;
                 fd
             }
@@ -681,17 +681,16 @@ impl Chain {
     }
 }
 
-// Make the part `name` of the walked path `rel` in `at` and open it. Returns also what `make_dir` does.
+// Make the part `name` of a walked path in `at` and open it. Returns also what `make_dir` does.
 fn make_and_open(
     at: BorrowedFd<'_>,
     name: &OsStr,
-    rel: &Path,
     opening: impl Fn() -> String,
 ) -> Result<(usize, OwnedFd)> {
     let new = make_dir(at, name).with_context(&opening)?;
-    let fd = open_path(at, name).with_context(opening)?;
+    let fd = open_path(at, name).with_context(&opening)?;
     if new == 1 {
-        set_dir_mode(at, &fd, true, UNLISTED_DIR, rel)?;
+        set_dir_mode(at, &fd, true, UNLISTED_DIR, Path::new(name)).with_context(opening)?;
     }
     Ok((new, fd))
 }
