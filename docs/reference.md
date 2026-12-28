@@ -692,12 +692,14 @@ A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it can red
 
 Without a login, for a registry other than Docker Hub, scratchsmith asks `/v2/` for the token server too. If
 that server is on another host than the registry, scratchsmith asks it for an anonymous token. For a
-registry with `https`, scratchsmith sends these requests, and each redirect of them, only to `https` addresses. The host can be any, also one in
-your own network. If scratchsmith refuses an address, or the request for the token fails, scratchsmith
-prints a warning with the reason and goes on without a token. The command then fails only if the registry
-needs one. At Docker Hub, or a token server at the registry's own address, there is no such warning about the
-token server. There, scratchsmith asks for a token only if the registry needs one, and the command fails if
-the server refuses the token or redirects to plain `http`.
+registry with `https`, scratchsmith sends these requests, and each redirect of them, only to `https`
+addresses. The host can be any, also one in your own network. If scratchsmith refuses an address, or the
+request for the token fails, scratchsmith prints a warning with the reason and goes on without a token. The
+command then fails only if the registry needs one.
+
+At Docker Hub, or a token server at the registry's own address, there is no such warning about the token
+server. The command fails only if the registry needs a token and the server refuses it or redirects to plain
+`http`.
 
 If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then
