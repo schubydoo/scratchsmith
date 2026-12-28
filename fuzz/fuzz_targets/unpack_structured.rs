@@ -1716,6 +1716,7 @@ fn open_up(dir: &Path) -> std::io::Result<()> {
 fn about_a_layer(warning: &str) -> bool {
     warning.starts_with("wrote an empty file at ")
         || warning.starts_with("some container runtimes ")
+        || warning.starts_with("container runtimes can disagree about the mode ")
         || warning.starts_with("overlay storage, ")
         || about_a_type(warning)
         || left_out(warning)

@@ -17,6 +17,7 @@ an input since that version.
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
 | 2.9.2 | `verify` | [An empty identity or issuer](#an-empty-identity-or-issuer), whatever version of cosign you have | `1` |
+| 2.9.2 | `unpack` | `privileged_paths` keeps the setuid and setgid bits of [a file that a later layer links again](#a-setuid-file-that-a-later-layer-links-again) | none |
 | 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address): a redirect of an upload, a manifest push, a manifest read by its tag or `/v2/`, or a token server for an anonymous token | `1`, or a warning if the command can go on |
 | 2.9.1 | `pack`, `index`, `verify` | [A manifest or image config over 16 MiB](#a-manifest-or-image-config-over-16-mib-from-a-registry) from a registry: a manifest for `index` and `verify`, an image config for `index`. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
@@ -1417,6 +1418,23 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
   something in it, takes the place of one that `unpack` just made, `unpack` can stop with exit `1`.
 - **Also hits:** nothing known.
 - **What to do:** unpack into a directory that other users cannot enter.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A setuid file that a later layer links again
+
+</summary>
+
+- **Changed in:** 2.9.2
+- **Before:** if a link of a later layer changed the mode or owner of a file that has other names, the report
+  of `unpack` gave every name the new ones. Some container runtimes change only the two names of that link.
+- **Now:** `privileged_paths` lists each other name with every setuid and setgid bit that a runtime can give
+  it. An owner that differs is `null`. `unpack` warns. The unpacked files and the exit code stay the same.
+- **Also hits:** nothing known. We know of no tool that writes such a layer.
+- **What to do:** treat a `null` owner as root.
 
 </details>
 

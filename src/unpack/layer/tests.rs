@@ -1370,6 +1370,120 @@ fn a_deleted_hard_link_leaves_its_owner_on_the_file() {
     assert_eq!(report.privileged_paths, [privileged("/tool", 0o4755, 0, 0)]);
 }
 
+// TASK-1062. Runtimes that apply a layer over a mounted overlay, such as rootless Docker 29, copy the file for
+// the two names of a later link, and storage without overlay changes it for all. Overlay storage
+// loads none of these with a second layer.
+#[test]
+fn a_later_link_that_changes_a_file_leaves_its_other_names_their_earlier_rights() {
+    let file = |mode, uid| owned("a", mode, uid, 0);
+    let suid = || vec![file(0o4755, 0), link_to("b", "a", 0o4755, 0)];
+    let plain = || vec![file(0o755, 0), link_to("b", "a", 0o755, 0)];
+    let warning = |names: &str| {
+        format!(
+            "container runtimes can disagree about the mode or owner of {names}, as a later layer changes \
+             them through another name of the file, so the report lists each setuid or setgid bit that one \
+             of them can give"
+        )
+    };
+    let root = |path, mode| privileged(path, mode, 0, 0);
+    let any = |path| PrivilegedPath {
+        uid: None,
+        ..root(path, 0o4755)
+    };
+    let c = |mode, uid| link_to("c", "a", mode, uid);
+    let cases = [
+        // The mode loses the bit, gets it, or gets another one.
+        (
+            vec![suid(), vec![c(0o755, 0)]],
+            vec![root("/b", 0o4755)],
+            Some("\"/b\""),
+        ),
+        (
+            vec![plain(), vec![c(0o4755, 0)]],
+            vec![root("/a", 0o4755), root("/b", 0o4755), root("/c", 0o4755)],
+            Some("\"/b\""),
+        ),
+        (
+            vec![suid(), vec![c(0o2750, 0)]],
+            vec![root("/a", 0o2750), root("/b", 0o6755), root("/c", 0o2750)],
+            Some("\"/b\""),
+        ),
+        // Another owner, and then the first one again, which some runtimes give every name.
+        (
+            vec![suid(), vec![c(0o4755, 5)]],
+            vec![
+                privileged("/a", 0o4755, 5, 0),
+                any("/b"),
+                privileged("/c", 0o4755, 5, 0),
+            ],
+            Some("\"/b\""),
+        ),
+        (
+            vec![
+                suid(),
+                vec![c(0o4755, 5)],
+                vec![link_to("d", "c", 0o4755, 0)],
+            ],
+            vec![
+                any("/a"),
+                root("/b", 0o4755),
+                root("/c", 0o4755),
+                root("/d", 0o4755),
+            ],
+            Some("\"/a\""),
+        ),
+        // Several names, and two links of the later layer, which share its copy.
+        (
+            vec![
+                [suid(), vec![link_to("e", "b", 0o4755, 0)]].concat(),
+                vec![c(0o4755, 0), link_to("d", "c", 0o755, 0)],
+            ],
+            vec![root("/b", 0o4755), root("/e", 0o4755)],
+            Some("\"/b\" and 1 more"),
+        ),
+        // The layer lists every name again, or deletes or replaces the others.
+        (
+            vec![suid(), vec![c(0o755, 0), link_to("b", "a", 0o755, 0)]],
+            vec![],
+            None,
+        ),
+        (
+            vec![suid(), vec![c(0o755, 0), owned(".wh.b", 0, 0, 0)]],
+            vec![],
+            None,
+        ),
+        (
+            vec![suid(), vec![c(0o755, 0), owned("b", 0o755, 0, 0)]],
+            vec![],
+            None,
+        ),
+        // Nothing changes, or only the mode and owner of a file without the bits.
+        (
+            vec![suid(), vec![c(0o4755, 0)]],
+            vec![root("/a", 0o4755), root("/b", 0o4755), root("/c", 0o4755)],
+            None,
+        ),
+        (vec![plain(), vec![c(0o700, 5)]], vec![], None),
+        // A file with one name so far, and links of one layer.
+        (vec![vec![file(0o4755, 0)], vec![c(0o755, 0)]], vec![], None),
+        (vec![[suid(), vec![c(0o755, 0)]].concat()], vec![], None),
+    ];
+    for (at, (layers, paths, unsure)) in cases.into_iter().enumerate() {
+        let loads = layers.len() == 1;
+        let report = report_of(layers);
+        assert_eq!(report.privileged_paths, paths, "case {at}");
+        // The names agree with the older list.
+        let names: Vec<_> = paths.iter().map(|p| p.path.display().to_string()).collect();
+        assert_eq!(report.stripped_setid, names, "case {at}");
+        let (links, others): (Vec<_>, Vec<_>) = report
+            .warnings
+            .into_iter()
+            .partition(|text| text.starts_with(LOWER_TARGET));
+        assert_eq!(links.len(), usize::from(!loads), "case {at}");
+        assert_eq!(others, Vec::from_iter(unsure.map(warning)), "case {at}");
+    }
+}
+
 #[test]
 fn a_name_replaced_after_a_hard_link_keeps_its_own_mode() {
     // TASK-375. A later layer that writes over the target makes it another file: the link
@@ -2691,7 +2805,7 @@ fn unsure_capabilities(layers: Vec<Vec<(tar::Header, Vec<u8>)>>, file: &str) -> 
     let report = report_of(layers);
     let warning = format!(
         "container runtimes can disagree about the file capabilities of \"{file}\" or of another name \
-         of that file, so the report can lack some"
+         of that file, so the report can be wrong about them"
     );
     assert!(report.warnings.contains(&warning), "{:?}", report.warnings);
     assert!(!report.file_capabilities_complete);

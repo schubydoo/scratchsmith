@@ -42,6 +42,16 @@ pub(super) struct SetId {
 }
 
 impl SetId {
+    // The rights of both, where runtimes disagree which one a file has. An owner that differs is `None`.
+    fn or(self, other: Self) -> Self {
+        Self {
+            mode: self.mode | other.mode,
+            uid: self.uid.filter(|_| self.uid == other.uid),
+            gid: self.gid.filter(|_| self.gid == other.gid),
+            symlink: false,
+        }
+    }
+
     // What the entry gives its path, or `None` without a setuid or setgid bit.
     fn of(header: &tar::Header, read: &RefCell<Described>) -> Option<Self> {
         if header.mode().unwrap_or(0) & 0o6000 == 0 {
@@ -109,12 +119,28 @@ fn capability_cost(image: &Path, capability: Capability) -> u64 {
     image.as_os_str().len() as u64 + CAPABILITY_COST + CAPABILITY_NAME_COST * u64::from(names)
 }
 
-// What the last entry of a hard-linked file gave it.
+// What the last entry of a hard-linked file gave it, for storage that unpacks over the layers below.
 struct Linked {
     setid: Option<SetId>,
     capability: Option<Capability>,
     // The first layer that linked it.
     layer: usize,
+}
+
+// A hard-linked file as a mounted overlay has it, of which one file on disk can hold several (TASK-1062).
+// A link of a later layer makes a new file of its two names there, with the mode and owner of the link's
+// entry, and each other name keeps the old one.
+struct Copy {
+    layer: usize,
+    setid: Option<SetId>,
+}
+
+// A name that a hard link entry gave or used: the file on disk that it then named, and the place of its
+// `Copy` in `Applied::copies`.
+#[derive(Clone, Copy)]
+struct LinkedName {
+    file: DirId,
+    copy: usize,
 }
 
 // What extraction remembers across layers, keyed by image path.
@@ -160,10 +186,14 @@ pub(super) struct Applied {
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
     // and its target share, so whether that file is setuid or setgid is the last such entry's
     // word, for every name of it. So are its capabilities, as the kernel drops them when the owner is
-    // set. `linked_names` holds each target and link name with the file that it last named as one, and
-    // `linked` the setuid or setgid state and the capabilities that the last entry gave each file, by its
+    // set. `linked_names` holds each target and link name with the file that it last named as one,
+    // and `linked` the setuid or setgid state and the capabilities that the last entry gave each file, by its
     // identity. `settle_links` puts the files that still have a name in `linked_left`.
-    linked_names: std::collections::BTreeMap<PathBuf, DirId>,
+    linked_names: std::collections::BTreeMap<PathBuf, LinkedName>,
+    copies: Vec<Copy>,
+    // The first name whose setuid or setgid state or owner runtimes can disagree about, as a message shows
+    // it, and how many more there are.
+    setid_unsure: Option<(String, usize)>,
     linked_left: HashSet<DirId>,
     linked: HashMap<DirId, Linked>,
     // The files that a layer stored in the AUFS link directory (see `Kept`), by identity. Later
@@ -210,7 +240,7 @@ fn origin_warning(dest: &Path, applied: &Applied) -> Option<String> {
         else {
             return true;
         };
-        let linked = || applied.linked_names.get(&named).copied();
+        let linked = || applied.linked_names.get(&named).map(|name| name.file);
         let file = file_at(&named).or_else(|| linked().filter(|f| applied.linked_left.contains(f)));
         file.is_some() && file != file_at(image)
     };
@@ -377,10 +407,75 @@ impl Applied {
         let unsure = self.capabilities_unsure.as_deref().map(|file| {
             format!(
                 "container runtimes can disagree about the file capabilities of {file} or of another \
-                 name of that file, so the report can lack some"
+                 name of that file, so the report can be wrong about them"
             )
         });
         first.into_iter().chain(lost).chain(unsure)
+    }
+
+    fn setid_warning(&self) -> Option<String> {
+        let (file, more) = self.setid_unsure.as_ref()?;
+        let more = match more {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        Some(format!(
+            "container runtimes can disagree about the mode or owner of {file}{more}, as a later layer \
+             changes them through another name of the file, so the report lists each setuid or setgid bit \
+             that one of them can give"
+        ))
+    }
+
+    // Record the hard link `image` to `target`, which both name `file` now, and that its entry gave `setid`.
+    fn link_names(
+        &mut self,
+        file: DirId,
+        target: &Path,
+        image: &Path,
+        setid: Option<SetId>,
+    ) -> Result<()> {
+        let had = self.linked_names.get(target);
+        // Without a `linked` record, the name is of an older file whose inode number this one took.
+        let had = had.filter(|had| had.file == file && self.linked.contains_key(&file));
+        let layer = self.layer;
+        let copy = match had.map(|had| had.copy) {
+            Some(copy) if self.copies[copy].layer == layer => {
+                self.copies[copy].setid = setid;
+                copy
+            }
+            _ => {
+                self.copies.push(Copy { layer, setid });
+                self.copies.len() - 1
+            }
+        };
+        for path in [target, image] {
+            let name = LinkedName { file, copy };
+            if self.linked_names.insert(path.to_path_buf(), name).is_none() {
+                self.record(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    // The setuid or setgid state for the report of a name whose file on disk has `last`, and on a mounted
+    // overlay `own`.
+    fn settle_setid(
+        &mut self,
+        image: &Path,
+        own: Option<SetId>,
+        last: Option<SetId>,
+    ) -> Option<SetId> {
+        if own == last {
+            return last;
+        }
+        match &mut self.setid_unsure {
+            Some((_, more)) => *more += 1,
+            none => *none = Some((shown(image.display(), SHOWN_MAX), 0)),
+        }
+        match (own, last) {
+            (Some(own), Some(last)) => Some(own.or(last)),
+            _ => own.or(last),
+        }
     }
 
     // Record the `origin` of the entry at `image`, if it names another path. An entry that names
@@ -483,6 +578,7 @@ impl Applied {
             .chain(refused)
             .chain(self.refused_type.clone())
             .chain(self.lower_target.clone())
+            .chain(self.setid_warning())
             .chain(self.capability_warnings()))
     }
 
@@ -1241,15 +1337,7 @@ fn link_mode<R: Read>(
     let mode = stored & 0o7777 & !0o6000;
     chmod_fd(file, mode, image)?;
     let id = DirId::of(&stat);
-    for path in [target, image] {
-        if applied
-            .linked_names
-            .insert(path.to_path_buf(), id)
-            .is_none()
-        {
-            applied.record(path)?;
-        }
-    }
+    applied.link_names(id, target, image, setid)?;
     let capability = capability.filter(|_| !applied.nodes.contains_key(target));
     let before = applied.linked.get(&id);
     let layer = before.map_or(applied.layer, |file| file.layer);
@@ -1269,14 +1357,15 @@ fn link_mode<R: Read>(
 }
 
 // Give every name of a hard-linked file the setuid or setgid state, the capabilities and the origin that
-// the last entry set on that file. A name that a later entry replaced or a whiteout deleted is another file now, or
+// the last entry set on that file. Where a mounted overlay keeps an earlier state, the name gets the rights
+// of both. A name that a later entry replaced or a whiteout deleted is another file now, or
 // none, and keeps what its own entry said. So does a name whose parent now resolves through a
 // symlink to another directory, as it names the file only by that path, and a name that is a
 // directory now: a hard-linked file never is, but a new directory can reuse its inode.
 pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<()> {
     use rustix::fs::{AtFlags, FileType};
     let names = std::mem::take(&mut applied.linked_names);
-    for image in names.keys() {
+    for (image, name_of) in &names {
         let (Some(parent), Some(name)) = (image.parent(), image.file_name()) else {
             continue;
         };
@@ -1304,7 +1393,14 @@ pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<(
         }
         let id = DirId::of(&stat);
         if let Some(file) = applied.linked.get(&id) {
-            let (setid, capability) = (file.setid, file.capability);
+            let (last, capability) = (file.setid, file.capability);
+            // A name that is no longer of the file that its record says has no state of its own.
+            let own = if name_of.file == id {
+                applied.copies[name_of.copy].setid
+            } else {
+                last
+            };
+            let setid = applied.settle_setid(image, own, last);
             applied.mark_setid(image, setid)?;
             applied.mark_capability(image, capability);
             applied.linked_left.insert(id);
