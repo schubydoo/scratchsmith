@@ -2696,7 +2696,7 @@ fn generate_ld_cache_for(
     let wishes = needs.iter().map(|(e, dir)| (&e.soname[..], dir.as_path()));
     let conf = Path::new("/etc/ld.so.conf");
     let cache = Path::new("/etc/ld.so.cache");
-    let (cached, warnings) = if let Some(machine) = foreign {
+    let (cached, mut warnings) = if let Some(machine) = foreign {
         let all: Vec<PathBuf> = dirs.into_iter().collect();
         let mut entries = crate::ldcache::scan(dest, &all, machine)?;
         let ordered = crate::ldcache::search_order(&all, &entries, machine, wishes);
@@ -2716,7 +2716,7 @@ fn generate_ld_cache_for(
         crate::ldcache::reorder(&mut scan.entries, &ordered, host);
         write_into(dest, conf, &lines(&ordered))?;
         if scan.needs_rewrite() {
-            // It reads the new format only, which is not the default before glibc 2.32.
+            // `rewrite` reads the new format only, which is not the default before glibc 2.32.
             run_ldconfig(dest, &["-c", "new"], LDCONFIG_LIMIT)?;
             let at = staged_path(dest, cache, false)?;
             let mut body =
@@ -2733,11 +2733,34 @@ fn generate_ld_cache_for(
     if !cache.exists() {
         bail!("ldconfig produced no cache at {}", printable(&cache));
     }
+    if let Ok(body) = std::fs::read(&cache) {
+        let machine = foreign.unwrap_or_else(crate::resolver::host_machine);
+        warnings.extend(missed_warning(&crate::ldcache::missed(&body, machine)));
+    }
     crate::verbose::line(|| {
         let shown: Vec<_> = cached.iter().map(|d| d.display().to_string()).collect();
         format!("built /etc/ld.so.cache for {}", shown.join(", "))
     });
     Ok(warnings)
+}
+
+fn missed_warning(missed: &BTreeSet<Vec<u8>>) -> Option<String> {
+    const SHOWN: usize = 10;
+    let names = missed.iter().take(SHOWN);
+    let names: Vec<_> = names
+        .map(|name| crate::display::quoted(&String::from_utf8_lossy(name)))
+        .collect();
+    let more = match missed.len() {
+        0 => return None,
+        count if count > SHOWN => format!(" and {} more", count - SHOWN),
+        _ => String::new(),
+    };
+    Some(format!(
+        "the loader does not find these libraries in the image's /etc/ld.so.cache: {}{more}. It reads \
+         a number above 2147483647 in a library name as another number. A program that finds one of \
+         them only there cannot load it. Use shorter numbers in the library names.",
+        names.join(", ")
+    ))
 }
 
 // Each needed name that the loader looks up in the cache, with the directory in the image from which

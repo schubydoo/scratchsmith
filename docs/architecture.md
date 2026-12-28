@@ -245,9 +245,10 @@ only. With no such `libc.so.6`, the old value is the only one.
   64-bit library share gets the type of the file that its link leads to. On any other host, its type
   is the one that `ldconfig` records, which can depend on the order of the files in the directory.
   The loader reads a number above 2147483647 in a library name, such as a hash or a time stamp, as
-  another number, so it can miss such a library in the cache of `ldconfig`. If the cache holds such a
-  name, Scratchsmith puts the entries in an order in which the loader finds them. That can take a few
-  entries that are there more than once.
+  another number. So it can miss such a library in the cache of `ldconfig`, or a library with an
+  ordinary name beside it. If the cache holds such a name, Scratchsmith puts the entries in an order
+  for the search of the loader, with some entries more than once if needed. If the loader still misses
+  a library, which takes unusual names, `pack` warns and names it.
 - **A line break in a directory name.** `/etc/ld.so.conf` lists the library directories for
   `ldconfig`, one per line. musl's search path file lists them for musl's loader. `pack` leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a

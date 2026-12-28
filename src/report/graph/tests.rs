@@ -156,7 +156,7 @@ fn chain(length: usize) -> DepGraphReport {
     }
 }
 
-// TASK-1041. The text of 8,000 libraries in a chain took 320 MB.
+// TASK-1041. The text of 8,000 libraries in a chain took 129 MB.
 #[test]
 fn dep_graph_text_of_a_chain_grows_with_its_length() {
     let (short, long) = (chain(2_000).to_text(), chain(8_000).to_text());

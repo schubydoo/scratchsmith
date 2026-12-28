@@ -62,7 +62,7 @@ impl TextReport for DepGraphReport {
     /// Human-readable rendering (the `--format text` output): an indented tree. An object
     /// already shown is printed once more as `(*)` and not expanded, so a diamond (an
     /// object needed by two parents) or a cycle terminates. What an object at the last of the
-    /// [`LEVELS`] needs is in a tree of its own, after the one before.
+    /// `LEVELS` needs is in a tree of its own, after the one before.
     fn to_text(&self) -> String {
         let by_id: std::collections::HashMap<&str, &DepNode> =
             self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();

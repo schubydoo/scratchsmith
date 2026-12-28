@@ -73,12 +73,12 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
     }
 }
 
-/// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf`
-/// that lists `conf_dirs`, in its file format, less an entry that leads to a file of another type,
-/// which ld.so refuses. With a name that holds a number past a C `int`, the entries can be in another
-/// order than `ldconfig` gives them, and some more than once, so that ld.so finds each name. Like
-/// `ldconfig`, it creates a missing soname link, or replaces a wrong one, next to a library whose file
-/// name is not its soname.
+/// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf` that lists
+/// `conf_dirs`, in its file format, less an entry that leads to a file of another type, which ld.so
+/// refuses. With a name that holds a number past a C `int`, the entries can be in another order
+/// than `ldconfig` gives them, and some more than once, so that ld.so finds each name of all but
+/// crafted sets (`missed`). Like `ldconfig`, it creates a missing soname link, or replaces a
+/// wrong one, next to a library whose file name is not its soname.
 ///
 /// # Errors
 ///
@@ -182,16 +182,17 @@ fn sort(entries: &mut Vec<Entry>, signed: bool) {
     sort_by_soname(entries, |e| &e.soname, signed, |_, _| Ordering::Equal);
 }
 
-// How often `sort_by_soname` tries to repeat entries, and how many pairs of names it compares for that:
-// bounds for crafted names. Up to 1,024 names get all rounds.
+// How often `sort_by_soname` tries to repeat entries, and how many pairs of names it compares for
+// that: bounds for crafted names. Up to 1,024 names get all rounds.
 const ROUNDS: usize = 64;
 const PAIRS: usize = 1 << 26;
 
-// Stable, descending by soname in the order of `libcmp`, then by `then`. Without a number past `int`,
-// `libcmp` is a total order. With one it can go in a circle, where `sort_by` may panic. The order is then
-// one in which ld.so finds each name. Many sets have none, such as five of these names beside six plain
-// ones. So `rows` gets copies of some of them, each next to its row. That changes where ld.so looks, and
-// not what it finds.
+// Stable, descending by soname in the order of `libcmp`, then by `then`. Without a number past
+// `int`, `libcmp` is a total order. With one it can go in a circle, where `sort_by` may panic. The
+// order is then one for the search of ld.so. Many sets have none in which it finds each name, such
+// as five of these names beside six plain ones. So `rows` gets copies of some of them, each next to
+// its row. That changes where ld.so looks, and not what it finds. Within the bounds above, a
+// crafted set can still have names that it misses: `missed` lists them.
 fn sort_by_soname<T: Clone>(
     rows: &mut Vec<T>,
     soname: impl Fn(&T) -> &[u8],
@@ -266,8 +267,9 @@ enum Token {
 }
 
 impl Token {
-    // Whether ld.so looks before the entry of `other` for a name that has this token at the first place
-    // where the two names differ. For two numbers 2^31 apart it does not, whichever of them it looks for.
+    // Whether ld.so looks before the entry of `other` for a name that has this token at the first
+    // place where the two names differ. For two numbers 2^31 apart it does not, whichever of them
+    // it looks for.
     fn looks_before(self, other: Self) -> bool {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => a.wrapping_sub(b) > 0,
@@ -276,8 +278,8 @@ impl Token {
     }
 }
 
-// `name` as `libcmp` reads it, with the NUL at its end, so that two names that differ do so at a token
-// that both have.
+// `name` as `libcmp` reads it, with the NUL at its end, so that two names that differ do so at a
+// token that both have.
 fn tokens(name: &[u8], signed: bool) -> Vec<Token> {
     let runs = name.chunk_by(|a, b| a.is_ascii_digit() && b.is_ascii_digit());
     let token = |run: &[u8]| match run[0] {
@@ -303,16 +305,17 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    // Put `groups`, places in `names` that go up, in an order. ld.so looks at the middle row first, then at
-    // the middle of the part where the name must be. So the name with as many rows before it as after it
-    // goes to the middle, or else the nearest to that, and each part is ordered the same way. "Before" is
-    // where ld.so looks, seen from the middle row. For a total order that is the plain sort.
+    // Put `groups`, places in `names` that go up, in an order. ld.so looks at the middle row first,
+    // then at the middle of the part where the name must be. So the name with as many rows before
+    // it as after it goes to the middle, or else the nearest to that, and each part is ordered the
+    // same way. "Before" is where ld.so looks, seen from the middle row. For a total order that is
+    // the plain sort.
     //
-    // The part that ld.so searches for `groups` also has `lead` rows before them and `tail` rows after
-    // them, of names that were in the middle before. From those it goes on to `groups`.
+    // The part that ld.so searches for `groups` also has `lead` rows before them and `tail` rows
+    // after them, of names that were in the middle before. From those it goes on to `groups`.
     //
-    // If no name fits, the names that are too many on one side go to the other one, where ld.so does not
-    // find them. That keeps the parts even, so the cost is quadratic for any names.
+    // If no name fits, the names that are too many on one side go to the other one, where ld.so
+    // does not find them. That keeps the parts even, so the cost is quadratic for any names.
     fn place(&mut self, groups: &[usize], mut lead: usize, mut tail: usize) {
         if groups.is_empty() {
             return;
@@ -328,8 +331,8 @@ impl Search<'_> {
                 break middle - lead;
             }
         };
-        // How many rows `groups` has before the group at `pivot`, and how many are too many before it or
-        // after it for one of its own to be in the middle.
+        // How many rows `groups` has before the group at `pivot`, and how many are too many before
+        // it or after it for one of its own to be in the middle.
         let measure = |pivot: usize, before: &[bool]| {
             let sides = groups.iter().zip(before).filter(|(_, before)| **before);
             let count: usize = sides.map(|(&at, _)| self.sizes[at]).sum();
@@ -385,8 +388,8 @@ impl Search<'_> {
         self.place(&last, (count + own).saturating_sub(middle + 1), tail);
     }
 
-    // How many tokens each name of `groups` shares with the next one. Two names further apart share the least
-    // of those between them, so a pair costs one step, however long its names are.
+    // How many tokens each name of `groups` shares with the next one. Two names further apart share
+    // the least of those between them, so a pair costs one step, however long its names are.
     fn shared(&self, groups: &[usize]) -> Vec<usize> {
         let pairs = groups.windows(2).map(|pair| {
             let both = self.names[pair[0]].iter().zip(self.names[pair[1]]);
@@ -443,8 +446,8 @@ pub(crate) struct Scan {
 }
 
 impl Scan {
-    /// Whether the cache of the host's `ldconfig` needs [`rewrite`]: for its types, or because its order
-    /// can hide a name with a number past a C `int` from ld.so.
+    /// Whether the cache of the host's `ldconfig` needs [`rewrite`]: for its types, or because its
+    /// order can hide a name with a number past a C `int` from ld.so.
     pub(crate) fn needs_rewrite(&self) -> bool {
         self.mixed || self.entries.iter().any(|e| number_wraps(&e.soname))
     }
@@ -1164,14 +1167,15 @@ pub(crate) fn search_order<'a>(
 }
 
 /// Put the entries of `cache`, which the host's `ldconfig` wrote, in the order that `sort_by_soname`
-/// gives them, copies included, with the directories in the order of `entries` from [`link_sonames`]. With `types`, it
-/// also sets the type of each entry to that of the file its path leads to, as `entries` say it. For
-/// libraries of two types with one soname in one directory, `ldconfig` records the type of the one that
-/// the file system lists first.
+/// gives them, copies included, with the directories in the order of `entries` from [`link_sonames`].
+/// With `types`, it also sets the type of each entry to that of the file its path leads to, as
+/// `entries` say it. For libraries of two types with one soname in one directory, `ldconfig` records
+/// the type of the one that the file system lists first.
 ///
 /// # Errors
 ///
-/// Fails if `cache` is not a new-format cache, or if it would pass 4 GiB.
+/// Fails if `cache` is not a new-format cache, if its extension is cut and there are copies, or if it
+/// would pass 4 GiB.
 pub(crate) fn rewrite(cache: &mut Vec<u8>, entries: &[Entry], types: bool) -> Result<()> {
     let known: HashMap<&[u8], (usize, i32)> = entries
         .iter()
@@ -1212,15 +1216,13 @@ pub(crate) fn rewrite(cache: &mut Vec<u8>, entries: &[Entry], types: bool) -> Re
         signed,
         |(a, a_at, _), (b, b_at, _)| b.flags.cmp(&a.flags).then(a_at.cmp(b_at)),
     );
-    if rows.len() > count {
-        if rows.iter().any(|(_, (plain, _), _)| !plain) {
-            // The extension names the hwcaps by their places in the file, so there is no room for copies.
-            rows.dedup();
-        } else {
-            // Without hwcaps the extension only says who wrote the cache. The strings are written below.
-            cache[20..24].copy_from_slice(&word(rows.len())?.to_le_bytes());
-            cache[32..36].fill(0);
-            cache.resize(HEADER + rows.len() * ENTRY, 0);
+    let added = (rows.len() - count) * ENTRY;
+    if added > 0 {
+        make_room(cache, HEADER + count * ENTRY, added)?;
+        cache[20..24].copy_from_slice(&word(rows.len())?.to_le_bytes());
+        for (.., row) in &mut rows {
+            move_place(row, 4, added)?;
+            move_place(row, 8, added)?;
         }
     }
     let table = &mut cache[HEADER..HEADER + rows.len() * ENTRY];
@@ -1228,8 +1230,7 @@ pub(crate) fn rewrite(cache: &mut Vec<u8>, entries: &[Entry], types: bool) -> Re
         *to = *row;
     }
     // ldconfig before glibc 2.33, which writes no extension, puts the strings in the order that its own
-    // types gave the entries, so they go in the new order too. A later one sorts them. With copies there
-    // is no extension either.
+    // types gave the entries, so they go in the new order too. A later one sorts them.
     if cache[32..36] == [0; 4] {
         let strings = HEADER + rows.len() * ENTRY;
         cache.truncate(strings);
@@ -1246,6 +1247,70 @@ pub(crate) fn rewrite(cache: &mut Vec<u8>, entries: &[Entry], types: bool) -> Re
         cache[24..28].copy_from_slice(&len);
     }
     Ok(())
+}
+
+// Add `added` to the place in the file that `bytes` hold at `at`, and return the old one.
+fn move_place(bytes: &mut [u8], at: usize, added: usize) -> Result<usize> {
+    let old = u32_at(bytes, at).context("truncated ld.so.cache")?;
+    bytes[at..at + 4].copy_from_slice(&word(old + added)?.to_le_bytes());
+    Ok(old)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<usize> {
+    let word = bytes.get(at..at + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(word) as usize)
+}
+
+// Make room for `added` bytes at `end`, the end of the table. The places in the file that the
+// header and the extension hold move with what they name. The extension is a magic number, the
+// number of its sections, and for each one its tag, flags, place and size. The section with the tag
+// 1 lists the places of the names of the hwcaps (`cache_extension` in glibc's dl-cache.h).
+fn make_room(cache: &mut Vec<u8>, end: usize, added: usize) -> Result<()> {
+    const GLIBC_HWCAPS: usize = 1;
+    if cache[32..36] != [0; 4] {
+        let extension = move_place(cache, 32, added)?;
+        let field = |cache: &[u8], at| u32_at(cache, at).context("truncated ld.so.cache");
+        for section in 0..field(cache, extension + 4)? {
+            let section = extension + 8 + section * 16;
+            let (tag, size) = (field(cache, section)?, field(cache, section + 12)?);
+            let start = move_place(cache, section + 8, added)?;
+            if tag == GLIBC_HWCAPS {
+                for name in (start..start + size).step_by(4) {
+                    move_place(cache, name, added)?;
+                }
+            }
+        }
+    }
+    cache.splice(end..end, std::iter::repeat_n(0, added));
+    Ok(())
+}
+
+/// The names in `cache` that ld.so for `machine` does not find, although they are there. That can
+/// only be if one of them holds a number past a C `int`. A file that is no cache has none.
+pub(crate) fn missed(cache: &[u8], machine: u16) -> BTreeSet<Vec<u8>> {
+    let signed = target(machine).map_or(std::ffi::c_char::MIN != 0, |(_, _, signed)| signed);
+    // The new format can follow an old one, as in `index`.
+    let start = cache.windows(MAGIC.len()).position(|at| at == MAGIC);
+    let entries = start.and_then(|at| parse(&cache[at..]).ok());
+    let entries = entries.unwrap_or_default();
+    if !entries.iter().any(|e| number_wraps(&e.soname)) {
+        return BTreeSet::new();
+    }
+    // `search_cache` in glibc's dl-cache.c.
+    let found = |name: &[u8]| {
+        let (mut left, mut right) = (0, entries.len());
+        while left < right {
+            let middle = left + (right - left - 1) / 2;
+            match libcmp(name, &entries[middle].soname, signed) {
+                Ordering::Less => left = middle + 1,
+                Ordering::Greater => right = middle,
+                Ordering::Equal => return true,
+            }
+        }
+        false
+    };
+    let names = entries.iter().map(|e| &e.soname);
+    names.filter(|name| !found(name)).cloned().collect()
 }
 
 /// What [`host_cache`] made.
@@ -1786,7 +1851,7 @@ pub(crate) mod tests {
     // Whatever types ldconfig recorded, and the order that they gave the entries, the cache is one.
     // An entry that the scan does not know keeps its type.
     #[test]
-    fn set_types_gives_one_cache_for_any_recorded_type() {
+    fn rewrite_gives_one_cache_for_any_recorded_type() {
         let want = [
             entry("libz.so.1", "/unknown", 0x0803),
             entry("libz.so.1", "/b", 0x0303),
@@ -2975,8 +3040,9 @@ pub(crate) mod tests {
             .all(|e| loader_opens(order, &e.soname) == Some(&e.path[..]))
     }
 
-    // Every set of up to six of these names, with numbers around those where the compare wraps, in one
-    // directory and in two. Some have no order in which the loader finds each name without a copy.
+    // Every set of up to six of these names, with numbers around those where the compare wraps, in
+    // one directory and in two. Some have no order in which the loader finds each name without a
+    // copy.
     #[test]
     fn the_loader_finds_each_name_of_any_small_set() {
         let names = [
@@ -3013,16 +3079,17 @@ pub(crate) mod tests {
                         "{rows:?}"
                     );
                 }
-                // A cache that ldconfig wrote, with its extension, gets the same entries.
+                // A cache that ldconfig wrote gets the same entries, and keeps its extension.
                 let mut cache = encode(&all).unwrap();
-                let end = u32::try_from(cache.len()).unwrap();
-                cache[32..36].copy_from_slice(&end.to_le_bytes());
-                cache.extend_from_slice(b"an extension");
+                rewrite(&mut cache, &all, true).unwrap();
+                assert_eq!(cache, encode(&rows).unwrap());
+                assert_eq!(missed(&cache, EM_X86_64), BTreeSet::new());
+                let mut cache = with_extension(encode(&all).unwrap());
                 rewrite(&mut cache, &all, true).unwrap();
                 assert_eq!(parse(&cache).unwrap(), rows);
+                assert_eq!(extension_strings(&cache), EXTENSION);
                 if rows.len() > all.len() {
                     with_copies += 1;
-                    assert_eq!(cache, encode(&rows).unwrap());
                     // Sorted again, it is the same, and a copy is next to its row.
                     let once = rows.clone();
                     sort(&mut rows, true);
@@ -3036,9 +3103,43 @@ pub(crate) mod tests {
         assert!(with_copies > 0);
     }
 
-    // An entry with hwcaps is named by the extension, so that one stays, and there are no copies.
+    const EXTENSION: [&str; 3] = ["ldconfig", "x86-64-v2", "x86-64-v3"];
+
+    // `cache` with an extension as ldconfig writes it: its own name, and the names of two hwcaps.
+    fn with_extension(mut cache: Vec<u8>) -> Vec<u8> {
+        let strings = EXTENSION.map(|name| {
+            let at = u32::try_from(cache.len()).unwrap();
+            cache.extend_from_slice(name.as_bytes());
+            cache.push(0);
+            at
+        });
+        cache.resize(cache.len().next_multiple_of(4), 0);
+        let at = u32::try_from(cache.len()).unwrap();
+        cache[32..36].copy_from_slice(&at.to_le_bytes());
+        let generator = [0, 0, strings[0], 8];
+        let hwcaps = [1, 0, at + 40, 8];
+        let head = [0xeaa4_2174, 2];
+        let all = [&head[..], &generator, &hwcaps, &strings[1..]].concat();
+        cache.extend(all.iter().flat_map(|word| word.to_le_bytes()));
+        cache
+    }
+
+    // The strings that the extension of such a cache names.
+    fn extension_strings(cache: &[u8]) -> [String; 3] {
+        let word = |at: usize| u32_at(cache, at).unwrap();
+        let string = |at: usize| {
+            let end = cache[at..].iter().position(|&b| b == 0).unwrap();
+            String::from_utf8(cache[at..at + end].to_vec()).unwrap()
+        };
+        let at = word(32);
+        assert_eq!([word(at), word(at + 4)], [0xeaa4_2174, 2]);
+        let hwcaps = word(at + 32);
+        [word(at + 16), word(hwcaps), word(hwcaps + 4)].map(string)
+    }
+
+    // The extension names the hwcaps by their places in the file, which move when there are copies.
     #[test]
-    fn a_cache_with_hwcaps_keeps_its_extension_and_its_number_of_entries() {
+    fn a_cache_with_hwcaps_gets_copies_and_keeps_its_extension() {
         let names = [
             "lib0.so",
             "lib1500000000.so",
@@ -3047,19 +3148,45 @@ pub(crate) mod tests {
             "libb.so",
         ];
         let all = names.map(|name| entry(name, "/a", 0x0303));
-        let mut rows = all.to_vec();
-        sort(&mut rows, true);
-        assert!(rows.len() > all.len(), "{rows:?}");
-        let mut cache = encode(&all).unwrap();
-        let end = u32::try_from(cache.len()).unwrap();
-        cache[32..36].copy_from_slice(&end.to_le_bytes());
-        cache.extend_from_slice(b"an extension");
-        cache[HEADER + 16] = 1;
-        let (header, len) = (cache[..HEADER].to_vec(), cache.len());
+        let mut cache = with_extension(encode(&all).unwrap());
+        // The entry of `liba.so` is one of the second hwcap.
+        let hwcap = [1, 0, 0, 0, 0, 0, 0, 0x40];
+        let at = HEADER + 3 * ENTRY + 16;
+        cache[at..at + 8].copy_from_slice(&hwcap);
         rewrite(&mut cache, &all, true).unwrap();
-        assert_eq!((&cache[..HEADER], cache.len()), (&header[..], len));
         let written = parse(&cache).unwrap();
-        assert!(all.iter().all(|e| written.contains(e)), "{written:?}");
+        assert!(written.len() > all.len(), "{written:?}");
+        assert!(all_found(&written), "{written:?}");
+        assert_eq!(missed(&cache, EM_X86_64), BTreeSet::new());
+        assert_eq!(extension_strings(&cache), EXTENSION);
+        for (e, row) in written.iter().zip(cache[HEADER..].as_chunks::<ENTRY>().0) {
+            assert!(all.contains(e), "{e:?}");
+            assert_eq!(row[16..] == hwcap, e.soname == b"liba.so", "{e:?}");
+        }
+        // A cut extension is an error, and no panic.
+        let mut cut = with_extension(encode(&all).unwrap());
+        cut.truncate(cut.len() - 4);
+        assert!(rewrite(&mut cut, &all, true).is_err());
+    }
+
+    #[test]
+    fn missed_lists_the_names_that_the_loader_does_not_find() {
+        let names = ["libq0.so", "libq1500000000.so", "libq3000000000.so"];
+        let entries = names.map(|name| entry(name, "/a", 0x0303));
+        let cache = encode(&entries).unwrap();
+        let old = [b"ld.so-1.7.0\0\0\0\0\0", &cache[..]].concat();
+        for bytes in [&cache, &old] {
+            let missed = missed(bytes, EM_X86_64);
+            assert!(!missed.is_empty());
+            for name in names.map(str::as_bytes) {
+                let found = loader_opens(&entries, name).is_some();
+                assert_eq!(missed.contains(name), !found, "{missed:?}");
+            }
+        }
+        // No name with such a number, so no search, whatever the order is.
+        let plain = ["liba.so", "libb.so", "libc.so"].map(|name| entry(name, "/a", 0x0303));
+        assert_eq!(missed(&encode(&plain).unwrap(), EM_X86_64), BTreeSet::new());
+        assert_eq!(missed(b"no cache", EM_X86_64), BTreeSet::new());
     }
 
     // Each number is 0 or 2^31, so for each of these names ld.so looks after each other one.
