@@ -1,6 +1,6 @@
 //! Reads only the fields that scratchsmith needs from the JSON of a registry, so the rest of a large
-//! manifest or config takes no memory. It accepts, refuses and gives what a parse into a whole
-//! `serde_json::Value` would, repeated keys included.
+//! manifest or config is not kept. It accepts and refuses what a parse into a whole
+//! `serde_json::Value` would, with the same errors, and the last of a repeated key counts.
 
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};

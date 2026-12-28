@@ -314,7 +314,7 @@ fn measured(dir: &Path, args: &str) -> (i64, i32, String) {
         .args(args.split(' '))
         .env("PATH", common::fake_tools(dir, &[("cosign", COSIGN)]))
         .env("DOCKER_CONFIG", dir)
-        // Without it, glibc keeps large freed blocks, by chance.
+        // Without it, glibc keeps large freed blocks, by chance, and the peak is higher.
         .env("MALLOC_MMAP_THRESHOLD_", "131072")
         .stdout(Stdio::null())
         .stderr(std::fs::File::create(&stderr).unwrap())

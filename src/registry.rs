@@ -411,7 +411,7 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
     })
 }
 
-// What is read of a manifest and of an image config.
+// What `verify` and `index` read of a manifest and of an image config.
 const MANIFEST: Fields = Fields(&[
     ("mediaType", Fields(&[])),
     ("config", Fields(&[("digest", Fields(&[]))])),
@@ -834,7 +834,8 @@ fn by_digest(reference: &Reference, digest: &str) -> String {
 
 // The digest of the manifest bytes oci-client PUTs: `push_manifest` serializes the
 // `OciManifest` with olpc-cjson's canonical formatter (oci-client 0.20.0 client/manifests.rs:457-474),
-// so the same value through the same formatter is the same bytes.
+// so the same value through the same formatter is the same bytes. `OciManifest` is untagged, so an index
+// without it gives the same bytes too.
 fn manifest_digest(manifest: &impl serde::Serialize) -> Result<String> {
     let mut body = Vec::new();
     let mut ser =
