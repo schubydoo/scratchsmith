@@ -20,7 +20,8 @@ pub struct Request {
 
 /// Run the checks in order and stop at the first that fails. Usage refusals come before
 /// cosign or the registry is touched, except `--sbom` on an index, which needs the read. Without
-/// `--sbom`, so does the check that the pattern is valid. With it, that check waits for the read.
+/// `--sbom`, so does the refusal of a pattern with an unmatched `)`. With it, that waits for the read.
+/// cosign refuses any other invalid pattern.
 ///
 /// # Errors
 ///

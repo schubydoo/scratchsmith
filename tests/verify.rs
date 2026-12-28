@@ -386,7 +386,7 @@ fn a_usage_refusal_exits_2_before_cosign_runs() {
 }
 
 #[test]
-fn an_invalid_pattern_exits_1_before_any_request() {
+fn a_pattern_with_an_unmatched_parenthesis_exits_1_before_any_request() {
     let (rt, server) = mock_registry();
     let tag = format!("{}/app:1", server.address());
     let requests = || rt.block_on(server.received_requests()).unwrap().len();
@@ -479,6 +479,12 @@ fn a_docker_config_that_cannot_be_read_warns_once() {
             assert!(!stderr.contains("s3cret"), "{stderr}");
         }
     }
+    // A link to nothing, as to a secret that is not mounted.
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing", tmp.path().join("config.json")).unwrap();
+    let (stderr, got) = verify_with_config(tmp.path(), &local, tmp.path().to_str().unwrap());
+    assert_eq!(got, Some(0), "{stderr}");
+    assert!(stderr.contains("cannot be read or parsed"), "{stderr}");
     // No file: a folder that is not there, one with no file, and a path that is no folder.
     let tmp = tempfile::tempdir().unwrap();
     let missing = tmp.path().join("missing");

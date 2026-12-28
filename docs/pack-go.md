@@ -381,8 +381,8 @@ sha256 = "785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"
 scratchsmith pack --config scratchsmith.toml --profile arm64
 ```
 
-A flag replaces its key in the table. `--asset` with a file that is no archive also drops the table's
-`asset-member`.
+A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
+keys. `--asset` with a file that is no archive also drops the table's `asset-member`.
 
 ### Check who signed the file
 

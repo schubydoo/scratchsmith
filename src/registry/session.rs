@@ -129,7 +129,8 @@ fn warn_unread_config() {
     let Some(path) = dir.map(|dir| dir.join("config.json")) else {
         return;
     };
-    if std::fs::metadata(&path).is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory)) {
+    if std::fs::symlink_metadata(&path).is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory))
+    {
         return;
     }
     // `once`: a Docker Hub lookup reads the file twice.
