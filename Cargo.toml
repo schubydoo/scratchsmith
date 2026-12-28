@@ -123,6 +123,11 @@ pedantic = { level = "warn", priority = -1 }
 members = [".", "fuzz"]
 default-members = ["."]
 
+# The tests run the debug build hundreds of times, and most of that time is hashing, gzip and TLS in
+# the dependencies. Our own crates stay unoptimized. The release build has its own profile below.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 # Ship a small single binary — the size claim is part of the pitch.
 lto = true
