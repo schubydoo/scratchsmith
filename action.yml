@@ -39,7 +39,7 @@ inputs:
     required: false
     default: ""
   strip:
-    description: Strip symbols from the binary and libraries. Of a program from `add-binary`, only the libraries are stripped.
+    description: Strip symbols from the binary and libraries. A file from `add-binary` keeps its symbols, and only the libraries that it needs are stripped. An added library is stripped where another file of the image needs it.
     required: false
     default: "false"
   smoke:
