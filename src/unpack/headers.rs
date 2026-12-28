@@ -131,6 +131,13 @@ fn header_only(kind: tar::EntryType) -> bool {
         || kind.is_fifo()
 }
 
+// Whether Docker and podman refuse a layer for an entry of type `kind`, which unpack writes as a file: a
+// contiguous file (`7`), or a type without a meaning, such as `V` (TASK-1098). It is for an entry that
+// `scan_layer` passes, so for no extension header and no sparse file.
+pub(super) fn is_refused_type(kind: tar::EntryType) -> bool {
+    !kind.is_file() && !header_only(kind)
+}
+
 // The name prefix Go reads from a header, where tar reads another (TASK-318). Go reads a star
 // header's prefix as 131 bytes, and the 155-byte ustar prefix of an old GNU header whose atime
 // or ctime does not parse, which pre-1.8 Go wrote. tar reads 155 bytes, and no prefix for GNU.

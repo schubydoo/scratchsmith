@@ -133,7 +133,8 @@ struct Extra {
     what: u8,
     // The path of the entry, as `path_of` reads it, or the image that a name is for.
     at: u8,
-    // The path that a link names, a device's number, the marker, or the names of an image.
+    // The path that a link names, a device's number, the marker, the names of an image, or the type of a
+    // file, as `file_type` reads it.
     to: u8,
     // The low 4 bits pick a form of the kind, and the next 3 the mode. From form 8 on, an entry lies
     // in the last folder or link before it.
@@ -277,6 +278,7 @@ fn leaves_root(target: &str) -> bool {
 }
 
 // What an extra entry means for a run that succeeds.
+#[allow(clippy::struct_excessive_bools)] // Each is a fact of its own.
 #[derive(Default)]
 struct Meant {
     // It counts as a file of the report.
@@ -285,7 +287,8 @@ struct Meant {
     refused: bool,
     // It does so for an overlay attribute.
     attribute: bool,
-    // As in `Built::placed`.
+    // As in `Built`.
+    refused_type: bool,
     placed: Option<(String, Node)>,
 }
 
@@ -320,6 +323,15 @@ impl Extra {
     // The form of its kind, up to 15.
     fn form(self) -> u8 {
         self.how % 16
+    }
+
+    // Of 16 files, one has the type 7 and one the type `V`, which Docker and podman refuse.
+    fn file_type(self) -> tar::EntryType {
+        match self.to % 16 {
+            7 => tar::EntryType::Continuous,
+            9 => tar::EntryType::new(b'V'),
+            _ => tar::EntryType::Regular,
+        }
     }
 
     fn name(self, near: &Near) -> String {
@@ -383,6 +395,7 @@ impl Extra {
                 What::CharDevice => tar::EntryType::Char,
                 What::BlockDevice => tar::EntryType::Block,
                 What::Fifo => tar::EntryType::Fifo,
+                What::File => self.file_type(),
                 _ => tar::EntryType::Regular,
             },
         );
@@ -449,6 +462,9 @@ impl Extra {
             extracted,
             refused: attribute || blank || refused && (extracted || what == What::Marker),
             attribute,
+            refused_type: extracted
+                && what == What::File
+                && self.file_type() != tar::EntryType::Regular,
             placed: placed.map(|node| (name, node)),
         }
     }
@@ -473,6 +489,7 @@ impl Extra {
             extracted: false,
             refused: refused || is_marker(name),
             attribute: false,
+            refused_type: false,
             placed: None,
         }
     }
@@ -693,6 +710,8 @@ struct Built {
     odd: bool,
     // One of them has an overlay attribute that unpack must refuse.
     attribute: bool,
+    // One of them has a type that Docker and podman refuse.
+    refused_type: bool,
     // What its whiteout or its file in `deep_dir` makes of that file.
     deep: Option<bool>,
     // Each entry and whiteout by its stored name, in the order of the tar. `None` if it holds an extra entry
@@ -929,6 +948,7 @@ fn put_long_name(ar: &mut tar::Builder<Vec<u8>>, name: &str) {
 fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) -> Built {
     let mut ar = tar::Builder::new(Vec::new());
     let (mut extracted, mut sparse, mut odd, mut attribute) = (0, false, false, false);
+    let mut refused_type = false;
     let (mut placed, mut deep) = (Some(Vec::new()), None);
     let mut put_extras = |ar: &mut tar::Builder<Vec<u8>>,
                           lead: bool,
@@ -939,6 +959,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
             *extracted += usize::from(meant.extracted);
             odd |= meant.refused;
             attribute |= meant.attribute;
+            refused_type |= meant.refused_type;
             match (placed.as_mut(), meant.placed) {
                 (Some(placed), Some(entry)) => placed.push(entry),
                 _ => *placed = None,
@@ -1045,6 +1066,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         dotdot,
         odd,
         attribute,
+        refused_type,
         deep,
         placed,
     }
@@ -1210,6 +1232,8 @@ struct Expect {
     refused: bool,
     // An overlay attribute among them.
     attribute: bool,
+    // They hold an entry of a type that Docker and podman refuse, which only gets a warning.
+    refused_type: bool,
     // The layout itself does, so no image may unpack.
     layout_refused: bool,
     // The first image has layers, but its config names none.
@@ -1478,6 +1502,7 @@ fn put_layers(
         let built = layer_tar(layer, &own.copied().collect::<Vec<_>>(), host, &mut near);
         expect.extracted += built.extracted;
         expect.attribute |= built.attribute;
+        expect.refused_type |= built.refused_type;
         expect.refused |= built.sparse || built.dotdot || built.odd || layer.trail % 16 == 3;
         expect.deep = built.deep.or(expect.deep);
         let tree = expect.tree.take().zip(built.placed);
@@ -1686,12 +1711,18 @@ fn open_up(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-// Whether a warning is about an entry of a layer: a device, a FIFO, a PAX global header or an AUFS
-// directory. The others are about the index and the config.
+// Whether a warning is about an entry of a layer: a device, a FIFO, a PAX global header, an AUFS
+// directory, or one that a runtime refuses. The others are about the index and the config.
 fn about_a_layer(warning: &str) -> bool {
     warning.starts_with("wrote an empty file at ")
         || warning.starts_with("some container runtimes ")
+        || warning.starts_with("overlay storage, ")
+        || about_a_type(warning)
         || left_out(warning)
+}
+
+fn about_a_type(warning: &str) -> bool {
+    warning.starts_with("Docker and podman refuse a layer of the image: its entry ")
 }
 
 // The number of files that `unpack` reports without a platform, or its error. The outer error is the
@@ -1826,6 +1857,14 @@ fn assert_no_capabilities(report: &scratchsmith::report::UnpackReport) {
     assert!(report.file_capabilities.is_empty() && report.file_capabilities_complete);
 }
 
+fn assert_type_warning(expect: &Expect, warnings: &[String]) {
+    assert_eq!(
+        warnings.iter().filter(|w| about_a_type(w)).count(),
+        usize::from(expect.refused_type),
+        "unpack warns once of the entries that Docker and podman refuse"
+    );
+}
+
 // Unpack into the first folder of `to`, and with a platform into the second.
 fn unpack_and_check(
     spec: &Spec,
@@ -1861,6 +1900,7 @@ fn unpack_and_check(
                  manifest, or the config names no layers"
             );
             report.warnings.iter().for_each(|w| assert_one_line(w));
+            assert_type_warning(expect, &report.warnings);
             assert_no_capabilities(&report);
             assert_whiteout_dirs(spec, to[0]);
             assert_deep(expect, &report.warnings, to[0]);
@@ -2190,6 +2230,14 @@ impl PaxEntry {
         }
     }
 
+    // What the header says. One regular file in 16 has the type 7, which unpack writes as one.
+    fn stored_kind(&self) -> tar::EntryType {
+        match self.kind() {
+            tar::EntryType::Regular if self.what >> 4 == 7 => tar::EntryType::Continuous,
+            kind => kind,
+        }
+    }
+
     fn data(&self) -> &'static [u8] {
         let has = self.kind() == tar::EntryType::Regular && self.what & 4 != 0;
         if has {
@@ -2225,7 +2273,7 @@ impl PaxEntry {
         let mut h = header(body.len() as u64, tar::EntryType::XHeader);
         h.set_cksum();
         let _ = ar.append(&h, &body[..]);
-        let mut h = header(self.header_size(), self.kind());
+        let mut h = header(self.header_size(), self.stored_kind());
         h.as_old_mut().name[..3].copy_from_slice(b"own");
         if self.kind() != tar::EntryType::Regular {
             h.as_old_mut().linkname[0] = b'a';
@@ -2518,6 +2566,7 @@ fn layers_that_unpack() {
     a_whiteout_beneath_a_replaced_link_unpacks();
     a_whiteout_of_the_name_of_another_unpacks();
     a_long_path_unpacks();
+    refused_types_unpack();
 }
 
 // Without this, an `unpack` that refuses every extra would pass, and a short run could miss the links
@@ -2658,6 +2707,23 @@ fn blank_modes_match() {
     let outcome = run(&only(vec![blank(1, 0, 0, 0)])).expect("the target's own files");
     let err = outcome.expect_err("a blank mode");
     assert!(err.contains("not a plain octal number"), "{err}");
+}
+
+// Files of type 7 and `V`. `run` checks the warning about them.
+fn refused_types_unpack() {
+    for to in [7, 9] {
+        let file = Extra {
+            what: 0,
+            at: 0,
+            to,
+            how: 0,
+        };
+        assert_ne!(file.file_type(), tar::EntryType::Regular);
+        assert_eq!(
+            run(&only(vec![file])).expect("the target's own files"),
+            Ok(1)
+        );
+    }
 }
 
 // Over a file `a` and a directory `d`, whiteouts whose directory the image lacks, or has as a file, or

@@ -355,6 +355,13 @@ error for each one in the final image, with its path and type. It also warns abo
     - an opaque whiteout beneath a file of a lower layer. A directory replaces that file.
     - a whiteout in a directory that an earlier whiteout of the layer deletes, such as `d/n/.wh.q` after
       `.wh.d`. The unpacked tree has no such directory, and some container runtimes show it, empty.
+- A layer that container runtimes refuse, although `unpack` reads it. Each warning names the first such entry
+  of the image:
+    - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
+      `unpack` writes a plain file.
+    - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
+      storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay loads it,
+      with the files that `unpack` shows.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a

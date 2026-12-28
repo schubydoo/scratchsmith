@@ -399,7 +399,8 @@ fn long_paths_whiteouts_hard_links_and_headers_are_found_without_a_walk() {
         apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
         assert_eq!(walked(), before, "{case}");
     }
-    assert_eq!(applied.warnings(tmp.path()).unwrap().count(), 50);
+    // One for each header, and one for a hard link to a file of a lower layer.
+    assert_eq!(applied.warnings(tmp.path()).unwrap().count(), 51);
     // Only the directory that is absent is opened on its own, once for each header.
     assert_eq!(walked(), before + 50);
     let root = open_root(tmp.path()).unwrap();

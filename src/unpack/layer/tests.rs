@@ -2487,9 +2487,16 @@ fn link_as(target: &str, name: &str, kind: tar::EntryType) -> (tar::Header, Vec<
     link
 }
 
+const LOWER_TARGET: &str =
+    "overlay storage, as Docker and podman normally use it, cannot load a layer of \
+                            the image: its hard link ";
+
 // The path and the permitted set of each file with capabilities that `layers` leave.
 fn capabilities_of(layers: Vec<Vec<(tar::Header, Vec<u8>)>>) -> Vec<(String, u64)> {
-    let report = report_of(layers);
+    let mut report = report_of(layers);
+    report
+        .warnings
+        .retain(|text| !text.starts_with(LOWER_TARGET));
     assert_eq!(report.warnings, [""; 0]);
     assert!(report.file_capabilities_complete);
     let files = report.file_capabilities.into_iter();
@@ -2825,6 +2832,167 @@ fn a_hard_link_with_a_blank_mode_gives_its_file_mode_0() {
         let privileged: Vec<_> = report.privileged_paths.iter().map(|p| &p.path).collect();
         assert_eq!(privileged, ["/again", "/f", "/h"]);
     }
+}
+
+// TASK-1098. No tested Docker or podman loads such a layer.
+#[test]
+fn an_entry_of_a_type_that_runtimes_refuse_gets_a_warning_and_its_records() {
+    let typed = |kind: u8, name: &str, mode| {
+        let mut entry = owned(name, mode, 7, 8);
+        entry.0.set_entry_type(tar::EntryType::new(kind));
+        entry
+    };
+    let warning = |name: &str, kind: &str| {
+        format!(
+            "Docker and podman refuse a layer of the image: its entry \"{name}\" has the tar type \
+             \"{kind}\", which they do not unpack"
+        )
+    };
+    for (kind, text) in [(b'7', "7"), (b'V', "V"), (b'"', "\\\""), (0xff, "\\xff")] {
+        let report = report_of(vec![vec![typed(kind, "a", 0o644)]]);
+        assert_eq!(report.warnings, [warning("a", text)]);
+        assert_eq!((report.files, report.privileged_paths.len()), (1, 0));
+        // The first of several is named, also if a later layer takes it away.
+        let layers = vec![
+            [
+                vec![typed(kind, "s", 0o4755)],
+                capable(&permits(1), typed(kind, "c", 0o755)),
+            ]
+            .concat(),
+            vec![typed(b'7', "d", 0o755), file(".wh.s", b"")],
+        ];
+        let report = report_of(layers.clone());
+        assert_eq!(report.warnings, [warning("s", text)]);
+        assert!(report.file_capabilities_complete);
+        let files: Vec<_> = report
+            .file_capabilities
+            .iter()
+            .map(|f| (&f.path, f.permitted))
+            .collect();
+        assert_eq!(files, [(&PathBuf::from("/c"), 1)], "{text}");
+        let report = report_of(layers[..1].to_vec());
+        assert_eq!(
+            report.privileged_paths,
+            [privileged("/s", 0o4755, 7, 8)],
+            "{text}"
+        );
+        // Runtimes read a whiteout by its name, whatever its type.
+        let report = report_of(vec![
+            vec![file("a", b"")],
+            vec![typed(kind, ".wh.a", 0o644)],
+        ]);
+        assert_eq!(report.warnings, [""; 0], "{text}");
+    }
+    // The old type of a plain file, and each other type that runtimes unpack.
+    let kinds = [
+        tar::EntryType::Regular,
+        tar::EntryType::Directory,
+        tar::EntryType::Symlink,
+    ];
+    let mut layer: Vec<_> = kinds
+        .map(|kind| link_as("t", &format!("{kind:?}"), kind))
+        .into();
+    layer.push(typed(0, "old", 0o644));
+    layer.push(link_as("old", "hard", tar::EntryType::Link));
+    assert_eq!(report_of(vec![layer]).warnings, [""; 0]);
+}
+
+// TASK-1098. Overlay storage of Docker and podman unpacks each layer on its own, so it finds no target that
+// only a lower layer holds. Rootless Docker 29 and storage without overlay load these with the files that
+// unpack shows.
+#[test]
+fn a_hard_link_to_a_lower_file_or_through_a_lower_link_gets_a_warning() {
+    let hard = |name, target| link_as(target, name, tar::EntryType::Link);
+    let real = || file("real/f", b"new");
+    let lower = || {
+        vec![
+            file("real/f", b"old"),
+            file("real/g", b"old"),
+            symlink("link", "real"),
+            symlink("sym", "real/f"),
+        ]
+    };
+    let plain = "has a file of a lower layer as its target";
+    let through = "reaches its target through a symlink of a lower layer";
+    for (layer, want) in [
+        (vec![hard("x", "real/f")], Some(("x", "real/f", plain))),
+        (vec![hard("x", "sym")], Some(("x", "sym", plain))),
+        (vec![hard("x", "link/f")], Some(("x", "link/f", through))),
+        (
+            vec![dir("real"), real(), hard("x", "link/f")],
+            Some(("x", "link/f", through)),
+        ),
+        (
+            vec![dir("real"), real(), hard("x", "real/g")],
+            Some(("x", "real/g", plain)),
+        ),
+        // The layer writes the target only after the link.
+        (
+            vec![hard("x", "real/f"), real()],
+            Some(("x", "real/f", plain)),
+        ),
+        // The first of several is named.
+        (
+            vec![hard("x", "real/f"), hard("y", "link/f")],
+            Some(("x", "real/f", plain)),
+        ),
+        // Through a link of the layer to one of a lower layer.
+        (
+            vec![real(), symlink("own", "link"), hard("x", "own/f")],
+            Some(("x", "own/f", through)),
+        ),
+        // The layer holds all that these need.
+        (vec![real(), hard("x", "real/f")], None),
+        (vec![real(), hard("x", "/real/./f"), hard("y", "x")], None),
+        (
+            vec![real(), symlink("own", "real"), hard("x", "own/f")],
+            None,
+        ),
+        (
+            vec![
+                dir("n"),
+                symlink("own", "n"),
+                file("own/f", b""),
+                hard("x", "n/f"),
+            ],
+            None,
+        ),
+        (
+            vec![
+                dir("n"),
+                symlink("own", "n"),
+                file("own/f", b""),
+                hard("x", "own/f"),
+            ],
+            None,
+        ),
+        (
+            vec![dir("link"), file("link/f", b""), hard("x", "link/f")],
+            None,
+        ),
+        (vec![symlink("l", "gone"), hard("x", "l")], None),
+    ] {
+        let want: Vec<_> = want
+            .iter()
+            .map(|(link, target, why)| format!("{LOWER_TARGET}\"{link}\" to \"{target}\" {why}"))
+            .collect();
+        let shape: Vec<_> = layer
+            .iter()
+            .map(|(header, _)| header.path().unwrap())
+            .collect();
+        assert_eq!(
+            report_of(vec![lower(), layer.clone()]).warnings,
+            want,
+            "{shape:?}"
+        );
+    }
+    // In one layer, and in the first of two.
+    let own = || [lower(), vec![hard("x", "link/f"), hard("y", "sym")]].concat();
+    assert_eq!(report_of(vec![own()]).warnings, [""; 0]);
+    assert_eq!(
+        report_of(vec![own(), vec![file("z", b"")]]).warnings,
+        [""; 0]
+    );
 }
 
 // TASK-1117. Docker and podman give mode 0 to each of these.

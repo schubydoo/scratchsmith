@@ -3,8 +3,8 @@
 
 use super::blobs::SPOOL_BUF;
 use super::headers::{
-    device_number, global_header_names, is_sparse, overlay_attribute, read_two_ways,
-    refuse_zero_byte,
+    device_number, global_header_names, is_refused_type, is_sparse, overlay_attribute,
+    read_two_ways, refuse_zero_byte,
 };
 use super::limits::{
     escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
@@ -74,6 +74,8 @@ pub(super) struct LayerScan {
     // The names of those before every entry and whiteout. A runtime acts on them before it writes
     // anything of this layer, so what the layer adds does not count.
     pub(super) leading: BTreeSet<PathBuf>,
+    // The warning about the first entry of a type that Docker and podman refuse.
+    pub(super) refused_type: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -202,6 +204,15 @@ impl Entries {
         Beneath::new(&self.list, |entry: &LayerEntry| self.path(entry))
     }
 
+    // Whether `path` is one of the first `n` entries of the tar.
+    pub(super) fn has_in_first(&self, n: usize, path: &Path) -> bool {
+        let path = path.as_os_str().as_bytes();
+        let found = self
+            .list
+            .binary_search_by(|entry| path_order(self.path(entry), path));
+        found.is_ok_and(|at| (self.list[at].first as usize) < n)
+    }
+
     // The number of paths.
     pub(super) fn len(&self) -> usize {
         self.list.len()
@@ -313,6 +324,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut entries = Entries::default();
     let mut globals = BTreeSet::new();
     let mut leading = BTreeSet::new();
+    let mut refused_type = None;
     for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, "a layer")? {
@@ -356,8 +368,20 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
                     shown(path.display(), SHOWN_MAX)
                 );
             }
-            if e.header().entry_type().is_hard_link() {
+            let kind = e.header().entry_type();
+            if kind.is_hard_link() {
                 hard_link_rel(&e, &path)?;
+            }
+            // Runtimes look at the type of a marker only after its name, so one of these is no such entry.
+            if is_refused_type(kind) {
+                refused_type.get_or_insert_with(|| {
+                    format!(
+                        "Docker and podman refuse a layer of the image: its entry {} has the tar type \
+                         \"{}\", which they do not unpack",
+                        shown(path.display(), SHOWN_MAX),
+                        kind.as_byte().escape_ascii()
+                    )
+                });
             }
             // tar fails on it in the second pass, but `extract_entry` skips one that names the root.
             if e.header().entry_type().is_symlink()
@@ -396,6 +420,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         entries,
         globals,
         leading,
+        refused_type,
     })
 }
 

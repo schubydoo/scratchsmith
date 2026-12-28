@@ -1,21 +1,23 @@
 //! Apply one layer to the target directory: its whiteouts, then its entries, with the records of
 //! setuid and setgid bits, file capabilities, modes, devices and links that `unpack` keeps across layers.
 
-use super::headers::{device_number, file_capability, fuse_origin, go_owner, Capability};
+use super::headers::{
+    device_number, file_capability, fuse_origin, go_owner, is_refused_type, Capability,
+};
 use super::limits::{
     escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_MARKER_DIRS, MAX_RECORD_BYTES, SHOWN_MAX,
 };
 use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, is_opaque,
-    read_paths_two_ways, scan_layer, still_absent, HeaderDir, LayerPlan, MarkerDir,
+    read_paths_two_ways, scan_layer, still_absent, Entries, HeaderDir, LayerPlan, MarkerDir,
 };
 use super::sorted::{ends_above, ends_part, shared_len};
 use super::tar_guard::Described;
 use super::walk::{
     chmod_fd, clear_dir, dir_mode, held_root, make_dir_in_root, make_dir_with, make_marker_dir,
     open_dir_handle, open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at,
-    remove_empty_dirs, set_dir_mode, stat_nofollow, DirId, MarkerParts, Root, Walk, Walked,
-    AUFS_DIRS,
+    remove_empty_dirs, set_dir_mode, stat_nofollow, walk_in_root_at, DirId, MarkerParts, Root,
+    Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -177,6 +179,10 @@ pub(super) struct Applied {
     marker_dir_refused: Option<String>,
     // Why runtimes can show different files for a layer (`LayerPlan::differs`), for the first such one.
     differs: Option<String>,
+    // The warnings about the first entry of a type that Docker and podman refuse, and about the first hard
+    // link whose layer overlay storage cannot load.
+    refused_type: Option<String>,
+    lower_target: Option<String>,
 }
 
 // The most AUFS directories that the warning about them names.
@@ -475,6 +481,8 @@ impl Applied {
             .chain(differs)
             .chain(lost)
             .chain(refused)
+            .chain(self.refused_type.clone())
+            .chain(self.lower_target.clone())
             .chain(self.capability_warnings()))
     }
 
@@ -593,10 +601,10 @@ pub(super) fn apply_layer<R: Read + Seek>(
     make_marker_dirs(dest, &marker_dirs, applied)?;
     apply_whiteouts(dest, &plain, applied)?;
     applied.differs = applied.differs.take().or(differs);
+    applied.refused_type = applied.refused_type.take().or(scan.refused_type);
     applied.layer += 1;
 
     // Pass 2: real files (skip the whiteout markers themselves).
-    let mut count = 0usize;
     tar.rewind().context("reading the layer again")?;
     let guard = super::bound_tar_meta(tar, "a layer");
     let described = guard.entry();
@@ -614,6 +622,9 @@ pub(super) fn apply_layer<R: Read + Seek>(
         fast: true,
         kept: HashMap::new(),
         globals: scan.globals,
+        entries: &scan.entries,
+        count: 0,
+        moved: HashSet::new(),
         described,
     };
     for entry in ar.entries()? {
@@ -627,9 +638,9 @@ pub(super) fn apply_layer<R: Read + Seek>(
             continue;
         }
         pass.extract_entry(&mut e, &path, applied)?;
-        count += 1;
+        pass.count += 1;
     }
-    Ok(count)
+    Ok(pass.count)
 }
 
 // Honor the whiteout markers that `read_paths_two_ways` gives.
@@ -778,6 +789,13 @@ fn inode_at(at: Place<'_>) -> Result<DirId> {
         .with_context(|| format!("stat {}", shown(at.image.display(), SHOWN_MAX)))
 }
 
+// The identity of `file`, which is at `image`.
+fn id_of(file: &OwnedFd, image: &Path) -> Result<DirId> {
+    rustix::fs::fstat(file)
+        .map(|stat| DirId::of(&stat))
+        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))
+}
+
 // The start of the name of the directory in which AUFS keeps the files that have hard links. Docker
 // compares no more than this.
 const AUFS_LINKS: &[u8] = b".wh..wh.plnk";
@@ -847,6 +865,11 @@ struct Extraction<'a> {
     // The names of the layer's PAX global headers that come after an entry or whiteout. None lies
     // beneath another: pass 1 refused that.
     globals: BTreeSet<PathBuf>,
+    // The paths of the layer's entries as written, how many of them it wrote so far, and the files among
+    // those that landed at another path, through a link of the layer.
+    entries: &'a Entries,
+    count: usize,
+    moved: HashSet<DirId>,
     // The bytes before the entry that tar handed out last.
     described: Rc<RefCell<Described>>,
 }
@@ -903,7 +926,7 @@ impl Extraction<'_> {
         let setid = SetId::of(e.header(), &self.described);
         applied.mark_setid(&image, setid)?;
         // On anything else, capabilities do nothing.
-        let capability = (kind.is_file() || kind.is_hard_link())
+        let capability = (kind.is_file() || kind.is_hard_link() || is_refused_type(kind))
             .then(|| file_capability(&self.described.borrow()))
             .flatten();
         applied.mark_capability(&image, capability);
@@ -914,6 +937,9 @@ impl Extraction<'_> {
         if kind.is_hard_link() {
             let (target, file) = hard_link_in_root(root, e, path, at)?;
             self.check_aufs_link(e, path, at, &target, capability, applied)?;
+            if applied.lower_target.is_none() {
+                applied.lower_target = self.lower_target(e, path, &target, &file)?;
+            }
             let given = (setid, capability, origin);
             link_mode(e, &image, &target, &file, given, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
@@ -944,6 +970,9 @@ impl Extraction<'_> {
         }
         if !kind.is_hard_link() {
             applied.mark_node(&image, Node::of(e.header()))?;
+            if !kind.is_dir() && image.strip_prefix("/") != Ok(&*rel) {
+                self.moved.insert(inode_at(at)?);
+            }
         }
         if keep {
             applied.record(&image)?;
@@ -956,6 +985,43 @@ impl Extraction<'_> {
             self.kept.insert(name, kept);
         }
         Ok(())
+    }
+
+    // The warning about the hard link `e` to the `file` at `target` in the image, if overlay storage cannot
+    // load its layer (TASK-1098). Docker and podman unpack each layer there into a directory of its own, so the
+    // link finds only what its layer wrote before it, and follows only links of that layer. Storage that
+    // unpacks over the layers below finds the file that `unpack` finds.
+    fn lower_target<R: Read>(
+        &self,
+        e: &tar::Entry<'_, R>,
+        path: &Path,
+        target: &Path,
+        file: &OwnedFd,
+    ) -> Result<Option<String>> {
+        let (src, parent, name) = hard_link_rel(e, path)?;
+        let landed = target.strip_prefix("/").unwrap_or(target);
+        // The walk that found the target took any link, and this one fails at a link of a lower layer.
+        let through_lower = landed != parent.join(name)
+            && self.root.as_ref().is_some_and(|fd| {
+                let (path, fd) = (self.dest.canon, fd.as_fd());
+                let own = Some(&self.own_links);
+                walk_in_root_at(Root { path, fd }, &parent, Walk::Strict, own).is_err()
+            });
+        let why = if through_lower {
+            "reaches its target through a symlink of a lower layer"
+        } else if self.entries.has_in_first(self.count, landed)
+            || self.moved.contains(&id_of(file, target)?)
+        {
+            return Ok(None);
+        } else {
+            "has a file of a lower layer as its target"
+        };
+        Ok(Some(format!(
+            "overlay storage, as Docker and podman normally use it, cannot load a layer of the image: its \
+             hard link {} to {} {why}",
+            shown(path.display(), SHOWN_MAX),
+            shown(src.display(), SHOWN_MAX)
+        )))
     }
 
     // Bring the records of files by identity up to date with the entry just written at `at`, which is

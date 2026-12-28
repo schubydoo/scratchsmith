@@ -493,7 +493,7 @@ fn opening_in(root: &Path, rel: &Path) -> String {
 // Walk `rel` from the root, one part at a time. `Walk::Make` refuses to make more than
 // MAX_DIRS_PER_ENTRY directories, and every walk refuses a resolved image path past MAX_IMAGE_PATH
 // (TASK-351, 352). With `own`, the walk refuses to follow a symlink not in it (TASK-430).
-fn walk_in_root_at(
+pub(super) fn walk_in_root_at(
     root: Root<'_>,
     rel: &Path,
     mode: Walk,
