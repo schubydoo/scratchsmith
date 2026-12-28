@@ -1138,7 +1138,7 @@ and the error lists the valid keys. For a small file to start from, see <a href=
 <tr>
 <td><code>strip</code></td>
 <td><code>--strip</code></td>
-<td>Strip symbols from the binary and libraries. Of a program from <code>add-binary</code>, only the libraries are stripped. A non-ELF <code>--include</code> file ships unchanged.</td>
+<td>Strip symbols from the binary and libraries. A file from <code>add-binary</code> keeps its symbols, unless <code>pack</code> also stages it at the same path as a library of the image. A non-ELF <code>--include</code> file ships unchanged.</td>
 </tr>
 <tr>
 <td><code>upx</code></td>
