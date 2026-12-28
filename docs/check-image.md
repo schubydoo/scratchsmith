@@ -60,6 +60,7 @@ Install `syft`, `grype` and, for `--sign`, `cosign`, and log in to the registry.
 scratchsmith lint --fail-on no-pie --fail-on no-relro --fail-on no-nx ./app &&
 scratchsmith pack \
   --sbom \
+  --packages sbom \
   --scan-fail-on high \
   --deny libssl.so.1.1 \
   --max-size 50M \
@@ -79,9 +80,13 @@ To try the gates with no registry, replace the whole `--push ... --sign \` line 
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
 | [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
 
-The scan gate can pass without a check of the libc, for example on Alpine or with `--packages none`. See
-[What the scan gate can miss](#what-the-scan-gate-can-miss). `no-relro` accepts partial RELRO. To require full
-RELRO, use `--fail-on partial-relro`.
+- **Keep `--packages sbom`.** With it, the pack fails if the host has no dpkg or rpm database, such as Alpine,
+  or if the lookup fails. Without it, the scan gate can pass without a check of the libc. The flag does not
+  catch every damaged rpm database. See [What the scan gate can miss](#what-the-scan-gate-can-miss). With
+  `--format json`, write `--packages report,sbom` to keep the list `packages` in the report.
+- **Leave it out for a static program on a host with no such database.** The pack fails there too, although
+  the image has no library.
+- **`no-relro` accepts partial RELRO.** To require full RELRO, use `--fail-on partial-relro`.
 
 A Go program built with `CGO_ENABLED=0 go build` is not PIE and has no RELRO, so it fails `no-pie` and
 `no-relro`. For it, use only `--fail-on no-nx`.
@@ -166,7 +171,7 @@ scratchsmith step. For the gates alone, leave out the `args` line:
       | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
     "$RUNNER_TEMP/scratchsmith/scratchsmith" lint \
       --fail-on no-pie --fail-on no-relro --fail-on no-nx ./dist/app
-- uses: schubydoo/scratchsmith@v<ver>
+- uses: schubydoo/scratchsmith@v<ver>    # with a commit SHA, add `version: v<ver>` under `with`
   id: pack
   # env:                                   # only if you accept findings
   #   GRYPE_CONFIG: grype-accepted.yaml    # the file must be in your repository
@@ -174,6 +179,7 @@ scratchsmith step. For the gates alone, leave out the `args` line:
     binary: ./dist/app
     sbom: true
     scan-fail-on: high
+    packages: report,sbom                  # fail if the packages cannot be read
     max-size: 50MB
     args: --push ghcr.io/you/app:${{ github.ref_name }} --sign
 ```
@@ -191,9 +197,14 @@ scratchsmith step. For the gates alone, leave out the `args` line:
   packages then, so the gate can pass. With an apk database, a pack with a gate warns, except
   with `--packages none`. See
   [Name the packages behind the bundled files](#name-the-packages-behind-the-bundled-files).
-- Those packages too, if the host has a database but no tool to read it, the lookup or the records fail, or
-  `rpm` names no package from [a damaged database](#hosts-with-no-package-database).
-  That is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
+- The same packages, if the host has a dpkg or rpm database but `pack` cannot use it:
+    - The host has no tool that reads it.
+    - The tool fails, or `pack` cannot make the package records, for example because an `--add-file` is at
+      their path.
+    - `rpm` names no package, because [the database is damaged](#hosts-with-no-package-database).
+
+    This is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
+
 - A library that no package of the host owns, if grype does not know its file.
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
   [deprecated](configure-image.md#compress-with-upx).

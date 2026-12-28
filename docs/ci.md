@@ -57,6 +57,8 @@ a GitLab runner.
 - `--sbom` needs `syft` in the job image, and `--scan` needs `grype`.
 - If the login file is missing or is not valid JSON, `pack` goes on with no login and no warning. A
   registry that needs a login then refuses the push with the code `401`.
+- For a registry whose certificate comes from a private CA, see
+  [Registry connections](reference.md#registry-connections).
 
 #### Sign the image on gitlab.com
 
@@ -76,7 +78,8 @@ to the job:
 3. Add `--sign` to the `pack` command. The field `signed` in `report.json` then holds the image with
    its digest.
 
-To check the signature, name the project, the CI file and the tag:
+To check the signature, name the project, the CI file and the tag. This needs cosign on the machine that
+checks, in [2.6.3 or newer](verifying.md#with-scratchsmith-verify):
 
 ```sh
 scratchsmith verify registry.gitlab.com/you/app@sha256:... \
@@ -94,8 +97,10 @@ from another repository or a child pipeline. On your own GitLab server, push wit
 
 ### Jenkins and others
 
-This script does all steps in a shell on Linux. It signs with your own key. Without a key, `--sign`
-needs an identity token that many systems do not give to a job:
+This script does all steps in a shell on Linux. It signs with [your own key](#sign-with-your-own-key), because
+many systems do not give a job the identity token that signing without a key needs. It pushes the image with
+no tag, signs it, and adds the tag last. So a failed signature leaves no tag. The script calls `cosign`
+itself. `--sign` with `COSIGN_KEY` works too, as the next section shows:
 
 ```sh
 set -eu
@@ -146,6 +151,7 @@ crane tag "$image" "$TAG"
 
     Your build also sees these secrets. If it runs code that you do not trust, build in an earlier step,
     outside `withCredentials`, and remove the `make` line of the script.
+
 - By default, cosign records the signature in Sigstore's public log.
 - For Docker Hub, set `REGISTRY=https://index.docker.io/v1/` and `IMAGE=docker.io/you/app`. cosign and
   crane look for the login under that address.
@@ -158,6 +164,15 @@ Jenkins job and no push to Docker Hub was tested.
 
 ### Sign with your own key
 
+If you have no key, make one on your own machine:
+
+```sh
+cosign generate-key-pair
+```
+
+It asks for a password and writes two files. `cosign.key` is the secret key for the job. `cosign.pub` is for
+everyone who checks the signature.
+
 Install `cosign` in the job. Name the key file in `COSIGN_KEY`, put its password in `COSIGN_PASSWORD`, and add
 `--sign`:
 
@@ -165,11 +180,12 @@ Install `cosign` in the job. Name the key file in `COSIGN_KEY`, put its password
 COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app:v1.0.0 --sign ./app
 ```
 
-In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. Protect
-both, so that only protected branches and tags get them, and protect the release tags too. Without the key, the
-signing can fail after the push. Every command of the job sees both variables, so do
-not build code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older `install.sh` also reads
-`COSIGN_KEY` and can refuse a good release.
+In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`:
+
+- Protect both variables, so that only protected branches and tags get them. Protect the release tags too. On a
+  tag that is not protected, the job does not get the key. It then pushes the image, and the signing can fail.
+- Every command of the job sees both variables. So do not build code that you do not trust in it.
+- Use scratchsmith v2.7.4 or later. An older `install.sh` also reads `COSIGN_KEY` and can refuse a good release.
 
 With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To
 add it only after the signature, use `jq` and [`crane`](#jenkins-and-others):

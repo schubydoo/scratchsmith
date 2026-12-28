@@ -91,22 +91,11 @@ the same between releases. Four of its rules matter for a script:
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
 - `signed`: the by-digest reference that `--sign` signed, otherwise null.
-- `packages`: see [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).
-- `source` (from 2.5): with `pack go`, `pack github` or `[fetch]`, where the program came from,
-  otherwise null. Its fields are `ecosystem` (`go` or `github`,
-  **[open to new values](#for-scripts)**), `spec` (the source as given), `name` (the module or repository),
-  `version`, `asset` and `asset_member` (for `github`), `digest` (the
-  module's `h1:` hash or null, or the release file's `sha256:` hash), `builder` (`host:` and the
-  Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`, from
-  2.8 with `"cosign-identity"` after it if cosign checked [the signer](pack-go.md#check-who-signed-the-file),
-  `["go-sumdb"]` when the Go checksum database checked the module you named, else empty,
-  **[open to new values](#for-scripts)**). Test if `verified` has a value, and do not compare the whole
-  list. From 2.8 also `signer`: null, or after that check of the signer an object
-  with `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave
-  them. Also from 2.8: `cgo` (`true` or `false`, whether the build had cgo
-  on, or null for `github`) and `confinement`: null, or with `--cgo-confine` an object with `landlock`,
-  the version of [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as
-  `6`, and `extra_read`, the real paths of the `--cgo-confine-read` folders.
+- `packages`: the packages that own the bundled files. It is an empty list if no package owns one, and null if it
+  is not reported, for example on a host with no dpkg or rpm database. See
+  [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).
+- `source` (from 2.5): with `pack go`, `pack github` or `[fetch]`, an object that says where the program came
+  from. Otherwise null. [Its fields](#source-fields) are below.
 - `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
   pack in CI, or to turn the phases into the spans of a build trace.
 
@@ -115,6 +104,30 @@ To check a field in a job, use `jq`. This command fails if the image has another
 ```sh
 scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-x86-64.so.2"'
 ```
+
+<a id="source-fields"></a>The fields of `source`:
+
+| Field | With `go` | With `github` |
+|---|---|---|
+| `ecosystem` | `"go"` | `"github"` |
+| `spec` | The source as given | The same |
+| `name` | The module | The repository |
+| `version` | The version of the module | The tag of the release |
+| `asset` | null | The name of the release file |
+| `asset_member` | null | The path of the program in the archive, or null |
+| `digest` | The `h1:` hash of the module, or null | The `sha256:` hash of the file |
+| `builder` | `host:` and the Go version that built it | `"none"` |
+| `verified` | `["go-sumdb"]` if the Go checksum database checked the module that you named, else an empty list | `["user-sha256"]`. From 2.8, `"cosign-identity"` comes after it if cosign checked [the signer](pack-go.md#check-who-signed-the-file) |
+| `signer` (from 2.8) | null | After that check of the signer, an object with the fields below, else null |
+| `cgo` (from 2.8) | `true` or `false`: whether the build had cgo on | null |
+| `confinement` (from 2.8) | With `--cgo-confine`, an object with the fields below, else null | null |
+
+- `ecosystem` and `verified` are **[open to new values](#for-scripts)**. Test if `verified` has a value, and do
+  not compare the whole list.
+- `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them.
+- `confinement` has `landlock`, the version of
+  [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as `6`, and `extra_read`, the
+  real paths of the `--cgo-confine-read` folders.
 
 <details markdown="1">
 <summary markdown="block">

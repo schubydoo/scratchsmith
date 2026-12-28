@@ -1,18 +1,18 @@
 # Security changes
 
 Each case on this page closed a security hole, or kept one closed, in a minor or patch release, without a
-deprecation first.
-[Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle) gives the rule
-for them.
+deprecation first. [Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle)
+gives the rule.
 
-To see what an upgrade can stop, read the table [Upgrade within 2.x](deprecations.md#upgrade-within-2x)
-first. It has the changes that are most likely to stop a job. The table below has every change.
+For the changes that are most likely to stop a job, read
+[Upgrade within 2.x](deprecations.md#upgrade-within-2x) first. The table below has every change.
 
 ## The cases by version
 
-**Read the rows whose version is newer than the one you use now.** Each row links to its case, which says
-what else the change can hit and what to do. The last column is the exit code for such an input since that
-version.
+**Read the rows whose version is newer than the one you use now.** If there is none, an upgrade brings you no
+change from this page. The cases still say why the version that you use refuses an input. Each row links to
+its case, which says what else the change can hit and what to do. The last column is the exit code for such
+an input since that version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
@@ -78,8 +78,7 @@ version.
 | 2.7.0 | `pack` | `--smoke`: [a library version that the program needs only weakly](#smoke-run-whose-loader-refused-a-library-version) passes again | `0` |
 | 2.7.0 | `pack` | `--scan-fail-on`: [a file that grype could not unpack or copy](#scan-fail-on-file-not-checked) in `$TMPDIR` | `1` |
 | 2.7.0 | `pack` | `--no-build --output`: [another user changes the directory](#output-directory-that-changes-while-pack-runs) while `pack` runs | `1` |
-| 2.7.0 | `unpack` | An archive with [a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header) | `1` |
-| 2.7.0 | `unpack` | A [PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry) | `1` |
+| 2.7.0 | `unpack` | A [PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry), in a layer or in the archive itself | `1` |
 | 2.6.5 | `pack` | A binary or `--add-binary` file that [changes while `pack` runs](#a-library-loader-or-included-file-swapped-while-pack-runs) no longer ships without its libraries | `1` if written in place |
 | 2.6.5 | `pack` | [An `--oci-archive` to a stream in GitHub Actions](#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions), such as a pipe, that holds a workflow command | `1` |
 | 2.6.4 | `pack` | An ELF with [more than 65536 `DT_SONAME` entries](#an-elf-with-more-than-65536-dt_soname-entries-to-check) to check | `1` |
@@ -135,65 +134,35 @@ later version.
 
 ## The binary, its libraries and the NSS modules
 
-These cases are about the files that scratchsmith reads for a binary: the binary itself, each library that
-an ELF needs, the loader, each `--include` and `--add-binary` file, and the NSS modules that `pack` stages.
-NSS modules are the plugins that glibc loads by name to look up users and hosts.
+NSS modules are the plugins that glibc loads by name to look up users and hosts. `pack` stages them in the
+image.
 
 <details markdown="1">
 <summary markdown="block">
 
-### A library or an NSS module that is not a regular file
+<a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a>
+<a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a>
+<a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a>
 
-</summary>
-
-- **Changed in:** 1.8.0 and 2.6.0
-- **Before:** through 1.7.2, a library name could lead to a FIFO or a device, whose read could wait
-  forever. Through 2.5.0, `pack` copied whatever sat at the name of an NSS module.
-- **Now:** `pack` and `graph` refuse such a library, `pack` refuses such an NSS module, and both exit `1`.
-- **Also hits:** a FIFO or device that you name with `--include`. `pack` does not stage it and exits `1`.
-  `graph --include <(cat libplugin.so)` works up to 256 MiB, and exits `1` past that. With no writer, both
-  wait until you stop them.
-- **What to do:** name a regular file. If the program needs no name lookups, leave an NSS module out with
-  `--nss`.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
-
-### A file that is not an ELF, named by the binary, a library or an NSS module
+### A library, loader or NSS module that the image's loader cannot load
 
 </summary>
 
 - **Changed in:** 1.8.0, 2.6.0 and 2.7.1
-- **Before:** through 1.7.2, a library name or the program interpreter (`PT_INTERP`) could lead to any
-  host file, such as `~/.docker/config.json`, which then shipped in the image. Through 2.5.0, so could an
-  NSS module.
-- **Now:** `pack` and `graph` refuse such a library or loader if it is not an ELF, `pack` refuses such an
-  NSS module, and both exit `1`.
-- **Also hits:** nothing known. No loader can use such a file.
-- **What to do:** name a real library in the binary, or leave the NSS module out with `--nss`. A data file
-  from `--include` still stages. If a library deeper in the tree names it too, a warning says that the
-  program can fail to start.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
-
-### An ELF that the loader cannot load, named by the binary, a library or an NSS module
-
-</summary>
-
-- **Changed in:** 1.8.0 and 2.6.0
-- **Before:** through 1.7.2, a library name or the program interpreter could lead to an ELF that is not a
-  library, such as a core dump, which can hold secrets. Through 2.5.0, so could an NSS module.
-- **Now:** `pack` and `graph` exit `1` for a library or loader that is a core dump or an object file, and
-  for a library that is a program built without PIE. `pack` does so for an NSS module too, and for one
-  that is built for another architecture than libc.
-- **Also hits:** nothing known. No loader can load such a file.
-- **What to do:** name a real library in the binary, or leave the NSS module out with `--nss`. An ELF from
-  `--include` still stages, unless the binary itself names it too.
+- **Before:** through 1.7.2, a library name or the program interpreter (`PT_INTERP`) could lead to any host
+  file, such as `~/.docker/config.json` or a core dump, which then shipped in the image. The read of a FIFO
+  or a device could wait forever. Through 2.5.0, `pack` copied whatever sat at the name of an NSS module.
+- **Now:** `pack` and `graph` exit `1` for a library that is not a regular file, or that is a program built
+  without PIE. They also do for a library or loader that is not an ELF, or that is a core dump or an object
+  file. `pack` does so for such an NSS module too, and for one that is built for another architecture than
+  libc.
+- **Also hits:** a FIFO or device that you name with `--include`. `pack` does not stage it and exits `1`.
+  `graph --include <(cat libplugin.so)` works up to 256 MiB, and exits `1` past that. With no writer, both
+  wait until you stop them.
+- **What to do:** name a real library in the binary, and a regular file with `--include`. If the program
+  needs no name lookups, leave an NSS module out with `--nss`. A data file from `--include` still stages. If
+  a library deeper in the tree names it too, a warning says that the program can fail to start. An ELF that
+  the loader cannot load also still stages from `--include`, unless the binary itself names it too.
 
 </details>
 
@@ -346,44 +315,28 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
 <details markdown="1">
 <summary markdown="block">
 
-### A binary that loads by another layout than it declares
-
-</summary>
-
-- **Changed in:** 2.7.2
-- **Before:** through 2.7.1, a crafted binary could declare another layout (32-bit or 64-bit, and the byte
-  order) than the one that a kernel loads it by. So `lint` could report hardening that the running program
-  does not have, and `--fail-on` passed.
-- **Now:** `lint` prints no report for such a binary and exits `1`, with or without `--fail-on`. `pack`
-  and `graph` [refuse it too](#an-elf-that-the-loader-can-read-in-another-way).
-- **Also hits:** in rare cases, a genuine 64-bit file of about 12 GiB or more. An x32 program is not
-  refused.
-- **What to do:** if that file has debug info or symbols to remove, run `lint` on a stripped copy.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
+<a id="a-binary-that-loads-by-another-layout-than-it-declares"></a>
 
 ### An ELF that the loader can read in another way
 
 </summary>
 
-- **Changed in:** 2.7.4 and 2.7.5
-- **Before:** through 2.7.4, the kernel or the loader could read a crafted ELF in another way than
-  scratchsmith. So the image and the report could miss what the program loads, and `lint --fail-on` could
-  pass on other data.
-- **Now:** `pack`, `graph` and `lint` exit `1` for such a file, for example one with a second, different
-  loader path (`PT_INTERP`). `pack` and `graph` check the libraries and the loader too.
-- **Also hits:** a program with a loader path that is not UTF-8, and rarely a 64-bit file of about 12 GiB
-  or more. See also [the layout case](#a-binary-that-loads-by-another-layout-than-it-declares).
-- **What to do:** link the first with another loader path, and strip the second.
+- **Changed in:** 2.7.2, 2.7.4 and 2.7.5
+- **Before:** through 2.7.4 (another layout: through 2.7.1 for `lint`, and through 2.7.3 for `pack` and `graph`),
+  the kernel or the loader could read a crafted ELF in another way than scratchsmith. So the image and the report could miss what the program loads. `lint` could report hardening
+  that the running program does not have, and `--fail-on` passed.
+- **Now:** `pack`, `graph` and `lint` exit `1` for such a file. Examples are a second, different loader path
+  (`PT_INTERP`), or another layout (32-bit or 64-bit, and the byte order) than the one that a kernel loads it
+  by. `lint` prints no report for it, with or without `--fail-on`. `pack` and `graph` check the libraries
+  and the loader too.
+- **Also hits:** a program with a loader path that is not UTF-8, and rarely a genuine 64-bit file of about
+  12 GiB or more. An x32 program is not refused.
+- **What to do:** link the first with another loader path. If the second has debug info or symbols to remove,
+  strip it, or run `lint` on a stripped copy.
 
 </details>
 
 ## A sysroot
-
-These cases are about the root that you name with `--sysroot`.
 
 <details markdown="1" id="sysroot-path-that-leads-out-of-the-root">
 <summary markdown="block">
@@ -453,15 +406,13 @@ These cases are about the root that you name with `--sysroot`.
 
     Past a limit, an explicit `sbom` or `image` in `--packages` (or the `packages` key) exits `1`. The
     default and `report` warn, and the exit code stays `0`.
+
 - **Also hits:** a far larger database than usual (20,000 dpkg packages take a few seconds).
 - **What to do:** pack with `--packages none`.
 
 </details>
 
 ## Other flags of `pack`
-
-These cases are about the smoke run, the library lists, the SBOM, the scan, the signature, an archive on
-a stream and the `--output` directory of `--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -529,12 +480,12 @@ a stream and the `--output` directory of `--no-build`.
 - **Changed in:** 2.7.0, 2.7.4, 2.7.6 and 2.7.7
 - **Before:** grype exits 0 when it cannot unpack an archive or copy a file, such as an RPM package
   database, [in `$TMPDIR`](check-image.md#files-that-syft-and-grype-copy-to-tmpdir). Through 2.6.5,
-  `--scan-fail-on` then passed without a check of it.
-- **Now:** the pack exits `1`. Common causes are a `$TMPDIR` with too little room, or one that is missing
-  or read-only with `--no-build`, or a file size limit. Since 2.7.4, it also does for an archive name of
-  about 245 bytes or more, and if grype could not copy a file whose path in the image starts with
-  `/gomodule-`. Since 2.7.6, it does for any other error, such as no free memory or a lost network file
-  system. Since 2.7.7, it also does if grype made the copy and could not read it back.
+  `--scan-fail-on` then passed without a check of it. Through 2.7.3, it still did if the path of that file
+  in the image starts with `/gomodule-`, and through 2.7.6 after some errors.
+- **Now:** the pack exits `1` for any such error, also if grype made the copy and could not read it back.
+  Common causes are a `$TMPDIR` with too little room, or one that is missing or read-only with
+  `--no-build`, or a file size limit. Rare ones are an archive name of about 245 bytes or more, no free
+  memory and a lost network file system. A damaged archive only gives a warning.
 - **Also hits:** an image with nothing to find in that file.
 - **What to do:** set `TMPDIR` to a writable directory with more room, or on another file system if this
   one refuses the name of an archive. Shorten a long archive name.
@@ -634,12 +585,16 @@ a stream and the `--output` directory of `--no-build`.
 - **Changed in:** 2.7.5, 2.7.6 and 2.7.7
 - **Before:** through 2.7.4, with `GRYPE_CONFIG` set, a `--no-build` pack that [staged in the output
   directory itself](usage.md#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself)
-  could scan an entry of the project in place of the image, and `--scan-fail-on` could pass.
-- **Now:** such a pack with a scan exits `1` if the directory where you run it holds an entry at `dir:`
-  plus the path of the output directory, such as `dir:/work/out`. The message names it. Through 2.7.5, an
-  entry added after that check still counted. Since 2.7.7, a pack with `--scan-fail-on` also exits `1` if
-  grype started in that directory and can read a configuration that is new there when it ends, and one
-  without it warns. For a grype in the older `dir:` form, so does a new entry in place of the image.
+  could scan an entry of the project in place of the image, and `--scan-fail-on` could pass. Through 2.7.5,
+  an entry added after the new check still counted. Through 2.7.6, a grype configuration added during the
+  scan could hide findings.
+- **Now:** the pack exits `1` in two cases:
+    - A `--no-build` pack with a scan and `GRYPE_CONFIG` set stages in the output directory itself, and the
+      directory where you run it holds an entry at `dir:` plus the path of the output directory, such as
+      `dir:/work/out`. The message names it.
+    - A pack has `--scan-fail-on`, grype started in the directory where you run it, and grype can read a
+      configuration that is new there when it ends. For a grype in the older `dir:` form, a new entry in
+      place of the image counts too. Without `--scan-fail-on`, the pack warns.
 - **Also hits:** a job that saves a grype configuration there during the scan.
 - **What to do:** rename the folder `dir:`, set `TMPDIR` to a writable directory with enough room, or run
   `pack` in another directory.
@@ -749,48 +704,32 @@ a stream and the `--output` directory of `--no-build`.
 
 ## A registry login
 
-These cases are about where `--push`, `index` and `verify` send a login from the Docker config, and about
-the registry's answer to a push with `--sign`. A realm is the token server that a registry names for
-logins.
+A realm is the token server that a registry names for logins.
 
 <details markdown="1">
 <summary markdown="block">
 
-### An identity token sent to an `http` realm, or across a redirect
+<a id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect"></a>
+<a id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect"></a>
+
+### A registry login sent to an `http` realm, or across a redirect
 
 </summary>
 
-- **Changed in:** 2.0.3
-- **Before:** through 2.0.2, an identity token in the Docker config went to the realm over plain `http`
-  too, and along with a redirect from it. A registry, or anyone on the network path, could then read it.
+- **Changed in:** 2.0.3, 2.6.0, 2.6.1 and 2.7.1
+- **Before:** a login in the Docker config went to the realm over plain `http` too, and along with a redirect
+  from it. A registry, or anyone on the network path, could then read it. An identity token did so through
+  2.0.2, and a username and password through 2.5.0. Through 2.7.0, some answers, such as a redirect of
+  `/v2/`, could still send a password that way.
 - **Now:** the realm must be `https`, and a redirect from it is refused. Else the command exits `1`. An
-  `http` realm on a loopback address still works for a registry at `localhost`, `127.0.0.1` or `::1`.
-- **Also hits:** a private registry whose token service has only `http`, or redirects. Docker Hub and
-  GHCR keep working.
-- **What to do:** configure the token service to advertise an `https` realm that answers with no
-  redirect.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
-
-### A registry password sent to an `http` realm, or across a redirect
-
-</summary>
-
-- **Changed in:** 2.6.0, 2.6.1 and 2.7.1
-- **Before:** through 2.5.0, a username and password went to the realm over plain `http` too, and along
-  with a redirect from it. Through 2.7.0, this could still happen with some answers, such as a redirect
-  of `/v2/`.
-- **Now:** the [identity-token rules](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect)
-  apply. The command also exits `1` if `/v2/` redirects through `http` to a login challenge for a token,
-  even if the realm is `https`. [Logins and token servers](reference.md#logins-and-token-servers) has all
-  rules.
+  `http` realm on a loopback address still works for a registry at `localhost`, `127.0.0.1` or `::1`. The
+  command also exits `1` if `/v2/` redirects through `http` to a login challenge for a token, even if the
+  realm is `https`. [Logins and token servers](reference.md#logins-and-token-servers) has all rules.
 - **Also hits:** a private registry whose token service or `/v2/` uses such an `http` address, or whose
-  realm redirects.
-- **What to do:** as for an identity token. Also make the registry, or the proxy before it, redirect to
-  `https`. For a local test registry, use `localhost`, `127.0.0.1` or `::1`.
+  realm redirects. Docker Hub and GHCR keep working.
+- **What to do:** configure the token service to advertise an `https` realm that answers with no redirect.
+  Make the registry, or the proxy before it, redirect to `https`. For a local test registry, use
+  `localhost`, `127.0.0.1` or `::1`.
 
 </details>
 
@@ -803,7 +742,7 @@ logins.
 
 - **Changed in:** 2.6.3
 - **Before:** through 2.6.2, `--push`, `index` and `verify` took the first text `realm="` in a registry's
-  login challenge as the realm. The realm check of the cases above still applied, so this leaked nothing.
+  login challenge as the realm. The realm check of the case above still applied, so this leaked nothing.
 - **Now:** they read the `realm` parameter by RFC 7235, and the last one counts. So
   `Bearer realm="https://a", realm="https://b"` sends the login to `https://b`, not to `https://a`. The
   command exits `1` if there is no usable realm.
@@ -850,8 +789,6 @@ logins.
 </details>
 
 ## The checks of `verify`
-
-These cases are about what `verify` accepts as a signature by the signer that you name.
 
 <details markdown="1">
 <summary markdown="block">
@@ -912,25 +849,6 @@ These cases are about what `verify` accepts as a signature by the signer that yo
 </details>
 
 ## The archive that `unpack` reads
-
-These cases are about the archive itself: the image that it names, its JSON files, its tar headers, its
-size, and a change to it while `unpack` runs.
-
-<details markdown="1">
-<summary markdown="block">
-
-### An OCI archive with a PAX global header after an extension header
-
-</summary>
-
-- **Changed in:** 2.7.0
-- **Before:** through 2.6.5, `unpack` accepted such an archive, as `docker load` does, though tar readers
-  disagree about its file names. A layer has [the same
-  case](#a-pax-global-header-between-an-extension-header-and-its-entry).
-- **Now:** `unpack` refuses the archive and exits `1`.
-- **Also hits:** nothing known, and `unpack` has no way around the refusal.
-
-</details>
 
 <details markdown="1">
 <summary markdown="block">
@@ -1111,9 +1029,8 @@ size, and a change to it while `unpack` runs.
 
 ## The layers that `unpack` applies
 
-These cases are about the layers of the image. [What `unpack` refuses in a layer or an
-archive](inspect.md#what-unpack-refuses-in-a-layer-or-an-archive) has the full list. A whiteout is a
-layer entry that deletes a file from the layers below.
+[What `unpack` refuses in a layer or an archive](inspect.md#what-unpack-refuses-in-a-layer-or-an-archive)
+has the full list. A whiteout is a layer entry that deletes a file from the layers below.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1253,6 +1170,8 @@ layer entry that deletes a file from the layers below.
 <details markdown="1">
 <summary markdown="block">
 
+<a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a>
+
 ### A PAX global header between an extension header and its entry
 
 </summary>
@@ -1260,9 +1179,9 @@ layer entry that deletes a file from the layers below.
 - **Changed in:** 2.7.0
 - **Before:** if a PAX global header stands between an extension header, such as a GNU long name, and its
   entry, Docker drops the extension header, but GNU tar and Python's `tarfile` apply it. So they can show
-  different file names. Through 2.6.5, `unpack` accepted such a layer.
-- **Now:** `unpack` exits `1` before it writes or deletes any file for the layer. The error starts with
-  `pax global extensions entry found between`.
+  different file names. Through 2.6.5, `unpack` accepted this in a layer and in the archive itself.
+- **Now:** `unpack` exits `1`, and the error holds `pax global extensions entry found between`. For a layer,
+  it does so before it writes or deletes any file for it.
 - **Also hits:** an image that Docker accepts, but we found no tool that writes one. `unpack` has no way
   around it.
 
@@ -1361,6 +1280,7 @@ layer entry that deletes a file from the layers below.
       `user.fuseoverlayfs.opaque`
 
     Old images with files in AUFS directories, such as `.wh..wh.plnk`, unpack with a warning.
+
 - **Also hits:** a layer from a tool that does not see the layers below, or from GNU tar with `--xattrs`
   over the upper directory of an overlay mount. Podman 1.7 may have written `user.fuseoverlayfs.opaque`.
 - **What to do:** put the file at the target of the link, such as `run/app.pid` for `var/run/app.pid`. In

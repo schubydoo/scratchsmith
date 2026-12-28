@@ -26,6 +26,8 @@ You need Linux, the current stable Rust, a C compiler (`cc`) and `ldconfig`. A g
 has `ldconfig`. The crate builds on Rust **1.96** (the MSRV) and later, but run the tests on the
 current stable.
 
+To send a change, fork the repository on GitHub first, and clone your fork in place of the address below.
+
 ```sh
 git clone https://github.com/schubydoo/scratchsmith
 cd scratchsmith
@@ -188,33 +190,16 @@ A change that breaks one of these is wrong, even with every test green:
   and outputs, and exit codes are SemVer-stable within a major version. Change them
   additively in a minor. A removal, rename, or default change is a **major** change, and it
   first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
-  exceptions need no deprecation cycle in a minor or patch: the
-  [security exception](COMPATIBILITY.md#the-security-exception) and the
-  [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0). The security
-  exception needs the maintainer's approval, and asks for:
-  - a `security` changeset that names any new exit code and links to the case, with
-    `https://schubydoo.github.io/scratchsmith/latest/security-changes/#<anchor>`
-  - the case in `docs/security-changes.md`, in the form of the others. Leave out "What to do" only if there
-    is nothing to do. If the title has a `--flag`, give the `<details>` line an `id`.
-  - a row in the table there, with the version of the next release: a patch, or a minor if a `minor` changeset
-    waits in `.changeset/`
-  - one line under "All cases" in `docs/deprecations.md`
-  - a row under "Upgrade within 2.x" there, if the case can stop a job with ordinary input
-
-  A further part of an existing case needs the changeset, a new row, and the text and the "Changed in" line of
-  the case brought up to date.
-
-  Each use of the fix of a wrong exit `0` needs a `patch` changeset that names the old and the new code,
-  and an entry in [History of the exit codes](docs/reference.md#history-of-the-exit-codes).
-
-  A fix of what the image holds, or of what `pack` finds in it, can change the result of a gate such as
-  `--max-size` or `--scan-fail-on`. That is no contract break, but its changeset names the effect.
+  exceptions need no cycle. See
+  [The two exceptions to the deprecation cycle](#the-two-exceptions-to-the-deprecation-cycle).
 
 ## Making a change
 
 1. **Fork the repo and branch from `main`.** All PRs target `main`. Use a short prefixed name
    (`feat/…`, `fix/…`, `docs/…`, `ci/…`). A maintainer branches in this repo, with no fork.
-2. **Run these checks** before you push:
+2. **Add a test** that fails without your change, if you change code. The table in
+   [Where the code is](#where-the-code-is) names the test files.
+3. **Run these checks** before you push:
 
    ```sh
    cargo fmt --all --check
@@ -235,8 +220,8 @@ A change that breaks one of these is wrong, even with every test green:
    ```
 
    Some changes need one more step. See [Extra steps for some changes](#extra-steps-for-some-changes).
-3. **Add a changeset** for any user-facing change (see [Changesets](#changesets-release-notes)).
-4. **Open the PR** and fill in the template. Give it a title in the form of Conventional Commits, such as
+4. **Add a changeset** for any user-facing change (see [Changesets](#changesets-release-notes)).
+5. **Open the PR** and fill in the template. Give it a title in the form of Conventional Commits, such as
    `fix: name the missing file`, because CI checks it. See [Conventional PR titles](#conventional-pr-titles).
 
 ### Extra steps for some changes
@@ -317,9 +302,8 @@ A merged changeset ships when the next `chore: prepare release …` PR is merged
 Every PR that is ready for review runs CI. A PR without code runs only
 [a part of it](#what-a-pr-without-code-skips), and a draft only the checks listed under
 [Draft PRs](#draft-prs). To request a second-opinion pass, comment `@claude review`
-(maintainer-only). Merge does **not** require an approving review
-(`required_approving_review_count: 0`, because this is a solo project). Merge **does**
-require all review threads resolved and the required checks green. Be kind, and see the
+(maintainer-only). The maintainer reads your PR and merges it. Before the merge, all review threads must be
+resolved and the required checks green. Be kind, and see the
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## CI and the contract
@@ -328,7 +312,7 @@ You need this part only if a check fails in CI, or if you change the contract or
 
 ### What CI adds
 
-For a PR that changes code, CI runs all the checks of step 2 in [Making a change](#making-a-change), and
+For a PR that changes code, CI runs all the checks of step 3 in [Making a change](#making-a-change), and
 also these:
 
 - an MSRV build, coverage (**≥ 90%** of lines) and `cargo audit`
@@ -480,6 +464,31 @@ reviewed major change. Each check has gaps, and the maintainer reviews those by 
   the check cannot prove who set it. A PR can also change the check itself, so review a change of that
   job by hand. The check does not see the special cases of the exit codes in `docs/reference.md`, which
   are part of the contract too, so review an edit there with the same care.
+
+### The two exceptions to the deprecation cycle
+
+The [security exception](COMPATIBILITY.md#the-security-exception) and the
+[fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0) need no deprecation cycle in a minor or
+patch. The security exception needs the maintainer's approval, and asks for:
+
+- a `security` changeset that names any new exit code and links to the case, with
+  `https://schubydoo.github.io/scratchsmith/latest/security-changes/#<anchor>`
+- the case in `docs/security-changes.md`, in the form of the others. Leave out "What to do" only if there
+  is nothing to do. If the title has a `--flag`, give the `<details>` line an `id`.
+- a row in the table there, with the version of the next release: a patch, or a minor if a `minor` changeset
+  waits in `.changeset/`
+- one line under "All cases" in `docs/deprecations.md`
+- a row under "Upgrade within 2.x" there, if the case can stop a job with ordinary input
+
+If you add to a case that is already on the page, add the changeset and a new row, and update the text of the
+case and its "Changed in" line.
+
+Each use of the fix of a wrong exit `0` needs a `patch` changeset that names the old and the new code,
+and an entry in [History of the exit codes](docs/reference.md#history-of-the-exit-codes).
+
+A fix of what the image holds, or of what `pack` finds in it, can change the result of a gate such as
+`--max-size` or `--scan-fail-on`. That is no contract break. But its changeset names the effect, and it gets
+a row under "Upgrade within 2.x" in `docs/deprecations.md`, if ordinary input can hit it.
 
 ## License
 

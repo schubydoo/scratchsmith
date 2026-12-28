@@ -17,6 +17,9 @@ The tools differ mainly in **what you feed them**.
 A multi-stage build can hold a prebuilt dynamic program too, and slim can shrink its image. With
 Scratchsmith, you give only the program, and it finds the loader and the libraries itself.
 
+One pack makes an image for one architecture. To put two under one tag, push both and combine them with
+[`index`](platforms.md#multi-arch-images).
+
 ### A distroless base image or Scratchsmith
 
 A distroless base image has no shell and no package manager. The distroless project publishes and
@@ -30,8 +33,9 @@ updates it. Its `base` image has glibc, libssl, CA certificates and time zone da
 - **Your own Go code without cgo:** use ko. It builds from your source tree, pushes the image, and makes an
   SBOM by default.
 - **Your own Go code with cgo:** run `go build`, and [pack the file](pack-go.md#pack-your-own-go-code) with
-  `pack`. It adds the libc and the other libraries that the program needs. A base image with no libc, such
-  as distroless `static`, cannot run such a program.
+  `pack`. It adds the libc of the build host and the other libraries that the program needs. The alternative is
+  distroless `base`. It has glibc and libssl, but they must be as new as your build needs, and you add each
+  library that it lacks. Distroless `static` has no libc, so it cannot run such a program.
 - **A published Go module:** `pack go` builds it at an exact version. The image is non-root and can have an
   SBOM and a scan, as with any other pack. With `--cgo`, `pack go` links the program against the host's
   libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.

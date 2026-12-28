@@ -23,9 +23,10 @@ What you get:
 - **The name.** The image is `scratchsmith/<name>:packed`. `<name>` is the file name in lowercase,
   with `-` for a character that an image name cannot hold. `pack` has no flag for another local
   name. Use `docker tag scratchsmith/app:packed you/app:1.0`, or push with `--push <reference>`.
-- **The libraries.** They come from the host that runs `pack`. Pack on a host whose glibc, libstdc++
-  and libgcc_s are as new as the ones that the program was built with. If they are older, the
-  container can fail with ``version `GLIBC_2.38' not found``.
+- **The libraries.** They come from the host that runs `pack`. If the program runs on this host, you can
+  normally pack it here. If the C or C++ libraries of the host (glibc, libstdc++, libgcc_s) are older than
+  the ones that the program was built with, the container can fail with
+  ``version `GLIBC_2.38' not found``.
 - **The user.** The program runs as user `65532`, not as root. If you mount a file, this
   user must be able to read it.
 - **Not in it.** The image has no shell, no CA certificates and no `/tmp`. Your configuration files
@@ -259,8 +260,8 @@ The login comes from your Docker configuration. In CI, you can write `config.jso
 - If a credential helper fails, the command stops and names the registry.
 - A registry on another machine needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
-Scratchsmith checks the `--push` reference before it stages anything. A malformed reference exits
-2. `index` checks its target and source references the same way.
+Scratchsmith checks the `--push` reference before it stages anything. A malformed reference
+exits 2. `index` checks its target and source references the same way.
 
 In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-archive` or `--no-build`
 on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
@@ -370,13 +371,20 @@ without Docker, [write an OCI archive](#write-an-oci-archive) or
 
 **`not a valid ELF binary`**
 
-The file is not a compiled Linux program. It is often a script. Check it with `file ./app`, and pack
-the compiled program.
+The file is not a compiled Linux program. It is often a script. Run `file -L ./app`: a compiled program shows
+`ELF` right after the file name, and a script shows the word `script`. Pack the compiled program.
 
 **`cannot pack: unresolved dependencies:`**
 
-`pack` did not find a library that the program needs. The program can still run on your host, because
-`pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`.
+A library is not found: the program needs it, and `pack` does not see it. The program can still run on your
+host, because `pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`. `--include` does not
+help here. It is for a library that the program opens later.
+
+If you build the program yourself, link it again with a search path. For a library beside the program:
+
+```sh
+gcc -o app main.o -L. -lfoo -Wl,-rpath,'$ORIGIN'
+```
 
 If you did not build the program:
 
@@ -396,8 +404,13 @@ If you did not build the program:
 
     Keep `--force-rpath`. Without it, the loader does not use the directory for a library that another
     library needs. `--set-rpath` replaces a search path that the program already has. The start script is
-    not in the image, so set its other variables with `--env`. A program that checks its own file can
-    refuse the changed copy.
+    not in the image, so set its other variables with `--env`.
+
+    A program that checks its own file can refuse the changed copy. Then leave the program as it is, and
+    copy its libraries into a default directory of the host that packs, such as `/usr/lib`. Do this in a
+    container that you use only for the pack, so that your own system does not change. On Debian or Ubuntu, a
+    library that the container also has in the multiarch directory, such as `/usr/lib/x86_64-linux-gnu`, is
+    taken from there. Use that directory if the program needs its own copy.
 
 - **A plugin that you added with `--include` needs the library.** A second `--include` for that library gives
   the same error. For a glibc program, write the directory of that library into a copy of the program, as
@@ -405,15 +418,6 @@ If you did not build the program:
 
 - **You have a root directory with the library.** Pack a glibc program against it, with
   [`--sysroot`](platforms.md#pack-against-a-sysroot).
-
-If you build the program yourself, you can also link it again with a search path. For a library beside the
-program:
-
-```sh
-gcc -o app main.o -L. -lfoo -Wl,-rpath,'$ORIGIN'
-```
-
-`--include` does not help here. It is for a library that the program opens later.
 
 To see where `pack` looked, run `graph` with the same `--include` and `--sysroot` as the pack. It
 marks each library that it did not find `(missing)`:
@@ -457,7 +461,10 @@ the file that needs the library, with links followed, and not at the current dir
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
    valid JSON. A file that `pack` cannot read counts as no login, with no warning.
-4. In a job with no Docker, list the hosts in the login file. This needs `jq`, which the GitLab example
+
+    Then do the steps that fit your job:
+
+4. **No Docker in the job.** List the hosts in the login file. This needs `jq`, which the GitLab example
    does not install.
 
     ```sh
@@ -469,12 +476,13 @@ the file that needs the library, with links followed, and not at the current dir
     `auths`, with its port if it has one. For Docker Hub, the entry is `https://index.docker.io/v1/`. If
     `credsStore` or `credHelpers` is not null, the login can be in that helper and need not be in `auths`.
 
-5. If you have Docker, test the stored login. Run `docker login <host>` again, with the same `DOCKER_CONFIG` as
-   the pack:
-    - It prints `Login Succeeded` and asks for nothing: the login is good. That does not prove that you may push.
-    - It asks for a user or a password, or prints `cannot perform an interactive login from a non-TTY device`:
-      there is no login for that host, or the registry refused it.
-6. For your own registry, run the push with `--verbose`. Look for a line that says `asks for no login at /v2/,
+5. **Docker on the host.** Test the stored login. Run `docker login <host>` again, with the same
+   `DOCKER_CONFIG` as the pack:
+    - It prints `Login Succeeded` and asks for nothing. Then the login is good. That does not prove that you
+      may push.
+    - It asks for a user or a password, or it prints `cannot perform an interactive login from a non-TTY
+      device`. Then the host has no stored login, or the registry refused it.
+6. **Your own registry.** Run the push with `--verbose`. Look for a line that says `asks for no login at /v2/,
    so the stored login for it is not used`:
     - The line is there: configure the registry to answer `/v2/` with a `WWW-Authenticate` header.
     - The line is not there: check the login with step 4 or 5. If it is good, or if the error names a realm,
@@ -523,14 +531,10 @@ does not count, because the program starts without it.
 **`cannot open shared object file` (glibc) or `Error loading shared library` (musl), but the pack
 succeeded**
 
-Read the warnings of the pack:
+Read the warnings of the pack. If one names a fix, such as a `--workdir` to set, do what it says.
 
-- If one says that the loader opens a path from the working directory, set the `--workdir` that it
-  names.
-- If one says that a file will not start or cannot start, that a program cannot open a file, that
-  the loader can fail to load a library, or that the loader can load both files, do what that warning says.
-- Otherwise the program probably opens the library while it runs. See
-  [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
+Otherwise the program probably opens the library while it runs. See
+[Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
 
 **`Name or service not known`, or `Temporary failure in name resolution`**
 
@@ -557,9 +561,6 @@ directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
-If `pack` warned that a program, or a library that it opens, loads another library than the one it found,
-the warning names the fix.
-
 A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
 it does not, list the files that the program opens on the host, as in
 [Find what the program opens](configure-image.md#find-what-the-program-opens), and add what the image lacks:
@@ -567,6 +568,9 @@ it does not, list the files that the program opens on the host, as in
 - a library with [`--include`](configure-image.md#add-a-library-loaded-with-dlopen)
 - any other file with [`--add-file`](configure-image.md#add-a-host-file)
 - a `/tmp` with [`--tmp`](configure-image.md#add-a-writable-tmp)
+
+If `pack` warned that a program, or a library that it opens, loads another library than the one it found,
+follow the fix in that warning.
 
 If the program uses glibc, the loader can also show which library it looks for in the image:
 

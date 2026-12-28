@@ -21,12 +21,16 @@ security case is on the page [Security changes](security-changes.md).
 
 This table lists the changes that are most likely to stop a job or to change its result. **Read each
 row whose version is newer than the one you use now.** From 2.6.3, for example, start at the rows for
-2.6.4 and read up. A command that fails exits `1`, unless the row names another code. Rarer cases, such as an
-archive that `tar --sparse` wrote, are in [the table of all security changes](security-changes.md#the-cases-by-version).
+2.6.4 and read up. Most rows name a flag or a command. If you do not use it, skip the row. A release with
+no row has only rarer changes, or none. A command that fails exits `1`, unless the row names another code.
+Rarer cases, such as an archive that `tar --sparse` wrote, are in
+[the table of all security changes](security-changes.md#the-cases-by-version).
 
 | New in | What changed | What to do |
 |---|---|---|
-| 2.8.0 | `--symlinks copy-unsafe` and `skip-unsafe` keep a link of an added file that [works in the image](configure-image.md#keep-a-symlink-as-a-symlink), where the text of its target seemed to lead outside. So a path can hold a link in place of a copy or of nothing, the program can open another file, and `--scan-fail-on` or `--smoke` can fail. `--scan-fail-on` also fails if a newly kept link needs [a second tree](security-changes.md#scan-with-a-dot-dot-link) that `pack` cannot make | To get the content in place of the link, add the target file itself at that path. For the second tree, set `TMPDIR` to a directory with more room. Or change the gate |
+| 2.9.0 | On Debian and Ubuntu, also in a `--sysroot` root of them, `pack` and `graph` search [the default directories](architecture.md#resolve) in another order: first the multiarch directory, such as `/usr/lib/x86_64-linux-gnu`, then `/usr/lib`, then `/usr/lib64`. Before, `/usr/lib64` came first. If a library is in more than one of them, the image can hold another copy. So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
+| 2.8.0 | With `--symlinks copy-unsafe` or `skip-unsafe`, more links of an added file stay links, because `pack` now checks if the link [works in the image](configure-image.md#keep-a-symlink-as-a-symlink). Before, `pack` copied the target of such a link, or left the link out. The program can now open another file, and `--scan-fail-on` or `--smoke` can fail | To get the content in place of the link, add the target file itself at that path. Or change the gate |
+| 2.8.0 | With the same two values, `--scan-fail-on` fails if a link that is now kept has a `..` part and `pack` [cannot make a second tree](security-changes.md#scan-with-a-dot-dot-link) for the scan | Set `TMPDIR` to a directory with more room |
 | 2.8.0 | On Linux 6.10 or later, [`pack go --cgo-confine`](pack-go.md#what-the-kernel-adds) stops more, by the version of the kernel: commands to devices other than `/dev/null`, then signals and Unix sockets to processes outside the build, then UDP. A build now fails if its compiler needs something that your kernel stops. One example is a wrapper with a server on the host | Set `CC` to the compiler itself. Leave `--cgo-confine` out only for code that you trust |
 | 2.8.0 | With only a dynamic tini, [`--init`](configure-image.md#add-an-init) also stages the loader and libraries that the image lacks. So `--max-size`, `--deny` or `--scan-fail-on` can fail | Install `tini-static`, or change the gate |
 | 2.8.0 | With `--sysroot`, `pack` reads a package database [behind an absolute link to a file or directory in the root](security-changes.md#sysroot-package-database). So `--scan-fail-on` also checks the packages of these roots | Update the packages in the root, or [handle the finding](check-image.md#list-the-findings) |
@@ -89,6 +93,7 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
+- **2.9:** the [GitHub Action](github-action.md#inputs) has the input `packages-confine`. The rest are fixes.
 - **2.8:** `pack github` can check [who signed the file](pack-go.md#check-who-signed-the-file).
   [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) limits where the package
   tools can write with `--sysroot`. `unpack` reports [file capabilities](inspect.md#the-unpack-json-report).
@@ -610,9 +615,7 @@ This list has one line for each group and each case of
 
 - <a id="the-cases-by-version"></a>[The cases by version](security-changes.md#the-cases-by-version)
 - <a id="the-binary-its-libraries-and-the-nss-modules"></a>[The binary, its libraries and the NSS modules](security-changes.md#the-binary-its-libraries-and-the-nss-modules)
-    - <a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a>[A library or an NSS module that is not a regular file](security-changes.md#a-library-or-an-nss-module-that-is-not-a-regular-file)
-    - <a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a>[A file that is not an ELF, named by the binary, a library or an NSS module](security-changes.md#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module)
-    - <a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a>[An ELF that the loader cannot load, named by the binary, a library or an NSS module](security-changes.md#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module)
+    - <a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a><a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a><a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a>[A library, loader or NSS module that the image's loader cannot load](security-changes.md#a-library-or-an-nss-module-that-is-not-a-regular-file)
     - <a id="an-elf-whose-names-exceed-what-any-loader-opens"></a>[An ELF whose names exceed what any loader opens](security-changes.md#an-elf-whose-names-exceed-what-any-loader-opens)
     - <a id="soname-with-a-dot-dot-part"></a><a id="a-library-whose-soname-has-a--part"></a><a id="a-library-whose-soname-has-a-part"></a>[A library whose soname has a `..` part](security-changes.md#soname-with-a-dot-dot-part)
     - <a id="library-directory-with-a-line-break"></a><a id="a-library-directory-whose-name-holds-a-line-break"></a>[A library directory whose name holds a line break](security-changes.md#library-directory-with-a-line-break)
@@ -621,8 +624,7 @@ This list has one line for each group and each case of
     - <a id="library-through-the-directory-of-a-go-build"></a><a id="a-library-found-through-the-temporary-directory-of-a-go-build"></a>[A library found through the temporary directory of a Go build](security-changes.md#library-through-the-directory-of-a-go-build)
     - <a id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable"></a>[A binary whose later `PT_GNU_STACK` entry makes the stack executable](security-changes.md#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable)
     - <a id="a-binary-whose-relro-entry-protects-no-page"></a>[A binary whose RELRO entry protects no page](security-changes.md#a-binary-whose-relro-entry-protects-no-page)
-    - <a id="a-binary-that-loads-by-another-layout-than-it-declares"></a>[A binary that loads by another layout than it declares](security-changes.md#a-binary-that-loads-by-another-layout-than-it-declares)
-    - <a id="an-elf-that-the-loader-can-read-in-another-way"></a>[An ELF that the loader can read in another way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way)
+    - <a id="a-binary-that-loads-by-another-layout-than-it-declares"></a><a id="an-elf-that-the-loader-can-read-in-another-way"></a>[An ELF that the loader can read in another way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way)
 - <a id="a-sysroot"></a>[A sysroot](security-changes.md#a-sysroot)
     - <a id="sysroot-path-that-leads-out-of-the-root"></a><a id="a---sysroot-path-that-leads-out-of-the-root"></a><a id="a-sysroot-path-that-leads-out-of-the-root"></a>[A `--sysroot` path that leads out of the root](security-changes.md#sysroot-path-that-leads-out-of-the-root)
     - <a id="sysroot-package-database"></a><a id="a---sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a>[A `--sysroot` package database that links out of the root or cannot be listed](security-changes.md#sysroot-package-database)
@@ -643,8 +645,7 @@ This list has one line for each group and each case of
     - <a id="output-directory-that-changes-while-pack-runs"></a><a id="an---output-directory-that-something-else-changes-while-pack-runs"></a><a id="an-output-directory-that-something-else-changes-while-pack-runs"></a>[An `--output` directory that something else changes while `pack` runs](security-changes.md#output-directory-that-changes-while-pack-runs)
     - <a id="setuid-file-in-a-no-build-rootfs"></a><a id="a-setuid-setgid-or-sticky-file-in-a---no-build-rootfs"></a><a id="a-setuid-setgid-or-sticky-file-in-a-no-build-rootfs"></a>[A setuid, setgid or sticky file in a `--no-build` rootfs](security-changes.md#setuid-file-in-a-no-build-rootfs)
 - <a id="a-registry-login"></a>[A registry login](security-changes.md#a-registry-login)
-    - <a id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect"></a>[An identity token sent to an `http` realm, or across a redirect](security-changes.md#an-identity-token-sent-to-an-http-realm-or-across-a-redirect)
-    - <a id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect"></a>[A registry password sent to an `http` realm, or across a redirect](security-changes.md#a-registry-password-sent-to-an-http-realm-or-across-a-redirect)
+    - <a id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect"></a><a id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect"></a>[A registry login sent to an `http` realm, or across a redirect](security-changes.md#a-registry-password-sent-to-an-http-realm-or-across-a-redirect)
     - <a id="a-registry-login-challenge-with-a-hidden-or-repeated-realm"></a>[A registry login challenge with a hidden or repeated realm](security-changes.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm)
     - <a id="login-after-a-second-redirect"></a><a id="a-login-at-an-address-behind-a-second-redirect"></a>[A login at an address behind a second redirect](security-changes.md#login-after-a-second-redirect)
     - <a id="sign-with-another-digest-in-the-header"></a><a id="--sign-when-the-registrys-header-names-another-digest"></a><a id="-sign-when-the-registrys-header-names-another-digest"></a>[`--sign` when the registry's header names another digest](security-changes.md#sign-with-another-digest-in-the-header)
@@ -653,7 +654,6 @@ This list has one line for each group and each case of
     - <a id="an-identity-pattern-with-an-alternative-that-is-not-anchored"></a>[An identity pattern with an alternative that is not anchored](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored)
     - <a id="cosign-variable-in-verify"></a>[A cosign variable that replaces what `verify` checks](security-changes.md#cosign-variable-in-verify)
 - <a id="the-archive-that-unpack-reads"></a>[The archive that `unpack` reads](security-changes.md#the-archive-that-unpack-reads)
-    - <a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a>[An OCI archive with a PAX global header after an extension header](security-changes.md#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - <a id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way"></a>[An OCI archive with two `index.json` files, or a name image tools read another way](security-changes.md#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way)
     - <a id="an-oci-archive-whose-tar-headers-docker-load-reads-another-way"></a>[An OCI archive whose tar headers `docker load` reads another way](security-changes.md#an-oci-archive-whose-tar-headers-docker-load-reads-another-way)
     - <a id="an-archive-whose-first-bytes-are-compressed-data"></a>[An archive whose first bytes are compressed data](security-changes.md#an-archive-whose-first-bytes-are-compressed-data)
@@ -671,7 +671,7 @@ This list has one line for each group and each case of
     - <a id="a-sparse-entry-in-a-layer"></a>[A sparse entry in a layer](security-changes.md#a-sparse-entry-in-a-layer)
     - <a id="a-malformed-repeated-or-empty-pax-record-in-a-layer"></a>[A malformed, repeated or empty PAX record in a layer](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer)
     - <a id="a-layer-entry-that-a-container-runtime-reads-another-way"></a>[A layer entry that a container runtime reads another way](security-changes.md#a-layer-entry-that-a-container-runtime-reads-another-way)
-    - <a id="a-pax-global-header-between-an-extension-header-and-its-entry"></a>[A PAX global header between an extension header and its entry](security-changes.md#a-pax-global-header-between-an-extension-header-and-its-entry)
+    - <a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a><a id="a-pax-global-header-between-an-extension-header-and-its-entry"></a>[A PAX global header between an extension header and its entry](security-changes.md#a-pax-global-header-between-an-extension-header-and-its-entry)
     - <a id="a-pax-global-header-whose-name-a-runtime-acts-on"></a>[A PAX global header whose name a runtime acts on](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on)
     - <a id="a-hard-link-that-differs-from-its-aufs-file"></a>[A hard link that differs from its AUFS file](security-changes.md#a-hard-link-that-differs-from-its-aufs-file)
     - <a id="a-character-device-with-the-number-00"></a>[A character device with the number 0:0](security-changes.md#a-character-device-with-the-number-00)
