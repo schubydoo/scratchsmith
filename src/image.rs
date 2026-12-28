@@ -223,24 +223,30 @@ pub fn write_oci_archive(
     //
     // `tempfile` gives it a random name and opens it O_EXCL, so a name planted in a shared
     // directory (a symlink to some other file) is never followed. Mode 0666 at open means the
-    // umask applies, which is the mode `File::create` gave a new archive.
+    // umask applies, which is the mode `File::create` gave a new archive. One that replaces a file
+    // starts owner-only, so no other user can open it before it has the old permission bits.
     let dir = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
+    let replaced = existing.as_ref().filter(|m| m.is_file());
+    let open_mode = if replaced.is_some() { 0o600 } else { 0o666 };
     let tmp = tempfile::Builder::new()
         .prefix(".scratchsmith-oci-")
         .suffix(".tmp")
-        .permissions(std::fs::Permissions::from_mode(0o666))
+        .permissions(std::fs::Permissions::from_mode(open_mode))
         .tempfile_in(dir)
         .with_context(|| format!("creating a temporary file in {}", printable(dir)))?;
-    // Replacing an archive must not loosen it: the in-place write kept the old file's mode,
-    // so carry it over BEFORE any bytes land in the sibling. Set afterwards, a private 0600
-    // archive would sit in a world-readable sibling for as long as the write takes. (Its
-    // owner cannot be carried over without privilege.) Access is checked at open, so the
-    // descriptor already held still writes to a 0400 file.
-    if let Some(old) = existing.as_ref().filter(|m| m.is_file()) {
-        tmp.as_file().set_permissions(old.permissions())?;
+    #[cfg(test)]
+    tests::OPENED_MODE.set(Some(
+        tmp.as_file().metadata()?.permissions().mode() & 0o7777,
+    ));
+    // A replaced archive keeps its permission bits, but no setuid, setgid or sticky bit. Its owner
+    // and group are those of a new file. The descriptor already held still writes to a 0400 file.
+    if let Some(old) = replaced {
+        let mode = old.permissions().mode() & 0o777;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     write(&mut tmp.as_file())?;
     // On any error above or here, dropping `tmp` removes the sibling. A signal does not: an
@@ -1143,15 +1149,41 @@ mod tests {
         );
     }
 
+    // The mode that the last archive's sibling file had when it was opened.
+    thread_local!(pub(super) static OPENED_MODE: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) });
+
+    // In a child, because the umask belongs to the process. With none, the mode at open shows as asked.
     #[test]
-    fn a_replaced_private_oci_archive_stays_0600() {
+    fn a_replaced_oci_archive_starts_owner_only_and_keeps_its_permission_bits() {
         use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "SCRATCHSMITH_TEST_NO_UMASK";
+        if std::env::var_os(CHILD).is_none() {
+            let test = "image::tests::\
+                        a_replaced_oci_archive_starts_owner_only_and_keeps_its_permission_bits";
+            crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+            return;
+        }
+        let usual = rustix::process::umask(rustix::fs::Mode::empty());
         let (_tmp, staged, dir) = archive_dir();
+        let all_bits = |path: &Path| {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            format!("{:o}", mode & 0o7777)
+        };
         let out = dir.join("img.tar");
-        std::fs::write(&out, b"the previous archive").unwrap();
-        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for old in [0o600, 0o400, 0o644, 0o664, 0o1644, 0o2755, 0o4755] {
+            std::fs::write(&out, b"the previous archive").unwrap();
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(old)).unwrap();
+            write_archive(&staged, &out).unwrap();
+            assert_eq!(OPENED_MODE.take(), Some(0o600), "replacing {old:o}");
+            assert_eq!(all_bits(&out), format!("{:o}", old & 0o777));
+            std::fs::remove_file(&out).unwrap();
+        }
         write_archive(&staged, &out).unwrap();
-        assert_eq!(mode_of(&out), 0o600, "got {:o}", mode_of(&out));
+        assert_eq!(OPENED_MODE.take(), Some(0o666));
+        assert_eq!(all_bits(&out), "666");
+        // A coverage build writes its data file at the exit.
+        rustix::process::umask(usual);
     }
 
     #[test]
