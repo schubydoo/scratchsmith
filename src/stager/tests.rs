@@ -2725,7 +2725,7 @@ fn fake_strip(dir: &Path, body: &str) -> (String, PathBuf) {
     let log = dir.join("calls");
     let program = dir.join("strip");
     let script = format!(
-        "#!/bin/sh\n[ \"$1\" = --strip-unneeded ] || exit 9\nshift\n\
+        "#!/bin/sh\n[ \"$1 $2\" = '--strip-unneeded --' ] || exit 9\nshift 2\n\
          echo \"$*\" >> '{}'\n{body}\nfor f; do printf s > \"$f\"; done\n",
         log.display()
     );

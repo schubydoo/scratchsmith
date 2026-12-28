@@ -1123,6 +1123,8 @@ fn compile_locale_with(program: &str, name: &str, target: &Path) -> Result<()> {
         .arg(&input)
         .arg("-f")
         .arg(&charmap)
+        // The path starts with `-` for a stage in place in such an `--output`.
+        .arg("--")
         .arg(target)
         .output()
         .with_context(|| {
@@ -1885,7 +1887,8 @@ fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
     for chunk in crate::proc::exec_runs(paths, budget) {
         let staged = dir_entries(chunk)?;
         let out = Command::new(program)
-            .arg("--strip-unneeded")
+            // The `--` as in `compile_locale_with`.
+            .args(["--strip-unneeded", "--"])
             .args(chunk)
             .output()
             .map_err(|e| not_started(program, "install binutils?", e))?;
@@ -1959,14 +1962,14 @@ fn run_upx(path: &Path) -> Result<()> {
     run_in_place("upx", "--best", path, "install upx?")
 }
 
-/// Run `program flag path`, rewriting the file in place, and fail loudly either way.
+/// Run `program flag -- path`, rewriting the file in place, and fail loudly either way.
 ///
 /// Both tools are absent on many hosts, so a spawn failure carries `hint` rather than a bare
 /// "No such file or directory", and a non-zero exit carries the tool's own stderr rather than
 /// a panic. The two call sites differ only in the program, the flag and that hint.
 fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()> {
     let out = Command::new(program)
-        .arg(flag)
+        .args([flag, "--"])
         .arg(path)
         .output()
         .map_err(|e| not_started(program, hint, e))?;
