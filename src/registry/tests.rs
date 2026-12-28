@@ -356,11 +356,11 @@ fn a_refused_pull_token_uploads_the_blob_with_the_push_token() {
     );
 }
 
-// With the token server on another host, an anonymous push gets one token, for pull and push, and
-// the HEAD and the upload both carry it. A token server that gives no token does not fail the
-// push: the registry may not need one.
+// With the token server on another host, an anonymous push gets a token for pull and push, and the
+// HEAD and the upload both carry it. Each HEAD that is refused asks for another token and goes out
+// once more. A token server that gives no token does not fail the push: the registry may not need one.
 #[test]
-fn an_anonymous_push_uses_one_token_and_goes_on_without_one() {
+fn an_anonymous_push_renews_a_refused_token_and_goes_on_without_one() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("root");
     std::fs::create_dir(&root).unwrap();
@@ -413,12 +413,14 @@ fn an_anonymous_push_uses_one_token_and_goes_on_without_one() {
                 })
                 .collect()
         };
-        let both = [want.clone(), want];
-        assert_eq!(sent("HEAD", "/v2/app/blobs/"), both, "token {status}");
-        assert_eq!(sent("PUT", "/upload"), both, "token {status}");
+        let (heads, asks) = if want.is_some() { (4, 3) } else { (2, 1) };
+        assert_eq!(sent("HEAD", "/v2/app/blobs/"), vec![want.clone(); heads]);
+        assert_eq!(sent("PUT", "/upload"), vec![want; 2], "token {status}");
         let asked = block_on(tokens.received_requests()).unwrap();
-        assert_eq!(asked.len(), 1, "token {status}");
-        assert!(!asked[0].headers.contains_key("authorization"));
+        assert_eq!(asked.len(), asks, "token {status}");
+        assert!(asked
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization")));
     }
 }
 

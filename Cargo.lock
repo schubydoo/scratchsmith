@@ -1764,6 +1764,7 @@ dependencies = [
  "futures-util",
  "goblin",
  "http",
+ "http-body",
  "libc",
  "oci-client",
  "olpc-cjson",

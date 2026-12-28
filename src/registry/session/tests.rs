@@ -7,6 +7,54 @@ use crate::registry::{
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+// These hide the functions of the same name. Most tests here look only at the first token.
+async fn resolve_auth(
+    plan: CredentialPlan,
+    endpoint: &str,
+    repository: &str,
+    access: Access,
+    http: &reqwest::Client,
+) -> Result<RegistryAuth> {
+    let got = super::resolve_auth(plan, endpoint, repository, access, http).await;
+    got.map(|(auth, _)| auth)
+}
+
+async fn anonymous_token(
+    http: &reqwest::Client,
+    endpoint: &str,
+    scope: &str,
+) -> Result<Option<String>> {
+    let got = super::anonymous_token(http, endpoint, scope).await;
+    got.map(|got| got.map(|(token, _)| token))
+}
+
+async fn exchange_identity_token(
+    http: &reqwest::Client,
+    endpoint: &str,
+    scope: &str,
+    refresh_token: &str,
+) -> Result<String> {
+    let got = super::exchange_identity_token(http, endpoint, scope, refresh_token).await;
+    got.map(|(token, _)| token)
+}
+
+// What oci-client's requests go through, with a warning after `limit`.
+fn transport_with(
+    client: reqwest::Client,
+    access: Access,
+    endpoint: &str,
+    limit: Duration,
+) -> Arc<Transport> {
+    Arc::new(Transport {
+        client,
+        last_put: LastPut::default(),
+        access,
+        endpoint: endpoint.to_string(),
+        renewal: Renewal::default(),
+        silence: Some(Silence::new(limit)),
+    })
+}
+
 // TASK-427 (criterion 2): a registry error cut at REGISTRY_TEXT_SHOWN inside a multi-byte
 // character ends before that character.
 #[test]
@@ -924,13 +972,8 @@ fn send_via_transport(
         .unwrap();
     extra(&mut request);
     let client = registry_client(Duration::from_secs(5)).build().unwrap();
-    block_on(registry_transport(
-        client,
-        LastPut::default(),
-        Access::Push,
-        "127.0.0.1".into(),
-        request,
-    ))
+    let session = transport_with(client, Access::Push, "127.0.0.1", silence::LIMIT);
+    block_on(registry_transport(session, request))
 }
 
 // Two servers. Each answers every path of `hops` with a redirect of this status to its address,
@@ -1206,13 +1249,8 @@ fn only_a_read_by_digest_is_redirected_to_plain_http_and_not_in_a_pull() {
             request.extensions_mut().insert(NoRedirect);
         }
         let before = logins_at(&away).len();
-        let answer = block_on(registry_transport(
-            client.clone(),
-            LastPut::default(),
-            access,
-            endpoint.into(),
-            request,
-        ));
+        let session = transport_with(client.clone(), access, endpoint, silence::LIMIT);
+        let answer = block_on(registry_transport(session, request));
         let asked = logins_at(&away).len() - before;
         match answer {
             Ok(answer) => assert_eq!((answer.status().as_u16(), asked), (200, 1), "{url}"),
@@ -2460,4 +2498,520 @@ fn a_token_host_that_stalls_after_connect_fails_within_the_limit() {
 fn the_registry_limits_are_the_ones_the_task_set() {
     assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(30));
     assert_eq!(TOKEN_READ_TIMEOUT, Duration::from_secs(60));
+}
+
+// TASK-1071. The tests of the warning about a silent registry, and of the token renewal.
+
+// Serve one connection with `serve`. Returns the address.
+fn one_connection(
+    serve: impl FnOnce(std::net::TcpStream) + Send + 'static,
+) -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || serve(listener.accept().unwrap().0));
+    (address, server)
+}
+
+// Read the head of a request, and return it with what came after it.
+fn read_head(conn: &mut std::net::TcpStream) -> (String, usize) {
+    use std::io::Read;
+    let (mut seen, mut buf) = (Vec::new(), [0; 1024]);
+    loop {
+        let n = conn.read(&mut buf).unwrap();
+        assert!(n > 0, "the request ended in its head");
+        seen.extend_from_slice(&buf[..n]);
+        if let Some(end) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&seen[..end]).to_ascii_lowercase();
+            return (head, seen.len() - end - 4);
+        }
+    }
+}
+
+const OK_EMPTY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+
+fn request_to(address: &str, method: &str, body: impl Into<transport::Body>) -> transport::Request {
+    http::Request::builder()
+        .method(method)
+        .uri(format!("http://{address}/v2/app/blobs/uploads/1"))
+        .body(body.into())
+        .unwrap()
+}
+
+// The last warning of `session`.
+fn said(session: &Transport) -> Option<String> {
+    let said = session.silence.as_ref().unwrap().said.lock().unwrap();
+    said.as_ref().map(|(text, _)| text.clone())
+}
+
+fn plain_client() -> reqwest::Client {
+    registry_client(Duration::from_secs(5)).build().unwrap()
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+#[test]
+fn a_silent_registry_is_named_again_after_twice_the_time_and_the_wait_goes_on() {
+    use std::io::Write;
+    let (address, server) = one_connection(|mut conn| {
+        read_head(&mut conn);
+        std::thread::sleep(SECOND * 5 / 2);
+        conn.write_all(OK_EMPTY).unwrap();
+    });
+    let session = transport_with(plain_client(), Access::Push, &address, SECOND);
+    let request = request_to(&address, "GET", "");
+    let answer = block_on(registry_transport(session.clone(), request)).unwrap();
+    assert_eq!(answer.status(), 200);
+    server.join().unwrap();
+    // After 1 and 2 seconds. The next one would come after 4.
+    let want = format!(
+        "warning: http://{address} has sent and taken no data for 2 seconds; scratchsmith goes on waiting"
+    );
+    assert_eq!(said(&session), Some(want));
+}
+
+// Upload 96 MiB to a server that reads them in equal parts, after each of `pauses` one. Returns the
+// last warning.
+fn upload_slowly(pauses: Vec<Duration>, limit: Duration) -> Option<String> {
+    use std::io::{Read, Write};
+    let size = 96 << 20;
+    let (address, server) = one_connection(move |mut conn| {
+        let (head, mut got) = read_head(&mut conn);
+        assert!(head.contains(&format!("content-length: {size}")), "{head}");
+        assert!(!head.contains("transfer-encoding"), "{head}");
+        let mut buf = vec![0; 1 << 20];
+        for (part, pause) in pauses.iter().enumerate() {
+            std::thread::sleep(*pause);
+            while got < size * (part + 1) / pauses.len() {
+                let n = conn.read(&mut buf).unwrap();
+                assert!(n > 0, "the upload ended after {got} bytes");
+                assert!(buf[..n].iter().all(|b| *b == b'x'));
+                got += n;
+            }
+        }
+        assert_eq!(got, size);
+        conn.write_all(OK_EMPTY).unwrap();
+    });
+    let session = transport_with(plain_client(), Access::Push, &address, limit);
+    let request = request_to(&address, "PUT", vec![b'x'; size]);
+    let answer = block_on(registry_transport(session.clone(), request)).unwrap();
+    assert_eq!(answer.status(), 200);
+    server.join().unwrap();
+    said(&session)
+}
+
+// One request that takes twice the limit. Large, so that the socket buffers hold only a part of it.
+#[test]
+fn a_slow_upload_that_moves_gives_no_warning() {
+    let limit = SECOND * 3 / 2;
+    let said = upload_slowly(vec![Duration::from_millis(250); 12], limit);
+    assert_eq!(said, None);
+}
+
+#[test]
+fn an_upload_that_stops_gives_a_warning_and_can_go_on() {
+    let said = upload_slowly(vec![SECOND * 3 / 2; 2], SECOND);
+    assert!(said.is_some_and(|s| s.contains("taken no data for 1 seconds")));
+}
+
+// The first stop warns after 1 and 2 seconds, and would again after 4. The second one starts after 2.2
+// and ends before 4, so its warning is there only if the count began again when data moved.
+#[test]
+fn an_upload_that_stops_again_gives_a_warning_after_the_limit_and_not_later() {
+    let said = upload_slowly(vec![SECOND * 11 / 5, SECOND * 8 / 5], SECOND);
+    let said = said.expect("two stops");
+    assert!(said.contains("taken no data for 1 seconds"), "{said}");
+}
+
+// Read an answer whose server waits `pause` before each of its 4 parts. The reader waits `own` after
+// the first part. Returns the last warning.
+fn download_slowly(pause: Duration, own: Duration) -> Option<String> {
+    use std::io::Write;
+    let (address, server) = one_connection(move |mut conn| {
+        read_head(&mut conn);
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+            .unwrap();
+        for _ in 0..4 {
+            std::thread::sleep(pause);
+            conn.write_all(b"x").unwrap();
+        }
+    });
+    let session = transport_with(plain_client(), Access::Pull, &address, SECOND);
+    let request = request_to(&address, "GET", "");
+    let read = block_on(async {
+        let mut body = registry_transport(session.clone(), request)
+            .await
+            .unwrap()
+            .into_body();
+        let mut read = 0;
+        while let Some(frame) = std::future::poll_fn(|cx| {
+            http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)
+        })
+        .await
+        {
+            if read == 0 {
+                tokio::time::sleep(own).await;
+            }
+            read += frame.unwrap().into_data().unwrap().len();
+        }
+        read
+    });
+    assert_eq!(read, 4);
+    server.join().unwrap();
+    said(&session)
+}
+
+#[test]
+fn only_an_answer_that_stops_gives_a_warning() {
+    let ms = Duration::from_millis;
+    assert_eq!(download_slowly(ms(400), ms(0)), None, "slow, and it moves");
+    assert_eq!(download_slowly(ms(0), ms(1500)), None, "a slow reader");
+    let stopped = download_slowly(ms(1300), ms(0));
+    assert!(stopped.is_some_and(|s| s.contains("sent and taken no data")));
+}
+
+// Answers after more than the limit, and less than twice the limit.
+fn late(answer: ResponseTemplate) -> ResponseTemplate {
+    answer.set_delay(silence::LIMIT * 3 / 2)
+}
+
+// A registry with an image for each of `archs`, whose manifests are late. So is its first upload, if asked.
+fn late_registry(late_upload: bool, archs: &[&str]) -> MockServer {
+    let config = br#"{"architecture":"amd64","os":"linux"}"#;
+    block_on(async {
+        let server = MockServer::start().await;
+        let at = |status| ResponseTemplate::new(status).insert_header("Location", "/upload");
+        let patch = if late_upload { late(at(202)) } else { at(202) };
+        for (verb, answer) in [("POST", at(202)), ("PATCH", patch), ("PUT", at(201))] {
+            Mock::given(method(verb))
+                .respond_with(answer)
+                .up_to_n_times(if verb == "PATCH" { 1 } else { u64::MAX })
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("PATCH"))
+            .respond_with(at(202))
+            .with_priority(9)
+            .mount(&server)
+            .await;
+        for arch in archs {
+            let config = String::from_utf8_lossy(config).replace("amd64", arch);
+            let digest = |bytes: &[u8]| {
+                use sha2::Digest;
+                format!("sha256:{}", crate::image::hex(sha2::Sha256::digest(bytes)))
+            };
+            let name = digest(config.as_bytes());
+            let manifest = serde_json::json!({
+                "schemaVersion": 2,
+                "mediaType": crate::image::OCI_MANIFEST,
+                "config": { "digest": name, "size": config.len(), "mediaType": "x/y" },
+                "layers": [],
+            });
+            let manifest = ResponseTemplate::new(200)
+                .set_body_raw(manifest.to_string(), crate::image::OCI_MANIFEST);
+            for (at, answer) in [
+                (format!("/v2/app/manifests/{arch}"), late(manifest)),
+                (
+                    format!("/v2/app/blobs/{name}"),
+                    ResponseTemplate::new(200).set_body_string(config.clone()),
+                ),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(at))
+                    .respond_with(answer)
+                    .mount(&server)
+                    .await;
+            }
+        }
+        server
+    })
+}
+
+// The three commands, on the real standard error.
+#[test]
+fn a_push_an_index_and_a_verify_warn_once_and_succeed() {
+    const NAME: &str =
+        "registry::session::tests::a_push_an_index_and_a_verify_warn_once_and_succeed";
+    const VAR: &str = "SCRATCHSMITH_TEST_SILENT_REGISTRY";
+    if std::env::var_os(VAR).is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = [(VAR, "1"), ("DOCKER_CONFIG", tmp.path().to_str().unwrap())];
+        let out = crate::test_support::rerun(NAME, env).unwrap_or_else(|out| panic!("{out:?}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let mut hosts: Vec<&str> = stderr
+            .lines()
+            .filter_map(|l| {
+                l.strip_prefix("warning: http://")?
+                    .split_once(" has sent and ")
+            })
+            .map(|(host, rest)| {
+                assert_eq!(
+                    rest,
+                    "taken no data for 2 seconds; scratchsmith goes on waiting"
+                );
+                host
+            })
+            .collect();
+        // Another host for each command. The index asks for three sources at once.
+        assert_eq!(hosts.len(), 3, "{stderr}");
+        hosts.sort_unstable();
+        hosts.dedup();
+        assert_eq!(hosts.len(), 3, "{stderr}");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("app"), b"app").unwrap();
+    let staged = crate::stager::StagedTree {
+        root: tmp.path().to_path_buf(),
+        entrypoint: "/app".into(),
+        loader: None,
+        machine: None,
+        named: None,
+        named_linked: false,
+    };
+    let push = late_registry(true, &[]);
+    let to = format!("{}/app:1", push.address());
+    let archs = ["amd64", "arm64", "riscv64"];
+    let index = late_registry(false, &archs);
+    let app = |tag: &str| format!("{}/app:{tag}", index.address());
+    let sources: Vec<String> = archs.iter().map(|arch| app(arch)).collect();
+    let verify = late_registry(false, &["amd64"]);
+    let image = format!("{}/app:amd64", verify.address());
+    // At once, to wait only one time.
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let config = crate::image::ImageConfig::default();
+            crate::registry::push_to_registry(&staged, &to, &config, false).expect("the push");
+        });
+        s.spawn(|| crate::registry::push_index(&app("1"), &sources).expect("the index"));
+        let image = image.parse().unwrap();
+        crate::registry::resolve(&image).expect("the lookup of verify");
+    });
+}
+
+// Its probe has a read timeout, and the command goes on after it.
+#[test]
+fn a_silent_probe_gives_a_warning_if_the_command_goes_on() {
+    const NAME: &str =
+        "registry::session::tests::a_silent_probe_gives_a_warning_if_the_command_goes_on";
+    const VAR: &str = "SCRATCHSMITH_TEST_SILENT_PROBE";
+    if std::env::var_os(VAR).is_none() {
+        let out = crate::test_support::rerun(NAME, [(VAR, "1")]);
+        let out = out.unwrap_or_else(|out| panic!("{out:?}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let count = |start: &str| {
+            let warned = |l: &&str| l.starts_with(start) && l.contains("goes on waiting for 127");
+            stderr.lines().filter(warned).count()
+        };
+        assert_eq!(count("warning: probing http://127."), 1, "{stderr}");
+        assert_eq!(count("warning: 127."), 1, "{stderr}");
+        return;
+    }
+    let http = token_client(SECOND, SECOND).build().unwrap();
+    let silent = || ResponseTemplate::new(200).set_delay(SECOND * 3);
+    block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(path("/v2/"))
+            .respond_with(silent())
+            .mount(&server)
+            .await;
+        let endpoint = server.address().to_string();
+        let got = anonymous_token(&http, &endpoint, "s").await;
+        assert!(got.unwrap().is_none());
+    });
+    // A redirect target that is silent once.
+    block_on(async {
+        let server = MockServer::start().await;
+        let challenge = format!(r#"Bearer realm="{}/token""#, server.uri());
+        for (at, times, answer) in [
+            (
+                "/v2/",
+                9,
+                ResponseTemplate::new(307).insert_header("Location", "/moved"),
+            ),
+            ("/moved", 1, silent()),
+            (
+                "/moved",
+                9,
+                ResponseTemplate::new(401).insert_header("WWW-Authenticate", challenge.as_str()),
+            ),
+            ("/token", 9, token_ok()),
+        ] {
+            Mock::given(path(at))
+                .respond_with(answer)
+                .up_to_n_times(times)
+                .mount(&server)
+                .await;
+        }
+        let endpoint = server.address().to_string();
+        let got = resolve_auth(password(), &endpoint, "app", Access::Push, &http).await;
+        assert_eq!(bearer(got.unwrap()), "tok");
+    });
+}
+
+// A registry that takes only `Bearer new`, whose token server gives that one. The session holds
+// `Bearer old`. `/elsewhere` and `/around` redirect to `away`. It answers the first with 401, and
+// redirects the second back to the registry.
+fn with_an_old_token() -> (MockServer, MockServer, Arc<Transport>) {
+    let (server, away) = block_on(async {
+        let (server, away) = (MockServer::start().await, MockServer::start().await);
+        let redirect =
+            |to: String| ResponseTemplate::new(307).insert_header("Location", to.as_str());
+        Mock::given(path("/back"))
+            .respond_with(redirect(format!("{}/x", server.uri())))
+            .mount(&away)
+            .await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&away)
+            .await;
+        for (mock, answer) in [
+            (
+                Mock::given(path("/token")),
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "token": "new" })),
+            ),
+            (
+                Mock::given(path("/elsewhere")),
+                redirect(format!("{}/x", away.uri())),
+            ),
+            (
+                Mock::given(path("/around")),
+                redirect(format!("{}/back", away.uri())),
+            ),
+            (
+                Mock::given(header("authorization", "Bearer new")),
+                ResponseTemplate::new(201),
+            ),
+            (
+                Mock::given(wiremock::matchers::any()),
+                ResponseTemplate::new(401),
+            ),
+        ] {
+            mock.respond_with(answer).mount(&server).await;
+        }
+        (server, away)
+    });
+    let address = server.address().to_string();
+    let session = transport_with(plain_client(), Access::Push, &address, SECOND * 9);
+    let old = bearer_header("old", &address).unwrap();
+    *session.renewal.try_lock().unwrap() = Some(Held {
+        first: old.clone(),
+        now: old,
+        failed: 0,
+        grant: Grant::Login {
+            url: format!("http://{address}/token").parse().unwrap(),
+            user: "u".into(),
+            pass: "s3cret".into(),
+        },
+        http: test_token_client(),
+    });
+    (server, away, session)
+}
+
+fn with_old_token(mut request: transport::Request) -> transport::Request {
+    let old = HeaderValue::from_static("Bearer old");
+    request.headers_mut().insert(AUTHORIZATION, old);
+    request
+}
+
+#[test]
+fn a_large_upload_is_whole_on_the_second_try_and_a_streamed_one_is_not_sent_again() {
+    let (server, _away, session) = with_an_old_token();
+    let address = server.address().to_string();
+    let bytes: Vec<u8> = (0..20u32 << 20).map(|n| (n % 251) as u8).collect();
+    let send = |body: transport::Body| {
+        let request = with_old_token(request_to(&address, "PUT", body));
+        block_on(registry_transport(session.clone(), request)).unwrap()
+    };
+    // It cannot be read twice, so the refusal stands. oci-client gets no such body from scratchsmith.
+    let streamed = transport::Body::wrap(reqwest::Body::from("once"));
+    assert_eq!(send(streamed).status(), 401);
+    assert_eq!(send(bytes.clone().into()).status(), 201);
+    let seen = block_on(server.received_requests()).unwrap();
+    let puts: Vec<_> = seen.iter().filter(|r| r.method.as_str() == "PUT").collect();
+    assert_eq!(puts.len(), 3);
+    assert_eq!(puts[0].body, b"once");
+    assert!(puts[1].body == bytes && puts[2].body == bytes);
+    assert_eq!(puts[2].headers["content-length"], "20971520");
+    assert_eq!(seen.len(), 4, "one exchange");
+}
+
+#[test]
+fn requests_that_are_refused_together_share_one_new_token() {
+    let (server, _away, session) = with_an_old_token();
+    let address = server.address().to_string();
+    let send = || {
+        let request = with_old_token(request_to(&address, "GET", ""));
+        registry_transport(session.clone(), request)
+    };
+    block_on(async {
+        for answer in futures_util::future::join_all((0..4).map(|_| send())).await {
+            assert_eq!(answer.unwrap().status(), 201);
+        }
+        // oci-client still sends the first token.
+        assert_eq!(send().await.unwrap().status(), 201);
+    });
+    let seen = logins_at(&server);
+    let count = |login: &str| {
+        seen.iter()
+            .filter(|(_, l)| l.as_deref() == Some(login))
+            .count()
+    };
+    assert_eq!(count("Basic dTpzM2NyZXQ="), 1, "{seen:?}");
+    assert_eq!(
+        (count("Bearer old"), count("Bearer new")),
+        (4, 5),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn requests_that_are_refused_together_share_a_failed_exchange_and_a_later_one_tries_again() {
+    let (server, _away, session) = with_an_old_token();
+    block_on(
+        Mock::given(path("/token"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server),
+    );
+    let address = server.address().to_string();
+    let send = || {
+        let request = with_old_token(request_to(&address, "GET", ""));
+        registry_transport(session.clone(), request)
+    };
+    let exchanges = || {
+        let seen = logins_at(&server);
+        seen.iter().filter(|(at, _)| at == "/token").count()
+    };
+    block_on(async {
+        for answer in futures_util::future::join_all((0..4).map(|_| send())).await {
+            assert_eq!(answer.unwrap().status(), 401);
+        }
+    });
+    assert_eq!(exchanges(), 1);
+    assert_eq!(block_on(send()).unwrap().status(), 201);
+    assert_eq!(exchanges(), 2);
+}
+
+#[test]
+fn only_a_refusal_by_the_registry_of_our_own_token_gets_a_new_one() {
+    let (server, away, session) = with_an_old_token();
+    let send = |uri: String, login: Option<&'static str>| {
+        let mut request = request_to("h", "GET", "");
+        *request.uri_mut() = uri.parse().unwrap();
+        if let Some(login) = login {
+            let login = HeaderValue::from_static(login);
+            request.headers_mut().insert(AUTHORIZATION, login);
+        }
+        let answer = block_on(registry_transport(session.clone(), request)).unwrap();
+        assert_eq!(answer.status(), 401);
+    };
+    send(format!("{}/elsewhere", server.uri()), Some("Bearer old"));
+    // The last request is to the registry, and has no token any more.
+    send(format!("{}/around", server.uri()), Some("Bearer old"));
+    send(format!("{}/x", server.uri()), Some("Bearer other"));
+    send(format!("{}/x", server.uri()), Some("Basic dTpw"));
+    send(format!("{}/x", server.uri()), None);
+    assert!(logins_at(&server).iter().all(|(at, _)| at != "/token"));
+    assert!(logins_at(&away).iter().all(|(_, login)| login.is_none()));
 }
