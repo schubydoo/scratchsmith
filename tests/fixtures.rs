@@ -737,6 +737,203 @@ fn build_musl_app(dir: &Path) -> PathBuf {
     app
 }
 
+// `app`, which exits 7, with these bytes in place of its loader path.
+fn with_loader_path(app: &Path, compile: fn(&[String]), raw: &[u8]) {
+    let source = app.with_extension("c");
+    std::fs::write(&source, "int main(void) { return 7; }").unwrap();
+    let room = format!("/{}", "x".repeat(raw.len() - 2));
+    let [app_name, source] = [app, &source].map(|path| path.to_str().unwrap().to_owned());
+    compile(&[
+        format!("-Wl,--dynamic-linker={room}"),
+        "-o".into(),
+        app_name,
+        source,
+    ]);
+    let mut bytes = std::fs::read(app).unwrap();
+    let at = usize::try_from(number(&bytes, header_at(&bytes, 3) + 8)).unwrap();
+    assert_eq!(&bytes[at..][..raw.len()], [room.as_bytes(), b"\0"].concat());
+    bytes[at..][..raw.len()].copy_from_slice(raw);
+    write_program(app, bytes);
+}
+
+fn json_of(command: &str, app: &Path) -> serde_json::Value {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let out = run.args([command, "--format", "json"]).arg(app).output();
+    let out = out.unwrap();
+    assert_eq!(out.status.code(), Some(0), "{command}: {out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+// `app` packs, alone and beside `other`, and starts in the image. Each command names the loader and libc.
+fn check_loader(app: &Path, other: &Path, loader: &str, libc: &str) {
+    assert_eq!(Command::new(app).status().unwrap().code(), Some(7));
+    let graph = json_of("graph", app);
+    assert_eq!(
+        (&graph["interpreter"], &graph["libc"]),
+        (&loader.into(), &libc.into())
+    );
+    let lint = json_of("lint", app);
+    assert_eq!(lint["libc"], libc);
+    assert_eq!(lint["fortify_detectable"], libc == "glibc");
+    let rootfs = app.with_extension("rootfs");
+    let add = |added: &Path| format!("--add-binary={}", added.display());
+    for args in [
+        vec![app.as_os_str().to_owned()],
+        vec![add(app).into(), other.into()],
+        vec![add(other).into(), app.into()],
+    ] {
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let args: Vec<_> = args.iter().map(AsRef::as_ref).collect();
+        let report = pack_rootfs(&rootfs, &args).unwrap();
+        assert_eq!(report["interpreter"], loader, "{args:?}");
+        assert_eq!(report["libc"], libc, "{args:?}");
+        if !chroot_available() {
+            skip_required("no unprivileged user namespace for `unshare -r chroot`");
+            return;
+        }
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let status = in_rootfs(&rootfs, app).output().unwrap().status;
+        assert_eq!(status.code(), Some(7), "{args:?}");
+    }
+}
+
+// TASK-1093. The kernel opens the loader path up to its first NUL, whatever fills the rest of the entry.
+#[test]
+fn a_program_with_a_padded_loader_path_packs_and_starts() {
+    let Some((_, glibc)) = glibc_fixture().filter(|_| cc_available()) else {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    };
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let compilers = [cc::<String> as fn(&[String]), musl_gcc::<String>];
+    let loaders = [&*glibc, "/lib/ld-musl-x86_64.so.1"];
+    for ((compile, loader), libc) in compilers.into_iter().zip(loaders).zip(["glibc", "musl"]) {
+        let (app, other) = (dir.join(libc), dir.join(format!("{libc}-other")));
+        with_loader_path(&other, compile, format!("{loader}\0").as_bytes());
+        for rest in [&b"\0\0\0\0"[..], b"ld-musl-\0", b"\xff\0"] {
+            let raw = [loader.as_bytes(), b"\0", rest].concat();
+            with_loader_path(&app, compile, &raw);
+            check_loader(&app, &other, loader, libc);
+        }
+    }
+}
+
+// TASK-1093. The folder of a loader does not tell its libc.
+#[test]
+fn a_glibc_loader_in_a_folder_named_for_musl_is_glibc() {
+    let Some((_, glibc)) = glibc_fixture().filter(|_| cc_available()) else {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap().join("ld-musl-tools");
+    std::fs::create_dir(&dir).unwrap();
+    let loader = dir.join(Path::new(&glibc).file_name().unwrap());
+    std::fs::copy(&glibc, &loader).unwrap();
+    let loader = loader.to_str().unwrap();
+    let (app, other) = (dir.join("app"), dir.join("other"));
+    for app in [&app, &other] {
+        with_loader_path(app, cc::<String>, format!("{loader}\0").as_bytes());
+    }
+    check_loader(&app, &other, loader, "glibc");
+}
+
+// The kernel starts no program whose loader path has no NUL at its end. What 2.8.0 makes of one stays.
+#[test]
+fn a_loader_path_with_no_nul_at_its_end_reads_as_before() {
+    let Some((_, glibc)) = glibc_fixture().filter(|_| cc_available()) else {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().canonicalize().unwrap().join("app");
+    let rootfs = app.with_extension("rootfs");
+    let short = &glibc[..glibc.len() - 1];
+    let missing = |name: &str| Some(format!("cannot pack: unresolved dependencies: \"{name}\""));
+    for (raw, error) in [
+        (format!("{glibc}x"), None),
+        (glibc.clone(), missing(short)),
+        (format!("{glibc}\0\0x"), missing(&format!("{glibc}\\0\\0"))),
+    ] {
+        with_loader_path(&app, cc::<String>, raw.as_bytes());
+        assert!(Command::new(&app).status().is_err(), "{raw:?}");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let pack = pack_rootfs(&rootfs, &[app.as_ref()]);
+        let code = i32::from(error.is_some());
+        assert_eq!(pack.err(), error, "{raw:?}");
+        let mut graph = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        let graph = graph.arg("graph").arg(&app).output().unwrap();
+        assert_eq!(graph.status.code(), Some(code), "{raw:?}");
+        assert_eq!(json_of("lint", &app)["libc"], "glibc", "{raw:?}");
+    }
+
+    // There, the folder of the loader still tells its libc.
+    let dir = tmp.path().canonicalize().unwrap().join("ld-musl-tools");
+    std::fs::create_dir(&dir).unwrap();
+    let loader = dir.join("ld.so");
+    std::fs::copy(&glibc, &loader).unwrap();
+    with_loader_path(
+        &app,
+        cc::<String>,
+        format!("{}x", loader.display()).as_bytes(),
+    );
+    let _ = std::fs::remove_dir_all(&rootfs);
+    let error = pack_rootfs(&rootfs, &[app.as_ref()]).unwrap_err();
+    assert!(error.contains("uses musl through the loader"), "{error}");
+    let lint = json_of("lint", &app);
+    assert_eq!(lint["libc"], "musl");
+    assert_eq!(lint["fortify_detectable"], false);
+}
+
+// Nor one whose path is too long or ends like a folder. The walk of a root finds a file for each.
+#[test]
+fn a_loader_path_that_the_kernel_does_not_open_fails_as_before() {
+    let Some((bin, glibc)) = glibc_fixture().filter(|_| cc_available()) else {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    pack_rootfs(&root, &[bin.as_ref()]).unwrap(); // has the loader and libc
+    let folder = root.join("opt/ld-musl-tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(&glibc, folder.join("ld.so")).unwrap();
+    let (app, rootfs) = (base.join("app"), base.join("rootfs"));
+    let sysroot = format!("--sysroot={}", root.display());
+    let long = |size: usize| format!("/opt/ld-musl-tools/{}ld.so\0", "./".repeat((size - 25) / 2));
+    assert_eq!([long(4095).len(), long(4097).len()], [4095, 4097]);
+    for (raw, packs) in [
+        ("/opt/ld-musl-tools/ld.so\0".into(), true),
+        (long(4095), true),
+        (long(4097), false),
+        ("/opt/ld-musl-tools/ld.so/\0".into(), false),
+        ("/opt/ld-musl-tools/ld.so/.\0".into(), false),
+        (format!("{glibc}\0\0\0"), true),
+        (format!("{glibc}/\0\0\0"), false),
+        (format!("{glibc}/.\0\0\0"), false),
+    ] {
+        with_loader_path(&app, cc::<String>, raw.as_bytes());
+        let shown = &raw[..raw.len().min(40)];
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let pack = pack_rootfs(&rootfs, &[sysroot.as_ref(), app.as_ref()]);
+        assert_eq!(pack.is_ok(), packs, "{shown:?}: {pack:?}");
+        let mut graph = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        let graph = graph.args(["graph", &sysroot]).arg(&app).output().unwrap();
+        assert_eq!(graph.status.success(), packs, "{shown:?}: {graph:?}");
+        if packs && chroot_available() {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let status = in_rootfs(&rootfs, &app).output().unwrap().status;
+            assert_eq!(status.code(), Some(7), "{shown:?}");
+        }
+    }
+}
+
 // A dynamic musl program and its library, linked with an `$ORIGIN` RUNPATH, pack into a rootfs
 // that runs with no NSS files and no ld.so.cache (plan 025, AC 1 and AC 2 without Docker).
 #[test]

@@ -3,9 +3,9 @@ use libfuzzer_sys::fuzz_target;
 use scratchsmith::lint::Relro;
 
 // Fuzz the ELF hardening analysis (`lint`): arbitrary bytes -> PIE/RELRO/NX/canary/fortify.
-// Must never panic on a malformed binary, must read the facts that goblin's whole parse reads, and
-// must report RELRO if, and only if, musl's loader would find a page to protect in the last
-// PT_GNU_RELRO entry.
+// Must never panic on a malformed binary, must read the facts that goblin's whole parse reads, except
+// for where the loader path ends, and must report RELRO if, and only if, musl's loader would find a
+// page to protect in the last PT_GNU_RELRO entry.
 fuzz_target!(|data: &[u8]| {
     scratchsmith::elf::assert_reads_as_goblin(data);
     let Some(hardening) = scratchsmith::lint::hardening_from_bytes(data) else {

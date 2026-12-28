@@ -59,6 +59,9 @@ pub struct ElfInfo {
     pub pie: bool,
     /// `DF_1_NOOPEN` (`-z nodlopen`), which glibc's `dlopen` refuses too.
     pub no_open: bool,
+    /// Whether `interpreter` is an absolute path to a file that the kernel takes as it is. Copy it
+    /// only together with that path (`take_loader`).
+    pub plain_loader: bool,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
@@ -98,6 +101,13 @@ impl ElfInfo {
         }
     }
 
+    // Load through the loader of `other`.
+    pub(crate) fn take_loader(&mut self, other: &ElfInfo) {
+        self.interpreter.clone_from(&other.interpreter);
+        self.loader_name.clone_from(&other.loader_name);
+        self.plain_loader = other.plain_loader;
+    }
+
     // The name by which the loader knows itself.
     pub(super) fn loader_calls_itself(&self) -> Option<&OsStr> {
         let interpreter = self.interpreter.as_ref().map(OsStr::new);
@@ -105,12 +115,22 @@ impl ElfInfo {
     }
 
     /// True when the interpreter is the musl loader. musl differs from glibc (no NSS, no
-    /// ld.so.cache, libc is the loader), so a musl binary takes the musl resolver walk.
+    /// ld.so.cache, libc is the loader), so a musl binary takes the musl resolver walk. Only the
+    /// file name of the loader tells: a glibc loader can be in a folder such as `ld-musl-tools`.
+    /// If the path is not a `plain_loader`, all of it counts, as in 2.8.0: no program that cannot
+    /// start may pack because of its folder.
     #[must_use]
     pub fn is_musl(&self) -> bool {
         self.interpreter
             .as_deref()
-            .is_some_and(|i| i.contains("ld-musl") || i.contains("libc.musl"))
+            .and_then(|path| {
+                if self.plain_loader {
+                    Path::new(path).file_name()?.to_str()
+                } else {
+                    Some(path)
+                }
+            })
+            .is_some_and(|name| name.contains("ld-musl") || name.contains("libc.musl"))
     }
 
     /// The libc a program loads through: musl for a musl loader, glibc for any other, and
@@ -386,6 +406,7 @@ pub(super) fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
         e_type: elf.header.e_type,
         pie: flags_1 & DF_1_PIE != 0,
         no_open: flags_1 & DF_1_NOOPEN != 0,
+        plain_loader: elf.plain_loader,
         libc: libc_kind(&elf),
     };
     let other_loads = other_loads_of(&elf);

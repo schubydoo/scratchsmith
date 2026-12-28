@@ -1,9 +1,10 @@
 //! The ELF reader of the resolver, `lint` and the loader cache. It accepts the files that
 //! goblin's `Elf::parse` accepts and reads the same facts from them, mostly by goblin's own
-//! parsers. The string tables, the dynamic entries and the hash tables are read here.
-//! `Elf::parse` also keeps a list of every string of the string tables, 24 bytes for one that can
-//! take 1 byte in the file, and a copy of each section header and dynamic entry. This reader finds
-//! them in the file when asked, so it holds little besides the file's bytes.
+//! parsers. One fact differs: the loader path can end earlier (`plain_path`). The string tables, the
+//! dynamic entries and the hash tables are read here. `Elf::parse` also keeps a list of every string
+//! of the string tables, 24 bytes for one that can take 1 byte in the file, and a copy of each section
+//! header and dynamic entry. This reader finds them in the file when asked, so it holds little besides
+//! the file's bytes.
 
 use goblin::container::{Container, Ctx, Endian};
 use goblin::elf::dynamic::{self, Dyn, DynamicInfo};
@@ -29,6 +30,8 @@ pub struct Elf<'a> {
     pub dynstrtab: Strtab<'a>,
     pub soname: Option<&'a str>,
     pub interpreter: Option<&'a str>,
+    /// Whether `plain_path` gave `interpreter`.
+    pub(crate) plain_loader: bool,
     pub verdef: Option<VerdefSection<'a>>,
     pub verneed: Option<VerneedSection<'a>>,
     pub is_64: bool,
@@ -60,10 +63,14 @@ impl<'a> Elf<'a> {
 
         let phnum = usize::from(header.e_phnum);
         let program_headers = ProgramHeader::parse(bytes, at(header.e_phoff), phnum, ctx)?;
-        let interpreter = program_headers
+        let entry = program_headers
             .iter()
-            .rfind(|ph| ph.p_type == program_header::PT_INTERP && ph.p_filesz != 0)
-            .and_then(|ph| part(bytes, ph.p_offset, ph.p_filesz - 1))
+            .rfind(|ph| ph.p_type == program_header::PT_INTERP && ph.p_filesz != 0);
+        let plain = entry
+            .and_then(|ph| part(bytes, ph.p_offset, ph.p_filesz))
+            .and_then(plain_path);
+        let interpreter = plain
+            .or_else(|| entry.and_then(|ph| part(bytes, ph.p_offset, ph.p_filesz - 1)))
             .and_then(|name| std::str::from_utf8(name).ok());
 
         let sections = Sections::parse(bytes, &header, ctx)?;
@@ -124,6 +131,7 @@ impl<'a> Elf<'a> {
             dynstrtab,
             soname,
             interpreter,
+            plain_loader: plain.is_some(),
             verdef,
             verneed,
             is_64,
@@ -162,7 +170,8 @@ impl<'a> Elf<'a> {
     pub(crate) fn unreadable_interpreter(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
         let is_interp = |ph: &&ProgramHeader| ph.p_type == program_header::PT_INTERP;
         let entry = self.program_headers.iter().find(is_interp)?;
-        let path = part(bytes, entry.p_offset, entry.p_filesz)?.strip_suffix(b"\0")?;
+        let entry = part(bytes, entry.p_offset, entry.p_filesz)?;
+        let path = plain_path(entry).or_else(|| entry.strip_suffix(b"\0"))?;
         (path.starts_with(b"/") && std::str::from_utf8(path).is_err()).then_some(path)
     }
 
@@ -609,6 +618,17 @@ impl<'a> Elf<'a> {
     }
 }
 
+// The path that the kernel opens for the bytes of a `PT_INTERP` entry: up to the first NUL. The kernel
+// takes at most 4096 bytes that end with a NUL. `None` if it does not take them, and also for a relative
+// path or one that ends like a folder, which the walk of a root would read as a file. Of those,
+// `interpreter` keeps all but the last byte, as goblin does of each.
+fn plain_path(entry: &[u8]) -> Option<&[u8]> {
+    let entry = entry.strip_suffix(b"\0").filter(|path| path.len() < 4096)?;
+    let path = entry.split(|byte| *byte == 0).next()?;
+    let is_file = path.starts_with(b"/") && !path.ends_with(b"/") && !path.ends_with(b"/.");
+    is_file.then_some(path)
+}
+
 // Whether each `PT_INTERP` entry names the same bytes. A file can hold thousands of long paths that
 // overlap, so this reads each byte of the file only a few times.
 fn same_paths(bytes: &[u8], headers: &[ProgramHeader]) -> bool {
@@ -998,7 +1018,8 @@ fn nul_in_block(table: &[u8], offset: usize) -> Option<usize> {
 }
 
 /// For the tests and the fuzz targets, not a stable API: panics unless this reader and goblin's
-/// `Elf::parse` accept `bytes` alike and read the same facts from them.
+/// `Elf::parse` accept `bytes` alike and read the same facts from them. The one exception is an
+/// absolute loader path that the kernel takes: goblin keeps what follows its first NUL.
 ///
 /// # Panics
 ///
@@ -1019,7 +1040,20 @@ pub fn assert_reads_as_goblin(bytes: &[u8]) {
     assert_eq!(ours.little_endian, theirs.little_endian);
     assert_eq!(ours.program_headers, theirs.program_headers);
     assert!(ours.sections.iter().eq(theirs.section_headers));
-    assert_eq!(ours.interpreter, theirs.interpreter);
+    let is_path = |ph: &&ProgramHeader| ph.p_type == program_header::PT_INTERP && ph.p_filesz != 0;
+    let entry = theirs.program_headers.iter().rfind(is_path);
+    let path = match entry.and_then(|ph| part(bytes, ph.p_offset, ph.p_filesz)) {
+        Some(raw @ [b'/', .., 0]) if raw.len() <= 4096 => {
+            let path = CStr::from_bytes_until_nul(raw).unwrap().to_bytes();
+            if path.ends_with(b"/") || path.ends_with(b"/.") {
+                theirs.interpreter
+            } else {
+                std::str::from_utf8(path).ok()
+            }
+        }
+        _ => theirs.interpreter,
+    };
+    assert_eq!(ours.interpreter, path);
     assert_eq!(ours.soname, theirs.soname);
     // Both are parts of `bytes`, so equal addresses and lengths are equal strings, in fixed time.
     let same = |a: Option<&str>, b: Option<&str>| {
@@ -1614,6 +1648,83 @@ mod tests {
         file[0x1ffc..0x2005].copy_from_slice(b"\0liba.so\0");
         file[0x300..0x305].copy_from_slice(b"liba\0");
         file
+    }
+
+    // The kernel takes at most 4096 bytes that end with a NUL, and opens the path before the first one.
+    #[test]
+    fn a_loader_path_ends_at_its_first_nul_if_the_kernel_takes_it() {
+        let padded = |size: usize| [b"/ld.so".to_vec(), vec![0; size - 6]].concat();
+        let kept = "/ld.so".to_owned() + &"\0".repeat(4090);
+        for (raw, want) in [
+            (&b"/ld.so\0"[..], Some("/ld.so")),
+            (b"/ld.so\0\0\0", Some("/ld.so")),
+            (b"/ld.so\0ld-musl-\0", Some("/ld.so")),
+            // What follows the path need not be UTF-8.
+            (b"/ld.so\0\xff\0", Some("/ld.so")),
+            (b"/\xff.so\0\0\0", None),
+            (&padded(4096), Some("/ld.so")),
+            // The kernel starts none of these.
+            (&padded(4097), Some(&*kept)),
+            (b"/ld.so\0\0x", Some("/ld.so\0\0")),
+            (b"/ld.sox", Some("/ld.so")),
+            (b"/ld.so", Some("/ld.s")),
+            (b"/ld.so/\0\0", Some("/ld.so/\0")),
+            (b"/ld.so/.\0\0", Some("/ld.so/.\0")),
+            (b"/ld.so/\0\xff\0", None),
+            // An empty or a relative path reads as before.
+            (b"\0\0\0", Some("\0\0")),
+            (b"ld.so\0\0", Some("ld.so\0")),
+            (b"ld.so\0\xff\0", None),
+        ] {
+            let size = raw.len() as u64;
+            let interp = (3, 4, [0x5000, 0x5000, size, size]);
+            let mut bytes = file(&[HEAD, NAMES, DATA, TABLE, interp], &[(0x4100, &ENTRIES)]);
+            bytes[0x5000..][..raw.len()].copy_from_slice(raw);
+            assert_reads_as_goblin(&bytes);
+            let elf = Elf::parse(&bytes).unwrap();
+            let shown = String::from_utf8_lossy(&raw[..raw.len().min(20)]);
+            assert_eq!(elf.interpreter, want, "{shown:?} {size}");
+            // `lint`, `graph` and `pack` refuse an absolute path that is not read.
+            let refused = elf.unreadable_interpreter(&bytes).is_some();
+            let absolute = raw.starts_with(b"/");
+            assert_eq!(refused, absolute && want.is_none(), "{shown:?} {size}");
+        }
+        // The last byte is past the end of the file.
+        let interp = (3, 4, [0x7ffa, 0x5000, 7, 7]);
+        let mut bytes = file(&[HEAD, interp], &[]);
+        bytes[0x7ffa..].copy_from_slice(b"/ld\0\0\0");
+        assert_reads_as_goblin(&bytes);
+        let path = Elf::parse(&bytes).unwrap().interpreter;
+        assert_eq!(path, Some("/ld\0\0\0"));
+    }
+
+    // Where the path is not a `plain_loader`, a folder in it can still tell the libc.
+    #[test]
+    fn a_loader_path_that_the_kernel_does_not_take_tells_musl_as_before() {
+        let long = |size: usize| {
+            let dots = "./".repeat((size - 21) / 2);
+            format!("/ld-musl-tools/{dots}ld.so\0").into_bytes()
+        };
+        assert_eq!([long(4095).len(), long(4097).len()], [4095, 4097]);
+        for (raw, musl) in [
+            (&b"/ld-musl-tools/ld.so\0"[..], false),
+            (b"/ld-musl-tools/ld.so\0\xff\0", false),
+            (&long(4095), false),
+            (&long(4097), true),
+            (b"/ld-musl-tools/ld.sox", true),
+            (b"/ld-musl-tools/ld.so/\0", true),
+            (b"/ld-musl-tools/ld.so/.\0", true),
+            (b"ld-musl-tools/ld.so\0", true),
+            (b"/tools/ld-musl-x86_64.so.1/\0", true),
+        ] {
+            let size = raw.len() as u64;
+            let interp = (3, 4, [0x5000, 0x5000, size, size]);
+            let mut bytes = file(&[HEAD, NAMES, DATA, TABLE, interp], &[(0x4100, &ENTRIES)]);
+            bytes[0x5000..][..raw.len()].copy_from_slice(raw);
+            let info = crate::resolver::parse_elf_info(&bytes).unwrap();
+            let shown = String::from_utf8_lossy(&raw[..raw.len().min(30)]);
+            assert_eq!(info.is_musl(), musl, "{shown:?} {size}");
+        }
     }
 
     // The last PT_INTERP can name another string at its address than at its offset.

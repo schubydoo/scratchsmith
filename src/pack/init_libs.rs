@@ -120,10 +120,10 @@ fn resolve_tini(
     tini.place_at(sysroot.root().path(), Path::new(TINI));
     let info = &tini.object.info;
     // A static program goes with any loader.
-    let main = ElfInfo {
-        interpreter: packed.info.interpreter.clone().or(info.interpreter.clone()),
-        ..packed.info.clone()
-    };
+    let mut main = packed.info.clone();
+    if main.interpreter.is_none() {
+        main.take_loader(info);
+    }
     let names_loader = info.interpreter.is_some();
     if !names_loader || added_binary_fits(Path::new(TINI), &main, info, TINI).is_err() {
         bail!("it is not built for the loader, libc and machine of the packed program");

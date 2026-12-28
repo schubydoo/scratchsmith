@@ -114,6 +114,7 @@ impl Facts {
             e_type: if self.not_shared { 2 } else { 3 },
             pie: false,
             no_open: false,
+            plain_loader: true,
             libc: self
                 .libc
                 .map(|glibc| if glibc { Libc::Glibc } else { Libc::Musl }),
@@ -515,6 +516,7 @@ fn check(scn: Scenario) -> Vec<String> {
             e_type: if core { 4 } else { 3 },
             pie: false,
             no_open: false,
+            plain_loader: true,
             libc: None,
         };
         infos.insert(

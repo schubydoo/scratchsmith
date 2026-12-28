@@ -66,10 +66,11 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
 
 - **Search order.** For a needed name with no `/`, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the
-  default directories. An object can hold more than one RPATH list or RUNPATH list. Then the last
-  list counts first, and [the others come after the default
-  directories](#entries-that-only-scratchsmith-searches). The closed sections below have the special
-  cases.
+  default directories. In a Debian or Ubuntu root, those are the multiarch directories, then `lib`,
+  then `lib64`. In any other root, `lib64` comes first and the multiarch directories last. An object
+  can hold more than one RPATH list or RUNPATH list. Then the last list counts first, and [the others
+  come after the default directories](#entries-that-only-scratchsmith-searches). The closed sections
+  below have the special cases.
 - **RUNPATH hides RPATH.** An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.
@@ -316,10 +317,12 @@ the classic unpullable-image bug.
 
 ## The musl backend
 
-The binary's program interpreter (`PT_INTERP`) picks the rules. A loader path that contains `ld-musl`
-or `libc.musl` selects musl's rules for the whole graph. Any other loader selects the glibc rules
-above. The musl backend supports one loader only: `ld-musl-x86_64.so.1` on an x86_64 binary. `pack`
-and `graph` refuse any other musl loader name or architecture with exit `1`.
+The binary's program interpreter (`PT_INTERP`) picks the rules. A loader whose file name contains
+`ld-musl` or `libc.musl` selects musl's rules for the whole graph. If the loader path is not absolute,
+ends in `/` or `/.`, has no NUL at its end or takes more than 4096 bytes, a folder with such a name
+does too. Any other loader selects the glibc rules above. The musl backend supports one loader only:
+`ld-musl-x86_64.so.1` on an x86_64 binary. `pack` and `graph` refuse any other musl loader name or
+architecture with exit `1`.
 Platforms says what [`--sysroot`](platforms.md#pack-against-a-sysroot) refuses.
 
 musl has no NSS: it reads `/etc/passwd`, `/etc/group`, `/etc/hosts` and `/etc/resolv.conf` directly.
