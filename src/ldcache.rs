@@ -334,7 +334,7 @@ fn scan_with(
             continue;
         };
         // A directory listed twice, by any name, is scanned once, under its first name.
-        let Ok(meta) = std::fs::metadata(&host) else {
+        let Some(meta) = if_there(&host, std::fs::metadata(&host))? else {
             continue;
         };
         if !seen.insert((meta.dev(), meta.ino())) {
@@ -376,6 +376,15 @@ fn if_allowed<T>(path: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
     }
 }
 
+// `if_allowed` for a directory of the search. An image can lack one, or hold a file at its path.
+fn if_there<T>(dir: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match result {
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        result => if_allowed(dir, result),
+    }
+}
+
 // The sonames that ldconfig caches for one directory, creating the soname links it would. Each with
 // the flags of the file that its path leads to, as in `Scan`, and whether its libraries differ in them.
 fn search_dir(
@@ -385,12 +394,7 @@ fn search_dir(
     wanted: &impl Fn(&Elf) -> Option<i32>,
     link: &impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
 ) -> Result<Vec<(Vec<u8>, i32, bool)>> {
-    use std::io::ErrorKind::{NotADirectory, NotFound};
-    let listing = match std::fs::read_dir(dir) {
-        // An image can lack a system directory, or hold a file at its path.
-        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return Ok(Vec::new()),
-        listing => if_allowed(dir, listing)?,
-    };
+    let listing = if_there(dir, std::fs::read_dir(dir))?;
     let mut names = Vec::new();
     for entry in listing.into_iter().flatten() {
         if let Some(entry) = if_allowed(dir, entry)? {
@@ -2697,6 +2701,32 @@ pub(crate) mod tests {
         let short = format!("/proc/self/fd/{}/{long}", open.as_raw_fd());
         fs::write(short, tiny_dso(EM_X86_64, None)).unwrap();
         fails(&dir, &dir.join(long), "os error 36");
+    }
+
+    // The first three directories are skipped, and the scan stops at the loop, so it never gets to
+    // the system directories of the host.
+    #[test]
+    fn a_listed_directory_that_cannot_be_looked_up_fails_the_scan() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(root, "/file", b"");
+        fs::create_dir_all(root.join("shut/lib")).unwrap();
+        link(root, "/turns", "turns");
+        let dirs = ["absent", "file/lib", "shut/lib", "turns"].map(|dir| root.join(dir));
+        let mode = |mode| {
+            fs::set_permissions(root.join("shut"), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let host = Path::new("/");
+        let scan = scan_with(host, &dirs, None, true, |_| Some(0), |_, _, _, _| Ok(()));
+        mode(0o755);
+        let err = format!("{:#}", scan.err().expect("the scan must fail"));
+        let want = format!("reading {}: ", dirs[3].display());
+        assert!(
+            err.starts_with(&want) && err.contains("os error 40"),
+            "{err}"
+        );
     }
 
     #[test]
