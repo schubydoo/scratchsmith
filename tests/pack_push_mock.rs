@@ -2218,10 +2218,12 @@ fn push_as(server: &wiremock::MockServer, bin: &str, entry: Option<&str>) -> (Op
 }
 
 // TASK-1071. Each token is good for two requests, so the upload of the layer is refused first. The
-// refusals name another realm, which must get nothing.
+// refusals name another realm, which must get nothing. The program must be small: oci-client uploads a
+// large layer in parts.
 #[test]
 fn a_push_that_outlives_its_token_gets_the_next_one_the_same_way() {
-    let Some(bin) = small_fixture() else {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(bin) = common::small_program(dir.path()) else {
         skip_required("no id binary to pack");
         return;
     };
@@ -2266,7 +2268,8 @@ fn a_push_that_outlives_its_token_gets_the_next_one_the_same_way() {
 // Without a login and with the token server at the registry's own address, oci-client gets each token.
 #[test]
 fn oci_client_renews_the_token_that_it_got_itself() {
-    let Some(bin) = small_fixture() else {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(bin) = common::small_program(dir.path()) else {
         skip_required("no id binary to pack");
         return;
     };
@@ -2285,7 +2288,8 @@ fn oci_client_renews_the_token_that_it_got_itself() {
 
 #[test]
 fn a_token_that_cannot_be_renewed_fails_the_push_and_never_drops_the_login() {
-    let Some(bin) = small_fixture() else {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(bin) = common::small_program(dir.path()) else {
         skip_required("no id binary to pack");
         return;
     };
