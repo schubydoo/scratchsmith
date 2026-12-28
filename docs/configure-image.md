@@ -224,8 +224,8 @@ scratchsmith pack --add-binary /usr/bin/bash:/bin/bash ./app
 
 A library that the packed binary needs too is staged once. The image's `ld.so.cache` (or, for
 musl, its search path file and links), `--deny` and `--require`, `--strip`, the SBOM and
-`--packages` all cover the added libraries. The added program itself is copied like an
-`--add-file` entry, so the same destination rules apply to it, with one exception: a library that the
+`--packages` all cover the added libraries. `--strip` leaves the added program
+itself as it is. That program is copied like an `--add-file` entry, so the same destination rules apply to it, with one exception: a library that the
 image already has at `DST` because a program or another library needs it does not fail the pack, and stays as the
 image has it, which can be a link. Any other added file is copied as a file, whatever `--symlinks` says, so a
 symlinked `SRC` brings its target's content.
@@ -576,7 +576,7 @@ Try these in order, and test the image after each step:
     A static program that uses TLS can still need [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
 
 2. **`--strip`** removes symbols from the program and its libraries. Debuggers and some stack traces then
-   show less. It needs `strip` on the host.
+   show less. It needs `strip` on the host. Of a program from `--add-binary`, it strips only the libraries.
 3. **`--nss`** names the [modules for name lookups](#trim-the-nss-modules) that stay in the image. The
    default is `files,dns`. A static program has no modules, so it saves almost nothing there. It can still turn DNS
    off for a Go program. So leave it out for a static program.
