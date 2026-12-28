@@ -1434,7 +1434,7 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 
 </summary>
 
-- **Changed in:** 2.7.5, 2.7.6 and 2.9.2
+- **Changed in:** 2.7.5 and 2.7.6
 - **Before:** through 2.7.5, if another user changed the target directory while `unpack` ran, `unpack`
   could set the mode of an entry on a file or directory that is not from the image.
 - **Now:** the mode of a hard link goes to the file that it was made from. If another directory, with
