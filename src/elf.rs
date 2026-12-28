@@ -1,10 +1,10 @@
 //! The ELF reader of the resolver, `lint` and the loader cache. It accepts the files that
 //! goblin's `Elf::parse` accepts and reads the same facts from them, mostly by goblin's own
 //! parsers. One fact differs: the loader path can end earlier (`plain_path`). The string tables, the
-//! dynamic entries and the hash tables are read here.
-//! `Elf::parse` also keeps a list of every string of the string tables, 24 bytes for one that can
-//! take 1 byte in the file, and a copy of each section header and dynamic entry. This reader finds
-//! them in the file when asked, so it holds little besides the file's bytes.
+//! dynamic entries and the hash tables are read here. `Elf::parse` also keeps a list of every string
+//! of the string tables, 24 bytes for one that can take 1 byte in the file, and a copy of each section
+//! header and dynamic entry. This reader finds them in the file when asked, so it holds little besides
+//! the file's bytes.
 
 use goblin::container::{Container, Ctx, Endian};
 use goblin::elf::dynamic::{self, Dyn, DynamicInfo};
