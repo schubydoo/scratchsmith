@@ -59,6 +59,8 @@ pub struct ElfInfo {
     pub pie: bool,
     /// `DF_1_NOOPEN` (`-z nodlopen`), which glibc's `dlopen` refuses too.
     pub no_open: bool,
+    /// Whether `PT_INTERP` ends with a NUL, without which the kernel starts no program.
+    pub loader_ends_at_nul: bool,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
@@ -105,12 +107,22 @@ impl ElfInfo {
     }
 
     /// True when the interpreter is the musl loader. musl differs from glibc (no NSS, no
-    /// ld.so.cache, libc is the loader), so a musl binary takes the musl resolver walk.
+    /// ld.so.cache, libc is the loader), so a musl binary takes the musl resolver walk. Only the
+    /// file name of the loader tells: a glibc loader can be in a folder such as `ld-musl-tools`.
+    /// Of a path that the kernel does not take, the whole still counts, as in 2.8.0, so `pack` and
+    /// `graph` go on to refuse such a program.
     #[must_use]
     pub fn is_musl(&self) -> bool {
         self.interpreter
             .as_deref()
-            .is_some_and(|i| i.contains("ld-musl") || i.contains("libc.musl"))
+            .and_then(|path| {
+                if self.loader_ends_at_nul {
+                    Path::new(path).file_name()?.to_str()
+                } else {
+                    Some(path)
+                }
+            })
+            .is_some_and(|name| name.contains("ld-musl") || name.contains("libc.musl"))
     }
 
     /// The libc a program loads through: musl for a musl loader, glibc for any other, and
@@ -386,6 +398,7 @@ pub(super) fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
         e_type: elf.header.e_type,
         pie: flags_1 & DF_1_PIE != 0,
         no_open: flags_1 & DF_1_NOOPEN != 0,
+        loader_ends_at_nul: elf.loader_ends_at_nul(),
         libc: libc_kind(&elf),
     };
     let other_loads = other_loads_of(&elf);

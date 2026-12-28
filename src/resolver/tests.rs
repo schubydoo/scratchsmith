@@ -733,6 +733,23 @@ fn musl_is_detected_and_names_its_libc() {
 }
 
 #[test]
+fn the_file_name_of_the_loader_tells_musl() {
+    for (loader, musl) in [
+        ("/opt/ld-musl-tools/ld-linux-x86-64.so.2", false),
+        ("/opt/libc.musl/lib/ld-linux-x86-64.so.2", false),
+        ("/opt/ld-musl-tools/..", false),
+        ("", false),
+        ("/opt/glibc/ld-musl-x86_64.so.1", true),
+        ("ld-musl-x86_64.so.1", true),
+        ("/lib/libc.musl-x86_64.so.1", true),
+        // The musl walk refuses this one.
+        ("/lib/ld-musl-x86_64.so.1/", true),
+    ] {
+        assert_eq!(elf(&[], &[], &[], Some(loader)).is_musl(), musl, "{loader}");
+    }
+}
+
+#[test]
 fn glibc_is_accepted() {
     let glibc = elf(
         &["libc.so.6"],
@@ -782,6 +799,7 @@ pub(super) fn elf(
         e_type: goblin::elf::header::ET_DYN,
         pie: false,
         no_open: false,
+        loader_ends_at_nul: true,
         libc: None,
     }
 }
