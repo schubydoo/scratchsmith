@@ -128,12 +128,13 @@ fn maybe_scan(
         if n > 0 {
             bail!(
                 "vulnerability scan failed: {n} finding(s) at or above {threshold:?} \
-                 (critical={}, high={}, medium={}, low={}, negligible={})",
+                 (critical={}, high={}, medium={}, low={}, negligible={}, unknown={})",
                 summary.critical,
                 summary.high,
                 summary.medium,
                 summary.low,
-                summary.negligible
+                summary.negligible,
+                summary.unknown
             );
         }
     }
@@ -1376,8 +1377,10 @@ fn finish_staging(
         &mut readers,
         warnings,
     )?;
-    // A record must never land on a file the user added in this pack.
+    // A record must never land on a file the user added in this pack. One that `skip-unsafe` left out
+    // is not there.
     let files = opts.add_files.iter().chain(&opts.add_binaries);
+    let files = files.filter(|f| staged_meta(dest, &f.dst).is_some());
     let added: Vec<PathBuf> = files.map(|f| f.dst.clone()).collect();
     let stage_records =
         |owners: &Owners| packages::stage_records_in(dest, owners, &added, &db_root);
@@ -2530,7 +2533,7 @@ mod tests {
                 "org.opencontainers.image.source=https://example.com/hello".into(),
                 "org.opencontainers.image.version=v1.0.0".into(),
             ],
-            crate::tempdir::private_tempdir(".tmp").unwrap(),
+            crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp")).unwrap(),
         );
         let mut opts = PackOptions {
             notes: vec!["a note from the pack".into()],
@@ -2676,6 +2679,16 @@ mod tests {
         // The kernel refused the entrypoint.
         let err = verdict(ran(Some(255), "exec /app: exec format error"), &[]).unwrap_err();
         assert!(err.contains("could not start the binary"), "{err}");
+        // TASK-1104: under an emulator too, a program that exits 0 or still runs started, whatever it
+        // prints.
+        let foreign = |code| {
+            let said = ran(code, "plugin: exec format error, ignored");
+            smoke_verdict(&said, Some("linux/arm64"), "/app", &[], runtime)
+        };
+        assert_eq!(foreign(Some(0)).unwrap(), Vec::<String>::new());
+        assert_eq!(foreign(None).unwrap(), Vec::<String>::new());
+        let err = foreign(Some(255)).unwrap_err().to_string();
+        assert!(err.contains("cannot run a linux/arm64 image"), "{err}");
         // At the time limit, nothing fails, and only a running container gives no warning.
         for (says, warning) in [
             (smoke::Started::Yes, None),

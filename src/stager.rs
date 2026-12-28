@@ -11,7 +11,6 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 /// A staged rootfs ready to become an image layer.
@@ -1117,12 +1116,14 @@ fn compile_locale_with(program: &str, name: &str, target: &Path) -> Result<()> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let out = Command::new(program)
+    let out = crate::proc::tool(program)
         .arg("--no-archive")
         .arg("-i")
         .arg(&input)
         .arg("-f")
         .arg(&charmap)
+        // The path starts with `-` for a stage in place in such an `--output`.
+        .arg("--")
         .arg(target)
         .output()
         .with_context(|| {
@@ -1884,8 +1885,9 @@ fn lib_targets(
 fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
     for chunk in crate::proc::exec_runs(paths, budget) {
         let staged = dir_entries(chunk)?;
-        let out = Command::new(program)
-            .arg("--strip-unneeded")
+        let out = crate::proc::tool(program)
+            // The `--` as in `compile_locale_with`.
+            .args(["--strip-unneeded", "--"])
             .args(chunk)
             .output()
             .map_err(|e| not_started(program, "install binutils?", e))?;
@@ -1959,14 +1961,14 @@ fn run_upx(path: &Path) -> Result<()> {
     run_in_place("upx", "--best", path, "install upx?")
 }
 
-/// Run `program flag path`, rewriting the file in place, and fail loudly either way.
+/// Run `program flag -- path`, rewriting the file in place, and fail loudly either way.
 ///
 /// Both tools are absent on many hosts, so a spawn failure carries `hint` rather than a bare
 /// "No such file or directory", and a non-zero exit carries the tool's own stderr rather than
 /// a panic. The two call sites differ only in the program, the flag and that hint.
 fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()> {
-    let out = Command::new(program)
-        .arg(flag)
+    let out = crate::proc::tool(program)
+        .args([flag, "--"])
         .arg(path)
         .output()
         .map_err(|e| not_started(program, hint, e))?;
@@ -3197,10 +3199,21 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
             Err(e) => return Err(e).with_context(|| format!("reading {}", printable(path))),
         };
         let mut magic = [0u8; 4];
-        if file.read_exact_at(&mut magic, 0).is_err() || magic != ELF_MAGIC {
-            continue;
-        }
         let reading = || format!("reading {}", printable(path));
+        match file.read_exact_at(&mut magic, 0) {
+            Ok(()) if magic == ELF_MAGIC => {}
+            Ok(()) => continue,
+            // Too short for an ELF, or refused only now, as a network file system can do.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(e).with_context(reading),
+        }
         // The size is read once: bytes appended later are not read, and a file cut short
         // fails the read.
         let size = file.metadata().with_context(reading)?.len();
@@ -3240,12 +3253,10 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
 const LDCONFIG_LIMIT: Duration = Duration::from_mins(5);
 
 // Run ldconfig against `root`. It makes no soname link (`-X`): see `refuse_climbing_sonames`.
-// ldconfig lives in a system sbin that is not always on PATH, so try the usual locations; a
-// genuine failure is reported, not skipped.
+// A genuine failure is reported, not skipped.
 fn run_ldconfig(root: &Path, format: &[&str], limit: Duration) -> Result<()> {
     let hint = "install glibc tools (libc-bin) to build the loader cache";
-    for prog in ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"] {
-        let mut command = Command::new(prog);
+    for mut command in crate::proc::tool_commands("ldconfig") {
         command.arg("-r").arg(root).arg("-X").args(format);
         match crate::supplychain::run_captured(command, "ldconfig", hint, limit) {
             Err(e) if e.is::<ToolMissing>() => {}

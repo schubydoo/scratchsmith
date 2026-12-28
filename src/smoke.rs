@@ -81,12 +81,15 @@ impl SmokeOutcome {
     }
 
     /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
-    /// host with no emulator registered for that arch (`binfmt_misc`).
+    /// host with no emulator registered for that arch (`binfmt_misc`). A program that started can
+    /// print the phrase too, so it counts only after a non-zero exit code.
     #[must_use]
     pub fn exec_format_failed(&self) -> bool {
-        self.stderr
-            .to_ascii_lowercase()
-            .contains("exec format error")
+        self.code.is_some_and(|code| code != 0)
+            && self
+                .stderr
+                .to_ascii_lowercase()
+                .contains("exec format error")
     }
 
     /// True when the runtime says that the kernel refused to execute `entrypoint`, such as a file
@@ -346,7 +349,7 @@ impl Container {
     }
 
     fn engine(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(self.runtime.binary());
+        let mut cmd = crate::proc::tool(self.runtime.binary());
         cmd.args(args);
         cmd
     }
@@ -455,7 +458,7 @@ impl SmokeImage {
 impl Drop for SmokeImage {
     fn drop(&mut self) {
         let engine = self.runtime.binary();
-        let mut cmd = Command::new(engine);
+        let mut cmd = crate::proc::tool(engine);
         cmd.args(["rmi", &self.name]);
         let why = match ask_engine(cmd) {
             Ok(got) if got.code == Some(0) => return,

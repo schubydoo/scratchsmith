@@ -323,7 +323,7 @@ pub struct PackedSource {
 }
 
 /// A program from a source, ready to pack. The temporary directory that holds it is
-/// removed when this drops.
+/// removed when this drops, or when a signal ends scratchsmith.
 #[derive(Debug)]
 pub struct Fetched {
     /// The program on the host.
@@ -334,7 +334,7 @@ pub struct Fetched {
     /// Labels for the image, `KEY=VALUE`: the module or repository, and the version.
     pub labels: Vec<String>,
     /// Holds the program, so it must live until the pack ends.
-    _dir: crate::tempdir::PrivateDir,
+    _dir: crate::proc::DirAtSignal,
 }
 
 impl Fetched {
@@ -345,7 +345,7 @@ impl Fetched {
         source: PackedSource,
         warnings: Vec<String>,
         labels: Vec<String>,
-        dir: crate::tempdir::PrivateDir,
+        dir: crate::proc::DirAtSignal,
     ) -> Self {
         Self {
             binary,
@@ -383,14 +383,13 @@ struct GoEnv {
 
 // Every go call in this module goes through here. GOTOOLCHAIN=local stops go from downloading
 // and running another toolchain. Set nothing else: each call adds its own environment.
-fn go_command_at(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
+fn local_go(mut command: Command) -> Command {
     command.env("GOTOOLCHAIN", "local");
     command
 }
 
 fn go_command() -> Command {
-    go_command_at("go")
+    local_go(crate::proc::tool("go"))
 }
 
 fn go_env() -> Result<GoEnv> {
@@ -443,7 +442,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, folders: &[Folder]) -> Result<Fetch
         _ => None,
     };
     let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
-    let dir = crate::tempdir::private_tempdir("scratchsmith-go-")
+    let dir = crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir("scratchsmith-go-"))
         .context("creating a directory for the Go build")?;
     let target = format!("{}@{}", spec.package, spec.version);
     let (name, limit) = (&spec.name, GO_INSTALL_LIMIT);
@@ -557,7 +556,7 @@ fn go_install(
     ];
     let (mut command, hint) = if cgo == Cgo::Confined {
         let all = all_settings(&settings)?;
-        let mut command = go_command_at(go_in_its_root(&all)?);
+        let mut command = local_go(Command::new(go_in_its_root(&all)?));
         crate::stderr::line(format_args!("downloading the modules of {target}"));
         let mut dry_run = go_command();
         dry_run.args(["install", "-n", target]).envs(settings);
@@ -950,18 +949,29 @@ fn match_prefix_patterns(globs: &str, target: &str) -> bool {
 
 // `path.Match` for `*` and `?`, which never match a `/`.
 fn glob_match(glob: &str, name: &str) -> bool {
-    fn go(g: &[char], n: &[char]) -> bool {
-        match g.split_first() {
-            None => n.is_empty(),
-            Some(('*', rest)) => (0..=n.len())
-                .take_while(|&i| i == 0 || n[i - 1] != '/')
-                .any(|i| go(rest, &n[i..])),
-            Some(('?', rest)) => n.first().is_some_and(|c| *c != '/') && go(rest, &n[1..]),
-            Some((c, rest)) => n.first() == Some(c) && go(rest, &n[1..]),
+    let (glob, name): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
+    let (mut g, mut n) = (0, 0);
+    // After a mismatch, only the last `*` takes one more character. To retry the earlier ones too
+    // finds nothing new, and takes exponential time.
+    let mut star = None;
+    loop {
+        match (glob.get(g), name.get(n)) {
+            (Some('*'), _) => {
+                g += 1;
+                star = Some((g, n));
+            }
+            (None, None) => return true,
+            (Some('?'), Some(c)) if *c != '/' => (g, n) = (g + 1, n + 1),
+            (Some(want), Some(c)) if *want != '?' && want == c => (g, n) = (g + 1, n + 1),
+            _ => match star {
+                Some((after, end)) if name.get(end).is_some_and(|c| *c != '/') => {
+                    star = Some((after, end + 1));
+                    (g, n) = (after, end + 1);
+                }
+                _ => return false,
+            },
         }
     }
-    let (g, n): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
-    go(&g, &n)
 }
 
 /// What `go version -m` reports for the built program.
@@ -1255,6 +1265,16 @@ mod tests {
         assert!(!match_prefix_patterns("github.com/*x", "github.com/a/bx"));
         // A class this does not read counts as a match.
         assert!(match_prefix_patterns("github.com/[ab]", "github.com/zzz"));
+    }
+
+    // TASK-1104: with a retry of every `*`, this takes more than a minute.
+    #[test]
+    fn a_pattern_with_many_stars_is_matched_fast() {
+        let start = std::time::Instant::now();
+        let name = "a".repeat(60);
+        assert!(!glob_match(&format!("{}b", "a*".repeat(8)), &name));
+        assert!(glob_match(&"a*".repeat(8), &name));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
     // Every string of up to `max` characters of `alphabet`.

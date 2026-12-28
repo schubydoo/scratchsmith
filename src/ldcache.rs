@@ -8,7 +8,7 @@
 
 use crate::display::printable;
 use crate::elf::Elf;
-use crate::resolver::{canonical_in, is_dso};
+use crate::resolver::{canonical_in, is_dso, try_canonical_in};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
@@ -80,8 +80,9 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 ///
 /// # Errors
 ///
-/// Fails if `machine` is not `x86_64` or `aarch64`, if a soname link cannot be made,
-/// or if the cache would pass 4 GiB.
+/// Fails if `machine` is not `x86_64` or `aarch64`, if a directory or library cannot be read for
+/// another reason than its permissions or a path that is too long, if a soname link cannot be made, or
+/// if the cache would pass 4 GiB.
 pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>> {
     encode(&scan(root, conf_dirs, machine)?)
 }
@@ -101,7 +102,8 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
 ///
 /// # Errors
 ///
-/// Fails if a link cannot be made for another reason, or a wrong one not removed.
+/// Fails if a link cannot be made for another reason, or a wrong one not removed. Also if a directory
+/// or library cannot be read for another reason than its permissions or a path that is too long.
 pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Scan> {
     // The links are for this host's ldconfig, so an unlisted machine has the host's `char`.
     let (triplet, signed) = target(machine).map_or(
@@ -327,12 +329,12 @@ fn scan_with(
             continue;
         }
         let shown = &shown[..end];
-        let Some(host) = canonical_in(root, &root.join(dir.strip_prefix("/").unwrap_or(dir)))
-        else {
+        let host = root.join(dir.strip_prefix("/").unwrap_or(dir));
+        let Some(host) = if_there(&host, try_canonical_in(root, &host))?.flatten() else {
             continue;
         };
         // A directory listed twice, by any name, is scanned once, under its first name.
-        let Ok(meta) = std::fs::metadata(&host) else {
+        let Some(meta) = if_there(&host, std::fs::metadata(&host))? else {
             continue;
         };
         if !seen.insert((meta.dev(), meta.ino())) {
@@ -363,6 +365,29 @@ struct Dlib {
     mixed: bool,
 }
 
+// `None` for what this user may not read: ldconfig, run as the same user, cannot read it either. And
+// for a name or path that is too long, such as the target of a link: that is what the image holds, and
+// no failed read. Any other error would leave a library out of the cache with no word.
+fn if_allowed<T>(path: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
+    use std::io::ErrorKind::{InvalidFilename, PermissionDenied};
+    match result {
+        Err(e) if matches!(e.kind(), PermissionDenied | InvalidFilename) => Ok(None),
+        result => result
+            .map(Some)
+            .with_context(|| format!("reading {}", printable(path))),
+    }
+}
+
+// `if_allowed` for a directory of the search, or a link. An image can lack the directory, or hold a
+// file at its path, and a link can lead nowhere.
+fn if_there<T>(dir: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match result {
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        result => if_allowed(dir, result),
+    }
+}
+
 // The sonames that ldconfig caches for one directory, creating the soname links it would. Each with
 // the flags of the file that its path leads to, as in `Scan`, and whether its libraries differ in them.
 fn search_dir(
@@ -372,13 +397,13 @@ fn search_dir(
     wanted: &impl Fn(&Elf) -> Option<i32>,
     link: &impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
 ) -> Result<Vec<(Vec<u8>, i32, bool)>> {
-    let Ok(listing) = std::fs::read_dir(dir) else {
-        return Ok(Vec::new());
-    };
-    let mut names: Vec<_> = listing
-        .filter_map(Result::ok)
-        .map(|e| e.file_name())
-        .collect();
+    let listing = if_there(dir, std::fs::read_dir(dir))?;
+    let mut names = Vec::new();
+    for entry in listing.into_iter().flatten() {
+        if let Some(entry) = if_allowed(dir, entry)? {
+            names.push(entry.file_name());
+        }
+    }
     names.sort();
 
     let mut types: HashMap<&[u8], i32> = HashMap::new();
@@ -389,23 +414,22 @@ fn search_dir(
             continue;
         }
         let file = dir.join(name);
-        let Ok(lmeta) = std::fs::symlink_metadata(&file) else {
+        let Some(lmeta) = if_allowed(&file, std::fs::symlink_metadata(&file))? else {
             continue;
         };
         let mut is_link = lmeta.file_type().is_symlink();
         let real = if is_link {
-            let Some(real) = canonical_in(root, &file) else {
+            let Some(real) = if_there(&file, try_canonical_in(root, &file))?.flatten() else {
                 continue;
             };
             real
         } else {
             file.clone()
         };
-        if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
+        if !if_allowed(&real, std::fs::metadata(&real))?.is_some_and(|m| m.is_file()) {
             continue;
         }
-        let Some((soname, flags)) = crate::resolver::read_elf(&real)
-            .ok()
+        let Some((soname, flags)) = if_allowed(&real, crate::resolver::read_elf(&real))?
             .and_then(|b| dso_soname(&b, wanted, n))
         else {
             continue;
@@ -2636,6 +2660,168 @@ pub(crate) mod tests {
         let err = format!("{err:#}");
         assert!(err.contains("linking"), "{err}");
         assert!(!err.contains('\x1b'), "{err}");
+    }
+
+    // The names that `search_dir` finds in `dir`, for the root `/`, so that a link in `dir` can lead
+    // to a file in `/proc`.
+    fn found_in(dir: &Path) -> Result<Vec<Vec<u8>>> {
+        let take = |_: &Elf| Some(0);
+        let found = search_dir(Path::new("/"), dir, true, &take, &|_, _, _, _| Ok(()))?;
+        Ok(found.into_iter().map(|(soname, ..)| soname).collect())
+    }
+
+    // TASK-1104: each of these errors left a library out of the cache, and the pack exited 0.
+    #[test]
+    fn a_library_or_directory_that_cannot_be_read_fails_the_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fails = |dir: &Path, names: &Path, cause: &str| {
+            let err = format!("{:#}", found_in(dir).unwrap_err());
+            let want = format!("reading {}: ", names.display());
+            assert!(err.starts_with(&want) && err.contains(cause), "{err}");
+        };
+        // The read: address 0 of a process is never mapped, so this regular file gives EIO.
+        let dir = tmp.path().join("read");
+        link(&dir, "/libx.so.1", "/proc/self/mem");
+        let mem = fs::canonicalize("/proc/self/mem").unwrap();
+        fails(&dir, &mem, "os error 5");
+        // The file that a link leads to: for the root `/`, a loop stays as it is.
+        let dir = tmp.path().join("loop");
+        link(&dir, "/libx.so.1", "libx.so.1");
+        fails(&dir, &dir.join("libx.so.1"), "os error 40");
+        // The directory.
+        link(tmp.path(), "/turns", "turns");
+        let turns = tmp.path().join("turns");
+        fails(&turns, &turns, "os error 40");
+    }
+
+    // The first three directories are skipped, and the scan stops at the loop, so it never gets to
+    // the system directories of the host.
+    #[test]
+    fn a_listed_directory_that_cannot_be_looked_up_fails_the_scan() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(root, "/file", b"");
+        fs::create_dir_all(root.join("shut/lib")).unwrap();
+        link(root, "/turns", "turns");
+        let dirs = ["absent", "file/lib", "shut/lib", "turns"].map(|dir| root.join(dir));
+        let mode = |mode| {
+            fs::set_permissions(root.join("shut"), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let host = Path::new("/");
+        let scan = scan_with(host, &dirs, None, true, |_| Some(0), |_, _, _, _| Ok(()));
+        mode(0o755);
+        let err = format!("{:#}", scan.err().expect("the scan must fail"));
+        let want = format!("reading {}: ", dirs[3].display());
+        assert!(
+            err.starts_with(&want) && err.contains("os error 40"),
+            "{err}"
+        );
+    }
+
+    // In a root that is not `/`, as a pack has it, the walk of the links meets the error first.
+    #[test]
+    fn an_error_on_the_way_through_the_root_fails_the_scan() {
+        use crate::resolver::WALK_FAILS_AT;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let lib = tiny_dso(EM_AARCH64, Some("libx.so.1"));
+        put(root, "/opt/lib/libx.so.1.0", &lib);
+        link(root, "/opt/lib/libx.so.1", "libx.so.1.0");
+        let conf = [PathBuf::from("/opt/lib")];
+        for (at, named) in [
+            ("opt", "opt/lib"),
+            ("opt/lib", "opt/lib"),
+            ("opt/lib/libx.so.1.0", "opt/lib/libx.so.1"),
+        ] {
+            WALK_FAILS_AT.set(Some(root.join(at)));
+            let found = scan(root, &conf, EM_AARCH64);
+            WALK_FAILS_AT.set(None);
+            let err = format!("{:#}", found.unwrap_err());
+            let want = format!("reading {}: ", root.join(named).display());
+            assert!(
+                err.starts_with(&want) && err.contains("os error 5"),
+                "{err}"
+            );
+        }
+        assert_eq!(scan(root, &conf, EM_AARCH64).unwrap().len(), 1);
+    }
+
+    // What an image can hold with no error of the disk: a link that leads nowhere, through a file, in a
+    // circle or to a name that is too long, and a path that is too long.
+    #[test]
+    fn a_link_that_leads_nowhere_is_skipped() {
+        use std::os::fd::AsRawFd;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let lib = tiny_dso(EM_AARCH64, Some("libgood.so.1"));
+        put(root, "/opt/lib/libgood.so.1", &lib);
+        let long = "x".repeat(256);
+        link(root, "/opt/lib/libgone.so.1", "gone");
+        link(root, "/opt/lib/libfile.so.1", "libgood.so.1/x");
+        link(root, "/opt/lib/liba.so.1", "libb.so.1");
+        link(root, "/opt/lib/libb.so.1", "liba.so.1");
+        link(root, "/opt/lib/liblong.so.1", &long);
+        link(root, "/lib", "/lib");
+        link(root, "/usr/lib", &long);
+
+        // A directory with a library whose path in the root is longer than the system takes.
+        let mut deep = root.to_path_buf();
+        while deep.as_os_str().len() < 3900 {
+            deep.push("d".repeat(100));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let open = fs::File::open(&deep).unwrap();
+        let name = format!("lib{}.so.1", "y".repeat(4100 - deep.as_os_str().len() - 8));
+        fs::write(format!("/proc/self/fd/{}/{name}", open.as_raw_fd()), &lib).unwrap();
+        let deep = Path::new("/").join(deep.strip_prefix(root).unwrap());
+        let target = deep.join(&name);
+        link(root, "/opt/lib/libdeep.so.1", target.to_str().unwrap());
+
+        let conf = [Path::new("/").join(&long), deep, "/opt/lib".into()];
+        let found = scan(root, &conf, EM_AARCH64).unwrap();
+        let names: Vec<_> = found.iter().map(|e| &e.soname[..]).collect();
+        assert_eq!(names, [b"libgood.so.1"]);
+    }
+
+    #[test]
+    fn a_scan_skips_what_ldconfig_skips() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let good = tiny_dso(EM_X86_64, Some("libgood.so.1"));
+        put(root, "/lib/libgood.so.1", &good);
+        put(root, "/lib/libshort.so.1", b"\x7fE");
+        put(root, "/lib/libempty.so.1", b"");
+        put(root, "/lib/libscript.so", b"INPUT(libgood.so.1)");
+        assert_eq!(found_in(&root.join("lib")).unwrap(), [b"libgood.so.1"]);
+        let none = [] as [Vec<u8>; 0];
+        assert_eq!(found_in(&root.join("absent")).unwrap(), none);
+        let file = root.join("lib/libgood.so.1");
+        assert_eq!(found_in(&file).unwrap(), none, "a file, no directory");
+
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        put(root, "/shut/libgood.so.1", &good);
+        let shut = root.join("shut");
+        let library = shut.join("libgood.so.1");
+        mode(&library, 0o000);
+        let unreadable = fs::File::open(&library).is_err().then_some(());
+        let no_file = found_in(&shut);
+        mode(&library, 0o644);
+        // Its names can be listed, and nothing asked about them.
+        mode(&shut, 0o400);
+        let no_entry = found_in(&shut);
+        mode(&shut, 0o000);
+        let no_directory = found_in(&shut);
+        mode(&shut, 0o755);
+        required!(unreadable, "cannot make it unreadable (running as root?)");
+        assert_eq!(no_file.unwrap(), none);
+        assert_eq!(no_entry.unwrap(), none);
+        assert_eq!(no_directory.unwrap(), none);
+        assert_eq!(found_in(&shut).unwrap(), [b"libgood.so.1"]);
     }
 
     #[test]

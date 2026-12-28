@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 use std::io::{Read, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -28,7 +29,7 @@ struct Tool {
 // How `doctor` asks a tool for its version.
 #[derive(PartialEq, Eq)]
 enum Probe {
-    // Only `locate` (PATH, then the system sbins), which every probe but `Tini` runs.
+    // Only `locate`, which every probe but `Tini` runs.
     OnPath,
     // Where `--init` looks, not PATH: see `tini_status`.
     Tini,
@@ -36,7 +37,6 @@ enum Probe {
     Rpm,
 }
 
-// Every tool but tini also gets the system sbins after PATH (see `locate`), for ldconfig.
 const TOOLS: &[Tool] = &[
     Tool {
         name: "ldconfig",
@@ -157,8 +157,9 @@ const TOOLS: &[Tool] = &[
 pub struct ToolStatus {
     pub name: &'static str,
     /// The tool's version (its `Version:` or `GitVersion:` line, else the first line) when
-    /// found; `None` when absent. `Some("no answer")` (tini: then its path) when the tool did not
-    /// answer within `PROBE_LIMIT`, with `limit` set to `NO_ANSWER`.
+    /// found; `None` when absent, or when its version command failed (tini: then
+    /// `Some("version unknown")` and its path). `Some("no answer")` (tini: then its path) when the
+    /// tool did not answer within `PROBE_LIMIT`, with `limit` set to `NO_ANSWER`.
     pub version: Option<String>,
     pub purpose: &'static str,
     pub hint: &'static str,
@@ -214,7 +215,7 @@ fn render(statuses: &[ToolStatus], out: &mut impl Write) -> std::io::Result<()> 
             },
             None => writeln!(
                 out,
-                "  MISS  {:10} not found — {}; {}",
+                "  MISS  {:10} not found, or it failed — {}; {}",
                 status.name, status.purpose, status.hint
             )?,
         }
@@ -241,7 +242,7 @@ fn probe_tool(tool: &Tool, run: Runner) -> ToolStatus {
     // `rpmdb` ships with `rpm`, so its help text is asked only where rpm answered.
     let limit = (tool.probe == Probe::Rpm && version.is_some())
         .then(|| {
-            let mut rpmdb = Command::new("rpmdb");
+            let mut rpmdb = crate::proc::tool("rpmdb");
             rpmdb.arg("--help").env("LC_ALL", "C");
             let Ok(out) = run(rpmdb) else {
                 return Some(RPMDB_NO_ANSWER);
@@ -267,10 +268,12 @@ fn tini_status(tool: &Tool, picked: Option<(PathBuf, Option<String>)>, run: Runn
         None => (None, None),
         Some((path, warning)) => {
             // A timed-out tini row shows only the timeout, not also the dynamic-link warning.
-            let (version, limit) = match run_version(&path, tool.version_args, run) {
+            let (version, limit) = match run_version(Command::new(&path), tool.version_args, run) {
                 Err(TimedOut) => ("no answer".to_string(), Some(NO_ANSWER)),
                 Ok(found) => (
-                    found.map_or_else(|| "version unknown".to_string(), |out| version_text(&out)),
+                    found
+                        .and_then(|out| said(&out))
+                        .map_or_else(|| "version unknown".to_string(), |text| version_text(&text)),
                     warning.is_some().then_some(
                         "dynamically linked, so --init also stages its loader and libraries where \
                          the image lacks them; install tini-static for an init that needs none",
@@ -302,59 +305,44 @@ fn rpm_records_limit(rpmdb_help: Option<impl AsRef<str>>) -> Option<&'static str
     )
 }
 
-// Try the bare name (PATH) then the system sbins where ldconfig usually lives, and return the
-// first answer to the tool's own version command. cosign takes no `--version`, only `version`.
-// With no answer, a candidate that timed out makes the whole tool a timeout.
+// What the tool answers to its own version command: cosign takes no `--version`, only `version`. The
+// first program that is there decides, as in the pack, also when it fails or does not answer.
 fn locate(name: &str, version_args: &[&str], run: Runner) -> Result<Option<String>, TimedOut> {
-    let mut timed_out = false;
-    for candidate in [
-        name.to_string(),
-        format!("/usr/sbin/{name}"),
-        format!("/sbin/{name}"),
-    ] {
-        if candidate.contains('/') && !std::path::Path::new(&candidate).exists() {
-            continue;
-        }
-        match run_version(std::path::Path::new(&candidate), version_args, run) {
-            Ok(Some(out)) => return Ok(Some(out)),
-            Ok(None) => {}
-            Err(TimedOut) => timed_out = true,
+    for command in crate::proc::tool_commands(name) {
+        if let Some(out) = run_version(command, version_args, run)? {
+            return Ok(said(&out));
         }
     }
-    if timed_out {
-        Err(TimedOut)
-    } else {
-        Ok(None)
-    }
+    Ok(None)
 }
 
 fn run_version(
-    path: &std::path::Path,
+    mut command: Command,
     args: &[&str],
     run: Runner,
-) -> Result<Option<String>, TimedOut> {
+) -> Result<Option<Output>, TimedOut> {
     // GOTOOLCHAIN=local: in a module that asks for a newer Go, `go version` would otherwise
     // download that toolchain and report it instead of the one `pack go` uses.
-    let mut command = Command::new(path);
     command.args(args).env("GOTOOLCHAIN", "local");
-    let Some(out) = run(command)? else {
-        return Ok(None);
-    };
+    run(command)
+}
+
+// The text of a version command that did not fail.
+fn said(out: &Output) -> Option<String> {
     if !out.status.success() {
-        return Ok(None);
+        return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let text = if text.trim().is_empty() {
+    Some(if text.trim().is_empty() {
         String::from_utf8_lossy(&out.stderr).into_owned()
     } else {
         text.into_owned()
-    };
-    Ok(Some(text))
+    })
 }
 
 // Run `command` to its end and capture the head of its output, or kill its whole process group
 // at `limit`. Both pipes must reach EOF in time too: a background child of the tool can hold
-// one open after the tool exits. `None`: the command did not start.
+// one open after the tool exits. `None`: there is no such program.
 fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, TimedOut> {
     command
         .stdin(Stdio::null())
@@ -362,8 +350,17 @@ fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, 
         .stderr(Stdio::piped());
     crate::proc::own_group(&mut command);
     // Watched, so a Ctrl-C reaches the probe's group too.
-    let Ok(mut child) = crate::proc::spawn_watched(&mut command) else {
-        return Ok(None);
+    let mut child = match crate::proc::spawn_watched(&mut command) {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // It is there and cannot start, so the pack fails with it: the code that a shell gives.
+        Err(_) => {
+            return Ok(Some(Output {
+                status: std::process::ExitStatus::from_raw(126 << 8),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }))
+        }
     };
     let deadline = Instant::now() + limit;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -440,7 +437,6 @@ fn version_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::process::ExitStatusExt;
 
     const NEW_RPMDB_HELP: &str = "  --exportdb    export database to stdout header list\n";
     const OLD_RPMDB_HELP: &str = "  --initdb      initialize database\n";
@@ -585,7 +581,7 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "  ok    strip      2.42  (shrink)\n\
              \x20 warn  rpm        4.11  (records) — too old\n\
-             \x20 MISS  docker     not found — load; install docker\n"
+             \x20 MISS  docker     not found, or it failed — load; install docker\n"
         );
     }
 
@@ -724,6 +720,46 @@ mod tests {
         let mut pipe: &[u8] = b"abcdef";
         assert_eq!(read_head(&mut pipe, 3), b"abc");
         assert_eq!(pipe, b"");
+    }
+
+    fn answer(code: i32) -> Output {
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: b"1.0\n".to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    fn by_path(command: &Command) -> bool {
+        command.get_program().to_string_lossy().contains('/')
+    }
+
+    // TASK-1102. The pack looks for ldconfig alone beside PATH.
+    #[test]
+    fn only_ldconfig_is_found_in_a_system_sbin() {
+        const NOT_ON_PATH: Runner = |command| Ok(by_path(&command).then(|| answer(0)));
+        // Any program that is there.
+        let other = std::fs::read_dir("/usr/sbin")
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .find(|name| name != "ldconfig")
+            .expect("/usr/sbin is empty");
+        let locate = |name: &str| locate(name, &[], NOT_ON_PATH).ok().flatten();
+        assert_eq!(locate(&other), None, "{other}");
+        assert_eq!(locate("ldconfig").as_deref(), Some("1.0\n"));
+    }
+
+    // TASK-1102. The pack runs the first ldconfig that is there, and fails with it.
+    #[test]
+    fn a_first_ldconfig_that_fails_or_hangs_decides() {
+        const FAILS: Runner = |command| Ok(Some(answer(i32::from(!by_path(&command)))));
+        const HANGS: Runner = |command| by_path(&command).then(|| Some(answer(0))).ok_or(TimedOut);
+        assert!(matches!(locate("ldconfig", &[], FAILS), Ok(None)));
+        assert!(locate("ldconfig", &[], HANGS).is_err());
+        // One that cannot start is there too.
+        let no_program = Command::new("/etc/passwd");
+        let out = run_limited(no_program, PROBE_LIMIT).ok().flatten();
+        assert!(said(&out.expect("it counts as not there")).is_none());
     }
 
     #[test]

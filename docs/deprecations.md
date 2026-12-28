@@ -30,6 +30,7 @@ security, they are in [History of the exit codes](reference.md#history-of-the-ex
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.9.3 | With `--symlinks skip-unsafe`, an `--add-file` link that `pack` leaves out no longer [blocks the package records](check-image.md#when-the-package-records-cannot-be-written). One example is `/etc/os-release` on Debian, Ubuntu and Fedora. So `--scan-fail-on` also checks the packages of these images | Update the packages, or [handle the finding](check-image.md#list-the-findings) |
 | 2.9.2 | With cosign 1.x and `COSIGN_EXPERIMENTAL=1`, `verify` now fails if `--certificate-identity` or `--certificate-oidc-issuer` [is empty](security-changes.md#an-empty-identity-or-issuer), such as from a variable that is not set. Other versions of cosign refused it before | Set both values |
 | 2.9.2 | If `--oci-archive` replaces a file and [cannot keep its group or ACL](security-changes.md#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file), the archive can get fewer permissions, with a warning. So a job of another user can fail to read it | Set the bits with `chmod`. For one group only, first use `chgrp` to give the archive a group that you are in. Later packs normally keep both |
 | 2.9.2 | `unpack` gives a directory that no layer lists [the mode `0755`](inspect.md#unpack-an-image). Before, your umask set it. With a umask other than `022`, `diff --exit-code` can now fail against a tree that an older version unpacked, with `002` your group can no longer write to such a directory, and with `077` other users can enter it if they can enter the target | Unpack both images again with one version. Or change the modes with `chmod` |
@@ -394,7 +395,8 @@ although they have known vulnerabilities. A limit of grype's own, such as `GRYPE
 gate here too, if grype reports it: it gives the same warning, and 3.0 fails the pack. The warning comes
 for a dpkg or rpm database if:
 
-- This host has no `dpkg-query` or `rpm` that works, as in the `:toolbox` image. Pack on a host that has it.
+- This host has no `dpkg-query` or `rpm` that works, as in the `:toolbox` image, and `pack` reads no other
+  database. Pack on a host that has it.
 - The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
   `--packages report` to scan without the packages.
 - `rpm` finds a package in a damaged database but names none for the bundled files, also with an

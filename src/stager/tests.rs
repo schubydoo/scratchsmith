@@ -3,6 +3,7 @@ use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
 use crate::resolver::{ResolvedInterp, ResolvedLib};
 use crate::test_support::{optional, required};
 use std::fs;
+use std::process::Command;
 
 #[test]
 fn a_shared_object_is_named_by_its_file_name() {
@@ -2725,7 +2726,7 @@ fn fake_strip(dir: &Path, body: &str) -> (String, PathBuf) {
     let log = dir.join("calls");
     let program = dir.join("strip");
     let script = format!(
-        "#!/bin/sh\n[ \"$1\" = --strip-unneeded ] || exit 9\nshift\n\
+        "#!/bin/sh\n[ \"$1 $2\" = '--strip-unneeded --' ] || exit 9\nshift 2\n\
          echo \"$*\" >> '{}'\n{body}\nfor f; do printf s > \"$f\"; done\n",
         log.display()
     );
@@ -3710,6 +3711,25 @@ fn a_staged_file_this_user_may_not_read_is_skipped_as_ldconfig_skips_it() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     required!(unreadable, "cannot make it unreadable (running as root?)");
     result.unwrap();
+}
+
+// TASK-1104: address 0 of a process is never mapped, so a read of this regular file gives EIO. The
+// check took that for a file that is no ELF.
+#[test]
+fn a_read_error_fails_the_soname_check() {
+    let mem = Path::new("/proc/self/mem");
+    let err = format!("{:#}", refuse_climbing_sonames(mem).unwrap_err());
+    assert!(err.starts_with("reading /proc/self/mem: "), "{err}");
+    assert!(err.contains("os error 5"), "{err}");
+}
+
+#[test]
+fn the_soname_check_skips_a_short_file_and_one_that_is_no_elf() {
+    let tmp = tempfile::tempdir().unwrap();
+    make_file(&tmp.path().join("etc/empty"), b"");
+    make_file(&tmp.path().join("etc/short"), b"\x7fE");
+    make_file(&tmp.path().join("etc/text"), b"hosts: files dns\n");
+    refuse_climbing_sonames(tmp.path()).unwrap();
 }
 
 // F65: a soname link that cannot be made names the soname and the path on the way, and both

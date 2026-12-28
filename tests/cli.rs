@@ -1440,6 +1440,30 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
     assert!(sbom.exists(), "--sbom still writes the SBOM");
 }
 
+// TASK-1104: `negligible` counts the findings that grype could not rank too, so the message
+// shows them.
+#[test]
+fn a_failed_scan_gate_names_the_unknown_findings() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let grype = r#"echo '{"matches":[{"vulnerability":{"severity":"Unknown"}}]}'"#;
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--no-build", "--packages", "none", "--scan"])
+        .args(["--scan-fail-on", "negligible", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(bin)
+        .env("PATH", fake_tools(tmp.path(), &[("grype", grype)]))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("1 finding(s) at or above"), "{stderr}");
+    assert!(stderr.contains("negligible=0, unknown=1)"), "{stderr}");
+}
+
 #[test]
 fn a_failed_image_load_names_the_engine_and_its_error() {
     let Some(bin) = small_fixture() else {
@@ -3124,6 +3148,17 @@ fn an_rpm_pack_asks_for_the_database_path_once_and_keeps_every_argv() {
     );
 }
 
+// The warnings of `report`, without the one about the dpkg database that a Debian test host has beside the
+// fake rpm one.
+fn rpm_host_warnings(report: &serde_json::Value) -> Vec<&str> {
+    let all = report["warnings"].as_array().unwrap().iter();
+    all.map(|w| w.as_str().unwrap())
+        .filter(|w| !w.contains(DPKG_BESIDE_RPM))
+        .collect()
+}
+
+const DPKG_BESIDE_RPM: &str = "has a dpkg database beside the rpm one";
+
 #[test]
 fn an_rpm_without_exportdb_still_names_the_owners_for_the_default() {
     let Some(bin) = small_fixture() else {
@@ -3173,11 +3208,7 @@ esac"#,
     assert!(out.status.success(), "the pack: {stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["packages"][0]["name"], "a", "report: {stdout}");
-    assert_eq!(
-        report["warnings"],
-        serde_json::json!([]),
-        "report: {stdout}"
-    );
+    assert!(rpm_host_warnings(&report).is_empty(), "report: {stdout}");
 
     // The text report has no `report`, and the retry without records keeps it quiet too.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -3250,11 +3281,7 @@ fn the_default_sbom_retry_keeps_the_owners_rpm_already_named() {
         );
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(report["packages"][0]["name"], "a", "{name}: {stdout}");
-        assert_eq!(
-            report["warnings"],
-            serde_json::json!([]),
-            "{name}: {stdout}"
-        );
+        assert!(rpm_host_warnings(&report).is_empty(), "{name}: {stdout}");
         let calls = rpm.calls();
         std::fs::write(&rpm.log, "").unwrap();
         // The owner questions: `rpm -qf -- <path>` and `rpm -q -- <package>`.
@@ -3320,9 +3347,9 @@ echo '{"matches":[]}'"#;
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         // The owners stand, as on rpm 4.11.
         assert_eq!(report["packages"][0]["name"], "a", "{name}: {stdout}");
-        let warnings = report["warnings"].as_array().unwrap().clone();
+        let warnings = rpm_host_warnings(&report);
         assert_eq!(warnings.len(), 1, "{name}: {stdout}");
-        warnings[0].as_str().unwrap().to_string()
+        warnings[0].to_string()
     };
     let said = "--packages: the package records failed, so the SBOM has no package records: ";
 
@@ -3403,7 +3430,8 @@ echo '{"matches":[]}'"#;
     // The text report: one warning line, with rpmdb's terminal escape escaped.
     rpm.exportdb(r"printf 'rpmdb: \033[2Jgone\n' >&2; exit 3");
     let text = pack("text", &["--sbom"], false);
-    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("warning:")).collect();
+    let lines = text.lines().filter(|l| l.starts_with("warning:"));
+    let lines: Vec<&str> = lines.filter(|l| !l.contains(DPKG_BESIDE_RPM)).collect();
     assert_eq!(lines.len(), 1, "{text}");
     assert!(lines[0].starts_with(&format!("warning: {said}")), "{text}");
     assert!(lines[0].contains(r"rpmdb: \u{1b}[2Jgone"), "{text}");
@@ -3581,10 +3609,10 @@ fn a_database_rpm_cannot_open_fails_the_lookup_among_good_answers() {
             "{name}: {report}"
         );
         assert_eq!(
-            report["warnings"],
-            serde_json::json!([format!(
+            rpm_host_warnings(&report),
+            [format!(
                 "package lookup failed: rpm -qf failed (exit status: 1): {broken}"
-            )]),
+            )],
             "{name}"
         );
         let err = rpm_report(
@@ -3646,7 +3674,7 @@ fn rpm_owners_of_shared_unowned_missing_and_repeated_files_are_as_before() {
     assert_eq!(packages[1]["version"], "2:3-4");
     assert_eq!(packages[1]["source"], "bsrc");
     assert_eq!(packages[1]["files"], serde_json::json!(["/x/two"]));
-    assert_eq!(report["warnings"], serde_json::json!([]), "{report}");
+    assert!(rpm_host_warnings(&report).is_empty(), "{report}");
 }
 
 #[test]
@@ -6592,7 +6620,7 @@ fn the_timings_count_a_stage_that_was_given_up() {
     };
     let tmp = tempfile::tempdir().unwrap();
     // `$1` is the option, and the last argument is in the private directory at first.
-    let upx = r#"case "$2" in */small/*) sleep 0.5; exit 1;; esac"#;
+    let upx = r#"for last; do :; done; case "$last" in */small/*) sleep 0.5; exit 1;; esac"#;
     std::fs::create_dir(tmp.path().join("small")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "-n", "-o", "out", "--packages", "none", "--upx"])
@@ -7448,10 +7476,9 @@ fn the_package_record_warnings_follow_the_lookup_warnings() {
     }
     let warnings = |stdout: &[u8], expected: [&str; 2]| {
         let report: serde_json::Value = serde_json::from_slice(stdout).unwrap();
-        let warnings = report["warnings"].as_array().unwrap().clone();
+        let warnings = rpm_host_warnings(&report);
         assert_eq!(warnings.len(), 2, "{warnings:#?}");
         for (warning, part) in warnings.iter().zip(expected) {
-            let warning = warning.as_str().unwrap();
             assert!(warning.contains(part), "no {part:?} here: {warnings:#?}");
         }
     };

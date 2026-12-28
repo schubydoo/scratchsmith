@@ -1451,6 +1451,53 @@ fn only_a_pattern_that_cosign_can_read_is_taken() {
     }
 }
 
+const PROGRAM_TAKEN: &str = "SCRATCHSMITH_TEST_GITHUB_PROGRAM_TAKEN";
+
+// The child half of the test below. It holds the program, as the pack does.
+#[test]
+fn is_ended_with_the_program() {
+    if let Some(taken) = std::env::var_os(PROGRAM_TAKEN) {
+        let _fetched = Fake::serving("tool", PROGRAM)
+            .fetch(&request("tool", None, sha256(PROGRAM)))
+            .unwrap();
+        std::fs::write(taken, "").unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+        panic!("no signal came");
+    }
+}
+
+// TASK-1072: the program can hold up to 2 GB.
+#[test]
+fn a_signal_removes_the_program() {
+    use std::os::unix::process::ExitStatusExt;
+    for signal in [rustix::process::Signal::INT, rustix::process::Signal::TERM] {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        std::fs::create_dir(at("tmp")).unwrap();
+        // A run with SIGINT ignored would pass that on.
+        let mut child = std::process::Command::new("env")
+            .arg("--default-signal=INT,TERM")
+            .arg(std::env::current_exe().unwrap())
+            .args(["fetch::github::tests::is_ended_with_the_program", "--exact"])
+            .env(PROGRAM_TAKEN, at("taken"))
+            .env("TMPDIR", at("tmp"))
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while !at("taken").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left = || std::fs::read_dir(at("tmp")).unwrap().count();
+        let before = left();
+        rustix::process::kill_process(rustix::process::Pid::from_child(&child), signal).unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(before, 1, "no directory to remove");
+        assert_eq!(status.signal(), Some(signal.as_raw()), "{status}");
+        assert_eq!(left(), 0, "the directory stayed after {signal:?}");
+    }
+}
+
 // The child half of the test below. The fake cosign does not end, so the signal ends the fetch.
 #[test]
 fn is_ended_while_cosign_runs() {

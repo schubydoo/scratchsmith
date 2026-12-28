@@ -171,7 +171,7 @@ const NOT_FOR_ATTEST: [&str; 1] = ["no-upload"];
 // Run cosign without the variables of the options in `ignored`.
 fn run_cosign(args: &[OsString], ignored: &[&str], io: Io, reads: Reads) -> Result<Vec<u8>> {
     let tool = Tool::Cosign;
-    let mut command = Command::new(tool.name());
+    let mut command = crate::proc::tool(tool.name());
     command.args(args);
     for option in ignored {
         // cosign reads the name with `-` too.
@@ -1097,7 +1097,7 @@ fn run_traced(
     // them, also when it does not resolve.
     let temp =
         std::fs::canonicalize(&temp).unwrap_or_else(|_| absolute(&temp).components().collect());
-    let mut command = Command::new(tool);
+    let mut command = crate::proc::tool(tool);
     command.args(args).arg("-vvv");
     command.env("TMPDIR", &temp);
     // Now, and not earlier in the pack, so that a file that came meanwhile counts.
