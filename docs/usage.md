@@ -212,8 +212,8 @@ only you can open.
 A replaced archive keeps the permission bits, the group and the access ACL of the old file, also while
 it is written. It gets no setuid, setgid or sticky bit, and no ACL from the directory. Its owner is that
 of a new file. If `pack` cannot keep the group or the ACL, for example because you are not in the group,
-the new archive has no ACL. Its group and all other users then both get only the permissions that the old
-file gave to its group, to all other users, and to each user and group that its ACL names. So `0644`
+the new archive has no ACL. Its group and all other users then both get only the permissions that all of
+these had in the old file: its group, all other users, and each user and group that its ACL names. So `0644`
 stays, and `0640` and `0604` become `0600`. If the ACL shut out one user, or `pack` cannot read it, only
 the owner keeps access.
 

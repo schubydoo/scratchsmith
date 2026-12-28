@@ -18,7 +18,7 @@ an input since that version.
 |---|---|---|---|
 | 2.9.2 | `verify` | [An empty identity or issuer](#an-empty-identity-or-issuer), whatever version of cosign you have | `1` |
 | 2.9.2 | `pack` | `--oci-archive`: a replaced archive that [cannot keep the group or ACL of the old file](#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file) can get fewer permissions | warning |
-| 2.9.2 | `unpack` | `privileged_paths` keeps the setuid and setgid bits of [a file that a later layer links again](#a-setuid-file-that-a-later-layer-links-again) | none |
+| 2.9.2 | `unpack` | `privileged_paths` keeps the setuid and setgid bits of [a file that a later layer links again](#a-setuid-file-that-a-later-layer-links-again) | warning |
 | 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address): a redirect of an upload, a manifest push, a manifest read by its tag or `/v2/`, or a token server for an anonymous token | `1`, or a warning if the command can go on |
 | 2.9.1 | `pack`, `index`, `verify` | [A manifest or image config over 16 MiB](#a-manifest-or-image-config-over-16-mib-from-a-registry) from a registry: a manifest for `index` and `verify`, an image config for `index`. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
@@ -674,9 +674,9 @@ image.
 - **Before:** through 2.9.1, `pack --oci-archive` over an existing file kept its permission bits, but
   the archive had the group of a new file and lost the ACL of the old one.
 - **Now:** the archive keeps the group and the access ACL too. If `pack` cannot keep one of them, the
-  archive has no ACL. Its group and all other users then both get only the permissions that the old file
-  gave to its group, to all other users, and to each user and group that its ACL names, or none if `pack`
-  cannot read the ACL. If this changes the bits, a warning names the archive. The exit code is the same.
+  archive has no ACL. Its group and all other users then both get only the permissions that all of these
+  had in the old file: its group, all other users, and each user and group that its ACL names. So `0644`
+  stays, and `0640` becomes `0600`. If `pack` cannot read the ACL, they get none. If this changes the bits, a warning names the archive. The exit code is the same.
 - **Also hits:** a shared directory where you replace the archive of another user, whose group you are not
   in. A group, or all other users, that could read the new archive before can then no longer read it.
 - **What to do:** set the bits with `chmod`. For one group only, first use `chgrp` to give the archive a
@@ -1438,6 +1438,7 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
   could set the mode of an entry on a file or directory that is not from the image.
 - **Now:** the mode of a hard link goes to the file that it was made from. If another directory, with
   something in it, takes the place of one that `unpack` just made, `unpack` can stop with exit `1`.
+  Since 2.9.2, this also covers a directory that no layer lists.
 - **Also hits:** nothing known.
 - **What to do:** unpack into a directory that other users cannot enter.
 

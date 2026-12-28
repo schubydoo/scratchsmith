@@ -94,5 +94,4 @@ your `PATH`. So on a host that has that package, it can link with another zig. U
 script then printed the version of the zig on `PATH`, not the one in use. The script now sets
 `CARGO_ZIGBUILD_ZIG_COMMAND` to the zig on your `PATH`, and prints that zig's path and version. To
 use another zig, set `CARGO_ZIGBUILD_ZIG_COMMAND` to its path yourself. If that path is not an
-executable file, the script stops. It also stops if
-the binary does not name the linker of that zig.
+executable file, the script stops. It also stops if the binary does not name the linker of that zig.

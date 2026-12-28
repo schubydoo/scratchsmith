@@ -212,9 +212,9 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 - **A private image:** `verify` reads the registry login from your Docker config, as `--push`
   does, under the same rules (see [Reference](reference.md#registry-connections)).
 
-It exits `0` when every check passed, `1` when a check failed or could not run (for example the
-image is not found) or the identity or issuer is empty, and `2` when the command line is refused for
-another reason.
+It exits `0` when every check passed. It exits `1` when a check failed or could not run (for example
+the image is not found), when the identity or issuer is empty, or when the pattern is not a valid
+regular expression. It exits `2` when the command line is refused for another reason.
 
 A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.

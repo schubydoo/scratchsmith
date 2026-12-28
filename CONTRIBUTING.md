@@ -50,7 +50,7 @@ machine. If the variable `CI` is set there, a missing tool can fail its test. Se
 | Which libraries the image gets | `src/resolver.rs` (shared parts, and glibc's search path entries), `src/resolver/glibc.rs`, `src/resolver/musl.rs`, `src/resolver/elf_info.rs` (what one ELF declares), `src/resolver/root.rs` (reads inside a `--sysroot` root) | `src/resolver/tests.rs`, `src/resolver/musl/tests.rs`, `tests/fixtures.rs` |
 | How files get into the image | `src/stager.rs` | `src/stager/tests.rs`, `tests/stager.rs` |
 | The image, its archive, and the load into Docker, podman or nerdctl | `src/image.rs` | unit tests in the same file, `tests/pack.rs` |
-| Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport), `src/registry/pull.rs` (image pull, not used yet) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `src/registry/pull/tests.rs`, `tests/pack_push_mock.rs` |
+| Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport), `src/registry/fields.rs` (the fields that `index` and `verify` read of a manifest or config), `src/registry/pull.rs` (image pull, not used yet) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `src/registry/pull/tests.rs`, `tests/registry_parse.rs`, `tests/pack_push_mock.rs` |
 | SBOM, scan and signature | `src/supplychain.rs` | unit tests in the same file, `tests/cli.rs`, `tests/pack_push_mock.rs` |
 
 `--strip` is an example. Its flag is the field `strip` in `src/cli.rs`, and its key is the field
@@ -69,8 +69,8 @@ missing. A musl pack never calls it, since musl reads no loader cache.
 In such an image, the program `kill` (package `procps`) can be missing too, and a few tests fail
 without it. If tests fail with `Too many open files`, run `ulimit -n 4096` in the same shell first.
 
-On your own machine, the tools in this list are optional. If one is absent, its tests **skip** and
-`cargo test` still passes:
+On your own machine, the tools in this list, and the others that [CI needs](#tests-in-ci), are
+optional. If one is absent, its tests **skip** and `cargo test` still passes:
 
 - `musl-gcc`: builds the musl fixtures
 - a static libc (`libc.a`, in `libc6-dev` on Debian): most tests of a dynamic tini
@@ -126,8 +126,8 @@ runner.
 
 </details>
 
-`tini`, `grype`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host locale
-sources and the host's `os-release` stay optional everywhere. So do the other host libraries that
+Some things stay optional everywhere, such as `tini`, `grype`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host locale
+sources and the host's `os-release`. So do the other host libraries that
 some tests borrow, such as `libz.so.1` and `libm.so.6`. The x86_64-only `$PLATFORM` CPU-name test
 skips on other architectures. `skopeo` is optional in the PR suite, but the ignored distro-image
 tests (below) fail without it when the strict gate is on.
