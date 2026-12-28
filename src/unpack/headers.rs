@@ -56,8 +56,8 @@ pub(super) fn read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>, place: &str) -> 
         .with_context(|| format!("entry {} in {place}", name()))?;
     if header.mode().is_err() && (kind.is_dir() || go_numeric(&header.as_old().mode) != Some(0)) {
         // TASK-342: Go skips leading NULs and reads base-256, so a mode tar cannot parse may be
-        // setuid in the runtime while unpack records nothing. A blank mode is 0 to Go, and tar
-        // then leaves a file's default, as before. `link_mode` sets 0 for a hard link to a file. A
+        // setuid in the runtime while unpack records nothing. A blank mode is 0 to Go, which
+        // `extract_entry` sets for a file, and `link_mode` for a hard link to one. A
         // directory's mode is held for the end of the layer, which needs tar to read it, so a blank
         // one is refused here, before any entry of the layer is written.
         bail!(

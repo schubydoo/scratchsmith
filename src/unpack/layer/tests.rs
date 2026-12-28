@@ -2827,6 +2827,38 @@ fn a_hard_link_with_a_blank_mode_gives_its_file_mode_0() {
     }
 }
 
+// TASK-1117. Docker and podman give mode 0 to each of these.
+#[test]
+fn a_file_or_device_with_a_blank_mode_gets_mode_0() {
+    use tar::EntryType::{Block, Char, Fifo, Regular, Symlink};
+    for mode in [[0; 8], [b' '; 8]] {
+        let blank = |name, kind| {
+            let (mut entry, body) = node(name, kind, *b"0000001\0", *b"0000003\0");
+            entry.as_old_mut().mode = mode;
+            (entry, body)
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut full, _) = blank("full", Regular);
+        full.set_size(1);
+        let layer = raw_layer(vec![
+            (full, b"x".to_vec()),
+            blank("empty", Regular),
+            blank("fifo", Fifo),
+            blank("char", Char),
+            blank("block", Block),
+            blank_mode("link", Symlink, "listed", mode),
+            owned("listed", 0o640, 0, 0),
+        ]);
+        apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+        for name in ["full", "empty", "fifo", "char", "block"] {
+            assert_eq!(mode_of(&tmp.path().join(name)), 0, "{name} {mode:?}");
+        }
+        // Nothing reaches the target of a symlink.
+        assert_eq!(mode_of(&tmp.path().join("listed")), 0o640);
+        assert_eq!(std::fs::metadata(tmp.path().join("full")).unwrap().len(), 1);
+    }
+}
+
 #[test]
 fn a_symlink_with_no_target_is_refused_before_a_deletion() {
     use tar::EntryType::Symlink;

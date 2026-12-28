@@ -927,12 +927,19 @@ impl Extraction<'_> {
             // (a full host path past PATH_MAX failed, TASK-251), and a symlink swapped into the
             // path after the walk cannot move the write. `chmod_fd` already relies on /proc.
             let target = Path::new(&format!("/proc/self/fd/{}", parent.as_raw_fd())).join(&name);
-            e.unpack(&target).map_err(escape_tar_err).with_context(|| {
+            let unpacked = e.unpack(&target).map_err(escape_tar_err).with_context(|| {
                 format!(
                     "extracting {} through /proc/self/fd (is /proc mounted?)",
                     shown(image.display(), SHOWN_MAX)
                 )
             })?;
+            // tar leaves a file its default mode where it cannot read one. `read_two_ways` passed only a
+            // mode that Go reads as 0, and Docker sets that.
+            if let (tar::Unpacked::File(file), Err(_)) = (unpacked, e.header().mode()) {
+                rustix::fs::fchmod(&file, rustix::fs::Mode::empty()).with_context(|| {
+                    format!("setting the mode of {}", shown(image.display(), SHOWN_MAX))
+                })?;
+            }
             self.note_inode(at, kind.is_symlink(), keep, applied)?;
         }
         if !kind.is_hard_link() {

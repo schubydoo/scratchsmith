@@ -525,6 +525,9 @@ A directory that a layer uses but does not list, such as the parent of a file or
 `0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
 already there, keep their mode.
 
+A file, FIFO or device whose tar entry has a blank mode gets the mode `0000`, as in Docker and podman. We
+know of no tool that writes one. If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it.
+
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
 bits, owners and file capabilities. To pack against the root of a distro image, see
