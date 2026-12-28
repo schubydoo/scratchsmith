@@ -1903,7 +1903,6 @@ fn started_with_a_small_stderr(
     // The flag belongs to the write end alone.
     rustix::io::ioctl_fionbio(&writer, how.non_blocking).unwrap();
     let mut command = pack_with_go_root(tmp, script);
-    // A signal leaves `scratchsmith-go-*` behind, so it goes with the folder of the test.
     command.env("TMPDIR", tmp);
     if how.actions {
         command.env("GITHUB_ACTIONS", "true");
@@ -2165,6 +2164,41 @@ fn a_killed_pack_stops_the_build() {
         .spawn()
         .unwrap();
     common::killing_scratchsmith_stops(pack, &pidfile, "build");
+}
+
+// TASK-1072. This build ignores the signal and makes its folder again and again, until the SIGKILL.
+#[test]
+fn a_signal_removes_the_folder_of_the_build() {
+    use std::os::unix::process::ExitStatusExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    std::fs::create_dir(at("tmp")).unwrap();
+    let go = format!(
+        "case \"$1\" in\n\
+         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
+         install) trap '' TERM; echo $$ > {pid}.tmp; mv {pid}.tmp {pid}\n\
+         while :; do mkdir -p \"$GOBIN/d\"; : > \"$GOBIN/d/f\"; done ;;\n\
+         esac",
+        pid = at("pid").display()
+    );
+    let mut pack = scratchsmith()
+        .args(["pack", "go", "example.com/m@v1.0.0"])
+        .env("PATH", fake_tools(tmp.path(), &[("go", &go)]))
+        .env("TMPDIR", at("tmp"))
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !at("pid").exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let left = || std::fs::read_dir(at("tmp")).unwrap().count();
+    let before = left();
+    terminate(&pack);
+    let status = pack.wait().unwrap();
+    assert_eq!(before, 1, "no folder to remove");
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert_eq!(left(), 0, "the folder of the build stayed");
 }
 
 // The layer digests of an OCI archive's first image, in order.

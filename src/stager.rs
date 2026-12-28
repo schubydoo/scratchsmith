@@ -11,7 +11,6 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 /// A staged rootfs ready to become an image layer.
@@ -1117,7 +1116,7 @@ fn compile_locale_with(program: &str, name: &str, target: &Path) -> Result<()> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let out = Command::new(program)
+    let out = crate::proc::tool(program)
         .arg("--no-archive")
         .arg("-i")
         .arg(&input)
@@ -1886,7 +1885,7 @@ fn lib_targets(
 fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
     for chunk in crate::proc::exec_runs(paths, budget) {
         let staged = dir_entries(chunk)?;
-        let out = Command::new(program)
+        let out = crate::proc::tool(program)
             // The `--` as in `compile_locale_with`.
             .args(["--strip-unneeded", "--"])
             .args(chunk)
@@ -1968,7 +1967,7 @@ fn run_upx(path: &Path) -> Result<()> {
 /// "No such file or directory", and a non-zero exit carries the tool's own stderr rather than
 /// a panic. The two call sites differ only in the program, the flag and that hint.
 fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()> {
-    let out = Command::new(program)
+    let out = crate::proc::tool(program)
         .args([flag, "--"])
         .arg(path)
         .output()
@@ -3254,12 +3253,10 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
 const LDCONFIG_LIMIT: Duration = Duration::from_mins(5);
 
 // Run ldconfig against `root`. It makes no soname link (`-X`): see `refuse_climbing_sonames`.
-// ldconfig lives in a system sbin that is not always on PATH, so try the usual locations; a
-// genuine failure is reported, not skipped.
+// A genuine failure is reported, not skipped.
 fn run_ldconfig(root: &Path, format: &[&str], limit: Duration) -> Result<()> {
     let hint = "install glibc tools (libc-bin) to build the loader cache";
-    for prog in ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"] {
-        let mut command = Command::new(prog);
+    for mut command in crate::proc::tool_commands("ldconfig") {
         command.arg("-r").arg(root).arg("-X").args(format);
         match crate::supplychain::run_captured(command, "ldconfig", hint, limit) {
             Err(e) if e.is::<ToolMissing>() => {}
