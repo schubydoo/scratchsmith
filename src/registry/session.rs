@@ -3,8 +3,12 @@
 //! and `probe_v2` do that, and an exchange that sends a login refuses one. A username and password
 //! and an identity token are both exchanged here for a bearer token. A Basic login goes to oci-client
 //! only through its token cache. `leaves_https` says which address a request of an https registry may
-//! not go to.
+//! not go to. A bearer token from here is renewed here too (`Held`), because oci-client cannot do it.
+//! `silence` warns about a registry that does not answer.
 
+mod silence;
+
+use self::silence::Silence;
 use super::{LastPut, CONTENT_DIGEST};
 use anyhow::{bail, Context, Result};
 use oci_client::client::{ClientConfig, ClientProtocol};
@@ -13,6 +17,7 @@ use oci_client::secrets::RegistryAuth;
 use oci_client::token_cache::RegistryTokenType;
 use oci_client::transport::{self, BoxError, EffectiveUrl, NoRedirect};
 use oci_client::{Client, Reference, RegistryOperation};
+use reqwest::header::{HeaderValue, AUTHORIZATION};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -212,18 +217,180 @@ async fn resolve_auth(
     repository: &str,
     access: Access,
     http: &reqwest::Client,
-) -> Result<RegistryAuth> {
+) -> Result<(RegistryAuth, Option<Grant>)> {
     let scope = access.scope(repository);
     match plan {
-        CredentialPlan::Ready(auth) => Ok(auth),
+        CredentialPlan::Ready(auth) => Ok((auth, None)),
         CredentialPlan::IdentityToken(token) => {
-            let access = exchange_identity_token(http, endpoint, &scope, &token).await?;
-            Ok(RegistryAuth::Bearer(access))
+            let (access, grant) = exchange_identity_token(http, endpoint, &scope, &token).await?;
+            Ok((RegistryAuth::Bearer(access), Some(grant)))
         }
         CredentialPlan::Login(user, pass) => {
             login_with_password(http, endpoint, &scope, user, pass).await
         }
     }
+}
+
+/// The request that got a token, to get the next one the same way: from the same address, with the same
+/// login or with none. The registry is not asked for its token server again, so it cannot send a login
+/// to another address later.
+enum Grant {
+    Login {
+        url: reqwest::Url,
+        user: String,
+        pass: String,
+    },
+    Identity {
+        realm: reqwest::Url,
+        service: String,
+        scope: String,
+        refresh_token: String,
+    },
+    Anonymous {
+        url: reqwest::Url,
+        endpoint: String,
+    },
+}
+
+impl Grant {
+    async fn ask(&self, http: &reqwest::Client) -> Result<reqwest::Response> {
+        match self {
+            Grant::Login { url, user, pass } => http
+                .get(url.clone())
+                .basic_auth(user, Some(pass))
+                .send()
+                .await
+                .map_err(registry_error)
+                .with_context(|| format!("logging in at {}", shown(url.as_str()))),
+            Grant::Identity {
+                realm,
+                service,
+                scope,
+                refresh_token,
+            } => {
+                let params = [
+                    ("grant_type", "refresh_token"),
+                    ("service", service),
+                    ("scope", scope),
+                    ("client_id", "scratchsmith"),
+                    ("refresh_token", refresh_token),
+                ];
+                http.post(realm.clone())
+                    .form(&params)
+                    .send()
+                    .await
+                    .map_err(registry_error)
+                    .with_context(|| {
+                        format!("exchanging the identity token at {}", shown(realm.as_str()))
+                    })
+            }
+            Grant::Anonymous { url, endpoint } => {
+                let request = http.get(url.clone()).build().map_err(with_shown_url);
+                let res = match request {
+                    Ok(request) => follow(http, request, Some(endpoint), None).await,
+                    Err(e) => Err(e.into()),
+                };
+                res.map_err(|e| registry_error(anyhow::Error::from_boxed(e)))
+                    .with_context(|| {
+                        let asked = shown(shown_url(url).as_str());
+                        format!("asking {asked} for an anonymous token")
+                    })
+            }
+        }
+    }
+
+    // The token in the answer to `ask`.
+    async fn read(&self, res: reqwest::Response) -> Result<String> {
+        match self {
+            Grant::Login { url, .. } => read_token(res, url, "login").await,
+            Grant::Identity { realm, .. } => {
+                read_token(res, realm, "identity-token exchange").await
+            }
+            Grant::Anonymous { .. } => {
+                let url = res.url().clone();
+                if res.status().is_redirection() {
+                    bail!(
+                        "the token endpoint {} answered with a redirect ({}) that scratchsmith cannot \
+                         follow",
+                        shown(url.as_str()),
+                        res.status()
+                    );
+                }
+                read_token(res, &url, "anonymous login").await
+            }
+        }
+    }
+
+    async fn token(&self, http: &reqwest::Client) -> Result<String> {
+        self.read(self.ask(http).await?).await
+    }
+}
+
+/// A bearer token that scratchsmith got itself. oci-client cannot get a new one for it, and sends the
+/// `first` with every request, so the transport puts `now` in its place.
+struct Held {
+    first: HeaderValue,
+    now: HeaderValue,
+    grant: Grant,
+    http: reqwest::Client,
+}
+
+// None until the login is done, and in a session whose token oci-client gets, or that has none.
+type Renewal = Arc<tokio::sync::Mutex<Option<Held>>>;
+
+fn bearer_header(token: &str, endpoint: &str) -> Result<HeaderValue> {
+    // oci-client refuses it too, with an error that does not say what is wrong.
+    let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {token}")) else {
+        bail!(
+            "the token server of {endpoint} sent a token that no HTTP header can hold, \
+             such as one with a control character"
+        );
+    };
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+// Put the newest token in `request`, if it carries the first one, and return it. oci-client puts that
+// one only on a request to the registry.
+async fn put_token(renewal: &Renewal, request: &mut reqwest::Request) -> Option<HeaderValue> {
+    let held = renewal.lock().await;
+    let held = held.as_ref()?;
+    let sent = request.headers_mut().get_mut(AUTHORIZATION)?;
+    if *sent != held.first {
+        return None;
+    }
+    *sent = held.now.clone();
+    Some(held.now.clone())
+}
+
+// The token to try after the registry refused `refused`: a new one, or the one that another request got
+// since. Requests that are refused together wait here for one exchange. `None` if it fails. The refusal
+// then stands: to go on without the login could push under no name.
+async fn next_token(
+    renewal: &Renewal,
+    refused: &HeaderValue,
+    endpoint: &str,
+) -> Option<HeaderValue> {
+    let mut held = renewal.lock().await;
+    let held = held.as_mut()?;
+    if held.now == *refused {
+        let token = held.grant.token(&held.http).await;
+        match token.and_then(|token| bearer_header(&token, endpoint)) {
+            Ok(token) => held.now = token,
+            Err(e) => {
+                let why = format!("{e:#}");
+                let why = crate::display::escape_if_line_breaking(&why);
+                crate::stderr::once(format_args!(
+                    "warning: {endpoint} refused the token, and scratchsmith got no new one: {why}"
+                ));
+                return None;
+            }
+        }
+        crate::verbose::line(|| {
+            format!("{endpoint} refused the token, so scratchsmith got a new one")
+        });
+    }
+    Some(held.now.clone())
 }
 
 /// Use a username and password the way the registry's challenge asks, with the realm checked
@@ -240,7 +407,7 @@ async fn login_with_password(
     scope: &str,
     user: String,
     pass: String,
-) -> Result<RegistryAuth> {
+) -> Result<(RegistryAuth, Option<Grant>)> {
     // Text from a registry or token host in `why` is escaped where it is made, so escaping all of it
     // again would double each backslash. This keeps one line whatever a caller passes.
     let without_login = |why: &str| {
@@ -248,7 +415,7 @@ async fn login_with_password(
         crate::stderr::line(format_args!(
             "warning: {why}; scratchsmith goes on without the stored login for {endpoint}"
         ));
-        Ok(RegistryAuth::Anonymous)
+        Ok((RegistryAuth::Anonymous, None))
     };
     let (mut url, service, late) = match auth_challenge(http, endpoint).await? {
         Challenge::Bearer {
@@ -256,34 +423,29 @@ async fn login_with_password(
             service,
             late,
         } => (realm, service, late),
-        Challenge::Other => return Ok(RegistryAuth::Basic(user, pass)),
+        Challenge::Other => return Ok((RegistryAuth::Basic(user, pass), None)),
         Challenge::None => {
             crate::verbose::line(|| {
                 format!(
                     "{endpoint} asks for no login at /v2/, so the stored login for it is not used"
                 )
             });
-            return Ok(RegistryAuth::Anonymous);
+            return Ok((RegistryAuth::Anonymous, None));
         }
         Challenge::Failed(why) => return without_login(&why),
     };
     url.query_pairs_mut()
         .append_pair("service", &service)
         .append_pair("scope", scope);
-    let res = http
-        .get(url.clone())
-        .basic_auth(&user, Some(&pass))
-        .send()
-        .await
-        .map_err(registry_error)
-        .with_context(|| format!("logging in at {}", shown(url.as_str())));
+    let grant = Grant::Login { url, user, pass };
+    let res = grant.ask(http).await;
     let redirected = matches!(&res, Ok(r) if r.status().is_redirection());
     let token = match res {
-        Ok(res) => read_token(res, &url, "login").await,
+        Ok(res) => grant.read(res).await,
         Err(e) => Err(e),
     };
     match token {
-        Ok(token) => Ok(RegistryAuth::Bearer(token)),
+        Ok(token) => Ok((RegistryAuth::Bearer(token), Some(grant))),
         // Through 2.7.0 oci-client ran this exchange, and went on without a login when it failed.
         // A redirect stays refused: it asks for the login at an address that nothing checked.
         Err(e) if late && !redirected => without_login(&format!("{e:#}")),
@@ -329,14 +491,19 @@ async fn anonymous_token(
     http: &reqwest::Client,
     endpoint: &str,
     scope: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, Grant)>> {
     if is_docker_hub(endpoint) {
         return Ok(None);
     }
     let answer = match probe_v2(http, endpoint).await {
         Ok(Probe::Answer { answer, .. }) => answer,
         Ok(Probe::Refused(why)) => bail!(why),
-        Ok(Probe::Failed(_)) | Err(_) => return Ok(None),
+        Ok(Probe::Failed(failed)) | Err(failed) => {
+            if failed.silent {
+                warn_silent_probe(&failed.why, endpoint);
+            }
+            return Ok(None);
+        }
     };
     let found = bearer_challenges(&answer);
     let Some(challenge) = first_with_realm(&found) else {
@@ -354,30 +521,19 @@ async fn anonymous_token(
         url.query_pairs_mut().append_pair("service", &service);
     }
     url.query_pairs_mut().append_pair("scope", scope);
-    let asked = shown(shown_url(&url).as_str());
     if leaves_https(endpoint, &url) {
+        let asked = shown(shown_url(&url).as_str());
         bail!(
             "{endpoint} names the token server {asked}, which is not https; scratchsmith asks only \
              an https token server for a registry with https"
         );
     }
-    let request = http.get(url).build().map_err(with_shown_url);
-    let res = match request {
-        Ok(request) => follow(http, request, Some(endpoint)).await,
-        Err(e) => Err(e.into()),
+    let grant = Grant::Anonymous {
+        url,
+        endpoint: endpoint.to_string(),
     };
-    let res = res
-        .map_err(|e| registry_error(anyhow::Error::from_boxed(e)))
-        .with_context(|| format!("asking {asked} for an anonymous token"))?;
-    let url = res.url().clone();
-    if res.status().is_redirection() {
-        bail!(
-            "the token endpoint {} answered with a redirect ({}) that scratchsmith cannot follow",
-            shown(url.as_str()),
-            res.status()
-        );
-    }
-    read_token(res, &url, "anonymous login").await.map(Some)
+    let token = grant.token(http).await?;
+    Ok(Some((token, grant)))
 }
 
 /// What a registry's answer to `/v2/` asks for.
@@ -417,7 +573,11 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
     let mut why = String::new();
     let mut answered = None;
     let mut asked = Duration::ZERO;
+    let mut silent = false;
     for (n, wait) in PROBE_WAITS.into_iter().enumerate() {
+        if silent {
+            warn_silent_probe(&why, endpoint);
+        }
         tokio::time::sleep(wait.max(asked)).await;
         let failed = match probe_v2(http, endpoint).await {
             Ok(Probe::Answer {
@@ -432,7 +592,7 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
             Err(failed) if n == 0 => return Err(anyhow::Error::msg(failed.why)),
             Ok(Probe::Failed(failed)) | Err(failed) => failed,
         };
-        why = failed.why;
+        (why, silent) = (failed.why, failed.silent);
         let Some(after) = failed.again else { break };
         asked = after.min(RETRY_AFTER_MAX);
     }
@@ -505,6 +665,16 @@ struct FailedProbe {
     why: String,
     // Whether to probe again, after this wait or a longer one.
     again: Option<Duration>,
+    // Whether the address took the request and then sent nothing for `TOKEN_READ_TIMEOUT`.
+    silent: bool,
+}
+
+// The command goes on after a silent probe, so without this the first minute of a silent registry would
+// pass with no message.
+fn warn_silent_probe(why: &str, endpoint: &str) {
+    crate::stderr::line(format_args!(
+        "warning: {why}; scratchsmith goes on waiting for {endpoint}"
+    ));
 }
 
 // Whether a request that got no answer is worth another try. An address that reqwest cannot ask
@@ -527,6 +697,7 @@ async fn probe_v2(
 ) -> std::result::Result<Probe, FailedProbe> {
     let no_answer = |what: String, e: reqwest::Error| FailedProbe {
         again: can_pass(&e).then_some(Duration::ZERO),
+        silent: e.is_timeout() && !e.is_connect(),
         why: format!("{what}: {}", registry_error(with_shown_url(e))),
     };
     let v2 = format!("{}://{endpoint}/v2/", registry_scheme(endpoint));
@@ -589,6 +760,7 @@ async fn probe_v2(
                 shown(answer.url().as_str())
             ),
             again: Some(after),
+            silent: false,
         }));
     }
     Ok(Probe::Answer {
@@ -672,7 +844,7 @@ async fn exchange_identity_token(
     endpoint: &str,
     scope: &str,
     refresh_token: &str,
-) -> Result<String> {
+) -> Result<(String, Grant)> {
     // 1. Discover the token realm from the registry's Bearer challenge.
     let (realm, service) = match auth_challenge(http, endpoint).await? {
         Challenge::Bearer { realm, service, .. } => (realm, service),
@@ -683,21 +855,14 @@ async fn exchange_identity_token(
     };
 
     // 2. Run the refresh-token grant and pull the access token out of the response.
-    let params = [
-        ("grant_type", "refresh_token"),
-        ("service", service.as_str()),
-        ("scope", scope),
-        ("client_id", "scratchsmith"),
-        ("refresh_token", refresh_token),
-    ];
-    let res = http
-        .post(realm.clone())
-        .form(&params)
-        .send()
-        .await
-        .map_err(registry_error)
-        .with_context(|| format!("exchanging the identity token at {}", shown(realm.as_str())))?;
-    read_token(res, &realm, "identity-token exchange").await
+    let grant = Grant::Identity {
+        realm,
+        service,
+        scope: scope.to_string(),
+        refresh_token: refresh_token.to_string(),
+    };
+    let token = grant.token(http).await?;
+    Ok((token, grant))
 }
 
 // The token from a token endpoint's answer to a request sent to `url`. `what` names the
@@ -1077,7 +1242,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 // How long the token host may go quiet while it answers. The registry client gets no read timeout,
 // except for `Access::PullImage`: reqwest counts upload time against it, and oci-client can send a
-// whole layer in one request, so it would cut off a slow upload.
+// whole layer in one request, so it would cut off a slow upload. `silence` warns instead.
 const TOKEN_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 // How long the registry may go quiet in the pull of an image, which uploads nothing. Shorter in the
@@ -1120,6 +1285,7 @@ pub(super) fn open_session(reference: &Reference, access: Access) -> Result<Sess
         registry: client,
         http,
         last_put,
+        renewal,
     } = registry_clients(&endpoint, access)?;
     // oci-client is async; one scoped current-thread runtime per command, rather than making
     // the whole CLI async.
@@ -1129,11 +1295,14 @@ pub(super) fn open_session(reference: &Reference, access: Access) -> Result<Sess
         .context("tokio runtime for the registry")?;
     let (held, reference) = (client.clone(), reference.clone());
     let auth = futures_util::FutureExt::boxed_local(async move {
-        let mut auth = resolve_auth(plan, &endpoint, &repository, access, &http).await?;
+        let (mut auth, mut grant) =
+            resolve_auth(plan, &endpoint, &repository, access, &http).await?;
         if matches!(auth, RegistryAuth::Anonymous) {
             let scope = access.scope(&repository);
             match anonymous_token(&http, &endpoint, &scope).await {
-                Ok(Some(token)) => auth = RegistryAuth::Bearer(token),
+                Ok(Some((token, from))) => {
+                    (auth, grant) = (RegistryAuth::Bearer(token), Some(from));
+                }
                 Ok(None) => {}
                 // Not fatal: the registry can still take requests without a token.
                 Err(e) => {
@@ -1146,13 +1315,13 @@ pub(super) fn open_session(reference: &Reference, access: Access) -> Result<Sess
             }
         }
         if let RegistryAuth::Bearer(token) = &auth {
-            // oci-client refuses it too, with an error that does not say what is wrong.
-            if reqwest::header::HeaderValue::from_str(token).is_err() {
-                bail!(
-                    "the token server of {endpoint} sent a token that no HTTP header can hold, \
-                     such as one with a control character"
-                );
-            }
+            let first = bearer_header(token, &endpoint)?;
+            *renewal.lock().await = grant.map(|grant| Held {
+                now: first.clone(),
+                first,
+                grant,
+                http,
+            });
         }
         let holds_login = matches!(auth, RegistryAuth::Basic(..));
         Ok((hold_basic(&held, &reference, auth).await, holds_login))
@@ -1195,18 +1364,21 @@ fn with_shown_url(mut e: reqwest::Error) -> reqwest::Error {
 /// parses, or for a streamed body, which scratchsmith never sends.
 ///
 /// With `https_of`, the registry that the request is for, a redirect from https that `leaves_https`
-/// refuses is an error, and its target is not asked.
+/// refuses is an error, and its target is not asked. `silence` warns about each address on the way.
 async fn follow(
     client: &reqwest::Client,
     mut request: reqwest::Request,
     https_of: Option<&str>,
+    silence: Option<&Arc<Silence>>,
 ) -> std::result::Result<reqwest::Response, BoxError> {
     let home = request.url().clone();
     let https_of = https_of.filter(|_| home.scheme() == "https");
     let mut followed = 0;
     loop {
         let again = request.try_clone();
-        let answer = client.execute(request).await.map_err(with_shown_url)?;
+        let answer = silence::execute(client, request, silence)
+            .await
+            .map_err(with_shown_url)?;
         let status = answer.status().as_u16();
         let to = answer
             .headers()
@@ -1275,13 +1447,22 @@ fn redirected(
 /// or unknown to it, but the registry has the manifest by then, so scratchsmith compares it.
 ///
 /// `access` can limit an answer (`Access::answer_limit`).
+///
+/// If the registry itself refuses a token that scratchsmith got (`Held`) with a 401, the request goes out
+/// once more with the next token. A 401 to that one is the answer.
 async fn registry_transport(
-    client: reqwest::Client,
-    last_put: LastPut,
-    access: Access,
-    endpoint: Arc<str>,
+    session: Arc<Transport>,
     request: transport::Request,
 ) -> std::result::Result<transport::Response, BoxError> {
+    let Transport {
+        client,
+        last_put,
+        access,
+        endpoint,
+        renewal,
+        silence,
+    } = &*session;
+    let (access, silence) = (*access, silence.as_ref());
     let token = request.extensions().get::<NoRedirect>().is_some();
     let stay = token
         && request
@@ -1297,12 +1478,29 @@ async fn registry_transport(
     let by_digest = blob || (!token && kind == Some("manifests") && name.contains(':'));
     let any_scheme =
         by_digest && request.method() == reqwest::Method::GET && access != Access::PullImage;
-    let request = reqwest::Request::try_from(request)?;
+    let mut request = reqwest::Request::try_from(request)?;
     let answer = if stay {
-        client.execute(request).await?
+        silence::execute(client, request, silence).await?
     } else {
-        let https_of = (!any_scheme).then_some(&*endpoint);
-        follow(&client, request, https_of).await?
+        let https_of = (!any_scheme).then_some(endpoint.as_str());
+        let sent = put_token(renewal, &mut request).await;
+        let again = sent.and_then(|sent| Some((sent, request.try_clone()?)));
+        let answer = follow(client, request, https_of, silence).await?;
+        match again {
+            Some((sent, mut again))
+                if answer.status() == reqwest::StatusCode::UNAUTHORIZED
+                    && answer.url().origin() == again.url().origin() =>
+            {
+                match next_token(renewal, &sent, endpoint).await {
+                    Some(token) => {
+                        again.headers_mut().insert(AUTHORIZATION, token);
+                        follow(client, again, https_of, silence).await?
+                    }
+                    None => answer,
+                }
+            }
+            _ => answer,
+        }
     };
     let url = answer.url().as_str().parse();
     let limit = access
@@ -1320,7 +1518,7 @@ async fn registry_transport(
         }
         head.map(|()| transport::Body::from(body))
     } else {
-        http::Response::from(answer).map(transport::Body::wrap)
+        silence::body(answer, silence)
     };
     if let Ok(url) = url {
         answer.extensions_mut().insert(EffectiveUrl(url));
@@ -1333,6 +1531,17 @@ async fn registry_transport(
     Ok(answer)
 }
 
+/// What `registry_transport` works with.
+struct Transport {
+    client: reqwest::Client,
+    last_put: LastPut,
+    access: Access,
+    endpoint: String,
+    renewal: Renewal,
+    // Not for `Access::PullImage`, which `PULL_READ_TIMEOUT` ends.
+    silence: Option<Arc<Silence>>,
+}
+
 /// The two HTTP clients a registry command uses: oci-client for the registry protocol, and a
 /// plain one for the token exchanges that scratchsmith makes itself: for an identity token, for a
 /// password, and for no login at a token server on another host.
@@ -1340,6 +1549,7 @@ struct Clients {
     registry: Client,
     http: reqwest::Client,
     last_put: LastPut,
+    renewal: Renewal,
 }
 
 /// Build both clients for `endpoint`, reporting a failure instead of dying on it.
@@ -1369,9 +1579,15 @@ fn registry_clients(endpoint: &str, access: Access) -> Result<Clients> {
             registry = registry.tls_certs_only(certs);
         }
         let registry = registry.build()?;
-        let last_put = LastPut::default();
-        let kept = last_put.clone();
-        let name: Arc<str> = endpoint.into();
+        let (last_put, renewal) = (LastPut::default(), Renewal::default());
+        let session = Arc::new(Transport {
+            client: registry,
+            last_put: last_put.clone(),
+            access,
+            endpoint: endpoint.to_string(),
+            renewal: renewal.clone(),
+            silence: (access != Access::PullImage).then(|| Silence::new(silence::LIMIT)),
+        });
         let config = ClientConfig {
             protocol: registry_protocol(endpoint),
             ..Default::default()
@@ -1379,13 +1595,11 @@ fn registry_clients(endpoint: &str, access: Access) -> Result<Clients> {
         Ok(Clients {
             registry: Client::new_with_transport(
                 config,
-                tower::service_fn(move |request| {
-                    let name = name.clone();
-                    registry_transport(registry.clone(), kept.clone(), access, name, request)
-                }),
+                tower::service_fn(move |request| registry_transport(session.clone(), request)),
             ),
             http: http.build()?,
             last_put,
+            renewal,
         })
     };
     let system = match build(&[]) {

@@ -2032,3 +2032,174 @@ fn a_local_http_registry_can_redirect_to_any_http_address() {
     let seen: Vec<_> = seen.iter().map(|r| r.url.path().to_string()).collect();
     assert_eq!(seen, ["/v2/", "/token", "/v2/app/manifests/1"], "{stderr}");
 }
+
+// Make `server` refuse each request without the newest token of `tokens`, and each token after `uses`
+// requests. Token `n` is `tok-n`, and `tokens` gives at most `last`. The refusal of an old token names
+// `later` as the realm, and `/v2/` names `tokens`.
+fn mount_expiring(
+    rt: &tokio::runtime::Runtime,
+    server: &wiremock::MockServer,
+    tokens: &wiremock::MockServer,
+    later: &wiremock::MockServer,
+    (uses, last): (u32, u32),
+) {
+    use std::sync::{Arc, Mutex};
+    use wiremock::{matchers::path, Mock, Request, ResponseTemplate};
+    let challenge = |at: &wiremock::MockServer| format!(r#"Bearer realm="{}/token""#, at.uri());
+    let state = Arc::new(Mutex::new((0, 0)));
+    let issued = state.clone();
+    let token = move |_: &Request| {
+        let mut state = issued.lock().unwrap();
+        if state.0 == last {
+            return ResponseTemplate::new(403).set_body_string("no more");
+        }
+        *state = (state.0 + 1, 0);
+        let token = format!("tok-{}", state.0);
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({ "token": token }))
+    };
+    let refused = move |r: &Request| {
+        if ["/v2/", "/token"].contains(&r.url.path()) {
+            return false;
+        }
+        let mut state = state.lock().unwrap();
+        state.1 += 1;
+        let login = r.headers.get("authorization");
+        let newest = format!("Bearer tok-{}", state.0);
+        state.1 > uses || login.is_none_or(|l| l.to_str().unwrap() != newest)
+    };
+    let ask = |at| ResponseTemplate::new(401).insert_header("WWW-Authenticate", challenge(at));
+    rt.block_on(async {
+        Mock::given(path("/token"))
+            .respond_with(token)
+            .mount(tokens)
+            .await;
+        Mock::given(path("/v2/"))
+            .respond_with(ask(tokens))
+            .mount(server)
+            .await;
+        Mock::given(refused)
+            .respond_with(ask(later))
+            .with_priority(1)
+            .mount(server)
+            .await;
+    });
+}
+
+// Push to `server` with this `auths` entry (`PASSWORD` or `IDENTITY`), if any.
+fn push_as(server: &wiremock::MockServer, bin: &str, entry: Option<&str>) -> (Option<i32>, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = server.address();
+    if let Some(entry) = entry {
+        let config = format!(r#"{{"auths":{{"{host}":{{{entry}}}}}}}"#);
+        std::fs::write(tmp.path().join("config.json"), config).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--push"])
+        .args([&format!("{host}/app:1"), bin])
+        .env("HOME", tmp.path())
+        .env("DOCKER_CONFIG", tmp.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), stderr)
+}
+
+// TASK-1071. Each token is good for two requests, so the upload of the layer is refused first. The
+// refusals name another realm, which must get nothing.
+#[test]
+fn a_push_that_outlives_its_token_gets_the_next_one_the_same_way() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    for entry in [Some(PASSWORD), Some(IDENTITY), None] {
+        let (rt, server) = mock_registry();
+        let [tokens, evil] = [(); 2].map(|()| rt.block_on(wiremock::MockServer::start()));
+        mount_expiring(&rt, &server, &tokens, &evil, (2, u32::MAX));
+        let (code, stderr) = push_as(&server, bin.to_str().unwrap(), entry);
+        assert_eq!(code, Some(0), "{entry:?}: {stderr}");
+        assert!(!stderr.contains("warning"), "{entry:?}: {stderr}");
+        assert_eq!(received(&rt, &evil), 0, "{entry:?}");
+
+        // Nine requests, two for each token.
+        let asked = rt.block_on(tokens.received_requests()).unwrap();
+        assert_eq!(asked.len(), 5, "{entry:?}");
+        for ask in &asked {
+            let first = &asked[0];
+            assert_eq!((&ask.method, &ask.url), (&first.method, &first.url));
+            assert_eq!(ask.body, first.body);
+            let login = ask.headers.get("authorization");
+            let want = (entry == Some(PASSWORD)).then_some(LOGIN);
+            assert_eq!(login.map(|l| l.to_str().unwrap()), want, "{entry:?}");
+        }
+        let identity = String::from_utf8_lossy(&asked[4].body).contains("refresh_token=refresh");
+        assert_eq!(identity, entry == Some(IDENTITY));
+
+        // The refused upload and the next try hold the same bytes, and they are the layer.
+        let seen = rt.block_on(server.received_requests()).unwrap();
+        let sent = |verb: &str| -> Vec<&wiremock::Request> {
+            seen.iter().filter(|r| r.method.as_str() == verb).collect()
+        };
+        let layer: Vec<_> = sent("PATCH");
+        assert_eq!(layer.len(), 4, "{entry:?}");
+        assert!(layer[0].body == layer[1].body, "{entry:?}");
+        let digest = format!("sha256:{}", common::sha256_hex(&layer[1].body));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&sent("PUT").last().unwrap().body).unwrap();
+        assert_eq!(manifest["layers"][0]["digest"], digest, "{entry:?}");
+    }
+}
+
+// Without a login and with the token server at the registry's own address, oci-client gets each token.
+#[test]
+fn oci_client_renews_the_token_that_it_got_itself() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    mount_expiring(&rt, &server, &server, &server, (2, u32::MAX));
+    let (code, stderr) = push_as(&server, bin.to_str().unwrap(), None);
+    assert_eq!(code, Some(0), "{stderr}");
+    let seen = rt.block_on(server.received_requests()).unwrap();
+    let logins: std::collections::BTreeSet<_> = seen
+        .iter()
+        .filter(|r| r.method.as_str() == "PATCH" || r.method.as_str() == "PUT")
+        .filter_map(|r| r.headers.get("authorization"))
+        .collect();
+    assert!(logins.len() > 1, "{logins:?}");
+}
+
+#[test]
+fn a_token_that_cannot_be_renewed_fails_the_push_and_never_drops_the_login() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    // The token server refuses the second exchange, or the registry refuses every token.
+    for (uses, last) in [(2, 1), (0, u32::MAX)] {
+        for entry in [PASSWORD, IDENTITY] {
+            let (rt, server) = mock_registry();
+            let tokens = rt.block_on(wiremock::MockServer::start());
+            mount_expiring(&rt, &server, &tokens, &tokens, (uses, last));
+            let (code, stderr) = push_as(&server, bin.to_str().unwrap(), Some(entry));
+            assert_eq!(code, Some(1), "{stderr}");
+            let host = server.address();
+            let why =
+                format!("warning: {host} refused the token, and scratchsmith got no new one: ");
+            let warned = stderr.lines().filter(|l| l.starts_with(&why)).count();
+            assert_eq!(warned, usize::from(last == 1), "{stderr}");
+            assert_eq!(stderr.contains("403 Forbidden"), last == 1, "{stderr}");
+            assert!(!stderr.contains("s3cret") && !stderr.contains("refresh_token"));
+
+            let seen = rt.block_on(server.received_requests()).unwrap();
+            let after: Vec<_> = seen.iter().filter(|r| r.url.path() != "/v2/").collect();
+            assert!(after
+                .iter()
+                .all(|r| r.headers.contains_key("authorization")));
+            // HEAD and POST pass and PATCH is refused once, or HEAD and POST are refused twice each.
+            let want = if last == 1 { (3, 2) } else { (4, 3) };
+            assert_eq!((after.len(), received(&rt, &tokens)), want, "{stderr}");
+        }
+    }
+}
