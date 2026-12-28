@@ -5,6 +5,36 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.9.0 (2026-12-28)
+
+### Features
+
+#### Limit the package tools in the GitHub Action ([#1285](https://github.com/schubydoo/scratchsmith/pull/1285))
+
+The action has a new input, `packages-confine`. It sets `--packages-confine` for a pack with `sysroot`, which lets the tools that read the root's package database write only in a private directory. If the runner cannot do that, `on` fails the pack, and `auto` warns and goes on without the limit. The input needs scratchsmith v2.8.0 or later. Empty keeps the default, `off`.
+
+### Fixes
+
+#### Pack a program whose library names hold long numbers ([#1293](https://github.com/schubydoo/scratchsmith/pull/1293))
+
+`pack` could crash with exit code 134 on a program with more than 20 libraries, where names hold a number above 2147483647, such as a hash or a time stamp. Now it writes the loader cache for them. In an image for another architecture than the host's, the loader also usually finds more of these libraries than before. The cache of an image without such names does not change.
+
+#### Read the loader path of a program as the kernel does ([#1294](https://github.com/schubydoo/scratchsmith/pull/1294))
+
+Some tools leave padding after the loader path in a program. The kernel ignores it, but `pack` and `graph` took it as part of the path and failed, and so did `lint` if the padding was not UTF-8. Now such a program packs and starts, if the path is absolute. Also, a glibc loader in a folder such as `/opt/ld-musl-tools` no longer counts as musl's, so `pack` and `graph` accept the program, and `lint` reports its fortify state instead of `unknown`.
+
+#### Take the library that the loader of Debian and Ubuntu takes ([#1291](https://github.com/schubydoo/scratchsmith/pull/1291))
+
+If a library was in more than one default directory, `pack` and `graph` took the copy in `/usr/lib64` first, then the one in `/usr/lib`, and the one in the multiarch directory, such as `/usr/lib/x86_64-linux-gnu`, last. On Debian and Ubuntu, also in a `--sysroot` root of them, they now take the multiarch copy first, as the loader there does, then `/usr/lib`, then `/usr/lib64`. The image of a program with such a library can now hold another copy of it, so a gate on its content, such as `--scan-fail-on`, can give another result. An image whose libraries each have only one copy in these directories stays the same.
+
+#### Keep a private archive private while it is replaced ([#1289](https://github.com/schubydoo/scratchsmith/pull/1289))
+
+When `--oci-archive` replaces an existing file, no other user can open the new archive before it has the permission bits of the old one. A setuid, setgid or sticky bit is not kept. A new archive still gets the mode that your umask gives.
+
+#### `unpack` unpacks a hard link with a blank mode ([#1292](https://github.com/schubydoo/scratchsmith/pull/1292))
+
+`unpack` failed on a layer with a hard link to a file if the link's own mode field was blank. By then, the whiteouts of that layer had already deleted their files. It now unpacks the layer and gives the linked file mode 0, as Docker and Podman do. A symlink with no target still exits `1`, but now before its layer writes or deletes any file.
+
 ## 2.8.0 (2026-12-27)
 
 ### Features
