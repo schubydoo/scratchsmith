@@ -1,5 +1,5 @@
 # "uv pip compile" takes no release younger than 7 days, so that a refresh of docs/requirements.txt
 # gets the same wait as the other updates. Renovate's own wait does not cover that refresh: uv
-# chooses the versions. uvx does not read this file. For an urgent fix, also one that Renovate
-# proposes, run the command in docs/requirements.in with UV_EXCLUDE_NEWER set to tomorrow's date.
+# chooses the versions. uvx does not read this file. For an urgent fix, run the command in
+# docs/requirements.in with "--upgrade-package <name>", and UV_EXCLUDE_NEWER set to tomorrow's date.
 exclude-newer = "7 days"
