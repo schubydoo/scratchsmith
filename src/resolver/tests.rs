@@ -7466,6 +7466,103 @@ fn lib_token_prefers_the_copy_the_loader_uses() {
     );
 }
 
+// Which copy of libfoo.so.1 a program takes in a root with its libc in `libc_dir` and a copy in each
+// of `copies`, and the value of `$LIB` there.
+fn default_dir_case(libc_dir: &str, copies: &[&str], merged: bool) -> (PathBuf, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    if merged {
+        for dir in ["lib", "lib64"] {
+            fs::create_dir_all(root.join("usr").join(dir)).unwrap();
+            std::os::unix::fs::symlink(format!("usr/{dir}"), root.join(dir)).unwrap();
+        }
+    }
+    touch(&root.join(libc_dir).join("libc.so.6"));
+    let exe = root.join("opt/exe");
+    touch(&exe);
+    let mut infos = HashMap::from([(exe.clone(), elf(&["libfoo.so.1"], &[], &[], None))]);
+    for copy in copies {
+        let lib = root.join(copy).join("libfoo.so.1");
+        touch(&lib);
+        infos.insert(canonical(&lib), elf(&[], &[], &[], None));
+    }
+    let sysroot = Sysroot::new(root);
+    let source = MapSource { infos };
+    let res = resolve_with(&exe, &sysroot, &[], &source).unwrap();
+    assert_eq!(res.libs.len(), 1, "{:?}", res.missing);
+    let found = res.libs[0].path.parent().unwrap().strip_prefix(root);
+    let lib = lib_values(&sysroot, &elf(&[], &[], &[], None), &source).swap_remove(0);
+    (found.unwrap().to_path_buf(), lib)
+}
+
+// TASK-1087. The place of libc tells a Debian root from the others.
+#[test]
+fn a_debian_root_searches_the_multiarch_dirs_first() {
+    let (x86, arm) = ("usr/lib/x86_64-linux-gnu", "usr/lib/aarch64-linux-gnu");
+    for (libc, copies, merged, taken, lib) in [
+        // Debian and Ubuntu.
+        (
+            x86,
+            &["usr/lib", x86][..],
+            true,
+            x86,
+            "lib/x86_64-linux-gnu",
+        ),
+        (x86, &["usr/lib64", x86], true, x86, "lib/x86_64-linux-gnu"),
+        (
+            x86,
+            &["usr/lib64", "usr/lib"],
+            true,
+            "usr/lib",
+            "lib/x86_64-linux-gnu",
+        ),
+        (arm, &["usr/lib", arm], true, arm, "lib/aarch64-linux-gnu"),
+        // One without merged directories.
+        (
+            "lib/x86_64-linux-gnu",
+            &["lib", "usr/lib", x86],
+            false,
+            x86,
+            "lib/x86_64-linux-gnu",
+        ),
+        // A single copy is found wherever it is.
+        (x86, &["usr/lib"], true, "usr/lib", "lib/x86_64-linux-gnu"),
+        (
+            x86,
+            &["usr/lib64"],
+            true,
+            "usr/lib64",
+            "lib/x86_64-linux-gnu",
+        ),
+        ("usr/lib64", &[x86], true, x86, "lib64"),
+        // Fedora, with a multiarch directory of another origin too.
+        (
+            "usr/lib64",
+            &["usr/lib64", "usr/lib"],
+            true,
+            "usr/lib64",
+            "lib64",
+        ),
+        ("usr/lib64", &["usr/lib64", x86], true, "usr/lib64", "lib64"),
+        // libc in `lib`, as on Arch. The order is not that loader's, which searches no `lib64`: there
+        // it is a link to `lib`.
+        ("usr/lib", &["usr/lib", x86], true, "usr/lib", "lib"),
+        (
+            "usr/lib",
+            &["usr/lib64", "usr/lib"],
+            true,
+            "usr/lib64",
+            "lib",
+        ),
+    ] {
+        assert_eq!(
+            default_dir_case(libc, copies, merged),
+            (PathBuf::from(taken), lib.to_owned()),
+            "libc in {libc}, copies in {copies:?}"
+        );
+    }
+}
+
 #[test]
 fn lib_token_skips_a_libc_of_another_architecture() {
     // An aarch64 libc in usr/lib64 comes first in the default dirs, but cannot be the
