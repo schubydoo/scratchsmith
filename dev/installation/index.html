@@ -1178,9 +1178,12 @@ names another compiler, <code>pack go --cgo</code> runs that one instead, but <c
 report to standard output exits <code>1</code> (see <a href="../reference/#when-output-cannot-be-written">When output cannot be
 written</a>). Each row starts with <code>ok</code>, <code>warn</code> or <code>MISS</code>.
 <code>warn</code> means that the tool is present but cannot do all of its job on this host. <code>MISS</code> means that
-the tool was not found. Each command that <code>doctor</code> runs (a version command, or <code>rpmdb --help</code>) gets
-5 seconds. A tool that does not answer in time is stopped, with every process in its group, and gets
-a <code>warn</code> row that says so. The report then goes on to the next tool.</p>
+the tool was not found, or that its version command failed. A <code>tini</code> whose version command fails
+shows <code>version unknown</code> and its path instead. <code>doctor</code> looks for each tool where <code>pack</code>
+does: on your <code>PATH</code>, for <code>ldconfig</code> then also in <code>/usr/sbin</code> and <code>/sbin</code>, and for <code>tini</code> only in
+<a href="../configure-image/#add-an-init">its fixed places</a>. Each command that <code>doctor</code> runs (a version
+command, or <code>rpmdb --help</code>) gets 5 seconds. A tool that does not answer in time is stopped, with
+every process in its group, and gets a <code>warn</code> row that says so. The report then goes on to the next tool.</p>
 <h2 id="shell-completions">Shell completions<a class="headerlink" href="#shell-completions" title="Permanent link">&para;</a></h2>
 <p>Generate a script for your shell and put it where the shell looks. For zsh, the directory must
 also be on <code>$fpath</code>.</p>

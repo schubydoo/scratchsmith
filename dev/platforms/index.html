@@ -1335,8 +1335,9 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   and <code>/dev/shm</code>. It skips a place where another user could replace that directory, and a link at one
   of the last three names. <code>/dev/shm</code>, and on many systems <code>/tmp</code>, keep the copy in memory. If no
   place works, the lookup fails. The directory is removed after the lookup. If
-  <a href="../reference/#temporary-directories">a signal</a> such as Ctrl-C ends scratchsmith, the removal has
-  2 seconds.</li>
+  <a href="../reference/#temporary-directories">a signal</a> such as Ctrl-C ends scratchsmith, scratchsmith
+  has 2 seconds for the removal, and up to 1 of them can go to the wait for a killed tool to end. What
+  it cannot remove in that time stays.</li>
 <li>Scratchsmith refuses some databases, and the error names the file or directory. An explicit
   <code>sbom</code> or <code>image</code> then fails the pack with exit <code>1</code>. Otherwise the report warns and names no
   packages. Fix what the error names, or pack with <code>--packages none</code>. It refuses:<ul>
