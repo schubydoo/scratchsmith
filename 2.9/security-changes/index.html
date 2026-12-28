@@ -1046,6 +1046,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive that cannot keep the group or ACL of the old file
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-output-directory-that-something-else-changes-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1194,6 +1205,17 @@
     <span class="md-ellipsis">
       
         A cosign variable that replaces what verify checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-empty-identity-or-issuer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An empty identity or issuer
       
     </span>
   </a>
@@ -1503,6 +1525,17 @@
     <span class="md-ellipsis">
       
         A target directory that another user changes while unpack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-setuid-file-that-a-later-layer-links-again" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A setuid file that a later layer links again
       
     </span>
   </a>
@@ -2071,6 +2104,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive that cannot keep the group or ACL of the old file
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-output-directory-that-something-else-changes-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2219,6 +2263,17 @@
     <span class="md-ellipsis">
       
         A cosign variable that replaces what verify checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-empty-identity-or-issuer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An empty identity or issuer
       
     </span>
   </a>
@@ -2534,6 +2589,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-setuid-file-that-a-later-layer-links-again" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A setuid file that a later layer links again
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2608,6 +2674,24 @@ an input since that version.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2.9.2</td>
+<td><code>verify</code></td>
+<td><a href="#an-empty-identity-or-issuer">An empty identity or issuer</a>, whatever version of cosign you have</td>
+<td><code>1</code></td>
+</tr>
+<tr>
+<td>2.9.2</td>
+<td><code>pack</code></td>
+<td><code>--oci-archive</code>: a replaced archive that <a href="#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file">cannot keep the group or ACL of the old file</a> can get fewer permissions</td>
+<td>warning</td>
+</tr>
+<tr>
+<td>2.9.2</td>
+<td><code>unpack</code></td>
+<td><code>privileged_paths</code> keeps the setuid and setgid bits of <a href="#a-setuid-file-that-a-later-layer-links-again">a file that a later layer links again</a></td>
+<td>warning</td>
+</tr>
 <tr>
 <td>2.9.1</td>
 <td><code>pack</code>, <code>index</code>, <code>verify</code></td>
@@ -3744,6 +3828,25 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
   stream</a> has the details.</li>
 </ul>
 </details>
+<details>
+<summary>
+<h3 id="an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file">An OCI archive that cannot keep the group or ACL of the old file<a class="headerlink" href="#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.2</li>
+<li><strong>Before:</strong> through 2.9.1, <code>pack --oci-archive</code> over an existing file kept its permission bits, but
+  the archive had the group of a new file and lost the ACL of the old one.</li>
+<li><strong>Now:</strong> the archive keeps the group and the access ACL too. If <code>pack</code> cannot keep one of them, the
+  archive has no ACL. Its group and all other users then both get only the permissions that all of these
+  had in the old file: its group, all other users, and each user and group that its ACL names. So <code>0644</code>
+  stays, and <code>0640</code> becomes <code>0600</code>. If <code>pack</code> cannot read the ACL, they get none. If this
+  changes the bits, a warning names the archive. The exit code is the same.</li>
+<li><strong>Also hits:</strong> a shared directory where you replace the archive of another user, whose group you are not
+  in. A group, or all other users, that could read the new archive before can then no longer read it.</li>
+<li><strong>What to do:</strong> set the bits with <code>chmod</code>. For one group only, first use <code>chgrp</code> to give the archive a
+  group that you are in. Later packs normally keep both.</li>
+</ul>
+</details>
 <details id="output-directory-that-changes-while-pack-runs">
 <summary>
 <h3 id="an-output-directory-that-something-else-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs<a class="headerlink" href="#an-output-directory-that-something-else-changes-while-pack-runs" title="Permanent link">&para;</a></h3>
@@ -3954,6 +4057,23 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
   <code>COSIGN_TRUSTED_ROOT</code> for a private Sigstore, still apply.</li>
 <li><strong>Also hits:</strong> a check of a signature by a key, which has no identity.</li>
 <li><strong>What to do:</strong> for a signature by a key, run <code>cosign verify --key</code>.</li>
+</ul>
+</details>
+<details>
+<summary>
+<h3 id="an-empty-identity-or-issuer">An empty identity or issuer<a class="headerlink" href="#an-empty-identity-or-issuer" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.2</li>
+<li><strong>Before:</strong> cosign 1.x with <code>COSIGN_EXPERIMENTAL=1</code> does not compare an empty
+  <code>--certificate-identity</code> or <code>--certificate-oidc-issuer</code>. Through 2.9.1, <code>verify</code> then could exit <code>0</code>
+  for another signer.</li>
+<li><strong>Now:</strong> <code>verify</code> refuses an empty value itself and exits <code>1</code>, whatever version of cosign you have. The
+  error names the empty option. <code>--sbom</code> on an index and a bad image reference still exit <code>2</code>.</li>
+<li><strong>Also hits:</strong> a job whose variable for one of the two is not set, or that leaves the issuer empty to
+  accept any issuer.</li>
+<li><strong>What to do:</strong> set both values. <a href="../verifying/#with-scratchsmith-verify">With <code>scratchsmith verify</code></a> shows
+  them.</li>
 </ul>
 </details>
 <h2 id="the-archive-that-unpack-reads">The archive that <code>unpack</code> reads<a class="headerlink" href="#the-archive-that-unpack-reads" title="Permanent link">&para;</a></h2>
@@ -4374,9 +4494,25 @@ such as <code>etc/hosts</code>.</p>
 <li><strong>Before:</strong> through 2.7.5, if another user changed the target directory while <code>unpack</code> ran, <code>unpack</code>
   could set the mode of an entry on a file or directory that is not from the image.</li>
 <li><strong>Now:</strong> the mode of a hard link goes to the file that it was made from. If another directory, with
-  something in it, takes the place of one that <code>unpack</code> just made, <code>unpack</code> can stop with exit <code>1</code>.</li>
+  something in it, takes the place of one that <code>unpack</code> just made, <code>unpack</code> can stop with exit <code>1</code>.
+  Since 2.9.2, this also covers a directory that no layer lists.</li>
 <li><strong>Also hits:</strong> nothing known.</li>
 <li><strong>What to do:</strong> unpack into a directory that other users cannot enter.</li>
+</ul>
+</details>
+<details>
+<summary>
+<h3 id="a-setuid-file-that-a-later-layer-links-again">A setuid file that a later layer links again<a class="headerlink" href="#a-setuid-file-that-a-later-layer-links-again" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.2</li>
+<li><strong>Before:</strong> if a link of a later layer changed the mode or owner of a file that has other names, the report
+  of <code>unpack</code> gave every name the new ones. Some container runtimes change only the two names of that link.</li>
+<li><strong>Now:</strong> <code>privileged_paths</code> lists each other name with every setuid and setgid bit that a runtime can give
+  it. An owner is <code>null</code> if runtimes can give the file those bits with different owners. <code>unpack</code> warns. The
+  unpacked files and the exit code stay the same.</li>
+<li><strong>Also hits:</strong> nothing known. We know of no tool that writes such a layer.</li>
+<li><strong>What to do:</strong> treat a <code>null</code> owner as root.</li>
 </ul>
 </details>
 <h2 id="a-scratchsmith-release">A scratchsmith release<a class="headerlink" href="#a-scratchsmith-release" title="Permanent link">&para;</a></h2>

@@ -754,6 +754,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-empty-or-invalid-signer-in-verify" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An empty or invalid signer in verify
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1331,6 +1342,17 @@
     <span class="md-ellipsis">
       
         A smoke run whose container never started
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-empty-or-invalid-signer-in-verify" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An empty or invalid signer in verify
       
     </span>
   </a>
@@ -1948,6 +1970,11 @@ says what the running tool gets.</p>
 2.7.0, docker and podman from 2.7.7. Two cases only warn: a run that ends with exit code <code>125</code>,
 <a href="../deprecations/#smoke-exit-125">until 3.0</a>, and a container that has not started after 15 seconds.
 <a href="../check-image/#smoke-run-the-image">Smoke-run the image</a> has the other results of a smoke run.</p>
+<h3 id="an-empty-or-invalid-signer-in-verify">An empty or invalid signer in <code>verify</code><a class="headerlink" href="#an-empty-or-invalid-signer-in-verify" title="Permanent link">&para;</a></h3>
+<p><code>verify</code> exits <code>1</code>, not <code>2</code>, if <code>--certificate-identity</code> or <code>--certificate-oidc-issuer</code> is empty, or if
+the <code>--certificate-identity-regexp</code> pattern is not a valid regular expression. A pattern that is empty
+or does not start with <code>^</code> exits <code>2</code>. So does a run that also has a bad image reference, or <code>--sbom</code> on
+an image index.</p>
 <h2 id="history-of-the-exit-codes">History of the exit codes<a class="headerlink" href="#history-of-the-exit-codes" title="Permanent link">&para;</a></h2>
 <p>These releases changed an exit code or fixed one. The "wrong-exit-<code>0</code> rule" is
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">the fix of a wrong exit <code>0</code></a>

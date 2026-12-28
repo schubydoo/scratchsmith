@@ -1392,7 +1392,9 @@ names for the identity and issuer flags:</p>
 </code></pre></div>
 <ul>
 <li><strong>Identity:</strong> give exactly one of <code>--certificate-identity</code> (an exact value) and
-  <code>--certificate-identity-regexp</code> (a pattern).</li>
+  <code>--certificate-identity-regexp</code> (a pattern). An empty identity or issuer
+  <a href="../security-changes/#an-empty-identity-or-issuer">is refused</a> with exit <code>1</code>, whatever version of cosign
+  you have. An empty pattern exits <code>2</code>.</li>
 <li><strong>What the pattern accepts:</strong> the pattern above ends after the <code>@</code>, so it accepts every branch and tag of
   that workflow. To accept only version tags, end it with
   <code>@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$</code>. To accept one branch, end it with <code>@refs/heads/main$</code>.</li>
@@ -1423,8 +1425,9 @@ names for the identity and issuer flags:</p>
 <li><strong>A private image:</strong> <code>verify</code> reads the registry login from your Docker config, as <code>--push</code>
   does, under the same rules (see <a href="../reference/#registry-connections">Reference</a>).</li>
 </ul>
-<p>It exits <code>0</code> when every check passed, <code>1</code> when a check failed or could not run (for example the
-image is not found), and <code>2</code> when the command line is refused.</p>
+<p>It exits <code>0</code> when every check passed. It exits <code>1</code> when a check failed or could not run (for example
+the image is not found), when the identity or issuer is empty, or when the pattern is not a valid
+regular expression. It exits <code>2</code> when the command line is refused for another reason.</p>
 <p>A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.</p>
 <h4 id="the-verify-json-report">The <code>verify</code> JSON report<a class="headerlink" href="#the-verify-json-report" title="Permanent link">&para;</a></h4>
