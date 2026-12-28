@@ -75,17 +75,22 @@ impl Wait {
         }
     }
 
-    // Call this when the wait goes on. `moved` is when data moved last.
+    // Call this when the wait goes on. `moved` is when data moved last. Nothing wakes the wait then, so
+    // it looks at least once per limit, or a new silence would get its first warning late.
     fn poll(&mut self, cx: &mut Context, moved: Instant) {
+        let limit = self.silence.limit;
+        if moved > self.since {
+            (self.since, self.next) = (moved, limit);
+            self.sleep.as_mut().reset(moved + limit);
+        }
         while self.sleep.as_mut().poll(cx).is_ready() {
-            if moved > self.since {
-                self.since = moved;
-                self.next = self.silence.limit;
-            } else {
+            let now = Instant::now();
+            if self.since + self.next <= now {
                 self.silence.say(&self.host, self.next);
                 self.next *= 2;
             }
-            self.sleep.as_mut().reset(self.since + self.next);
+            let look = (self.since + self.next).min(now + limit);
+            self.sleep.as_mut().reset(look);
         }
     }
 }
