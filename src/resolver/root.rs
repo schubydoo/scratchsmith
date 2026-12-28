@@ -275,6 +275,11 @@ thread_local!(pub(crate) static FORCE_WALK: std::cell::Cell<bool> = const { std:
 thread_local!(pub(super) static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
     const { std::cell::Cell::new(None) });
 
+// Set by a test to have the walk of `canonical_in` fail with EIO at this path.
+#[cfg(test)]
+thread_local!(pub(crate) static WALK_FAILS_AT: std::cell::RefCell<Option<PathBuf>> =
+    const { std::cell::RefCell::new(None) });
+
 fn openat2_fails() -> Option<rustix::io::Errno> {
     #[cfg(test)]
     return if FORCE_WALK.with(std::cell::Cell::get) {
@@ -552,6 +557,10 @@ fn try_walk_links(
         let mut at = root.join(&done);
         #[cfg(test)]
         tests::PARTS.set(tests::PARTS.get() + 1);
+        #[cfg(test)]
+        if WALK_FAILS_AT.with_borrow(|path| path.as_ref() == Some(&at)) {
+            return Err(rustix::io::Errno::IO.into());
+        }
         let meta = std::fs::symlink_metadata(&at)?;
         if !meta.file_type().is_symlink() {
             in_file = !meta.is_dir();

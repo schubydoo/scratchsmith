@@ -140,8 +140,7 @@ impl Value {
         let at = |dir: &u8, name: &Name| Some(Path::new(pick(&DIRS, *dir)).join(name.file()?));
         match self {
             Value::Raw(raw) => {
-                // A longer name is an error of the system, which fails the scan.
-                let ok = !raw.is_empty() && raw.len() <= 255 && !raw.contains('\0');
+                let ok = !raw.is_empty() && raw.len() <= 256 && !raw.contains('\0');
                 ok.then(|| raw.into())
             }
             Value::Absolute(dir, name) => Some(Path::new("/").join(at(dir, name)?)),

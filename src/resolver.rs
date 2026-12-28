@@ -32,7 +32,7 @@ pub(crate) use self::root::{
     NOT_IN_ROOT,
 };
 #[cfg(test)]
-pub(crate) use self::root::{FORCE_WALK, ROOT_OPENS};
+pub(crate) use self::root::{FORCE_WALK, ROOT_OPENS, WALK_FAILS_AT};
 
 use self::elf_info::{
     damaged_binary, is_audit, over_copy_limit, parse_elf, starts_elf, two_readings, user_elf_of,

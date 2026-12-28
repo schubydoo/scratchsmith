@@ -365,11 +365,13 @@ struct Dlib {
     mixed: bool,
 }
 
-// `None` for what this user may not read: ldconfig, run as the same user, cannot read it either. Any
-// other error would leave a library out of the cache with no word.
+// `None` for what this user may not read: ldconfig, run as the same user, cannot read it either. And
+// for a name or path that is too long, such as the target of a link: that is what the image holds, and
+// no failed read. Any other error would leave a library out of the cache with no word.
 fn if_allowed<T>(path: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
+    use std::io::ErrorKind::{InvalidFilename, PermissionDenied};
     match result {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(None),
+        Err(e) if matches!(e.kind(), PermissionDenied | InvalidFilename) => Ok(None),
         result => result
             .map(Some)
             .with_context(|| format!("reading {}", printable(path))),
@@ -2671,7 +2673,6 @@ pub(crate) mod tests {
     // TASK-1104: each of these errors left a library out of the cache, and the pack exited 0.
     #[test]
     fn a_library_or_directory_that_cannot_be_read_fails_the_scan() {
-        use std::os::fd::AsRawFd;
         let tmp = tempfile::tempdir().unwrap();
         let fails = |dir: &Path, names: &Path, cause: &str| {
             let err = format!("{:#}", found_in(dir).unwrap_err());
@@ -2691,17 +2692,6 @@ pub(crate) mod tests {
         link(tmp.path(), "/turns", "turns");
         let turns = tmp.path().join("turns");
         fails(&turns, &turns, "os error 40");
-        // The entry: with its name, the path is longer than the system takes.
-        let mut dir = tmp.path().to_path_buf();
-        while dir.as_os_str().len() < 3900 {
-            dir.push("d".repeat(100));
-        }
-        fs::create_dir_all(&dir).unwrap();
-        let open = fs::File::open(&dir).unwrap();
-        let long = format!("lib{}.so.1", "x".repeat(4100 - dir.as_os_str().len() - 8));
-        let short = format!("/proc/self/fd/{}/{long}", open.as_raw_fd());
-        fs::write(short, tiny_dso(EM_X86_64, None)).unwrap();
-        fails(&dir, &dir.join(long), "os error 36");
     }
 
     // The first three directories are skipped, and the scan stops at the loop, so it never gets to
@@ -2730,44 +2720,69 @@ pub(crate) mod tests {
         );
     }
 
-    // In a root that is not `/`, as a pack has it, the walk of the links meets the error first. A name
-    // that is too long gives one.
+    // In a root that is not `/`, as a pack has it, the walk of the links meets the error first.
     #[test]
     fn an_error_on_the_way_through_the_root_fails_the_scan() {
-        let long = "x".repeat(300);
+        use crate::resolver::WALK_FAILS_AT;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let lib = tiny_dso(EM_AARCH64, Some("libx.so.1"));
+        put(root, "/opt/lib/libx.so.1.0", &lib);
+        link(root, "/opt/lib/libx.so.1", "libx.so.1.0");
         let conf = [PathBuf::from("/opt/lib")];
-        let fails = |root: &Path, dirs: &[PathBuf], at: &str| {
-            let err = format!("{:#}", scan(root, dirs, EM_AARCH64).unwrap_err());
-            let want = format!("reading {}: ", root.join(at).display());
+        for (at, named) in [
+            ("opt", "opt/lib"),
+            ("opt/lib", "opt/lib"),
+            ("opt/lib/libx.so.1.0", "opt/lib/libx.so.1"),
+        ] {
+            WALK_FAILS_AT.set(Some(root.join(at)));
+            let found = scan(root, &conf, EM_AARCH64);
+            WALK_FAILS_AT.set(None);
+            let err = format!("{:#}", found.unwrap_err());
+            let want = format!("reading {}: ", root.join(named).display());
             assert!(
-                err.starts_with(&want) && err.contains("os error 36"),
+                err.starts_with(&want) && err.contains("os error 5"),
                 "{err}"
             );
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        fails(root, &[Path::new("/").join(&long)], &long);
-        link(root, "/opt/lib", &long);
-        fails(root, &conf, "opt/lib");
+        }
+        assert_eq!(scan(root, &conf, EM_AARCH64).unwrap().len(), 1);
+    }
 
+    // What an image can hold with no error of the disk: a link that leads nowhere, through a file, in a
+    // circle or to a name that is too long, and a path that is too long.
+    #[test]
+    fn a_link_that_leads_nowhere_is_skipped() {
+        use std::os::fd::AsRawFd;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        // These links are skipped: one leads nowhere, one through a file, and two in a circle.
-        put(
-            root,
-            "/opt/lib/libgood.so.1",
-            &tiny_dso(EM_AARCH64, Some("libgood.so.1")),
-        );
+        let lib = tiny_dso(EM_AARCH64, Some("libgood.so.1"));
+        put(root, "/opt/lib/libgood.so.1", &lib);
+        let long = "x".repeat(256);
         link(root, "/opt/lib/libgone.so.1", "gone");
         link(root, "/opt/lib/libfile.so.1", "libgood.so.1/x");
         link(root, "/opt/lib/liba.so.1", "libb.so.1");
         link(root, "/opt/lib/libb.so.1", "liba.so.1");
+        link(root, "/opt/lib/liblong.so.1", &long);
         link(root, "/lib", "/lib");
+        link(root, "/usr/lib", &long);
+
+        // A directory with a library whose path in the root is longer than the system takes.
+        let mut deep = root.to_path_buf();
+        while deep.as_os_str().len() < 3900 {
+            deep.push("d".repeat(100));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let open = fs::File::open(&deep).unwrap();
+        let name = format!("lib{}.so.1", "y".repeat(4100 - deep.as_os_str().len() - 8));
+        fs::write(format!("/proc/self/fd/{}/{name}", open.as_raw_fd()), &lib).unwrap();
+        let deep = Path::new("/").join(deep.strip_prefix(root).unwrap());
+        let target = deep.join(&name);
+        link(root, "/opt/lib/libdeep.so.1", target.to_str().unwrap());
+
+        let conf = [Path::new("/").join(&long), deep, "/opt/lib".into()];
         let found = scan(root, &conf, EM_AARCH64).unwrap();
         let names: Vec<_> = found.iter().map(|e| &e.soname[..]).collect();
         assert_eq!(names, [b"libgood.so.1"]);
-        link(root, "/opt/lib/liblong.so.1", &long);
-        fails(root, &conf, "opt/lib/liblong.so.1");
     }
 
     #[test]
