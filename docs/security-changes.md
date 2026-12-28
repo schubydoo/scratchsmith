@@ -134,9 +134,8 @@ later version.
 
 ## The binary, its libraries and the NSS modules
 
-These cases are about the files that scratchsmith reads for a binary: the binary itself, each library that
-an ELF needs, the loader, each `--include` and `--add-binary` file, and the NSS modules that `pack` stages.
-NSS modules are the plugins that glibc loads by name to look up users and hosts.
+NSS modules are the plugins that glibc loads by name to look up users and hosts. `pack` stages them in the
+image.
 
 <details markdown="1">
 <summary markdown="block">
@@ -339,8 +338,6 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
 
 ## A sysroot
 
-These cases are about the root that you name with `--sysroot`.
-
 <details markdown="1" id="sysroot-path-that-leads-out-of-the-root">
 <summary markdown="block">
 
@@ -415,9 +412,6 @@ These cases are about the root that you name with `--sysroot`.
 </details>
 
 ## Other flags of `pack`
-
-These cases are about the smoke run, the library lists, the SBOM, the scan, the signature, an archive on
-a stream and the `--output` directory of `--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -705,9 +699,7 @@ a stream and the `--output` directory of `--no-build`.
 
 ## A registry login
 
-These cases are about where `--push`, `index` and `verify` send a login from the Docker config, and about
-the registry's answer to a push with `--sign`. A realm is the token server that a registry names for
-logins.
+A realm is the token server that a registry names for logins.
 
 <details markdown="1">
 <summary markdown="block">
@@ -793,8 +785,6 @@ logins.
 
 ## The checks of `verify`
 
-These cases are about what `verify` accepts as a signature by the signer that you name.
-
 <details markdown="1">
 <summary markdown="block">
 
@@ -854,9 +844,6 @@ These cases are about what `verify` accepts as a signature by the signer that yo
 </details>
 
 ## The archive that `unpack` reads
-
-These cases are about the archive itself: the image that it names, its JSON files, its tar headers, its
-size, and a change to it while `unpack` runs.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1037,9 +1024,8 @@ size, and a change to it while `unpack` runs.
 
 ## The layers that `unpack` applies
 
-These cases are about the layers of the image. [What `unpack` refuses in a layer or an
-archive](inspect.md#what-unpack-refuses-in-a-layer-or-an-archive) has the full list. A whiteout is a
-layer entry that deletes a file from the layers below.
+[What `unpack` refuses in a layer or an archive](inspect.md#what-unpack-refuses-in-a-layer-or-an-archive)
+has the full list. A whiteout is a layer entry that deletes a file from the layers below.
 
 <details markdown="1">
 <summary markdown="block">
