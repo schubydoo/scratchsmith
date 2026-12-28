@@ -54,10 +54,15 @@ pub struct DepGraphReport {
     pub(crate) missing_shown: String,
 }
 
+// How many levels one tree of the text shows. The indentation grows with the depth, so without a limit
+// the text of a chain grows with the square of its length.
+const LEVELS: usize = 64;
+
 impl TextReport for DepGraphReport {
     /// Human-readable rendering (the `--format text` output): an indented tree. An object
     /// already shown is printed once more as `(*)` and not expanded, so a diamond (an
-    /// object needed by two parents) or a cycle terminates.
+    /// object needed by two parents) or a cycle terminates. What an object at the last of the
+    /// [`LEVELS`] needs is in a tree of its own, after the one before.
     fn to_text(&self) -> String {
         let by_id: std::collections::HashMap<&str, &DepNode> =
             self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
@@ -69,7 +74,19 @@ impl TextReport for DepGraphReport {
             let _ = writeln!(out, "binary: {} ({})", shown(&root.name), shown(&root.id));
             let mut seen = std::collections::HashSet::new();
             seen.insert(root.id.as_str());
-            render_children(root, &by_id, &mut seen, "", &mut out);
+            let mut deeper = Vec::new();
+            render_children(root, &by_id, &mut seen, "", 1, &mut deeper, &mut out);
+            let mut next = 0;
+            while let Some(&node) = deeper.get(next) {
+                next += 1;
+                let _ = writeln!(
+                    out,
+                    "continued: {} ({})",
+                    shown(&node.name),
+                    shown(&node.id)
+                );
+                render_children(node, &by_id, &mut seen, "", 1, &mut deeper, &mut out);
+            }
         }
         if let Some(interp) = &self.interpreter {
             let _ = writeln!(
@@ -88,12 +105,15 @@ impl TextReport for DepGraphReport {
 
 // Render `node`'s children as an indented subtree: resolved `needs` first, then the
 // unresolved `missing` sonames. `seen` guards repeats: an object shown before is printed
-// as `(*)` and not expanded, so diamonds and cycles terminate.
+// as `(*)` and not expanded, so diamonds and cycles terminate. A child at the last level that needs
+// something goes to `deeper` instead.
 fn render_children<'a>(
     node: &'a DepNode,
     by_id: &std::collections::HashMap<&'a str, &'a DepNode>,
     seen: &mut std::collections::HashSet<&'a str>,
     prefix: &str,
+    level: usize,
+    deeper: &mut Vec<&'a DepNode>,
     out: &mut String,
 ) {
     let total = node.needs.len() + node.missing.len();
@@ -106,14 +126,21 @@ fn render_children<'a>(
             if seen.contains(child_id.as_str()) {
                 let _ = writeln!(out, "{prefix}{glyph}{} (*)", shown(&child.name));
             } else {
+                let cut = level == LEVELS && !(child.needs.is_empty() && child.missing.is_empty());
                 let _ = writeln!(
                     out,
-                    "{prefix}{glyph}{} ({})",
+                    "{prefix}{glyph}{} ({}){}",
                     shown(&child.name),
-                    shown(&child.id)
+                    shown(&child.id),
+                    if cut { " (continued below)" } else { "" }
                 );
                 seen.insert(child.id.as_str());
-                render_children(child, by_id, seen, &format!("{prefix}{child_prefix}"), out);
+                if cut {
+                    deeper.push(child);
+                    continue;
+                }
+                let prefix = format!("{prefix}{child_prefix}");
+                render_children(child, by_id, seen, &prefix, level + 1, deeper, out);
             }
         }
     }
