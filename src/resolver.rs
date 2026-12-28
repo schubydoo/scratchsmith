@@ -148,18 +148,29 @@ impl Sysroot {
 
     /// Build a sysroot rooted at `root`. Default dirs cover the glibc lib
     /// locations for the arches Scratchsmith targets; non-existent dirs are simply skipped.
+    /// Their order is that of the root's own loader, as far as the place of its libc tells.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        let rel = [
-            "lib64",
-            "usr/lib64",
-            "lib",
-            "usr/lib",
+        let lib64 = ["lib64", "usr/lib64"];
+        let lib = ["lib", "usr/lib"];
+        let multiarch = [
             "lib/x86_64-linux-gnu",
             "usr/lib/x86_64-linux-gnu",
             "lib/aarch64-linux-gnu",
             "usr/lib/aarch64-linux-gnu",
         ];
+        // Each distribution builds the order into its glibc. Debian's loader searches the multiarch
+        // dirs, then `lib`, and no `lib64`. Fedora's searches `lib64` only. What a loader does not
+        // search comes last, because a library found only there resolved before.
+        let base = canonical(&root);
+        let has_libc = |dir: &str| exists_in(&base, &base.join(dir).join("libc.so.6"));
+        let is_debian =
+            multiarch.iter().any(|dir| has_libc(dir)) && !lib64.iter().any(|dir| has_libc(dir));
+        let rel = if is_debian {
+            [&multiarch[..], &lib, &lib64].concat()
+        } else {
+            [&lib64[..], &lib, &multiarch].concat()
+        };
         let default_dirs = rel.iter().map(|d| root.join(d)).collect();
         Sysroot {
             root: Root::new(root),
