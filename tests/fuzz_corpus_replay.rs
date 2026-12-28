@@ -22,6 +22,9 @@ use scratchsmith::fetch::github::{NamedIn, Options, Request};
 use std::fs;
 use std::path::Path;
 
+#[path = "common/registry_oracle.rs"]
+mod registry_oracle;
+
 fn corpus(name: &str) -> Vec<Vec<u8>> {
     fs::read_dir(Path::new("fuzz/corpus").join(name))
         .into_iter()
@@ -63,9 +66,7 @@ fn replay_unpack() {
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_registry_parse() {
     for b in corpus("registry_parse") {
-        let _ = scratchsmith::registry::parse_child_manifest(&b, "fuzz");
-        let _ = scratchsmith::registry::parse_child_config(&b, "fuzz");
-        let _ = scratchsmith::registry::manifest_kind(&b);
+        registry_oracle::compare(&b);
         let _ = scratchsmith::registry::select_token(&b, "fuzz");
         let _ = scratchsmith::supplychain::require_signature(&b);
     }

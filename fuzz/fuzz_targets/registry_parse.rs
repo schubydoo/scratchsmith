@@ -2,7 +2,8 @@
 //! Fuzz the registry response parsers: `registry::parse_child_manifest`,
 //! `registry::parse_child_config`, `registry::manifest_kind` and `registry::select_token`. A
 //! registry and a token host can serve arbitrary bytes, so these JSON parses sit on the
-//! untrusted-input boundary. An error of `select_token` must quote no token.
+//! untrusted-input boundary. The first three must give what a parse of the whole JSON gives
+//! (`registry_oracle`). An error of `select_token` must quote no token.
 //!
 //! The input is also the output of `cosign verify`, which lists attestations from the registry
 //! (`supplychain::require_signature`). Only an image signature may pass.
@@ -11,6 +12,9 @@ use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::registry::select_token;
 use scratchsmith::supplychain::require_signature;
+
+#[path = "../../tests/common/registry_oracle.rs"]
+mod registry_oracle;
 
 const TOKEN: &str = "S3cr3tS3cr3t";
 const SIGNATURES: [&str; 2] = [
@@ -33,9 +37,7 @@ fn lists_a_signature(json: &[u8]) -> bool {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let _ = scratchsmith::registry::parse_child_manifest(data, "fuzz");
-    let _ = scratchsmith::registry::parse_child_config(data, "fuzz");
-    let _ = scratchsmith::registry::manifest_kind(data);
+    registry_oracle::compare(data);
 
     let text = String::from_utf8_lossy(data);
     for body in [

@@ -2,12 +2,14 @@
 //! of an image's digest. The pull of an image is in `src/registry/pull.rs`, the login and the
 //! transport are in `src/registry/session.rs`.
 
+mod fields;
 mod pull;
 mod session;
 
 pub(crate) use self::session::explicit_trust_store;
 pub use self::session::{bearer_in, extract_challenge_param, select_token, shown};
 
+use self::fields::Fields;
 use self::session::{
     open_session, registry_error, Access, Session, NO_TOKEN, OVER_LIMIT, REFUSED_REDIRECT,
     TOO_MANY_REDIRECTS,
@@ -409,6 +411,18 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
     })
 }
 
+// What is read of a manifest and of an image config.
+const MANIFEST: Fields = Fields(&[
+    ("mediaType", Fields(&[])),
+    ("config", Fields(&[("digest", Fields(&[]))])),
+    ("manifests", Fields(&[])),
+]);
+const CONFIG: Fields = Fields(&[
+    ("architecture", Fields(&[])),
+    ("os", Fields(&[])),
+    ("variant", Fields(&[])),
+]);
+
 /// Read whether registry-served manifest bytes are an image or an index. The OCI spec makes
 /// `mediaType` optional, so with none a `manifests` array marks an index. A byte-level entry
 /// point for fuzzing, since the bytes are untrusted.
@@ -417,8 +431,7 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
 ///
 /// Fails when `raw` is not a JSON object.
 pub fn manifest_kind(raw: &[u8]) -> Result<ManifestKind> {
-    let manifest: serde_json::Value =
-        serde_json::from_slice(raw).context("parsing the manifest")?;
+    let manifest = fields::read(raw, &MANIFEST).context("parsing the manifest")?;
     let Some(fields) = manifest.as_object() else {
         bail!("the manifest is not a JSON object");
     };
@@ -529,7 +542,7 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
             .try_collect()
             .await?;
         let index = build_index(&children)?;
-        let pushed_digest = manifest_digest(&OciManifest::ImageIndex(index.clone()))?;
+        let pushed_digest = manifest_digest(&index)?;
         let answer = client
             .push_manifest_list(&manifest_target(&target_ref), &auth, index)
             .await;
@@ -578,6 +591,9 @@ async fn fetch_child(
         .map_err(registry_error)
         .with_context(|| format!("pulling the manifest for {source}"))?;
     let (media_type, config_digest) = parse_child_manifest(&raw, source)?;
+    let size = blob_size(&raw);
+    // Up to `INDEX_FETCHES` sources are in memory at a time, so do not hold it during the next pull.
+    drop(raw);
     // We already have the manifest bytes, so pull only the config blob it names — one GET
     // instead of re-fetching the manifest. Addressing it by digest (from the manifest we
     // just verified) keeps it immutable, so a tag re-pushed mid-run can't swap the platform
@@ -594,7 +610,7 @@ async fn fetch_child(
         source: source.to_string(),
         media_type,
         digest,
-        size: blob_size(&raw),
+        size,
         architecture,
         os,
         variant,
@@ -608,7 +624,7 @@ async fn fetch_child(
 ///
 /// Fails when `raw` is not JSON, is a multi-arch index, or has no `config.digest`.
 pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)> {
-    let manifest: serde_json::Value = serde_json::from_slice(raw)
+    let manifest = fields::read(raw, &MANIFEST)
         .with_context(|| format!("parsing the manifest for {source}"))?;
     let media_type = manifest
         .get("mediaType")
@@ -639,8 +655,8 @@ pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)
 ///
 /// Fails when `bytes` is not JSON, or has no `architecture` or no `os`.
 pub fn parse_child_config(bytes: &[u8], source: &str) -> Result<(String, String, Option<String>)> {
-    let config: serde_json::Value = serde_json::from_slice(bytes)
-        .with_context(|| format!("parsing the config for {source}"))?;
+    let config =
+        fields::read(bytes, &CONFIG).with_context(|| format!("parsing the config for {source}"))?;
     let architecture = config
         .get("architecture")
         .and_then(|v| v.as_str())
@@ -819,7 +835,7 @@ fn by_digest(reference: &Reference, digest: &str) -> String {
 // The digest of the manifest bytes oci-client PUTs: `push_manifest` serializes the
 // `OciManifest` with olpc-cjson's canonical formatter (oci-client 0.20.0 client/manifests.rs:457-474),
 // so the same value through the same formatter is the same bytes.
-fn manifest_digest(manifest: &OciManifest) -> Result<String> {
+fn manifest_digest(manifest: &impl serde::Serialize) -> Result<String> {
     let mut body = Vec::new();
     let mut ser =
         serde_json::Serializer::with_formatter(&mut body, olpc_cjson::CanonicalFormatter::new());
