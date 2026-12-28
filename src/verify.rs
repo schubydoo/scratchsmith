@@ -19,7 +19,9 @@ pub struct Request {
 }
 
 /// Run the checks in order and stop at the first that fails. Usage refusals come before
-/// cosign or the registry is touched, except `--sbom` on an index, which needs the read.
+/// cosign or the registry is touched, except `--sbom` on an index, which needs the read. Without
+/// `--sbom`, so does the refusal of a pattern with an unmatched `)`. With it, that waits for the read.
+/// cosign refuses any other invalid pattern.
 ///
 /// # Errors
 ///
@@ -29,6 +31,10 @@ pub struct Request {
 pub fn run(req: &Request) -> Result<VerifyReport> {
     check_anchored(&req.identity, "--certificate-identity-regexp")?;
     let reference = crate::registry::parse_image_reference(&req.image)?;
+    // With `--sbom`, the refusal of an index (exit 2) comes before a bad pattern (exit 1).
+    if req.sbom.is_none() {
+        anchor_whole(&req.identity)?;
+    }
     crate::supplychain::check_cosign_to_verify()?;
     let resolved = crate::registry::resolve(&reference)?;
     if req.sbom.is_some() && resolved.kind == ManifestKind::Index {
@@ -79,6 +85,10 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
 // but not add it. `flag` is the one that takes the pattern.
 pub(crate) fn check_anchored(identity: &CertificateIdentity, flag: &str) -> Result<()> {
     match identity {
+        // No example here: `^` alone matches every identity.
+        CertificateIdentity::Regexp(pattern) if pattern.is_empty() => bail!(UsageError(format!(
+            "{flag} is empty. Give a pattern for the identity that the signer must have"
+        ))),
         CertificateIdentity::Regexp(pattern) if !pattern.starts_with('^') => {
             // Not `escape_for_display`: it would double each backslash of an honest pattern.
             let pattern = crate::display::escape_if_line_breaking(pattern);
@@ -306,6 +316,18 @@ mod tests {
         assert!(
             err.to_string().contains("'^github\\.com/you/'"),
             "the message shows the anchored pattern: {err}"
+        );
+    }
+
+    // `'^'` would match every identity.
+    #[test]
+    fn an_empty_pattern_gets_no_example() {
+        let err = checked(&CertificateIdentity::Regexp(String::new())).unwrap_err();
+        assert!(crate::error::is_usage(&err));
+        assert_eq!(
+            err.to_string(),
+            "--certificate-identity-regexp is empty. Give a pattern for the identity that the \
+             signer must have"
         );
     }
 

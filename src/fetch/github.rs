@@ -142,6 +142,10 @@ impl Options {
             base.certificate_identity = None;
             base.certificate_identity_regexp = None;
         }
+        // A file that is no archive has no member, and no flag can clear the key.
+        if self.asset.as_deref().is_some_and(|a| !is_archive(a)) {
+            base.member = None;
+        }
         Self {
             asset: self.asset.or(base.asset),
             member: self.member.or(base.member),

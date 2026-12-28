@@ -55,8 +55,8 @@ a GitLab runner.
   `base64`, `ldconfig` for a glibc program, and the libraries of your program. GitLab itself needs a
   shell and `grep` in it.
 - `--sbom` needs `syft` in the job image, and `--scan` needs `grype`.
-- If the login file is missing or is not valid JSON, `pack` goes on with no login and no warning. A
-  registry that needs a login then refuses the push with the code `401`.
+- If the login file is missing, `pack` goes on with no login and no warning. If the file cannot be read or is
+  not valid JSON, it warns and goes on. A registry that needs a login then refuses the push with the code `401`.
 - For a registry whose certificate comes from a private CA, see
   [Registry connections](reference.md#registry-connections).
 
