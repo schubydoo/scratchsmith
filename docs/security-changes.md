@@ -584,12 +584,16 @@ image.
 - **Changed in:** 2.7.5, 2.7.6 and 2.7.7
 - **Before:** through 2.7.4, with `GRYPE_CONFIG` set, a `--no-build` pack that [staged in the output
   directory itself](usage.md#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself)
-  could scan an entry of the project in place of the image, and `--scan-fail-on` could pass.
-- **Now:** such a pack with a scan exits `1` if the directory where you run it holds an entry at `dir:`
-  plus the path of the output directory, such as `dir:/work/out`. The message names it. Through 2.7.5, an
-  entry added after that check still counted. Since 2.7.7, a pack with `--scan-fail-on` also exits `1` if
-  grype started in that directory and can read a configuration that is new there when it ends, and one
-  without it warns. For a grype in the older `dir:` form, so does a new entry in place of the image.
+  could scan an entry of the project in place of the image, and `--scan-fail-on` could pass. Through 2.7.5,
+  an entry added after the new check still counted. Through 2.7.6, a grype configuration added during the
+  scan could hide findings.
+- **Now:** the pack exits `1` in two cases:
+    - A `--no-build` pack with a scan and `GRYPE_CONFIG` set stages in the output directory itself, and the
+      directory where you run it holds an entry at `dir:` plus the path of the output directory, such as
+      `dir:/work/out`. The message names it.
+    - A pack has `--scan-fail-on`, grype started in the directory where you run it, and grype can read a
+      configuration that is new there when it ends. For a grype in the older `dir:` form, a new entry in
+      place of the image counts too. Without `--scan-fail-on`, the pack warns.
 - **Also hits:** a job that saves a grype configuration there during the scan.
 - **What to do:** rename the folder `dir:`, set `TMPDIR` to a writable directory with enough room, or run
   `pack` in another directory.
