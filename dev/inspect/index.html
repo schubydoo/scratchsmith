@@ -1663,6 +1663,7 @@ deletes any file:</p>
 <li>a sparse entry</li>
 <li>an entry with a <code>..</code> part</li>
 <li>a hard link above the image root</li>
+<li>a symlink with no target, unless it names the image root or is a whiteout</li>
 <li>a PAX record with a wrong length or no <code>=</code></li>
 </ul>
 <p>It also refuses an entry that a container runtime reads another way:</p>
