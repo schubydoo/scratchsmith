@@ -26,7 +26,7 @@
 //! PAX global headers, modes, AUFS names, overlay attributes, image names, and odd image configs. Some
 //! links aim at a folder beside the output, by a relative or an absolute path, and nothing there may
 //! change. If the first image holds only files, folders, symlinks and whiteouts, a small model that reads
-//! each path as it is written says which files it must have.
+//! each path as it is written says which files it must have, and which file capabilities the report lists.
 //!
 //! Each input also gives one `PaxEntry`: a file or link after a PAX header of arbitrary records, also
 //! with newlines and wrong lengths. It unpacks from an image of its own, and what unpack makes of it
@@ -36,6 +36,7 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::platform::Platform;
+use scratchsmith::report::UnpackReport;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -198,7 +199,7 @@ const MAJORS: [u32; 4] = [1, 0, 8, 4096];
 const MINORS: [u32; 4] = [3, 0, 1, 1 << 20];
 // One extended attribute, or one given twice, and whether unpack must refuse it on a file.
 type Attribute = (&'static [(&'static str, &'static str)], bool);
-const ATTRIBUTES: [Attribute; 25] = [
+const ATTRIBUTES: [Attribute; 28] = [
     (&[("trusted.overlay.opaque", "y")], true),
     (&[("user.overlay.opaque", "yy")], true),
     (&[("trusted.overlay.redirect", "/b")], true),
@@ -232,9 +233,16 @@ const ATTRIBUTES: [Attribute; 25] = [
     (&[("user.fuseoverlayfs.opaque", "x")], false),
     (&[("user.fuseoverlayfs.origin", "b")], false),
     (&[("user.fuseoverlayfs.origin", "../b")], false),
-    // At the end, so that the fixed cases below keep their numbers.
+    // From here on at the end, so that the fixed cases below keep their numbers.
     (&[("user.overlay.whiteouts", "")], true),
+    // File capabilities of version 2, of version 3 after a value that does not decode, and cut short.
+    (&[(CAPABILITY, NET_RAW)], false),
+    (&[(CAPABILITY, "\x01"), (CAPABILITY, ROOT_ID)], false),
+    (&[(CAPABILITY, "\x01\0\0\x02")], false),
 ];
+const CAPABILITY: &str = "security.capability";
+const NET_RAW: &str = "\x01\0\0\x02\0\x20\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+const ROOT_ID: &str = "\0\0\0\x03\x01\0\0\0\x02\0\0\0\x03\0\0\0\x04\0\0\0\x05\0\0\0";
 // The folder beside the output, and what a link names in it: the folder itself, or one of these.
 const HOST: &str = "host";
 const IN_HOST: [&str; 4] = ["", "/a", "/d", "/d/a"];
@@ -436,7 +444,14 @@ impl Extra {
         // unpack reads each entry whose name is a marker's as one, whatever its type.
         let extracted = !is_marker(&name);
         let placed = match what {
-            What::File => Some(Node::File(body.to_vec())),
+            What::File => {
+                let records = attribute.iter().flat_map(|(records, _)| *records);
+                let capability = records.rev().find(|(key, _)| *key == CAPABILITY);
+                Some(Node::File(
+                    body.to_vec(),
+                    capability.map(|(_, value)| *value),
+                ))
+            }
             What::Symlink => Some(Node::Link),
             // The node of a marker is not read.
             What::Dir | What::Marker => Some(Node::Dir),
@@ -1005,7 +1020,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
             extracted += usize::from(!is_marker(&stored));
             if let Some(placed) = &mut placed {
                 let node = match &e.kind {
-                    Kind::File(body) => Node::File(body[..body.len().min(256)].to_vec()),
+                    Kind::File(body) => Node::File(body[..body.len().min(256)].to_vec(), None),
                     Kind::Symlink(_) => Node::Link,
                     _ => Node::Dir,
                 };
@@ -1053,7 +1068,8 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
 // What the image has at a path. The value of a link does not count.
 #[derive(Clone, Debug, PartialEq)]
 enum Node {
-    File(Vec<u8>),
+    // With the value of its capability attribute, which unpack reports and does not set.
+    File(Vec<u8>, Option<&'static str>),
     Dir,
     Link,
 }
@@ -1075,7 +1091,7 @@ fn make_dirs(tree: &mut Tree, dir: &Path, over: bool) -> bool {
         match tree.get(&at) {
             Some(Node::Dir) => {}
             Some(Node::Link) => return false,
-            Some(Node::File(_)) if !over => return false,
+            Some(Node::File(..)) if !over => return false,
             _ => _ = tree.insert(at.clone(), Node::Dir),
         }
     }
@@ -1137,7 +1153,7 @@ fn read_tree(out: &Path, dir: &Path, tree: &mut Tree) -> std::io::Result<()> {
         } else {
             // A layer can close a file to its owner.
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-            Node::File(std::fs::read(&path)?)
+            Node::File(std::fs::read(&path)?, None)
         };
         let rel = path.strip_prefix(out).unwrap_or(&path);
         tree.insert(rel.to_path_buf(), node);
@@ -1158,11 +1174,17 @@ fn assert_tree(expect: &Expect, warnings: &[String], out: &Path) {
     if warnings.iter().any(|w| left_out(w)) {
         return;
     }
+    let mut want = want.clone();
+    for node in want.values_mut() {
+        if let Node::File(_, capability) = node {
+            *capability = None;
+        }
+    }
     let mut tree = Tree::new();
     // The folders can be closed too.
     open_up(out).expect("the output opens");
     read_tree(out, out, &mut tree).expect("the output is readable");
-    assert_eq!(&tree, want, "the image has other files");
+    assert_eq!(tree, want, "the image has other files");
 }
 
 // A GNU sparse entry: `data` at `offset`, and a hole up to `real` bytes. The map ends with a
@@ -1635,7 +1657,7 @@ fn unpack(
     piped: bool,
     dest: &Path,
     platform: Option<&Platform>,
-) -> std::io::Result<anyhow::Result<scratchsmith::report::UnpackReport>> {
+) -> std::io::Result<anyhow::Result<UnpackReport>> {
     if piped {
         through_pipe(bytes, |p| scratchsmith::unpack::run_for(p, dest, platform))
     } else {
@@ -1686,13 +1708,23 @@ fn open_up(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-// Whether a warning is about an entry of a layer: a device, a FIFO, a PAX global header or an AUFS
-// directory. The others are about the index and the config.
+// Whether a warning is about an entry of a layer: a device, a FIFO, a PAX global header, an AUFS
+// directory or file capabilities. The others are about the index and the config.
 fn about_a_layer(warning: &str) -> bool {
     warning.starts_with("wrote an empty file at ")
         || warning.starts_with("some container runtimes ")
         || left_out(warning)
+        || about_capabilities(warning)
 }
+
+// Whether a warning says that the list of file capabilities can lack some. No input here has as many as
+// the limit of the list, so the warning about that is wrong.
+fn about_capabilities(warning: &str) -> bool {
+    warning.starts_with("unpack cannot decode the file capabilities ")
+        || warning.starts_with(UNSURE)
+}
+
+const UNSURE: &str = "container runtimes can disagree about the file capabilities ";
 
 // The number of files that `unpack` reports without a platform, or its error. The outer error is the
 // target's own: an input that the host cannot set up is skipped.
@@ -1821,9 +1853,76 @@ fn assert_whiteout_dirs(spec: &Spec, out: &Path) {
     }
 }
 
-// No entry of a `Spec` has file capabilities.
-fn assert_no_capabilities(report: &scratchsmith::report::UnpackReport) {
-    assert!(report.file_capabilities.is_empty() && report.file_capabilities_complete);
+// The permitted and the inheritable set, whether they are in effect, and the root ID.
+type Sets = (u64, u64, bool, Option<u32>);
+
+// The capability attribute `value` as the kernel reads it. `None` if it takes no such value.
+fn decoded(value: &[u8]) -> Option<Sets> {
+    // The kernel takes one length for each version, which is in the fourth byte.
+    let version = *value.get(3)?;
+    if ![(1, 12), (2, 20), (3, 24)].contains(&(version, value.len())) {
+        return None;
+    }
+    let word = |at: usize| {
+        let bytes = value.iter().skip(4 * at).take(4).rev();
+        bytes.fold(0, |word, byte| word << 8 | u64::from(*byte))
+    };
+    let root = u32::try_from(word(5)).ok().filter(|_| version == 3);
+    let (permitted, inheritable) = (word(1) | word(3) << 32, word(2) | word(4) << 32);
+    Some((permitted, inheritable, value[0] & 1 == 1, root))
+}
+
+// The file capabilities of the report, by path.
+fn reported(report: &UnpackReport) -> Vec<(PathBuf, Sets)> {
+    let files = report.file_capabilities.iter().map(|file| {
+        let sets = (
+            file.permitted,
+            file.inheritable,
+            file.effective,
+            file.root_id,
+        );
+        (inside(file.path.as_os_str().as_bytes()), sets)
+    });
+    files.collect()
+}
+
+// The report of the first image. A list that is not complete has a warning. If the model knows the files, the
+// list has the capabilities of each one that is left, and is complete unless one of these does not decode.
+fn assert_capabilities(expect: &Expect, report: &UnpackReport) {
+    let warned = report.warnings.iter().any(|w| about_capabilities(w));
+    assert_eq!(
+        report.file_capabilities_complete, !warned,
+        "{:?}",
+        report.warnings
+    );
+    let Some(tree) = &expect.tree else {
+        return;
+    };
+    let held = tree.iter().filter_map(|(path, node)| match node {
+        Node::File(_, Some(value)) => Some((path.clone(), decoded(value.as_bytes()))),
+        _ => None,
+    });
+    let held: Vec<_> = held.collect();
+    let want = held.iter().cloned();
+    let want: Vec<_> = want
+        .filter_map(|(path, sets)| Some((path, sets?)))
+        .collect();
+    assert_eq!(reported(report), want, "other file capabilities");
+    assert_eq!(
+        report.file_capabilities_complete,
+        held.iter().all(|(_, sets)| sets.is_some()),
+        "file_capabilities_complete is wrong for {held:?}"
+    );
+}
+
+// The last image's platform, so a pick often finds one, or several under one platform's names.
+fn wanted_platform(spec: &Spec) -> Platform {
+    let named = images(spec).last().and_then(|(_, image)| image.flag());
+    let named = named.or_else(|| {
+        let p = spec.platform.as_deref()?;
+        format!("{p}/{p}/{p}").parse().ok()
+    });
+    named.unwrap_or_else(|| "linux/amd64".parse().expect("a valid platform"))
 }
 
 // Unpack into the first folder of `to`, and with a platform into the second.
@@ -1861,7 +1960,7 @@ fn unpack_and_check(
                  manifest, or the config names no layers"
             );
             report.warnings.iter().for_each(|w| assert_one_line(w));
-            assert_no_capabilities(&report);
+            assert_capabilities(expect, &report);
             assert_whiteout_dirs(spec, to[0]);
             assert_deep(expect, &report.warnings, to[0]);
             assert_tree(expect, &report.warnings, to[0]);
@@ -1872,13 +1971,7 @@ fn unpack_and_check(
     if !spec.select {
         return Ok(outcome);
     }
-    // The last image's platform, so a pick often finds one, or several under one platform's names.
-    let named = images(spec).last().and_then(|(_, image)| image.flag());
-    let named = named.or_else(|| {
-        let p = spec.platform.as_deref()?;
-        format!("{p}/{p}/{p}").parse().ok()
-    });
-    let wanted = named.unwrap_or_else(|| "linux/amd64".parse().expect("a valid platform"));
+    let wanted = wanted_platform(spec);
     let result = unpack(archive, bytes, spec.piped, to[1], Some(&wanted))?;
     let expected = expected_pick(spec, &wanted);
     match result {
@@ -1901,7 +1994,6 @@ fn unpack_and_check(
                 !expect.layout_refused,
                 "unpack --platform accepted a refused archive"
             );
-            assert_no_capabilities(&report);
             match expected {
                 Pick::First => {
                     assert!(
@@ -1912,12 +2004,18 @@ fn unpack_and_check(
                         report.files, expect.extracted,
                         "unpack --platform skipped an entry"
                     );
+                    assert_capabilities(expect, &report);
                 }
-                Pick::Image(i) => assert_eq!(
-                    std::fs::read(to[1].join("img")).ok(),
-                    Some(config_owner(spec, i).to_string().into_bytes()),
-                    "unpack --platform applied another image"
-                ),
+                // Of the first image, whose files this one does not have.
+                Pick::Image(i) => {
+                    assert_eq!(
+                        std::fs::read(to[1].join("img")).ok(),
+                        Some(config_owner(spec, i).to_string().into_bytes()),
+                        "unpack --platform applied another image"
+                    );
+                    assert_eq!(reported(&report), []);
+                    assert!(report.file_capabilities_complete);
+                }
                 _ => panic!("{wanted}: {expected:?} expected, not an unpacked image"),
             }
             let want = pick_warning(spec, expect, &expected);
@@ -2298,37 +2396,15 @@ impl PaxEntry {
 
     // The report must give the capabilities of the last record of the attribute to each name of the
     // file, and must not call the list complete if, and only if, that value does not decode.
-    fn assert_capabilities(&self, records: &Records, report: &scratchsmith::report::UnpackReport) {
+    fn assert_capabilities(&self, records: &Records, report: &UnpackReport) {
         let names = self.file_names(records);
         let key = format!("{XATTR}security.capability");
         let value = records.iter().rfind(|(k, _)| *k == key.as_bytes());
         let value = value.map(|(_, value)| *value).filter(|_| !names.is_empty());
-        let want = value.and_then(|value| {
-            // The kernel takes one length for each version, which is in the fourth byte.
-            let version = *value.get(3)?;
-            if ![(1, 12), (2, 20), (3, 24)].contains(&(version, value.len())) {
-                return None;
-            }
-            let word = |at: usize| {
-                let bytes = value.iter().skip(4 * at).take(4).rev();
-                bytes.fold(0, |word, byte| word << 8 | u64::from(*byte))
-            };
-            let root = u32::try_from(word(5)).ok().filter(|_| version == 3);
-            let (permitted, inheritable) = (word(1) | word(3) << 32, word(2) | word(4) << 32);
-            Some((permitted, inheritable, value[0] & 1 == 1, root))
-        });
-        let files = report.file_capabilities.iter().map(|file| {
-            let sets = (
-                file.permitted,
-                file.inheritable,
-                file.effective,
-                file.root_id,
-            );
-            (inside(file.path.as_os_str().as_bytes()), sets)
-        });
+        let want = value.and_then(decoded);
         let wanted = names.into_iter().filter_map(|name| Some((name, want?)));
         assert_eq!(
-            files.collect::<Vec<_>>(),
+            reported(report),
             wanted.collect::<Vec<_>>(),
             "other file capabilities"
         );
@@ -2340,7 +2416,7 @@ impl PaxEntry {
     }
 
     // What unpack wrote to `out` must be what Go makes of the entry.
-    fn check(&self, out: &Path, report: &scratchsmith::report::UnpackReport) {
+    fn check(&self, out: &Path, report: &UnpackReport) {
         let body = self.body();
         let by_tar = tar_records(&body);
         let by_go = go_records(&body);
@@ -2518,6 +2594,8 @@ fn layers_that_unpack() {
     a_whiteout_beneath_a_replaced_link_unpacks();
     a_whiteout_of_the_name_of_another_unpacks();
     a_long_path_unpacks();
+    a_whiteout_beneath_another_one_unpacks();
+    capabilities_across_layers_match();
 }
 
 // Without this, an `unpack` that refuses every extra would pass, and a short run could miss the links
@@ -2544,8 +2622,7 @@ fn before_the_first_run() {
         what: extra.what | 0x80,
         ..extra
     };
-    // With the overlay attribute at `at` + `to` in the list. unpack must refuse the first 11 and the
-    // last.
+    // With the attribute at `at` + `to` in the list. unpack must refuse the first 11 and the one at 24.
     let with = |extra: Extra| Extra {
         what: extra.what | 0x40,
         how: extra.how | 0x80,
@@ -2660,10 +2737,8 @@ fn blank_modes_match() {
     assert!(err.contains("not a plain octal number"), "{err}");
 }
 
-// Over a file `a` and a directory `d`, whiteouts whose directory the image lacks, or has as a file, or
-// that an opaque one clears. `run` checks that each gets its directory.
-fn whiteouts_over_a_lower_layer_unpack() {
-    let layer = |entries: Vec<(&str, Kind)>| LayerSpec {
+fn plain_layer(entries: Vec<(&str, Kind)>) -> LayerSpec {
+    LayerSpec {
         entries: entries
             .into_iter()
             .map(|(path, kind)| EntrySpec {
@@ -2675,14 +2750,34 @@ fn whiteouts_over_a_lower_layer_unpack() {
         split: 0,
         trail: 0,
         dotdot: 0,
-    };
+    }
+}
+
+// The layer deletes the folder `n/m`, and has a whiteout in `n/m/k`, whose folder goes too. `run` compares
+// the files.
+fn a_whiteout_beneath_another_one_unpacks() {
+    let first = || plain_layer(vec![("n/m/x", Kind::File(vec![1]))]);
+    let last = || plain_layer(vec![("n/m", Kind::Whiteout), ("n/m/k/q", Kind::Whiteout)]);
+    for (layers, files) in [(vec![last()], 0), (vec![first(), last()], 1)] {
+        let mut spec = only(Vec::new());
+        spec.layers = layers;
+        let (_, expect) = build_archive(&spec, "/host");
+        let want = Tree::from([(PathBuf::from("n"), Node::Dir)]);
+        assert_eq!(expect.tree, Some(want));
+        assert_eq!(run(&spec).expect("the target's own files"), Ok(files));
+    }
+}
+
+// Over a file `a` and a directory `d`, whiteouts whose directory the image lacks, or has as a file, or
+// that an opaque one clears. `run` checks that each gets its directory.
+fn whiteouts_over_a_lower_layer_unpack() {
     let mut spec = only(Vec::new());
     spec.layers = vec![
-        layer(vec![
+        plain_layer(vec![
             ("a", Kind::File(vec![1])),
             ("d/e/f", Kind::File(vec![1])),
         ]),
-        layer(vec![
+        plain_layer(vec![
             ("n/m/q", Kind::Whiteout),
             ("a/q", Kind::Opaque),
             ("a/b/q", Kind::Whiteout),
@@ -2726,12 +2821,113 @@ fn a_whiteout_beneath_a_replaced_link_unpacks() {
     let tree = expect.tree.expect("a tree of plain entries");
     let want = [
         ("a", Node::Dir),
-        ("a/a", Node::File(vec![0x10])),
+        ("a/a", Node::File(vec![0x10], None)),
         ("d", Node::Dir),
     ];
     let want = want.map(|(path, node)| (PathBuf::from(path), node));
     assert_eq!(tree, Tree::from(want));
     assert_eq!(run(&spec).expect("the target's own files"), Ok(3));
+}
+
+// A record that a later layer drops or replaces, and hard links, for which the target has no model of the
+// files. The last two leave the list unsure: a link in a later layer than another one of its file, and a link
+// to a file in an AUFS directory, each without the capabilities of that file. `run` checks each case too.
+fn capabilities_across_layers_match() {
+    const A: u8 = 0;
+    const B: u8 = 1;
+    const D: u8 = 2;
+    const D_A: u8 = 0o12;
+    const AUFS: u8 = 0o43;
+    // By their place in `ATTRIBUTES`.
+    const NET: u8 = 25;
+    const ROOT: u8 = 26;
+    const CUT: u8 = 27;
+    let plain = |what, at, to| Extra {
+        what,
+        at,
+        to,
+        how: 0,
+    };
+    let with = |what: u8, at: u8, value: u8| Extra {
+        what: 0x40 | what,
+        at,
+        to: value.wrapping_sub(at),
+        how: 0x80,
+    };
+    let [file, link, marker, later] = [0, 3, 8, 0x10];
+    let [net, root] = [0x2000, 1 | 3 << 32];
+    let first = || vec![with(file, D_A, NET), with(file, A, NET)];
+    let cases = [
+        (
+            vec![with(file, A, NET), with(file, B, ROOT), with(file, D, CUT)],
+            vec![("a", net), ("b", root)],
+            false,
+        ),
+        // The markers `.wh.d` and `d/.wh..wh..opq`, and an entry with no attribute.
+        (
+            [first(), vec![plain(later | marker, 0, 10 << 2 | 3)]].concat(),
+            vec![("a", net)],
+            true,
+        ),
+        (
+            [first(), vec![plain(later | marker, D, 3 << 2)]].concat(),
+            vec![("a", net)],
+            true,
+        ),
+        (
+            [first(), vec![plain(later | file, A, 0)]].concat(),
+            vec![("d/a", net)],
+            true,
+        ),
+        // Of a value that does not decode.
+        (
+            vec![with(file, D, CUT), plain(later | file, D, 0)],
+            vec![],
+            true,
+        ),
+        // A link gives its own to the file.
+        (
+            vec![with(file, A, NET), with(link, B, ROOT)],
+            vec![("a", root), ("b", root)],
+            true,
+        ),
+        (
+            vec![
+                with(file, A, NET),
+                with(link, B, NET),
+                plain(later | link, D, 0),
+            ],
+            vec![],
+            false,
+        ),
+        (
+            vec![with(file, AUFS, NET), plain(link, A, 0)],
+            vec![],
+            false,
+        ),
+    ];
+    for (i, (extras, want, complete)) in cases.into_iter().enumerate() {
+        let spec = only(extras);
+        run(&spec)
+            .expect("the target's own files")
+            .expect("the case unpacks");
+        let report = report_of(&spec).expect("the target's own files");
+        let given = reported(&report).into_iter();
+        let given: Vec<_> = given.map(|(path, sets)| (path, sets.0)).collect();
+        let want = want.into_iter().map(|(path, set)| (path.into(), set));
+        assert_eq!(given, want.collect::<Vec<_>>(), "case {i}");
+        assert_eq!(report.file_capabilities_complete, complete, "case {i}");
+        let unsure = report.warnings.iter().any(|w| w.starts_with(UNSURE));
+        assert_eq!(unsure, i >= 6, "case {i}: {:?}", report.warnings);
+    }
+}
+
+fn report_of(spec: &Spec) -> std::io::Result<UnpackReport> {
+    let tmp = tempfile::tempdir()?;
+    let archive = tmp.path().join("img.tar");
+    std::fs::write(&archive, build_archive(spec, "/host").0)?;
+    let report = scratchsmith::unpack::run(&archive, &tmp.path().join("out"));
+    Ok(report.expect("the case unpacks"))
 }
 
 // An opaque marker in `a`, and the marker that deletes a file of that name. Both make `a`, which `run` checks.
