@@ -1084,6 +1084,25 @@ fn a_signature_check_needs_one_signer_an_issuer_and_a_bundle() {
     assert_eq!(both.certificate_oidc_issuer.as_deref(), Some("i"));
     assert_eq!(both.bundle.as_deref(), Some("b"));
     assert_eq!(Options::default().or(full.clone()), full);
+
+    // A plain file on the command line has no member. An archive keeps the key, and a flag counts.
+    let base = Options {
+        asset: some("a.tgz"),
+        member: some("bin/a"),
+        ..Options::default()
+    };
+    for (asset, member, want) in [
+        ("tool", None, None),
+        ("b.tar.gz", None, Some("bin/a")),
+        ("tool", Some("bin/b"), Some("bin/b")),
+    ] {
+        let flags = Options {
+            asset: some(asset),
+            member: member.and_then(some),
+            ..Options::default()
+        };
+        assert_eq!(flags.or(base.clone()).member.as_deref(), want, "{asset}");
+    }
 }
 
 #[test]

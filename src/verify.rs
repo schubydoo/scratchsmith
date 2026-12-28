@@ -18,17 +18,28 @@ pub struct Request {
     pub sbom: Option<SbomFormat>,
 }
 
-/// Run the checks in order and stop at the first that fails. Usage refusals come before
+/// Run the checks in order and stop at the first that fails. The checks of the request come before
 /// cosign or the registry is touched, except `--sbom` on an index, which needs the read.
 ///
 /// # Errors
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
 /// with no leading `^`, or an SBOM check of an image index. Any other error means that a check
-/// failed or could not run, or that the pattern is not a valid regular expression.
+/// failed or could not run, that the pattern is not a valid regular expression, or that the exact
+/// identity or the issuer is empty.
 pub fn run(req: &Request) -> Result<VerifyReport> {
     check_anchored(&req.identity, "--certificate-identity-regexp")?;
     let reference = crate::registry::parse_image_reference(&req.image)?;
+    // Exit 1, as when cosign refused an empty value itself.
+    for (flag, value) in [
+        (req.identity.flag(), req.identity.value()),
+        ("--certificate-oidc-issuer", &req.issuer),
+    ] {
+        if value.is_empty() {
+            bail!("{flag} is empty. Give the value that the signer's certificate must have");
+        }
+    }
+    let identity = anchor_whole(&req.identity)?;
     crate::supplychain::check_cosign_to_verify()?;
     let resolved = crate::registry::resolve(&reference)?;
     if req.sbom.is_some() && resolved.kind == ManifestKind::Index {
@@ -49,7 +60,6 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
             crate::display::escape_if_line_breaking(pattern)
         ),
     };
-    let identity = anchor_whole(&req.identity)?;
     crate::supplychain::cosign_verify(image, &identity, &req.issuer)
         .with_context(|| format!("signature check failed for {image}{given}"))?;
     let attestation = match req.sbom {
@@ -79,6 +89,10 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
 // but not add it. `flag` is the one that takes the pattern.
 pub(crate) fn check_anchored(identity: &CertificateIdentity, flag: &str) -> Result<()> {
     match identity {
+        // No example here: `^` alone matches every identity.
+        CertificateIdentity::Regexp(pattern) if pattern.is_empty() => bail!(UsageError(format!(
+            "{flag} is empty. Give a pattern for the identity that the signer must have"
+        ))),
         CertificateIdentity::Regexp(pattern) if !pattern.starts_with('^') => {
             // Not `escape_for_display`: it would double each backslash of an honest pattern.
             let pattern = crate::display::escape_if_line_breaking(pattern);
@@ -306,6 +320,18 @@ mod tests {
         assert!(
             err.to_string().contains("'^github\\.com/you/'"),
             "the message shows the anchored pattern: {err}"
+        );
+    }
+
+    // `'^'` would match every identity.
+    #[test]
+    fn an_empty_pattern_gets_no_example() {
+        let err = checked(&CertificateIdentity::Regexp(String::new())).unwrap_err();
+        assert!(crate::error::is_usage(&err));
+        assert_eq!(
+            err.to_string(),
+            "--certificate-identity-regexp is empty. Give a pattern for the identity that the \
+             signer must have"
         );
     }
 

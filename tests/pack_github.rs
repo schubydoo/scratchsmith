@@ -150,7 +150,7 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
     let connects = "connecting to api.github.com";
     let signer =
         "asset-certificate-identity-regexp = \"^me@\"\nasset-certificate-oidc-issuer = \"i\"\n";
-    let cases: [(String, &[&str], i32, &str); 17] = [
+    let cases: [(String, &[&str], i32, &str); 19] = [
         (pinned.clone(), &[], 1, connects),
         (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
         (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
@@ -166,7 +166,15 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
             2,
             "takes 64 hex digits",
         ),
-        (pinned.clone(), &["--asset", "t"], 2, "\"t\" is neither"),
+        // A plain file has no member, so the config's does not count, but one from a flag does.
+        (pinned.clone(), &["--asset", "t"], 1, connects),
+        (
+            pinned.clone(),
+            &["--asset", "t", "--asset-member", "t"],
+            2,
+            "\"t\" is neither",
+        ),
+        (pinned.replace("t.tgz", "t"), &[], 2, "\"t\" is neither"),
         (pinned.replace("@v1", "@latest"), &[], 2, "`latest` moves"),
         (format!("{pinned}cgo = true\n"), &[], 2, "are for `go`"),
         (

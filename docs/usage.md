@@ -256,7 +256,8 @@ The login comes from your Docker configuration. In CI, you can write `config.jso
 `DOCKER_CONFIG` to its directory, as the [GitLab job](ci.md#gitlab-ci) does.
 
 - With no login for the registry, `--push`, `index` and `verify` go on anonymously.
-- A Docker configuration file that cannot be read or parsed counts as no login, with no warning.
+- A Docker configuration file that cannot be read or parsed counts as no login, with a warning. A missing
+  one gives no warning.
 - If a credential helper fails, the command stops and names the registry.
 - A registry on another machine needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
@@ -460,7 +461,7 @@ the file that needs the library, with links followed, and not at the current dir
 1. Run `docker login` for the exact registry host in the reference, with its port if it has one.
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
-   valid JSON. A file that `pack` cannot read counts as no login, with no warning.
+   valid JSON. A file that `pack` cannot read or parse counts as no login, with a warning.
 
     Then do the steps that fit your job:
 

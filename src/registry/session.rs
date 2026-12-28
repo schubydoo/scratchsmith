@@ -70,10 +70,10 @@ fn credential_or_anonymous(
         // Nothing to find. `ConfigReadError` belongs here and it is NOT obvious: the crate
         // returns it both when the config cannot be OPENED (`File::open`, lib.rs:232 -- the
         // ordinary "this machine has no Docker config" case) and when it cannot be PARSED
-        // (config.rs:89). So an unreadable or corrupt config also pushes anonymously in
-        // silence. The missing-file case dominates by far, and classifying the variant as a
-        // failure broke every anonymous push to a local registry, which is how this was
-        // caught. `ConfigNotFound` is narrower: the config PATH could not be resolved.
+        // (config.rs:89). So an unreadable or corrupt config also pushes anonymously, and
+        // `warn_unread_config` says so. The missing-file case dominates by far, and classifying
+        // the variant as a failure broke every anonymous push to a local registry, which is how
+        // this was caught. `ConfigNotFound` is narrower: the config PATH could not be resolved.
         Err(E::NoCredentialConfigured | E::ConfigNotFound | E::ConfigReadError) => Ok(None),
         // A credential for this registry EXISTS and something about using it broke. This is
         // the set the user must hear about: it used to become an anonymous push.
@@ -105,7 +105,39 @@ fn is_docker_hub(registry: &str) -> bool {
 
 // The stored credential for `registry`, or `None` to go anonymous.
 fn lookup_credential(registry: &str) -> Result<Option<docker_credential::DockerCredential>> {
-    lookup_credential_with(registry, docker_credential::get_credential)
+    lookup_credential_with(registry, |server| {
+        let got = docker_credential::get_credential(server);
+        if matches!(
+            got,
+            Err(docker_credential::CredentialRetrievalError::ConfigReadError)
+        ) {
+            warn_unread_config();
+        }
+        got
+    })
+}
+
+// Warn if the Docker config that could not be read is there. The path is the one that
+// `docker_credential` takes. The file is not opened again, because it can be a FIFO.
+fn warn_unread_config() {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let dir = std::env::var_os("DOCKER_CONFIG")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".docker"))
+        });
+    let Some(path) = dir.map(|dir| dir.join("config.json")) else {
+        return;
+    };
+    if std::fs::metadata(&path).is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory)) {
+        return;
+    }
+    // `once`: a Docker Hub lookup reads the file twice.
+    crate::stderr::once(format_args!(
+        "warning: the Docker configuration {} cannot be read or parsed, so scratchsmith goes on \
+         without a login",
+        crate::display::printable(&path)
+    ));
 }
 
 // Docker CLI keeps the Hub login under `https://index.docker.io/v1/`, and the pass,
@@ -706,7 +738,18 @@ pub(super) fn registry_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
         Some(OciDistributionError::GenericError(Some(text))) => text.clone(),
         // Its text can quote the answer, which can be a token.
         Some(OciDistributionError::RegistryTokenDecodeError(_)) => NO_TOKEN.to_string(),
-        _ => format!("{err:#}"),
+        // An oci-client error can end with the text of its cause, which then stands there once.
+        _ => err
+            .chain()
+            .map(ToString::to_string)
+            .reduce(|text, cause| {
+                if text.ends_with(&cause) {
+                    text
+                } else {
+                    format!("{text}: {cause}")
+                }
+            })
+            .unwrap_or_default(),
     };
     anyhow::Error::msg(shown(&text))
 }
