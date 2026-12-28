@@ -107,12 +107,13 @@ runner.
 - a `cosign` with `sign --signing-config`
 - `cc` with a static libc (`libc.a`), `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
 - `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `openssl`, `setsid`, `sleep`, `syft`,
-  `timeout`, `unshare -r` and `unshare -Urpf --mount-proc`
+  `timeout`, `unshare -r`, `unshare -Urpf --mount-proc` and a `ramfs` mount under `unshare -rm`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
 - the arm64 cross compiler `aarch64-linux-gnu-gcc` (`gcc-aarch64-linux-gnu`) and `qemu-aarch64`
   (`qemu-user`)
-- a non-root user
+- a non-root user that is in a second group
+- a temporary directory with POSIX ACLs
 - a tmpfs at `/dev/shm`
 - the CA bundle at `/etc/ssl/certs/ca-certificates.crt`
 - `libnss_files.so.2` beside the host libc
