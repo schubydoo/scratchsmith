@@ -1049,8 +1049,8 @@ fn a_marker_beneath_a_file_that_the_layer_replaced_deletes_nothing() {
 
 // Runtimes make the directory of a marker, and a marker deletes nothing beneath a lower file
 // (TASK-1016). Each tree is the one that podman shows with overlay storage, if that can load the layer.
-// It cannot load `n/.wh.q` with `.wh.n`, nor the four rows where an entry beneath `z` comes before a
-// marker. A warning says where its vfs storage can show another tree. A row with a plain marker beneath the
+// It cannot load `n/.wh.q` with `.wh.n`, `d/n/.wh.q` before `.wh.d`, nor the four rows where an entry
+// beneath `z` comes before a marker. A warning says where its vfs storage can show another tree. A row with a plain marker beneath the
 // file `low` has none, although vfs refuses it.
 #[test]
 fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
@@ -1244,7 +1244,7 @@ fn a_marker_deletes_a_directory_that_only_other_markers_make() {
 }
 
 // TASK-1083. Storage without overlay keeps an empty directory of a marker that comes after the one that deletes
-// it, with or without a lower layer that has it. The rows from the third on follow from the code of the
+// it, with or without a lower layer that has it. The rows from the fifth on follow from the code of the
 // runtimes, and none was run.
 #[test]
 fn a_marker_after_the_one_that_deletes_its_directory_gets_a_warning() {

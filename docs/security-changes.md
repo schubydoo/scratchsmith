@@ -1432,7 +1432,8 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 - **Before:** if a link of a later layer changed the mode or owner of a file that has other names, the report
   of `unpack` gave every name the new ones. Some container runtimes change only the two names of that link.
 - **Now:** `privileged_paths` lists each other name with every setuid and setgid bit that a runtime can give
-  it. An owner that differs is `null`. `unpack` warns. The unpacked files and the exit code stay the same.
+  it. An owner is `null` if runtimes can give the file those bits with different owners. `unpack` warns. The
+  unpacked files and the exit code stay the same.
 - **Also hits:** nothing known. We know of no tool that writes such a layer.
 - **What to do:** treat a `null` owner as root.
 

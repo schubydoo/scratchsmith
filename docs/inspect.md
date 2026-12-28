@@ -357,8 +357,8 @@ error for each one in the final image, with its path and type. It also warns abo
     - an opaque whiteout beneath a file of a lower layer. A directory replaces that file.
     - a whiteout in a directory that an earlier whiteout of the layer deletes, such as `d/n/.wh.q` after
       `.wh.d`. The unpacked tree has no such directory, and some container runtimes show it, empty.
-- A layer that container runtimes refuse, although `unpack` reads it. Each warning names the first such entry
-  of the image:
+- A layer that some or all container runtimes refuse, although `unpack` reads it. Each warning names the
+  first such entry of the image:
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
@@ -560,7 +560,7 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 | `layers` | How many layers were applied |
 | `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too |
 | `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
-| `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
+| `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 | `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective`, and `root_id`, which is `null` before version 3 of the attribute. An unnamed capability shows its number, such as `"cap_41"` |
 | `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false`, with a warning, if a value cannot be decoded, [the limit](#the-limits-of-unpack) left a file out, or container runtimes can disagree about a file |
 

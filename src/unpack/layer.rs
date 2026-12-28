@@ -1066,9 +1066,11 @@ impl Extraction<'_> {
         }
         if !kind.is_hard_link() {
             applied.mark_node(&image, Node::of(e.header()))?;
-            if !kind.is_dir() && image.strip_prefix("/") != Ok(&*rel) {
-                self.moved.insert(inode_at(at)?);
-            }
+        }
+        // Without that warning, the target of a hard link is a file of the layer too. After it, none is needed.
+        if applied.lower_target.is_none() && !kind.is_dir() && image.strip_prefix("/") != Ok(&*rel)
+        {
+            self.moved.insert(inode_at(at)?);
         }
         if keep {
             applied.record(&image)?;

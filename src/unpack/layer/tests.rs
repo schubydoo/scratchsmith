@@ -1374,6 +1374,7 @@ fn a_deleted_hard_link_leaves_its_owner_on_the_file() {
 // the two names of a later link, and storage without overlay changes it for all. Overlay storage
 // loads none of these with a second layer.
 #[test]
+#[allow(clippy::too_many_lines)] // One table of cases.
 fn a_later_link_that_changes_a_file_leaves_its_other_names_their_earlier_rights() {
     let file = |mode, uid| owned("a", mode, uid, 0);
     let suid = || vec![file(0o4755, 0), link_to("b", "a", 0o4755, 0)];
@@ -1431,6 +1432,23 @@ fn a_later_link_that_changes_a_file_leaves_its_other_names_their_earlier_rights(
                 root("/d", 0o4755),
             ],
             Some("\"/a\""),
+        ),
+        // An owner goes with the bits, so without them the other owner does not count.
+        (
+            vec![
+                vec![file(0o4755, 1000), link_to("b", "a", 0o4755, 1000)],
+                vec![c(0o755, 0)],
+            ],
+            vec![privileged("/b", 0o4755, 1000, 0)],
+            Some("\"/b\""),
+        ),
+        (
+            vec![
+                vec![file(0o755, 5), link_to("b", "a", 0o755, 5)],
+                vec![c(0o4755, 0)],
+            ],
+            vec![root("/a", 0o4755), root("/b", 0o4755), root("/c", 0o4755)],
+            Some("\"/b\""),
         ),
         // Several names, and two links of the later layer, which share its copy.
         (
@@ -3107,6 +3125,76 @@ fn a_hard_link_to_a_lower_file_or_through_a_lower_link_gets_a_warning() {
         report_of(vec![own(), vec![file("z", b"")]]).warnings,
         [""; 0]
     );
+}
+
+// A layer that holds the target of each link loads, whatever way its links lead there.
+#[test]
+fn a_hard_link_to_a_file_of_its_own_layer_gets_no_warning() {
+    let hard = |name, target| link_as(target, name, tar::EntryType::Link);
+    let fifo = |name| link_as("x", name, tar::EntryType::Fifo);
+    let base = || {
+        vec![
+            dir("n"),
+            symlink("own", "n"),
+            file("real/f", b"x"),
+            hard("own/h", "real/f"),
+        ]
+    };
+    for more in [
+        vec![hard("y", "n/h")],
+        vec![hard("y", "own/h")],
+        vec![hard("own/i", "n/h"), hard("n/j", "own/i"), hard("y", "n/j")],
+        // Through a second link, an absolute one, one with `..`, and another name of a link.
+        vec![
+            symlink("two", "own"),
+            hard("two/i", "own/h"),
+            hard("y", "n/i"),
+        ],
+        vec![
+            symlink("abs", "/n"),
+            hard("abs/i", "own/h"),
+            hard("y", "/n/i"),
+        ],
+        vec![
+            symlink("real/up", "../n"),
+            hard("real/up/i", "n/h"),
+            hard("y", "n/i"),
+        ],
+        vec![hard("own2", "own"), hard("own2/i", "n/h"), hard("y", "n/i")],
+        // A directory, link or FIFO that lands elsewhere, and a file that the layer has twice.
+        vec![file("own/d/f", b""), hard("y", "n/d/f")],
+        vec![symlink("own/s", "h"), hard("y", "n/s"), hard("z", "y")],
+        vec![fifo("own/p"), hard("own/q", "n/p"), hard("y", "n/q")],
+        vec![file("own/h", b"new"), hard("y", "n/h")],
+        vec![
+            file("real/f", b"new"),
+            hard("y", "real/f"),
+            hard("z", "own/h"),
+        ],
+        // The other names are gone.
+        vec![file("real", b""), hard("y", "n/h")],
+        vec![
+            file(".wh..wh.plnk/1.2", b""),
+            hard("own/i", ".wh..wh.plnk/1.2"),
+            hard("y", ".wh..wh.plnk/1.2"),
+        ],
+    ] {
+        let layer = [base(), more].concat();
+        let shape: Vec<_> = layer
+            .iter()
+            .map(|(header, _)| header.path().unwrap())
+            .collect();
+        let lower = vec![
+            file("real/f", b"old"),
+            file("n/h", b"old"),
+            file("n/i", b"old"),
+        ];
+        for layers in [vec![layer.clone()], vec![lower, layer.clone()]] {
+            let mut warnings = report_of(layers).warnings;
+            warnings.retain(|text| text.starts_with(LOWER_TARGET));
+            assert_eq!(warnings, [""; 0], "{shape:?}");
+        }
+    }
 }
 
 // TASK-1117. Docker and podman give mode 0 to each of these.

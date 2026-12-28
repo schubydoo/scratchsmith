@@ -19,7 +19,7 @@ pub struct PrivilegedPath {
     #[cfg_attr(test, schemars(with = "String"))]
     pub mode: u32,
     /// The user ID of the owner that Docker gives the file, or `None` when `unpack` cannot tell
-    /// it from the entry, or when container runtimes can give the file different owners.
+    /// it from the entry, or when container runtimes can give the file those bits with different owners.
     pub uid: Option<u32>,
     /// The owner's group ID, or `None` as for `uid`.
     pub gid: Option<u32>,
