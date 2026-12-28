@@ -39,7 +39,7 @@ inputs:
     required: false
     default: ""
   strip:
-    description: Strip symbols from the binary and libraries.
+    description: Strip symbols from the binary and libraries. Of a program from `add-binary`, only the libraries are stripped.
     required: false
     default: "false"
   smoke:
@@ -290,6 +290,8 @@ runs:
         tarball="scratchsmith-v${ver}-${arch}.tar.gz"
         base="https://github.com/${REPO}/releases/download/v${ver}"
         tmp="$(mktemp -d)"
+        # A self-hosted runner keeps /tmp between jobs. The trap also runs when the step fails.
+        trap 'rm -rf -- "${tmp:?}"' EXIT
         echo "Downloading ${tarball} (scratchsmith v${ver})"
         "${fetch[@]}" -o "${tmp}/${tarball}" "${base}/${tarball}"
         "${fetch[@]}" -o "${tmp}/checksums.txt" "${base}/checksums.txt"
@@ -494,13 +496,21 @@ runs:
         "${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" "${args[@]}" | tee "$report_file"
         report="$(cat "$report_file")"
         image="$(jq -r '.tag // empty' "$report_file")"
-        rootfs="$(jq -r '.staged_dir // empty' "$report_file")"
+        # A path can hold line breaks. $( ) drops them at the end, so an x keeps them there, and each
+        # value stands between two lines of a random marker.
+        rootfs="$(jq -j '(.staged_dir // "") + "x"' "$report_file")"
+        rootfs="${rootfs%x}"
+        marker="ss-$(cat /proc/sys/kernel/random/uuid)"
         {
-          echo "image=$image"
-          echo "rootfs=$rootfs"
-          echo "report<<SSEOF"
-          echo "$report"
-          echo "SSEOF"
+          echo "image<<$marker"
+          printf '%s\n' "$image"
+          echo "$marker"
+          echo "rootfs<<$marker"
+          printf '%s\n' "$rootfs"
+          echo "$marker"
+          echo "report<<$marker"
+          printf '%s\n' "$report"
+          echo "$marker"
         } >> "$GITHUB_OUTPUT"
     - name: Push the built image
       if: ${{ inputs.push != '' }}

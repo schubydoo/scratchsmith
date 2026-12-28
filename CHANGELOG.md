@@ -5,6 +5,32 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.9.1 (2026-12-28)
+
+### Fixes
+
+#### The GitHub Action removes its temporary folder and keeps each output whole ([#1299](https://github.com/schubydoo/scratchsmith/pull/1299))
+
+The Action now removes the folder of its download at the end of that step, also if the step fails, so a self-hosted runner does not collect them. Its `rootfs` output now holds the whole path when the name of the `output` directory has a line break.
+
+#### Earlier and clearer checks in `verify`, registry logins and `pack github` ([#1302](https://github.com/schubydoo/scratchsmith/pull/1302))
+
+Without `--sbom`, `verify` now refuses a pattern with an unmatched `)` before it asks the registry, still with exit `1`. A Docker configuration file that cannot be read or parsed still counts as no login, but `--push`, `index` and `verify` now warn about it. `pack --asset` with a file that is no archive now works over a `[fetch]` table that sets `asset-member`. An error about a wrong digest from a registry says so only once.
+
+#### A warning about a silent registry, and a new token when one expires ([#1304](https://github.com/schubydoo/scratchsmith/pull/1304))
+
+When a registry sends and takes no data for 60 seconds, `--push`, `index` and `verify` now print a warning that names it, and go on waiting as before. The exception is the first request with a stored login, which still fails after 60 seconds. A slow upload that still moves gives no warning. When a token expires during a long push, scratchsmith now gets a new one the same way and sends the refused request again, where the push failed with a `401` before.
+
+### Security
+
+#### More requests to an `https` registry stay on `https` ([#1303](https://github.com/schubydoo/scratchsmith/pull/1303))
+
+Now, as a security exception, for an `https` registry, `--push`, `index` and `verify` do not follow a redirect of an upload, of a manifest push, of a manifest read by its tag or of the login check to a plain `http` address, and ask no `http` token server for an anonymous token. The command then exits `1`, where it could exit `0` before. Without a stored login, a refused login check or token server is only a warning, unless the registry needs the token. This can stop a registry behind a TLS proxy that still advertises `http`: make the registry or the proxy name `https` addresses. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#an-https-registry-that-leads-to-a-plain-http-address).
+
+#### `index` and `verify` read at most 16 MiB of a manifest ([#1312](https://github.com/schubydoo/scratchsmith/pull/1312))
+
+Now, as a security exception, `index` and `verify` exit `1` if a manifest from a registry is over 16 MiB, where they could exit `0` before. For `index`, the same limit holds for an image config. The error names which one and the limit. `--push`, `index` and `verify` also exit `1`, where they could exit `0`, if the registry needs an anonymous token and the answer with it is over 16 MiB, from Docker Hub's token server or one at the registry's own address. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-manifest-or-image-config-over-16-mib-from-a-registry).
+
 ## 2.9.0 (2026-12-28)
 
 ### Features
