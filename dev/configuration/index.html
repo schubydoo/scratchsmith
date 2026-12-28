@@ -1020,8 +1020,8 @@
 <h1 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h1>
 <p>Instead of a long command line, put the defaults for <code>pack</code> in a <code>scratchsmith.toml</code> and load it
 with <code>--config</code>. Most keys below map to a <code>pack</code> flag or positional argument (the <code>[hooks]</code> keys
-have none), and <strong>a command-line value overrides the file</strong>. For a small file to start from, see
-<a href="#pack-a-service">Pack a service</a>.</p>
+have none), and <strong>a command-line value overrides the file</strong>. An unknown key fails the pack with exit code 1,
+and the error lists the valid keys. For a small file to start from, see <a href="#pack-a-service">Pack a service</a>.</p>
 <p>A key with a dot is in a table of its own, so <code>fetch.source</code> is <code>source</code> in the <code>[fetch]</code> table. A
 <code>true</code> or <code>false</code> key defaults to <code>false</code>, except <code>hooks.enabled</code>.</p>
 <p><a id="more-about-user-add-file-locale-nss-and-deny"></a>
@@ -1387,6 +1387,8 @@ folder. With only <code>--cgo</code>, the build is not confined, and the pack wa
 <ul>
 <li><strong>Config file:</strong> scratchsmith reads the file only if you pass <code>--config</code>.</li>
 <li><strong>Paths:</strong> <code>./dist/app</code> and <code>./app.conf</code> start at the directory where you run the command.</li>
+<li><strong>Program path:</strong> in the image, the program keeps its full path on the host, with links followed, such as
+  <code>/home/you/project/dist/app</code>. Use that path in <code>healthcheck</code> and <code>entrypoint</code>.</li>
 <li><strong>Image name:</strong> the image is <code>scratchsmith/&lt;binary name&gt;:packed</code>. No key changes that name. To give the
   image another one, run <code>docker tag scratchsmith/app:packed you/app:1.0</code>.</li>
 <li><strong>Port:</strong> there is no key for a port. Publish it with <code>-p</code>, as above. The image needs no <code>EXPOSE</code> for

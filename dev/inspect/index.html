@@ -1278,9 +1278,9 @@
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
 <h2 id="inspect-the-dependency-graph">Inspect the dependency graph<a class="headerlink" href="#inspect-the-dependency-graph" title="Permanent link">&para;</a></h2>
 <p>To see the libraries <code>pack</code> resolves for the binary, without building an image, run <code>graph</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>./app<span class="w">                            </span><span class="c1"># ASCII tree of the resolved deps</span>
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w">              </span><span class="c1"># machine-readable adjacency list</span>
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>libplugin.so.1<span class="w"> </span>./app<span class="w">   </span><span class="c1"># add a dlopen'd library, like pack</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>./app<span class="w">                                      </span><span class="c1"># ASCII tree of the resolved deps</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w">                        </span><span class="c1"># machine-readable adjacency list</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span>./app<span class="w">   </span><span class="c1"># add a dlopen'd library, like pack</span>
 </code></pre></div>
 <p>The tree's first line is <code>binary:</code>, the binary's file name and, in parentheses, its real path, for
 example <code>binary: app (/work/app)</code>. The tree shows each library in full the first time. A later
@@ -1313,7 +1313,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>interpreter</code></td>
-<td>The loader. Null if the binary has none, or if it did not resolve</td>
+<td>The path of the loader that the binary names. If the loader has a node, its <code>id</code> is the real path, which can be another one, and which has the root in front with <code>--sysroot</code>. Null if the binary has none, or if it did not resolve</td>
 </tr>
 <tr>
 <td><code>libc</code></td>
@@ -1333,7 +1333,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>warnings</code></td>
-<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written, and with <code>--sysroot</code>, one for each of the first 16 files outside the root that <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">a library in the root may not take</a> while another copy is found, and one for each search path entry <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">through a file</a> that a library is found by. For a musl program, also one for each library that its loader can miss, because it reads <code>$ORIGIN</code> as another directory, or cannot read it in a program whose path is too long, or skips an entry that is too long. A line that names 3.0 is a <a href="../deprecations/#deprecated-input-shapes">deprecation</a>, and <code>graph</code> prints it on standard error too</td>
+<td>The warnings, as text for people. Empty when there are none. The list below has the cases</td>
 </tr>
 <tr>
 <td><code>notes</code></td>
@@ -1341,6 +1341,24 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 </tbody>
 </table>
+<p><code>warnings</code> can hold a line for each of these:</p>
+<ul>
+<li>A library of another ELF class or machine than the binary.</li>
+<li>A library that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, for each object
+  that needs it, or the file that Scratchsmith refuses. This comes only if <code>graph</code> finds every library only with
+  one search for the program and all <code>--include</code> libraries together.</li>
+<li>For a glibc program: a needed name with a <code>$</code> token, for each object that needs it, if the library was found at
+  the name as written.</li>
+<li>For a glibc program with <code>--sysroot</code>: a file outside the root that
+  <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">a library in the root may not take</a>, while another
+  copy is found. Only the first 16 such files get a line.</li>
+<li>For a glibc program with <code>--sysroot</code>: a search path entry
+  <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">through a file</a> that a library is found by.</li>
+<li>For a musl program: a library that its loader can miss. The loader reads <code>$ORIGIN</code> as another directory, cannot
+  read it because the path of the program is too long, or skips an entry that is too long.</li>
+</ul>
+<p>A line that names 3.0 is a <a href="../deprecations/#deprecated-input-shapes">deprecation</a>, and <code>graph</code> prints it on
+standard error too.</p>
 <p>Some lines are only on standard error, and in no field: the <code>note:</code> lines that are only about a
 missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
 a <code>DT_AUDIT</code>, <code>DT_DEPAUDIT</code>, <code>DT_FILTER</code> or <code>DT_AUXILIARY</code> entry.</p>

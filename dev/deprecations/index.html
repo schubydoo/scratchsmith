@@ -1663,8 +1663,10 @@ security case is on the page <a href="../security-changes/">Security changes</a>
 <h2 id="upgrade-within-2x">Upgrade within 2.x<a class="headerlink" href="#upgrade-within-2x" title="Permanent link">&para;</a></h2>
 <p>This table lists the changes that are most likely to stop a job or to change its result. <strong>Read each
 row whose version is newer than the one you use now.</strong> From 2.6.3, for example, start at the rows for
-2.6.4 and read up. A command that fails exits <code>1</code>, unless the row names another code. Rarer cases, such as an
-archive that <code>tar --sparse</code> wrote, are in <a href="../security-changes/#the-cases-by-version">the table of all security changes</a>.</p>
+2.6.4 and read up. Most rows name a flag or a command. If you do not use it, skip the row. A release with
+no row has only rarer changes, or none. A command that fails exits <code>1</code>, unless the row names another code.
+Rarer cases, such as an archive that <code>tar --sparse</code> wrote, are in
+<a href="../security-changes/#the-cases-by-version">the table of all security changes</a>.</p>
 <table>
 <thead>
 <tr>
@@ -1675,9 +1677,19 @@ archive that <code>tar --sparse</code> wrote, are in <a href="../security-change
 </thead>
 <tbody>
 <tr>
+<td>2.9.0</td>
+<td>On Debian and Ubuntu, also in a <code>--sysroot</code> root of them, <code>pack</code> and <code>graph</code> search <a href="../architecture/#resolve">the default directories</a> in another order: first the multiarch directory, such as <code>/usr/lib/x86_64-linux-gnu</code>, then <code>/usr/lib</code>, then <code>/usr/lib64</code>. Before, <code>/usr/lib64</code> came first. If a library is in more than one of them, the image can hold another copy. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
+<td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
 <td>2.8.0</td>
-<td><code>--symlinks copy-unsafe</code> and <code>skip-unsafe</code> keep a link of an added file that <a href="../configure-image/#keep-a-symlink-as-a-symlink">works in the image</a>, where the text of its target seemed to lead outside. So a path can hold a link in place of a copy or of nothing, the program can open another file, and <code>--scan-fail-on</code> or <code>--smoke</code> can fail. <code>--scan-fail-on</code> also fails if a newly kept link needs <a href="../security-changes/#scan-with-a-dot-dot-link">a second tree</a> that <code>pack</code> cannot make</td>
-<td>To get the content in place of the link, add the target file itself at that path. For the second tree, set <code>TMPDIR</code> to a directory with more room. Or change the gate</td>
+<td>With <code>--symlinks copy-unsafe</code> or <code>skip-unsafe</code>, more links of an added file stay links, because <code>pack</code> now checks if the link <a href="../configure-image/#keep-a-symlink-as-a-symlink">works in the image</a>. Before, <code>pack</code> copied the target of such a link, or left the link out. The program can now open another file, and <code>--scan-fail-on</code> or <code>--smoke</code> can fail</td>
+<td>To get the content in place of the link, add the target file itself at that path. Or change the gate</td>
+</tr>
+<tr>
+<td>2.8.0</td>
+<td>With the same two values, <code>--scan-fail-on</code> fails if a link that is now kept has a <code>..</code> part and <code>pack</code> <a href="../security-changes/#scan-with-a-dot-dot-link">cannot make a second tree</a> for the scan</td>
+<td>Set <code>TMPDIR</code> to a directory with more room</td>
 </tr>
 <tr>
 <td>2.8.0</td>
@@ -1939,6 +1951,7 @@ says what to write instead.</p>
 <p>The main new features, newest first. The <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a>
 has all of them.</p>
 <ul>
+<li><strong>2.9:</strong> the <a href="../github-action/#inputs">GitHub Action</a> has the input <code>packages-confine</code>. The rest are fixes.</li>
 <li><strong>2.8:</strong> <code>pack github</code> can check <a href="../pack-go/#check-who-signed-the-file">who signed the file</a>.
   <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> limits where the package
   tools can write with <code>--sysroot</code>. <code>unpack</code> reports <a href="../inspect/#the-unpack-json-report">file capabilities</a>.</li>
@@ -2552,9 +2565,7 @@ found, with a warning from <code>pack</code>. Architecture has
 <ul>
 <li><a id="the-cases-by-version"></a><a href="../security-changes/#the-cases-by-version">The cases by version</a></li>
 <li><a id="the-binary-its-libraries-and-the-nss-modules"></a><a href="../security-changes/#the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules</a><ul>
-<li><a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a><a href="../security-changes/#a-library-or-an-nss-module-that-is-not-a-regular-file">A library or an NSS module that is not a regular file</a></li>
-<li><a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a><a href="../security-changes/#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module">A file that is not an ELF, named by the binary, a library or an NSS module</a></li>
-<li><a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a><a href="../security-changes/#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module">An ELF that the loader cannot load, named by the binary, a library or an NSS module</a></li>
+<li><a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a><a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a><a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a><a href="../security-changes/#a-library-or-an-nss-module-that-is-not-a-regular-file">A library, loader or NSS module that the image's loader cannot load</a></li>
 <li><a id="an-elf-whose-names-exceed-what-any-loader-opens"></a><a href="../security-changes/#an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens</a></li>
 <li><a id="soname-with-a-dot-dot-part"></a><a id="a-library-whose-soname-has-a--part"></a><a id="a-library-whose-soname-has-a-part"></a><a href="../security-changes/#soname-with-a-dot-dot-part">A library whose soname has a <code>..</code> part</a></li>
 <li><a id="library-directory-with-a-line-break"></a><a id="a-library-directory-whose-name-holds-a-line-break"></a><a href="../security-changes/#library-directory-with-a-line-break">A library directory whose name holds a line break</a></li>
@@ -2563,8 +2574,7 @@ found, with a warning from <code>pack</code>. Architecture has
 <li><a id="library-through-the-directory-of-a-go-build"></a><a id="a-library-found-through-the-temporary-directory-of-a-go-build"></a><a href="../security-changes/#library-through-the-directory-of-a-go-build">A library found through the temporary directory of a Go build</a></li>
 <li><a id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable"></a><a href="../security-changes/#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable">A binary whose later <code>PT_GNU_STACK</code> entry makes the stack executable</a></li>
 <li><a id="a-binary-whose-relro-entry-protects-no-page"></a><a href="../security-changes/#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
-<li><a id="a-binary-that-loads-by-another-layout-than-it-declares"></a><a href="../security-changes/#a-binary-that-loads-by-another-layout-than-it-declares">A binary that loads by another layout than it declares</a></li>
-<li><a id="an-elf-that-the-loader-can-read-in-another-way"></a><a href="../security-changes/#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a></li>
+<li><a id="a-binary-that-loads-by-another-layout-than-it-declares"></a><a id="an-elf-that-the-loader-can-read-in-another-way"></a><a href="../security-changes/#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a></li>
 </ul>
 </li>
 <li><a id="a-sysroot"></a><a href="../security-changes/#a-sysroot">A sysroot</a><ul>
@@ -2591,8 +2601,7 @@ found, with a warning from <code>pack</code>. Architecture has
 </ul>
 </li>
 <li><a id="a-registry-login"></a><a href="../security-changes/#a-registry-login">A registry login</a><ul>
-<li><a id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect"></a><a href="../security-changes/#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">An identity token sent to an <code>http</code> realm, or across a redirect</a></li>
-<li><a id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect"></a><a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a></li>
+<li><a id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect"></a><a id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect"></a><a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry login sent to an <code>http</code> realm, or across a redirect</a></li>
 <li><a id="a-registry-login-challenge-with-a-hidden-or-repeated-realm"></a><a href="../security-changes/#a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm</a></li>
 <li><a id="login-after-a-second-redirect"></a><a id="a-login-at-an-address-behind-a-second-redirect"></a><a href="../security-changes/#login-after-a-second-redirect">A login at an address behind a second redirect</a></li>
 <li><a id="sign-with-another-digest-in-the-header"></a><a id="--sign-when-the-registrys-header-names-another-digest"></a><a id="-sign-when-the-registrys-header-names-another-digest"></a><a href="../security-changes/#sign-with-another-digest-in-the-header"><code>--sign</code> when the registry's header names another digest</a></li>
@@ -2605,7 +2614,6 @@ found, with a warning from <code>pack</code>. Architecture has
 </ul>
 </li>
 <li><a id="the-archive-that-unpack-reads"></a><a href="../security-changes/#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a><ul>
-<li><a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a><a href="../security-changes/#an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header</a></li>
 <li><a id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way"></a><a href="../security-changes/#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a></li>
 <li><a id="an-oci-archive-whose-tar-headers-docker-load-reads-another-way"></a><a href="../security-changes/#an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way</a></li>
 <li><a id="an-archive-whose-first-bytes-are-compressed-data"></a><a href="../security-changes/#an-archive-whose-first-bytes-are-compressed-data">An archive whose first bytes are compressed data</a></li>
@@ -2625,7 +2633,7 @@ found, with a warning from <code>pack</code>. Architecture has
 <li><a id="a-sparse-entry-in-a-layer"></a><a href="../security-changes/#a-sparse-entry-in-a-layer">A sparse entry in a layer</a></li>
 <li><a id="a-malformed-repeated-or-empty-pax-record-in-a-layer"></a><a href="../security-changes/#a-malformed-repeated-or-empty-pax-record-in-a-layer">A malformed, repeated or empty PAX record in a layer</a></li>
 <li><a id="a-layer-entry-that-a-container-runtime-reads-another-way"></a><a href="../security-changes/#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a></li>
-<li><a id="a-pax-global-header-between-an-extension-header-and-its-entry"></a><a href="../security-changes/#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
+<li><a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a><a id="a-pax-global-header-between-an-extension-header-and-its-entry"></a><a href="../security-changes/#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
 <li><a id="a-pax-global-header-whose-name-a-runtime-acts-on"></a><a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header whose name a runtime acts on</a></li>
 <li><a id="a-hard-link-that-differs-from-its-aufs-file"></a><a href="../security-changes/#a-hard-link-that-differs-from-its-aufs-file">A hard link that differs from its AUFS file</a></li>
 <li><a id="a-character-device-with-the-number-00"></a><a href="../security-changes/#a-character-device-with-the-number-00">A character device with the number 0:0</a></li>

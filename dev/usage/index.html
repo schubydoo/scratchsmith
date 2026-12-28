@@ -1516,9 +1516,10 @@ out. To try scratchsmith without a program of your own, pack <code>/usr/bin/id</
 <li><strong>The name.</strong> The image is <code>scratchsmith/&lt;name&gt;:packed</code>. <code>&lt;name&gt;</code> is the file name in lowercase,
   with <code>-</code> for a character that an image name cannot hold. <code>pack</code> has no flag for another local
   name. Use <code>docker tag scratchsmith/app:packed you/app:1.0</code>, or push with <code>--push &lt;reference&gt;</code>.</li>
-<li><strong>The libraries.</strong> They come from the host that runs <code>pack</code>. Pack on a host whose glibc, libstdc++
-  and libgcc_s are as new as the ones that the program was built with. If they are older, the
-  container can fail with <code>version `GLIBC_2.38' not found</code>.</li>
+<li><strong>The libraries.</strong> They come from the host that runs <code>pack</code>. If the program runs on this host, you can
+  normally pack it here. If the C or C++ libraries of the host (glibc, libstdc++, libgcc_s) are older than
+  the ones that the program was built with, the container can fail with
+  <code>version `GLIBC_2.38' not found</code>.</li>
 <li><strong>The user.</strong> The program runs as user <code>65532</code>, not as root. If you mount a file, this
   user must be able to read it.</li>
 <li><strong>Not in it.</strong> The image has no shell, no CA certificates and no <code>/tmp</code>. Your configuration files
@@ -1811,8 +1812,8 @@ non-blocking and its reader is slow, the pack fails, with exit 1.</p>
 <li>If a credential helper fails, the command stops and names the registry.</li>
 <li>A registry on another machine needs HTTPS. Scratchsmith has no option for an insecure remote registry.</li>
 </ul>
-<p>Scratchsmith checks the <code>--push</code> reference before it stages anything. A malformed reference exits
-2. <code>index</code> checks its target and source references the same way.</p>
+<p>Scratchsmith checks the <code>--push</code> reference before it stages anything. A malformed reference
+exits 2. <code>index</code> checks its target and source references the same way.</p>
 <p>In <code>scratchsmith.toml</code>, the <code>push</code> key sets the reference. <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code>
 on the command line replaces it. With one of the last two, a <code>sign</code> or <code>push-untagged</code> key has no
 push target, and the pack exits <code>2</code>.</p>
@@ -1892,11 +1893,15 @@ without Docker, <a href="#write-an-oci-archive">write an OCI archive</a> or
 <a href="#push-to-a-registry">push to a registry</a>. For podman or nerdctl, pass
 <a href="#load-the-image-into-a-container-engine"><code>--runtime</code></a>.</p>
 <p><strong><code>not a valid ELF binary</code></strong></p>
-<p>The file is not a compiled Linux program. It is often a script. Check it with <code>file ./app</code>, and pack
-the compiled program.</p>
+<p>The file is not a compiled Linux program. It is often a script. Run <code>file -L ./app</code>: a compiled program shows
+<code>ELF</code> right after the file name, and a script shows the word <code>script</code>. Pack the compiled program.</p>
 <p><strong><code>cannot pack: unresolved dependencies:</code></strong></p>
-<p><code>pack</code> did not find a library that the program needs. The program can still run on your host, because
-<code>pack</code> does not read <code>LD_LIBRARY_PATH</code> or the host's <code>/etc/ld.so.cache</code>.</p>
+<p>A library is not found: the program needs it, and <code>pack</code> does not see it. The program can still run on your
+host, because <code>pack</code> does not read <code>LD_LIBRARY_PATH</code> or the host's <code>/etc/ld.so.cache</code>. <code>--include</code> does not
+help here. It is for a library that the program opens later.</p>
+<p>If you build the program yourself, link it again with a search path. For a library beside the program:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>main.o<span class="w"> </span>-L.<span class="w"> </span>-lfoo<span class="w"> </span>-Wl,-rpath,<span class="s1">'$ORIGIN'</span>
+</code></pre></div>
 <p>If you did not build the program:</p>
 <ul>
 <li><strong>A package has the library.</strong> Install that package on the host. The library must be in a default
@@ -1907,14 +1912,18 @@ the compiled program.</p>
 <p><strong>The program has its own library directory, and a start script sets <code>LD_LIBRARY_PATH</code>.</strong> Write that
   directory into a copy of the program with <code>patchelf</code>, a separate tool. Install it first, for example with
   <code>apt-get install patchelf</code>. For the directory <code>lib</code> beside a glibc program:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>cp<span class="w"> </span>app<span class="w"> </span>app-packed
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>patchelf<span class="w"> </span>--force-rpath<span class="w"> </span>--set-rpath<span class="w"> </span><span class="s1">'$ORIGIN/lib'</span><span class="w"> </span>app-packed
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app-packed
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>cp<span class="w"> </span>app<span class="w"> </span>app-packed
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>patchelf<span class="w"> </span>--force-rpath<span class="w"> </span>--set-rpath<span class="w"> </span><span class="s1">'$ORIGIN/lib'</span><span class="w"> </span>app-packed
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app-packed
 </code></pre></div>
 <p>Keep <code>--force-rpath</code>. Without it, the loader does not use the directory for a library that another
 library needs. <code>--set-rpath</code> replaces a search path that the program already has. The start script is
-not in the image, so set its other variables with <code>--env</code>. A program that checks its own file can
-refuse the changed copy.</p>
+not in the image, so set its other variables with <code>--env</code>.</p>
+<p>A program that checks its own file can refuse the changed copy. Then leave the program as it is, and
+copy its libraries into a default directory of the host that packs, such as <code>/usr/lib</code>. Do this in a
+container that you use only for the pack, so that your own system does not change. On Debian or Ubuntu, a
+library that the container also has in the multiarch directory, such as <code>/usr/lib/x86_64-linux-gnu</code>, is
+taken from there. Use that directory if the program needs its own copy.</p>
 </li>
 <li>
 <p><strong>A plugin that you added with <code>--include</code> needs the library.</strong> A second <code>--include</code> for that library gives
@@ -1926,11 +1935,6 @@ refuse the changed copy.</p>
   <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>.</p>
 </li>
 </ul>
-<p>If you build the program yourself, you can also link it again with a search path. For a library beside the
-program:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>main.o<span class="w"> </span>-L.<span class="w"> </span>-lfoo<span class="w"> </span>-Wl,-rpath,<span class="s1">'$ORIGIN'</span>
-</code></pre></div>
-<p><code>--include</code> does not help here. It is for a library that the program opens later.</p>
 <p>To see where <code>pack</code> looked, run <code>graph</code> with the same <code>--include</code> and <code>--sysroot</code> as the pack. It
 marks each library that it did not find <code>(missing)</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
@@ -1962,10 +1966,13 @@ the file that needs the library, with links followed, and not at the current dir
 <ol>
 <li>Run <code>docker login</code> for the exact registry host in the reference, with its port if it has one.</li>
 <li>Check that the token may write. GHCR needs <code>write:packages</code>.</li>
-<li>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
-   valid JSON. A file that <code>pack</code> cannot read counts as no login, with no warning.</li>
 <li>
-<p>In a job with no Docker, list the hosts in the login file. This needs <code>jq</code>, which the GitLab example
+<p>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
+   valid JSON. A file that <code>pack</code> cannot read counts as no login, with no warning.</p>
+<p>Then do the steps that fit your job:</p>
+</li>
+<li>
+<p><strong>No Docker in the job.</strong> List the hosts in the login file. This needs <code>jq</code>, which the GitLab example
    does not install.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>jq<span class="w"> </span><span class="s1">'{auths: (.auths // {} | keys), credsStore, credHelpers}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">DOCKER_CONFIG</span><span class="k">:-</span><span class="nv">$HOME</span><span class="p">/.docker</span><span class="si">}</span><span class="s2">/config.json"</span>
 </code></pre></div>
@@ -1975,15 +1982,16 @@ the file that needs the library, with links followed, and not at the current dir
 <code>credsStore</code> or <code>credHelpers</code> is not null, the login can be in that helper and need not be in <code>auths</code>.</p>
 </li>
 <li>
-<p>If you have Docker, test the stored login. Run <code>docker login &lt;host&gt;</code> again, with the same <code>DOCKER_CONFIG</code> as
-   the pack:</p>
+<p><strong>Docker on the host.</strong> Test the stored login. Run <code>docker login &lt;host&gt;</code> again, with the same
+   <code>DOCKER_CONFIG</code> as the pack:</p>
 <ul>
-<li>It prints <code>Login Succeeded</code> and asks for nothing: the login is good. That does not prove that you may push.</li>
-<li>It asks for a user or a password, or prints <code>cannot perform an interactive login from a non-TTY device</code>:
-  there is no login for that host, or the registry refused it.</li>
+<li>It prints <code>Login Succeeded</code> and asks for nothing. Then the login is good. That does not prove that you
+  may push.</li>
+<li>It asks for a user or a password, or it prints <code>cannot perform an interactive login from a non-TTY
+  device</code>. Then the host has no stored login, or the registry refused it.</li>
 </ul>
 </li>
-<li>For your own registry, run the push with <code>--verbose</code>. Look for a line that says <code>asks for no login at /v2/,
+<li><strong>Your own registry.</strong> Run the push with <code>--verbose</code>. Look for a line that says <code>asks for no login at /v2/,
    so the stored login for it is not used</code>:<ul>
 <li>The line is there: configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code> header.</li>
 <li>The line is not there: check the login with step 4 or 5. If it is good, or if the error names a realm,
@@ -2020,15 +2028,9 @@ does not count, because the program starts without it.</p>
 </details>
 <p><strong><code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code> (musl), but the pack
 succeeded</strong></p>
-<p>Read the warnings of the pack:</p>
-<ul>
-<li>If one says that the loader opens a path from the working directory, set the <code>--workdir</code> that it
-  names.</li>
-<li>If one says that a file will not start or cannot start, that a program cannot open a file, that
-  the loader can fail to load a library, or that the loader can load both files, do what that warning says.</li>
-<li>Otherwise the program probably opens the library while it runs. See
-  <a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</li>
-</ul>
+<p>Read the warnings of the pack. If one names a fix, such as a <code>--workdir</code> to set, do what it says.</p>
+<p>Otherwise the program probably opens the library while it runs. See
+<a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</p>
 <p><strong><code>Name or service not known</code>, or <code>Temporary failure in name resolution</code></strong></p>
 <p>The image may have no module for DNS, or the container cannot reach a DNS server.</p>
 <ul>
@@ -2048,8 +2050,6 @@ signed by unknown authority</code></strong></p>
 <p>The image has no shell, so <code>docker exec … sh</code> and <code>--entrypoint sh</code> cannot work. Start the program
 directly, with no <code>sh -c</code>.</p>
 <p><strong>The program starts, then stops with its own error</strong></p>
-<p>If <code>pack</code> warned that a program, or a library that it opens, loads another library than the one it found,
-the warning names the fix.</p>
 <p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
 it does not, list the files that the program opens on the host, as in
 <a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>, and add what the image lacks:</p>
@@ -2058,6 +2058,8 @@ it does not, list the files that the program opens on the host, as in
 <li>any other file with <a href="../configure-image/#add-a-host-file"><code>--add-file</code></a></li>
 <li>a <code>/tmp</code> with <a href="../configure-image/#add-a-writable-tmp"><code>--tmp</code></a></li>
 </ul>
+<p>If <code>pack</code> warned that a program, or a library that it opens, loads another library than the one it found,
+follow the fix in that warning.</p>
 <p>If the program uses glibc, the loader can also show which library it looks for in the image:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
 </code></pre></div>

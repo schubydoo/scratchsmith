@@ -13,7 +13,7 @@
 - [Platforms](https://schubydoo.github.io/scratchsmith/dev/platforms/): Pack a musl binary; Pack against a sysroot; Pack for another architecture; Multi-arch images
 - [Inspect and compare](https://schubydoo.github.io/scratchsmith/dev/inspect/): Inspect the dependency graph; See each decision with the verbose flag; Diff two builds; Unpack an image
 - [CI and automation](https://schubydoo.github.io/scratchsmith/dev/ci/): Other CI systems (GitLab CI, Jenkins); Pack again on every change; Run your own steps before and after a pack; Workflow commands in GitHub Actions; Run pack in a container: the :toolbox image
-- [GitHub Action](https://schubydoo.github.io/scratchsmith/dev/github-action/): Push to GHCR and sign; Inputs; Outputs
+- [GitHub Action](https://schubydoo.github.io/scratchsmith/dev/github-action/): Push to GHCR and sign; Write an SBOM in the workflow; Set metadata, a scan gate and a size limit; Pack a musl or an arm64 program; Run pack go in a workflow; Inputs; Outputs
 - [Configuration](https://schubydoo.github.io/scratchsmith/dev/configuration/): The [fetch] table; Pack a service; Profiles; Hooks
 - [Reference](https://schubydoo.github.io/scratchsmith/dev/reference/): For scripts; The pack JSON report; Exit codes; History of the exit codes; How scratchsmith escapes a path in its messages; Tools that some flags need; The tools that scratchsmith runs; Registry connections; Temporary directories
 - [Deprecations](https://schubydoo.github.io/scratchsmith/dev/deprecations/): Upgrade within 2.x; Deprecated input shapes; Tolerances; Refused without a deprecation cycle; Removed in 2.0.0; All cases
