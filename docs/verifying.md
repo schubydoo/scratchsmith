@@ -188,7 +188,11 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   `^.*@example\.com$`.
 - **A pattern with `|`:** each alternative matches only
   [at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored).
-  The `$` closes only the alternative where it stands. So write `^(a|b)$`.
+  The `$` closes only the alternative where it stands. So write `^(a|b)$`. If cosign was built with Go before
+  1.26, an alternative such as `[Bb]c` can make another one match the other case of its first letter, as in
+  `^([Bb]c|B)`, or, as in `^(B|[Bb]c)`, miss an identity that it should match. The official builds are good
+  from 2.6.4 for cosign 2 and from 3.1.1 for cosign 3, and `cosign version` shows `GoVersion`. With an older
+  one, use `--certificate-identity`, or `^(?i)` to ignore case in the whole pattern.
 - **`--sbom`:** add it if you signed with `--sbom --sign`, with the same `--sbom-format` if you set one
   (`cyclonedx-json` is the default). It also checks the SBOM attestation, so it fails for an image
   signed with no SBOM. It is refused for an index.
