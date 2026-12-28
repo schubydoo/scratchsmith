@@ -20,20 +20,22 @@ pub struct Request {
 
 /// Run the checks in order and stop at the first that fails. Usage refusals come before
 /// cosign or the registry is touched, except `--sbom` on an index, which needs the read. Without
-/// `--sbom`, so does the refusal of a pattern with an unmatched `)`. With it, that waits for the read.
-/// cosign refuses any other invalid pattern.
+/// `--sbom`, so does the refusal of an empty identity or issuer, and of a pattern with an unmatched
+/// `)`. With it, that waits for the read. cosign refuses any other invalid pattern.
 ///
 /// # Errors
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
 /// with no leading `^`, or an SBOM check of an image index. Any other error means that a check
-/// failed or could not run, or that the pattern is not a valid regular expression.
+/// failed or could not run, that the identity or the issuer is empty, or that the pattern is not a
+/// valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
     check_anchored(&req.identity, "--certificate-identity-regexp")?;
     let reference = crate::registry::parse_image_reference(&req.image)?;
-    // With `--sbom`, the refusal of an index (exit 2) comes before a bad pattern (exit 1).
+    // With `--sbom`, the refusal of an index (exit 2) comes before an empty value or a bad pattern
+    // (exit 1).
     if req.sbom.is_none() {
-        anchor_whole(&req.identity)?;
+        signer_to_match(req)?;
     }
     crate::supplychain::check_cosign_to_verify()?;
     let resolved = crate::registry::resolve(&reference)?;
@@ -55,7 +57,7 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
             crate::display::escape_if_line_breaking(pattern)
         ),
     };
-    let identity = anchor_whole(&req.identity)?;
+    let identity = signer_to_match(req)?;
     crate::supplychain::cosign_verify(image, &identity, &req.issuer)
         .with_context(|| format!("signature check failed for {image}{given}"))?;
     let attestation = match req.sbom {
@@ -78,6 +80,25 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
         attestation,
         tag_digest: resolved.by_tag.then(|| resolved.digest.clone()),
     })
+}
+
+// The identity as cosign gets it. An empty value is refused here, whatever cosign does with it. That is
+// exit 1 and not a `UsageError`, because 1 is what cosign's own refusal gives, and the code is contract.
+fn signer_to_match(req: &Request) -> Result<CertificateIdentity> {
+    if req.identity.value().is_empty() {
+        bail!(
+            "{} is empty. Set it to the identity that the signer must have, such as an email or \
+             the URL of a workflow",
+            req.identity.flag()
+        );
+    }
+    if req.issuer.is_empty() {
+        bail!(
+            "--certificate-oidc-issuer is empty. Set it to the issuer that the signer's \
+             certificate must name, such as https://token.actions.githubusercontent.com"
+        );
+    }
+    anchor_whole(&req.identity)
 }
 
 // cosign matches a pattern anywhere in the identity, so one with no leading `^` passes for a
