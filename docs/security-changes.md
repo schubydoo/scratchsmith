@@ -322,8 +322,8 @@ image.
 </summary>
 
 - **Changed in:** 2.7.2, 2.7.4 and 2.7.5
-- **Before:** through 2.7.4, the kernel or the loader could read a crafted ELF in another way than
-  scratchsmith. So the image and the report could miss what the program loads. `lint` could report hardening
+- **Before:** through 2.7.4 (another layout: 2.7.1), the kernel or the loader could read a crafted ELF in
+  another way than scratchsmith. So the image and the report could miss what the program loads. `lint` could report hardening
   that the running program does not have, and `--fail-on` passed.
 - **Now:** `pack`, `graph` and `lint` exit `1` for such a file. Examples are a second, different loader path
   (`PT_INTERP`), or another layout (32-bit or 64-bit, and the byte order) than the one that a kernel loads it
@@ -485,7 +485,7 @@ image.
 - **Now:** the pack exits `1` for any such error, also if grype made the copy and could not read it back.
   Common causes are a `$TMPDIR` with too little room, or one that is missing or read-only with
   `--no-build`, or a file size limit. Rare ones are an archive name of about 245 bytes or more, no free
-  memory and a lost network file system.
+  memory and a lost network file system. A damaged archive only gives a warning.
 - **Also hits:** an image with nothing to find in that file.
 - **What to do:** set `TMPDIR` to a writable directory with more room, or on another file system if this
   one refuses the name of an archive. Shorten a long archive name.

@@ -171,7 +171,7 @@ scratchsmith step. For the gates alone, leave out the `args` line:
       | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
     "$RUNNER_TEMP/scratchsmith/scratchsmith" lint \
       --fail-on no-pie --fail-on no-relro --fail-on no-nx ./dist/app
-- uses: schubydoo/scratchsmith@v<ver>    # with a commit SHA, also set `version: v<ver>` below
+- uses: schubydoo/scratchsmith@v<ver>    # with a commit SHA, add `version: v<ver>` under `with`
   id: pack
   # env:                                   # only if you accept findings
   #   GRYPE_CONFIG: grype-accepted.yaml    # the file must be in your repository

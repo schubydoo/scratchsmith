@@ -154,8 +154,8 @@ entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short 
 
 ## Pack a musl or an arm64 program
 
-A musl binary (x86_64 only) packs the same way, but `pack` reads its libraries from the runner,
-so the runner needs musl's loader at `/lib/ld-musl-x86_64.so.1`. On an Ubuntu runner, install
+A musl binary (x86_64 only) packs the same way as a glibc one, but `pack` reads its libraries from the
+runner, so the runner needs musl's loader at `/lib/ld-musl-x86_64.so.1`. On an Ubuntu runner, install
 the `musl` package in an earlier step. See [Pack a musl binary](platforms.md#pack-a-musl-binary).
 musl needs scratchsmith v2.3.0 or later.
 
