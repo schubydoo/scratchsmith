@@ -3,6 +3,9 @@
 //! and works the same on every filesystem.
 
 use anyhow::Result;
+use sha2::{Digest, Sha256};
+use std::io::BufRead;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -10,13 +13,63 @@ const POLL: Duration = Duration::from_millis(500);
 /// Polls with the file absent before saying so: five seconds, well past a normal relink.
 const ABSENT_NOTICE_POLLS: u32 = 10;
 
-/// What identifies one version of the file: its mtime and length. `None` while the file is
-/// absent, which is normal in the middle of a rebuild (a linker unlinks, then writes).
-type Stamp = Option<(SystemTime, u64)>;
+/// What a look at the file shows. `None` while the file is absent, which is normal in the middle
+/// of a rebuild (a linker unlinks, then writes).
+type Stamp = Option<Look>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Look {
+    modified: SystemTime,
+    len: u64,
+    // A `cp -p` or `mv` of another build can keep the two above, and changes one of these.
+    inode: u64,
+    changed: (i64, i64),
+}
 
 fn stamp(path: &Path) -> Stamp {
     let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+    Some(Look {
+        modified: meta.modified().ok()?,
+        len: meta.len(),
+        inode: meta.ino(),
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+/// The version of the file that was packed.
+#[derive(Clone, Copy, Debug)]
+struct Packed {
+    stamp: Stamp,
+    content: Option<[u8; 32]>,
+}
+
+impl Packed {
+    // A new mtime or length is a new version. The inode or ctime alone is not: cargo links
+    // `target/release/app` to a file in `deps/`, and the next build removes that name first, which
+    // changes the ctime of the old program while the linker still runs. So the content decides.
+    fn differs(&self, path: &Path, now: Look) -> bool {
+        self.stamp
+            .is_none_or(|old| (old.modified, old.len) != (now.modified, now.len))
+            || self.content != content(path)
+    }
+}
+
+// The SHA-256 of the file. `None` if it cannot be read, or is a pipe, which a read would empty.
+fn content(path: &Path) -> Option<[u8; 32]> {
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut file = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(path).ok()?);
+    let mut hash = Sha256::new();
+    loop {
+        let read = file.fill_buf().ok()?;
+        if read.is_empty() {
+            return Some(hash.finalize().into());
+        }
+        hash.update(read);
+        let n = read.len();
+        file.consume(n);
+    }
 }
 
 /// Run `pack` once, then again after every change to `binary`, until the process is
@@ -62,9 +115,12 @@ fn watch(
 // Pack the binary as it is now, and say which version that was. The stamp is taken BEFORE
 // the pack: a change that lands while the pack runs then differs from the stamp and
 // triggers the next pack, instead of being mistaken for the version just packed.
-fn pack_current(binary: &Path, pack: &mut impl FnMut() -> Result<()>) -> (Stamp, Result<()>) {
-    let stamped = stamp(binary);
-    (stamped, pack())
+fn pack_current(binary: &Path, pack: &mut impl FnMut() -> Result<()>) -> (Packed, Result<()>) {
+    let packed = Packed {
+        stamp: stamp(binary),
+        content: content(binary),
+    };
+    (packed, pack())
 }
 
 // Block until the file differs from `packed` and has held still for one poll. The second
@@ -74,14 +130,18 @@ fn pack_current(binary: &Path, pack: &mut impl FnMut() -> Result<()>) -> (Stamp,
 // Absence never triggers a pack, because a linker unlinks before it writes. A file that
 // stays gone gets one stderr line: a watch on a path no build writes any more (a renamed
 // output, a `cargo clean`) must not look the same as a watch that is working.
-fn wait_for_change(path: &Path, packed: Stamp, sleep: &mut dyn FnMut()) -> Stamp {
+fn wait_for_change(path: &Path, mut packed: Packed, sleep: &mut dyn FnMut()) -> Stamp {
     let mut last = stamp(path);
     let mut absent_polls = 0;
     loop {
         sleep();
         let now = stamp(path);
-        if now.is_some() && now != packed && now == last {
-            return now;
+        if let Some(look) = now.filter(|_| now != packed.stamp && now == last) {
+            if packed.differs(path, look) {
+                return now;
+            }
+            // Not read again until the next change.
+            packed.stamp = now;
         }
         absent_polls = if now.is_none() { absent_polls + 1 } else { 0 };
         if absent_polls == ABSENT_NOTICE_POLLS {
@@ -102,6 +162,11 @@ mod tests {
     use super::*;
     use std::fs;
 
+    // The file as it is now, as if just packed.
+    fn packed_now(path: &Path) -> Packed {
+        pack_current(path, &mut || Ok(())).0
+    }
+
     // Give the file a distinct mtime without sleeping: length alone would do, but a rebuild
     // that keeps the size is the case the mtime half of the stamp exists for.
     fn write_at(path: &Path, bytes: &[u8], secs: u64) {
@@ -120,7 +185,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path().join("app");
         write_at(&bin, b"v1", 1_000);
-        let packed = stamp(&bin);
+        let packed = packed_now(&bin);
 
         // The "linker": each poll advances the file one step. Same length throughout, so
         // only the mtime tells the versions apart.
@@ -140,7 +205,63 @@ mod tests {
         let seen = wait_for_change(&bin, packed, &mut sleep);
         assert_eq!(polls, 5, "must wait out the absence and the two writes");
         assert_eq!(seen, stamp(&bin));
-        assert_ne!(seen, packed);
+        assert_ne!(seen, packed.stamp);
+    }
+
+    // TASK-1104: `cp -p` writes into the same file, and `mv` puts another one in its place.
+    #[test]
+    fn a_program_of_the_same_size_and_mtime_is_a_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, other) = (tmp.path().join("app"), tmp.path().join("other"));
+        for moved in [false, true] {
+            write_at(&bin, b"v1", 1_000);
+            let packed = packed_now(&bin);
+            // Longer than a tick of the clock that the kernel sets the ctime from.
+            std::thread::sleep(Duration::from_millis(50));
+            if moved {
+                write_at(&other, b"v2", 1_000);
+                fs::rename(&other, &bin).unwrap();
+            } else {
+                write_at(&bin, b"v2", 1_000);
+            }
+            let mut polls = 0;
+            let seen = wait_for_change(&bin, packed, &mut || {
+                polls += 1;
+                assert!(polls <= 2, "poll {polls}: v2 was there from the first");
+            });
+            assert_eq!(seen, stamp(&bin), "moved: {moved}");
+        }
+    }
+
+    // A relink by cargo: it removes the other name of the program, links for a while, and only
+    // then puts the new program in place. One build, one pack.
+    #[test]
+    fn the_old_program_is_not_packed_again_while_cargo_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, deps) = (tmp.path().join("app"), tmp.path().join("app-1234"));
+        write_at(&deps, b"v1", 1_000);
+        fs::hard_link(&deps, &bin).unwrap();
+        let packed = packed_now(&bin);
+        std::thread::sleep(Duration::from_millis(50));
+
+        let mut polls = 0;
+        let seen = wait_for_change(&bin, packed, &mut || {
+            polls += 1;
+            match polls {
+                1 => {
+                    fs::remove_file(&deps).unwrap();
+                    assert_ne!(stamp(&bin), packed.stamp, "the ctime must change");
+                }
+                5 => {
+                    write_at(&deps, b"v2", 2_000);
+                    fs::remove_file(&bin).unwrap();
+                    fs::hard_link(&deps, &bin).unwrap();
+                }
+                n => assert!(n <= 6, "poll {n}: v2 was stable by then"),
+            }
+        });
+        assert_eq!(polls, 6, "packed before the new program was there");
+        assert_eq!(seen, stamp(&bin));
     }
 
     #[test]
@@ -207,7 +328,7 @@ mod tests {
         };
         let (packed, result) = pack_current(&bin, &mut pack);
         assert!(result.is_ok());
-        assert_eq!(packed, v1, "stamped before the pack, not after");
+        assert_eq!(packed.stamp, v1, "stamped before the pack, not after");
 
         // Budgeted: with the stamp taken after the pack, no state of the file ever differs
         // from `packed`, and an unbounded wait would hang the suite instead of failing it.
@@ -228,7 +349,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path().join("app");
         write_at(&bin, b"v1", 1_000);
-        let packed = stamp(&bin);
+        let packed = packed_now(&bin);
         fs::remove_file(&bin).unwrap();
 
         // Gone for longer than the notice threshold, then rebuilt. Absence alone must

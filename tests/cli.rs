@@ -1440,6 +1440,30 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
     assert!(sbom.exists(), "--sbom still writes the SBOM");
 }
 
+// TASK-1104: `negligible` counts the findings that grype could not rank too, so the message
+// shows them.
+#[test]
+fn a_failed_scan_gate_names_the_unknown_findings() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let grype = r#"echo '{"matches":[{"vulnerability":{"severity":"Unknown"}}]}'"#;
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--no-build", "--packages", "none", "--scan"])
+        .args(["--scan-fail-on", "negligible", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(bin)
+        .env("PATH", fake_tools(tmp.path(), &[("grype", grype)]))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("1 finding(s) at or above"), "{stderr}");
+    assert!(stderr.contains("negligible=0, unknown=1)"), "{stderr}");
+}
+
 #[test]
 fn a_failed_image_load_names_the_engine_and_its_error() {
     let Some(bin) = small_fixture() else {
