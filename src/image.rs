@@ -322,8 +322,8 @@ impl OldAccess {
         use std::os::unix::fs::MetadataExt;
         let same_group = if let Some(gid) = self.gid {
             // Some file systems refuse this also for the group that the file has, so look at the file.
-            // INVAL is a group without a mapping. A mount can have one too, which `gid_map` does not
-            // show, and then an equal number means nothing.
+            // INVAL is a group that this user namespace does not have. Then an equal number means
+            // nothing.
             let given = rustix::fs::fchown(new, None, Some(rustix::fs::Gid::from_raw(gid)));
             given != Err(Errno::INVAL) && new.metadata()?.gid() == gid
         } else {
