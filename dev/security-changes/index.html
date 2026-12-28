@@ -1129,6 +1129,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-manifest-or-image-config-over-16-mib-from-a-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A manifest or image config over 16 MiB from a registry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-sign-when-the-registrys-header-names-another-digest" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2143,6 +2154,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-manifest-or-image-config-over-16-mib-from-a-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A manifest or image config over 16 MiB from a registry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-sign-when-the-registrys-header-names-another-digest" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2591,6 +2613,12 @@ an input since that version.</p>
 <td><code>pack</code>, <code>index</code>, <code>verify</code></td>
 <td><a href="#an-https-registry-that-leads-to-a-plain-http-address">A registry with <code>https</code> that leads to a plain <code>http</code> address</a>: a redirect of an upload, a manifest push, a manifest read by its tag or <code>/v2/</code>, or a token server for an anonymous token</td>
 <td><code>1</code>, or a warning if the command can go on</td>
+</tr>
+<tr>
+<td>2.9.1</td>
+<td><code>pack</code>, <code>index</code>, <code>verify</code></td>
+<td><a href="#a-manifest-or-image-config-over-16-mib-from-a-registry">A manifest or image config over 16 MiB</a> from a registry, for <code>index</code> and <code>verify</code>. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address</td>
+<td><code>1</code></td>
 </tr>
 <tr>
 <td>2.7.7</td>
@@ -3843,6 +3871,25 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 - <strong>What to do:</strong> make the registry, or the proxy before it, name <code>https</code> addresses. Many registries do so if
   the proxy sends the header <code>X-Forwarded-Proto: https</code>.</p>
 </li>
+</ul>
+</details>
+<details>
+<summary>
+<h3 id="a-manifest-or-image-config-over-16-mib-from-a-registry">A manifest or image config over 16 MiB from a registry<a class="headerlink" href="#a-manifest-or-image-config-over-16-mib-from-a-registry" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.1</li>
+<li><strong>Before:</strong> through 2.9.0, <code>index</code> and <code>verify</code> read a manifest of any size whole into memory, and <code>index</code>
+  an image config too. <code>--push</code>, <code>index</code> and <code>verify</code> read the answer with an anonymous token whole, if the
+  token server is Docker Hub's or at the registry's own address. A registry, or for a manifest or config
+  anyone who can push to it, could so use up the memory of the host.</li>
+<li><strong>Now:</strong> they read at most 16 MiB (16777216 bytes) of each, and exit <code>1</code> if there is more. The error names
+  which one and the limit. That token answer has the same limit, and all three commands exit <code>1</code> if it is
+  larger and the registry needs the token.</li>
+<li><strong>Also hits:</strong> an image with a larger config, such as one with very large labels, as a source of <code>index</code>,
+  and a token answer with that much extra content. None of that size is known.</li>
+<li><strong>What to do:</strong> make the config smaller, such as with shorter labels, or make the token server send
+  less. No option changes the limit.</li>
 </ul>
 </details>
 <details id="sign-with-another-digest-in-the-header">

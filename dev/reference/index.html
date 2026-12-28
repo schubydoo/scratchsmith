@@ -2283,6 +2283,11 @@ anonymous access and the plain HTTP rule.</p>
   transfer that still moves gives no warning. On a very slow connection, the end of an upload can give one,
   because scratchsmith does not see the data that the system still has to send.</li>
 </ul>
+<p><code>index</code> and <code>verify</code> read a manifest of up to 16 MiB (16777216 bytes) from a registry, and <code>index</code> an image
+config of up to 16 MiB. For a larger one, the command exits <code>1</code>, and the error names which one and the limit.
+The answer to an upload or to the push of a manifest can have any size. <code>unpack</code> has a
+<a href="../inspect/#the-limits-of-unpack">lower limit</a> of 4 MiB for these files in an archive. See
+<a href="../security-changes/#a-manifest-or-image-config-over-16-mib-from-a-registry">Security changes</a>.</p>
 <p>If the host has no CA certificate store that works, such as a minimal container, <code>--push</code>,
 <code>index</code> and <code>verify</code> use the Mozilla root certificates built into scratchsmith. They print a
 warning when they do. To use your own certificates, set <code>SSL_CERT_FILE</code>. <code>pack github</code> follows the
@@ -2371,7 +2376,8 @@ at a <code>?</code> with a <code>=</code> after it in the same word, and ends be
 covers scratchsmith's own messages. A message of cosign that scratchsmith passes on keeps its URLs as
 cosign wrote them.</p>
 <p>scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
-fails.</p>
+fails. For an anonymous token at Docker Hub, or at a token server at the registry's own address, the limit
+is 16 MiB.</p>
 </details>
 <h2 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h2>
 <p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
