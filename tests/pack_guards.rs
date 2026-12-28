@@ -759,6 +759,35 @@ fn a_lookup_names_the_database_that_it_leaves_out() {
     }
 }
 
+// TASK-1074: `skip-unsafe` left the link out, so nothing of the user is at the path of the record.
+#[test]
+fn a_skipped_link_does_not_block_the_package_records() {
+    for dst in ["etc/os-release", "var/lib/dpkg/status.d/a"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (root, app) = root_with(&base, &[("var/lib/dpkg/status", "x")]);
+        database_tools(&base, "dpkg-query");
+        symlink(base.join("none"), base.join("link")).unwrap();
+        let add = format!("{}:/{dst}", base.join("link").display());
+        let args = ["--symlinks=skip-unsafe", "--add-file", &add];
+        let out = pack(
+            &base,
+            &root,
+            &app,
+            &[&args[..], &["--packages=image"]].concat(),
+        );
+        let case = format!("{dst}: {}", text(&out));
+        assert!(out.status.success(), "{case}");
+        assert!(case.contains(&format!("skipped /{dst}")), "{case}");
+        let at = |path| std::fs::read_to_string(base.join("rootfs").join(path)).unwrap_or_default();
+        assert_eq!(at("etc/os-release"), "ID=x\n", "{case}");
+        assert!(
+            at("var/lib/dpkg/status.d/a").starts_with("Package: a\n"),
+            "{case}"
+        );
+    }
+}
+
 // TASK-383: dpkg is asked for its package records only when an output needs them.
 #[test]
 fn a_report_only_pack_reads_no_dpkg_records() {
