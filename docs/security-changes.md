@@ -322,8 +322,8 @@ image.
 </summary>
 
 - **Changed in:** 2.7.2, 2.7.4 and 2.7.5
-- **Before:** through 2.7.4 (another layout: 2.7.1), the kernel or the loader could read a crafted ELF in
-  another way than scratchsmith. So the image and the report could miss what the program loads. `lint` could report hardening
+- **Before:** through 2.7.4 (another layout: through 2.7.1 for `lint`, and through 2.7.3 for `pack` and `graph`),
+  the kernel or the loader could read a crafted ELF in another way than scratchsmith. So the image and the report could miss what the program loads. `lint` could report hardening
   that the running program does not have, and `--fail-on` passed.
 - **Now:** `pack`, `graph` and `lint` exit `1` for such a file. Examples are a second, different loader path
   (`PT_INTERP`), or another layout (32-bit or 64-bit, and the byte order) than the one that a kernel loads it
