@@ -2569,18 +2569,19 @@ fn a_silent_registry_is_named_again_after_twice_the_time_and_the_wait_goes_on() 
     assert_eq!(said(&session), Some(want));
 }
 
-// Upload `size` bytes to a server that reads them in `parts` with `pause` before each. Returns the
+// Upload 96 MiB to a server that reads them in equal parts, after each of `pauses` one. Returns the
 // last warning.
-fn upload_slowly(size: usize, parts: usize, pause: Duration, limit: Duration) -> Option<String> {
+fn upload_slowly(pauses: Vec<Duration>, limit: Duration) -> Option<String> {
     use std::io::{Read, Write};
+    let size = 96 << 20;
     let (address, server) = one_connection(move |mut conn| {
         let (head, mut got) = read_head(&mut conn);
         assert!(head.contains(&format!("content-length: {size}")), "{head}");
         assert!(!head.contains("transfer-encoding"), "{head}");
         let mut buf = vec![0; 1 << 20];
-        for part in 1..=parts {
-            std::thread::sleep(pause);
-            while got < size * part / parts {
+        for (part, pause) in pauses.iter().enumerate() {
+            std::thread::sleep(*pause);
+            while got < size * (part + 1) / pauses.len() {
                 let n = conn.read(&mut buf).unwrap();
                 assert!(n > 0, "the upload ended after {got} bytes");
                 assert!(buf[..n].iter().all(|b| *b == b'x'));
@@ -2602,14 +2603,23 @@ fn upload_slowly(size: usize, parts: usize, pause: Duration, limit: Duration) ->
 #[test]
 fn a_slow_upload_that_moves_gives_no_warning() {
     let limit = SECOND * 3 / 2;
-    let said = upload_slowly(96 << 20, 12, Duration::from_millis(250), limit);
+    let said = upload_slowly(vec![Duration::from_millis(250); 12], limit);
     assert_eq!(said, None);
 }
 
 #[test]
 fn an_upload_that_stops_gives_a_warning_and_can_go_on() {
-    let said = upload_slowly(96 << 20, 2, SECOND * 3 / 2, SECOND);
+    let said = upload_slowly(vec![SECOND * 3 / 2; 2], SECOND);
     assert!(said.is_some_and(|s| s.contains("taken no data for 1 seconds")));
+}
+
+// The first stop warns after 1 and 2 seconds, and would again after 4. The second one starts after 2.2
+// and ends before 4, so its warning is there only if the count began again when data moved.
+#[test]
+fn an_upload_that_stops_again_gives_a_warning_after_the_limit_and_not_later() {
+    let said = upload_slowly(vec![SECOND * 11 / 5, SECOND * 8 / 5], SECOND);
+    let said = said.expect("two stops");
+    assert!(said.contains("taken no data for 1 seconds"), "{said}");
 }
 
 // What oci-client reads of an answer with no end to a GET of `at`: its status, and the size of each
