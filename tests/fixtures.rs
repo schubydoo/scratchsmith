@@ -2337,6 +2337,49 @@ fn a_library_that_the_cache_finds_by_another_rule_ships() {
     }
 }
 
+// TASK-1116. glibc's loader compares a number in a library name as a C `int`, which wraps, and searches
+// the cache by that order. ldconfig inserts these names in the order of the directory. In a simulation,
+// the loader missed at least 12 of the 40 in each of 20,000 random orders. Beside libc and its modules,
+// they also have no order in which it finds each one, so the cache holds some entries twice. The program finds each library
+// over a link in RUNPATH that the image lacks, so only through the cache.
+#[test]
+fn the_loader_finds_each_library_with_a_number_past_int_in_the_cache_of_the_host() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let p = |name: &str| base.join(name).to_str().unwrap().to_string();
+    std::fs::create_dir(base.join("zz")).unwrap();
+    std::os::unix::fs::symlink("zz", base.join("lib64")).unwrap();
+    std::fs::write(base.join("empty.c"), "").unwrap();
+    std::fs::write(base.join("main.c"), "int main(void){return 0;}").unwrap();
+    let mut args = ["-Wl,--no-as-needed", "-Wl,--enable-new-dtags"]
+        .map(String::from)
+        .to_vec();
+    args.extend(["-Wl,-rpath,$ORIGIN/lib64", "-o"].map(String::from));
+    args.extend([p("app"), p("main.c")]);
+    for i in 0..40u64 {
+        let name = format!("libq{}.so", 1_000_000_000 + i * 220_000_000);
+        let lib = p(&format!("zz/{name}"));
+        let own = format!("-Wl,-soname,{name}");
+        cc(&["-shared", "-nostdlib", &own, "-o", &lib, &p("empty.c")]);
+        args.push(lib);
+    }
+    cc(&args);
+    let rootfs = base.join("rootfs");
+    let opts = PackOptions::default();
+    scratchsmith::pack::stage_only(&base.join("app"), &rootfs, &opts).unwrap();
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    let ran = in_rootfs(&rootfs, &base.join("app")).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+}
+
 #[test]
 fn an_include_in_a_colon_directory_stages_as_in_1x() {
     // The ldconfig rule is for DT_NEEDED names. An --include file is the operator's: a data

@@ -2715,13 +2715,13 @@ fn generate_ld_cache_for(
         let ordered = crate::ldcache::search_order(&listed, &scan.entries, host, wishes);
         crate::ldcache::reorder(&mut scan.entries, &ordered, host);
         write_into(dest, conf, &lines(&ordered))?;
-        if scan.mixed {
-            // The types are set in the new format only, which is not the default before glibc 2.32.
+        if scan.needs_rewrite() {
+            // It reads the new format only, which is not the default before glibc 2.32.
             run_ldconfig(dest, &["-c", "new"], LDCONFIG_LIMIT)?;
             let at = staged_path(dest, cache, false)?;
             let mut body =
                 std::fs::read(&at).with_context(|| format!("reading {}", printable(&at)))?;
-            crate::ldcache::set_types(&mut body, &scan.entries)?;
+            crate::ldcache::rewrite(&mut body, &scan.entries, scan.mixed)?;
             write_into(dest, cache, &body)?;
         } else {
             run_ldconfig(dest, &[], LDCONFIG_LIMIT)?;
