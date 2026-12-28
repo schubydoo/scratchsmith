@@ -1200,6 +1200,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-empty-identity-or-issuer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An empty identity or issuer
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2225,6 +2236,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-empty-identity-or-issuer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An empty identity or issuer
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2608,6 +2630,12 @@ an input since that version.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2.9.2</td>
+<td><code>verify</code></td>
+<td><a href="#an-empty-identity-or-issuer">An empty identity or issuer</a>, whatever version of cosign you have</td>
+<td><code>1</code></td>
+</tr>
 <tr>
 <td>2.9.1</td>
 <td><code>pack</code>, <code>index</code>, <code>verify</code></td>
@@ -3954,6 +3982,23 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
   <code>COSIGN_TRUSTED_ROOT</code> for a private Sigstore, still apply.</li>
 <li><strong>Also hits:</strong> a check of a signature by a key, which has no identity.</li>
 <li><strong>What to do:</strong> for a signature by a key, run <code>cosign verify --key</code>.</li>
+</ul>
+</details>
+<details>
+<summary>
+<h3 id="an-empty-identity-or-issuer">An empty identity or issuer<a class="headerlink" href="#an-empty-identity-or-issuer" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.2</li>
+<li><strong>Before:</strong> cosign 1.x with <code>COSIGN_EXPERIMENTAL=1</code> does not compare an empty
+  <code>--certificate-identity</code> or <code>--certificate-oidc-issuer</code>. Through 2.9.1, <code>verify</code> then could exit <code>0</code>
+  for another signer.</li>
+<li><strong>Now:</strong> <code>verify</code> refuses an empty value itself and exits <code>1</code>, whatever version of cosign you have. The
+  error names the empty option. <code>--sbom</code> on an index and a bad image reference still exit <code>2</code>.</li>
+<li><strong>Also hits:</strong> a job whose variable for one of the two is not set, or that leaves the issuer empty to
+  accept any issuer.</li>
+<li><strong>What to do:</strong> set both values. <a href="../verifying/#with-scratchsmith-verify">With <code>scratchsmith verify</code></a> shows
+  them.</li>
 </ul>
 </details>
 <h2 id="the-archive-that-unpack-reads">The archive that <code>unpack</code> reads<a class="headerlink" href="#the-archive-that-unpack-reads" title="Permanent link">&para;</a></h2>

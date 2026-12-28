@@ -1677,6 +1677,11 @@ Rarer cases, such as an archive that <code>tar --sparse</code> wrote, are in
 </thead>
 <tbody>
 <tr>
+<td>2.9.2</td>
+<td>With cosign 1.x and <code>COSIGN_EXPERIMENTAL=1</code>, <code>verify</code> now fails if <code>--certificate-identity</code> or <code>--certificate-oidc-issuer</code> <a href="../security-changes/#an-empty-identity-or-issuer">is empty</a>, such as from a variable that is not set. Other versions of cosign refused it before</td>
+<td>Set both values</td>
+</tr>
+<tr>
 <td>2.9.1</td>
 <td><code>--push</code>, <code>index</code> and <code>verify</code> fail if a registry with <code>https</code> <a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">leads to a plain <code>http</code> address</a>: by a redirect of an upload, of a manifest push or of a manifest read by its tag, by a redirect of <code>/v2/</code> if you have a stored login, or for an anonymous token that the registry needs. This can happen behind a TLS proxy that still advertises <code>http</code></td>
 <td>Make the registry, or the proxy before it, name <code>https</code> addresses</td>
@@ -2618,6 +2623,7 @@ found, with a warning from <code>pack</code>. Architecture has
 <li><a id="an-image-with-an-attestation-and-no-signature"></a><a href="../security-changes/#an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature</a></li>
 <li><a id="an-identity-pattern-with-an-alternative-that-is-not-anchored"></a><a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored</a></li>
 <li><a id="cosign-variable-in-verify"></a><a href="../security-changes/#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
+<li><a id="an-empty-identity-or-issuer"></a><a href="../security-changes/#an-empty-identity-or-issuer">An empty identity or issuer</a></li>
 </ul>
 </li>
 <li><a id="the-archive-that-unpack-reads"></a><a href="../security-changes/#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a><ul>
