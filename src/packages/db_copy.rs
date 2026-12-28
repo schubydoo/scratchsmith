@@ -49,6 +49,30 @@ fn dpkg_reads(dir: &str, name: &OsStr) -> bool {
     }
 }
 
+/// The paths where a link can hide a part of the dpkg database in `dir` under `root`: `dir` itself, each
+/// of `DPKG_FILES` and `DPKG_DIRS` in it, also one that is not there, and in those directories each link
+/// that `dpkg_reads` picks.
+pub(super) fn dpkg_paths(root: &Path, dir: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![dir.to_path_buf()];
+    paths.extend(DPKG_FILES.iter().chain(&DPKG_DIRS).map(|n| dir.join(n)));
+    for sub in DPKG_DIRS {
+        let from = dir.join(sub);
+        // One that cannot be listed is refused elsewhere.
+        for (name, kind) in super::entries_in(root, &from).unwrap_or_default() {
+            if kind == rustix::fs::FileType::Symlink && dpkg_reads(sub, &name) {
+                paths.push(from.join(name));
+            }
+        }
+    }
+    paths
+}
+
+/// The same for `dir`, a directory of an rpm database, with only the main files in it.
+pub(super) fn rpm_paths(dir: &Path) -> Vec<PathBuf> {
+    let mains = RPM_BACKENDS.iter().map(|files| dir.join(files[0]));
+    std::iter::once(dir.to_path_buf()).chain(mains).collect()
+}
+
 // The databases of distro images take tens of megabytes.
 const MAX_BYTES: u64 = 4 << 30;
 

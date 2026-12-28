@@ -1376,8 +1376,10 @@ fn finish_staging(
         &mut readers,
         warnings,
     )?;
-    // A record must never land on a file the user added in this pack.
+    // A record must never land on a file the user added in this pack. One that `skip-unsafe` left out
+    // is not there.
     let files = opts.add_files.iter().chain(&opts.add_binaries);
+    let files = files.filter(|f| staged_meta(dest, &f.dst).is_some());
     let added: Vec<PathBuf> = files.map(|f| f.dst.clone()).collect();
     let stage_records =
         |owners: &Owners| packages::stage_records_in(dest, owners, &added, &db_root);
@@ -2530,7 +2532,7 @@ mod tests {
                 "org.opencontainers.image.source=https://example.com/hello".into(),
                 "org.opencontainers.image.version=v1.0.0".into(),
             ],
-            crate::tempdir::private_tempdir(".tmp").unwrap(),
+            crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp")).unwrap(),
         );
         let mut opts = PackOptions {
             notes: vec!["a note from the pack".into()],

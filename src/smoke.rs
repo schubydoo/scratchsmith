@@ -346,7 +346,7 @@ impl Container {
     }
 
     fn engine(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(self.runtime.binary());
+        let mut cmd = crate::proc::tool(self.runtime.binary());
         cmd.args(args);
         cmd
     }
@@ -455,7 +455,7 @@ impl SmokeImage {
 impl Drop for SmokeImage {
     fn drop(&mut self) {
         let engine = self.runtime.binary();
-        let mut cmd = Command::new(engine);
+        let mut cmd = crate::proc::tool(engine);
         cmd.args(["rmi", &self.name]);
         let why = match ask_engine(cmd) {
             Ok(got) if got.code == Some(0) => return,

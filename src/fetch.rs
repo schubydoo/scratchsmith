@@ -323,7 +323,7 @@ pub struct PackedSource {
 }
 
 /// A program from a source, ready to pack. The temporary directory that holds it is
-/// removed when this drops.
+/// removed when this drops, or when a signal ends scratchsmith.
 #[derive(Debug)]
 pub struct Fetched {
     /// The program on the host.
@@ -334,7 +334,7 @@ pub struct Fetched {
     /// Labels for the image, `KEY=VALUE`: the module or repository, and the version.
     pub labels: Vec<String>,
     /// Holds the program, so it must live until the pack ends.
-    _dir: crate::tempdir::PrivateDir,
+    _dir: crate::proc::DirAtSignal,
 }
 
 impl Fetched {
@@ -345,7 +345,7 @@ impl Fetched {
         source: PackedSource,
         warnings: Vec<String>,
         labels: Vec<String>,
-        dir: crate::tempdir::PrivateDir,
+        dir: crate::proc::DirAtSignal,
     ) -> Self {
         Self {
             binary,
@@ -383,14 +383,13 @@ struct GoEnv {
 
 // Every go call in this module goes through here. GOTOOLCHAIN=local stops go from downloading
 // and running another toolchain. Set nothing else: each call adds its own environment.
-fn go_command_at(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
+fn local_go(mut command: Command) -> Command {
     command.env("GOTOOLCHAIN", "local");
     command
 }
 
 fn go_command() -> Command {
-    go_command_at("go")
+    local_go(crate::proc::tool("go"))
 }
 
 fn go_env() -> Result<GoEnv> {
@@ -443,7 +442,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, folders: &[Folder]) -> Result<Fetch
         _ => None,
     };
     let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
-    let dir = crate::tempdir::private_tempdir("scratchsmith-go-")
+    let dir = crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir("scratchsmith-go-"))
         .context("creating a directory for the Go build")?;
     let target = format!("{}@{}", spec.package, spec.version);
     let (name, limit) = (&spec.name, GO_INSTALL_LIMIT);
@@ -557,7 +556,7 @@ fn go_install(
     ];
     let (mut command, hint) = if cgo == Cgo::Confined {
         let all = all_settings(&settings)?;
-        let mut command = go_command_at(go_in_its_root(&all)?);
+        let mut command = local_go(Command::new(go_in_its_root(&all)?));
         crate::stderr::line(format_args!("downloading the modules of {target}"));
         let mut dry_run = go_command();
         dry_run.args(["install", "-n", target]).envs(settings);

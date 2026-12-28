@@ -479,8 +479,9 @@ fn fetch_from(
         None => None,
     };
 
-    let dir = crate::tempdir::private_tempdir("scratchsmith-github-")
-        .context("creating a directory for the program")?;
+    let dir =
+        crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir("scratchsmith-github-"))
+            .context("creating a directory for the program")?;
     let (binary, name, member) = take_program(server, request, file, dir.path())?;
     let version = spec.tag.clone();
     let repository = format!("{}/{}", spec.owner, spec.repo);

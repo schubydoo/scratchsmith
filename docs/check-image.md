@@ -562,11 +562,15 @@ happens without one depends on what you asked for:
 
 | You set | Result on a host with neither database |
 |---|---|
-| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, except with a scan gate and an apk database. 3.0 does not fail that pack |
+| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, except with a scan gate and an apk database, which 3.0 does not fail, or if a link in a `--sysroot` root leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root) |
 | `--packages report` | `packages` is `null`, with a warning |
 | `--packages` with `image` | The pack fails. Scratchsmith does not ship an image without the data that you asked for |
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |
 | `--packages` with `sbom`, and neither `--sbom` nor `--scan` | The pack works and warns. Nothing reads the records, so scratchsmith does not ask for them |
+
+A host or a root can have both databases. If this host has no `dpkg-query`, scratchsmith reads only the rpm
+one. The pack then warns, with the same exit code, because the report, the SBOM and the scan can miss the
+dpkg packages. With `dpkg-query`, it reads the dpkg database in place of the rpm one.
 
 A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. With a scan
 gate, the default also prints a [deprecation](deprecations.md#gate-without-package-records). An explicit

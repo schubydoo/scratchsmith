@@ -494,6 +494,10 @@ pub(super) struct Way {
     // The last directory met, less the root. No part of it is a link. Only one, so it is never longer than
     // PATH_MAX.
     dirs: PathBuf,
+    // Whether to keep `dead_end`: the place, less the root, where a walk through an absolute link ends if
+    // nothing is there.
+    keeps_end: bool,
+    dead_end: Option<PathBuf>,
 }
 
 impl Way {
@@ -519,6 +523,7 @@ pub(super) fn walk_links(
     let mut todo = vec![(Cow::Borrowed(rel.as_os_str().as_bytes()), 0)];
     let mut done = PathBuf::new();
     let mut links = 0;
+    let mut absolute = false;
     let mut in_file = false;
     while let Some(part) = next_part(&mut todo) {
         if part == ".." {
@@ -533,7 +538,16 @@ pub(super) fn walk_links(
         let mut at = root.join(&done);
         #[cfg(test)]
         tests::PARTS.set(tests::PARTS.get() + 1);
-        let meta = std::fs::symlink_metadata(&at).ok()?;
+        let meta = match std::fs::symlink_metadata(&at) {
+            Ok(meta) => meta,
+            Err(e) => {
+                if way.keeps_end && absolute && e.kind() == std::io::ErrorKind::NotFound {
+                    done.extend(std::iter::from_fn(|| next_part(&mut todo)));
+                    way.dead_end = Some(done);
+                }
+                return None;
+            }
+        };
         if !meta.file_type().is_symlink() {
             in_file = !meta.is_dir();
             if !in_file {
@@ -553,10 +567,41 @@ pub(super) fn walk_links(
         }
         if target.is_absolute() {
             done = PathBuf::new();
+            absolute = true;
         }
         todo.push((Cow::Owned(target.into_os_string().into_vec()), 0));
     }
     stop_in.is_none().then(|| root.join(done))
+}
+
+/// What a link on the way of `path`, a path under a `--sysroot` root, leads to on this host, if it leads
+/// to nothing in the root. Both walks start at the last directory of `path` that the root has, so a link
+/// before it does not count: the host can have more in its own directory there than the root. A relative
+/// link with no absolute one before it counts only if this host's own walk finds something: a root
+/// without its rpm database can keep the link `var/lib/rpm` to another directory of the root.
+pub(crate) fn only_on_host(root: &Path, path: &Path) -> Option<PathBuf> {
+    if is_host(root) {
+        return None;
+    }
+    let mut parts = path.strip_prefix(root).ok()?.components();
+    let mut at = root.to_path_buf();
+    loop {
+        at.push(parts.next()?);
+        match canonical_in(root, &at) {
+            Some(real) => at = real,
+            None => break,
+        }
+    }
+    at.extend(parts);
+    let mut way = Way {
+        keeps_end: true,
+        ..Way::default()
+    };
+    walk_links(root, at.strip_prefix(root).ok()?, None, &mut way);
+    std::fs::canonicalize(&at).ok().or_else(|| {
+        let end = Path::new("/").join(way.dead_end?);
+        end.exists().then_some(end)
+    })
 }
 
 // Whether `canonical_in` goes on with a `..` from a file on the way of `path` through `root`, which the
