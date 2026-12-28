@@ -51,6 +51,14 @@ cargo-zigbuild which zig to use (see [Compare](#compare)):
 export CARGO_ZIGBUILD_ZIG_COMMAND="$(realpath "$(dirname "$(command -v zig)")")/zig"
 ```
 
+For v2.9.1 and older, also give cargo-zigbuild its own cache folder. The script at those tags shares
+one with every other cargo-zigbuild build of your user, and a build with another zig at the same time
+can change the linker:
+
+```sh
+export CARGO_ZIGBUILD_CACHE_DIR="$(mktemp -d)"
+```
+
 From the clean checkout of the tag:
 
 ```sh
@@ -85,4 +93,4 @@ your `PATH`. So on a host that has that package, it can link with another zig. U
 script then printed the version of the zig on `PATH`, not the one in use. The script now sets
 `CARGO_ZIGBUILD_ZIG_COMMAND` to the zig on your `PATH`, and prints that zig's path and version. To
 use another zig, set `CARGO_ZIGBUILD_ZIG_COMMAND` to its path yourself. If that path is not an
-executable file, the script stops.
+executable file, the script stops. It also stops if the binary was not linked by the linker of that zig.
