@@ -356,11 +356,11 @@ fn a_refused_pull_token_uploads_the_blob_with_the_push_token() {
     );
 }
 
-// With the token server on another host, an anonymous push gets one token, for pull and push, and
-// the HEAD and the upload both carry it. Each refused HEAD gets a new token once. A token server that gives no token does not fail the
-// push: the registry may not need one.
+// With the token server on another host, an anonymous push gets a token for pull and push, and the
+// HEAD and the upload both carry it. Each HEAD that is refused asks for another token and goes out
+// once more. A token server that gives no token does not fail the push: the registry may not need one.
 #[test]
-fn an_anonymous_push_uses_one_token_and_goes_on_without_one() {
+fn an_anonymous_push_renews_a_refused_token_and_goes_on_without_one() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("root");
     std::fs::create_dir(&root).unwrap();

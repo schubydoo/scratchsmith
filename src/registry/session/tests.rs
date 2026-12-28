@@ -2962,15 +2962,21 @@ fn a_silent_probe_gives_a_warning_if_the_command_goes_on() {
 }
 
 // A registry that takes only `Bearer new`, whose token server gives that one. The session holds
-// `Bearer old`. Every other request to `/elsewhere` is redirected to `away`, which answers 401.
+// `Bearer old`. `/elsewhere` and `/around` redirect to `away`. It answers the first with 401, and
+// redirects the second back to the registry.
 fn with_an_old_token() -> (MockServer, MockServer, Arc<Transport>) {
     let (server, away) = block_on(async {
         let (server, away) = (MockServer::start().await, MockServer::start().await);
+        let redirect =
+            |to: String| ResponseTemplate::new(307).insert_header("Location", to.as_str());
+        Mock::given(path("/back"))
+            .respond_with(redirect(format!("{}/x", server.uri())))
+            .mount(&away)
+            .await;
         Mock::given(wiremock::matchers::any())
             .respond_with(ResponseTemplate::new(401))
             .mount(&away)
             .await;
-        let to = format!("{}/x", away.uri());
         for (mock, answer) in [
             (
                 Mock::given(path("/token")),
@@ -2978,7 +2984,11 @@ fn with_an_old_token() -> (MockServer, MockServer, Arc<Transport>) {
             ),
             (
                 Mock::given(path("/elsewhere")),
-                ResponseTemplate::new(307).insert_header("Location", to.as_str()),
+                redirect(format!("{}/x", away.uri())),
+            ),
+            (
+                Mock::given(path("/around")),
+                redirect(format!("{}/back", away.uri())),
             ),
             (
                 Mock::given(header("authorization", "Bearer new")),
@@ -2999,6 +3009,7 @@ fn with_an_old_token() -> (MockServer, MockServer, Arc<Transport>) {
     *session.renewal.try_lock().unwrap() = Some(Held {
         first: old.clone(),
         now: old,
+        failed: 0,
         grant: Grant::Login {
             url: format!("http://{address}/token").parse().unwrap(),
             user: "u".into(),
@@ -3067,6 +3078,35 @@ fn requests_that_are_refused_together_share_one_new_token() {
 }
 
 #[test]
+fn requests_that_are_refused_together_share_a_failed_exchange_and_a_later_one_tries_again() {
+    let (server, _away, session) = with_an_old_token();
+    block_on(
+        Mock::given(path("/token"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server),
+    );
+    let address = server.address().to_string();
+    let send = || {
+        let request = with_old_token(request_to(&address, "GET", ""));
+        registry_transport(session.clone(), request)
+    };
+    let exchanges = || {
+        let seen = logins_at(&server);
+        seen.iter().filter(|(at, _)| at == "/token").count()
+    };
+    block_on(async {
+        for answer in futures_util::future::join_all((0..4).map(|_| send())).await {
+            assert_eq!(answer.unwrap().status(), 401);
+        }
+    });
+    assert_eq!(exchanges(), 1);
+    assert_eq!(block_on(send()).unwrap().status(), 201);
+    assert_eq!(exchanges(), 2);
+}
+
+#[test]
 fn only_a_refusal_by_the_registry_of_our_own_token_gets_a_new_one() {
     let (server, away, session) = with_an_old_token();
     let send = |uri: String, login: Option<&'static str>| {
@@ -3080,6 +3120,8 @@ fn only_a_refusal_by_the_registry_of_our_own_token_gets_a_new_one() {
         assert_eq!(answer.status(), 401);
     };
     send(format!("{}/elsewhere", server.uri()), Some("Bearer old"));
+    // The last request is to the registry, and has no token any more.
+    send(format!("{}/around", server.uri()), Some("Bearer old"));
     send(format!("{}/x", server.uri()), Some("Bearer other"));
     send(format!("{}/x", server.uri()), Some("Basic dTpw"));
     send(format!("{}/x", server.uri()), None);

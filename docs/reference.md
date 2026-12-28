@@ -614,10 +614,10 @@ anonymous access and the plain HTTP rule.
 - Registry requests: there is no limit. A slow upload of a large layer is not cut off. A registry
   that accepts the connection and then sends nothing keeps the command waiting. The one exception is
   the first request with a stored login: after 60 seconds without an answer, the command fails.
-- Silent registry: when a request has moved no data in either direction for 60 seconds, a warning names
-  the registry, or the server that it redirects to. The command goes on waiting, and its exit code does
-  not change. If the silence lasts, the warning comes again after 2, 4 and 8 minutes, and so on. To stop,
-  press Ctrl-C. A slow transfer that still moves gives no warning. On a very slow connection, the end of
+- Silent registry: except for that first request with a stored login and the token exchanges above, when a
+  request has moved no data in either direction for 60 seconds, a warning names the server that is
+  silent. The command goes on waiting, and its exit code does not change. If the same request stays
+  silent, the warning comes again after 2, 4 and 8 minutes, and so on. To stop, press Ctrl-C. A slow transfer that still moves gives no warning. On a very slow connection, the end of
   an upload can give one, because scratchsmith does not see the data that the system still has to send.
 
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
@@ -718,8 +718,8 @@ scratchsmith prints a warning and goes on without them, unless the realm answere
 
 A token can expire during a long push. If the registry refuses a token with a `401`, scratchsmith gets a new
 one the same way as the first, from the same token server and with the same login or none. It then sends
-that request once more, with the new token. If there is no new token, a warning gives the reason, and the
-`401` stands: scratchsmith does not go on without the login.
+that request once more, with the new token. If there is no new token, a warning or the error gives the
+reason, and scratchsmith does not go on without the login.
 
 A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from `--push`, `index` or `verify`, shows the answer the same
