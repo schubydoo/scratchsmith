@@ -74,8 +74,15 @@ rm -f "$elf_seed/s.c"
 # Only headers, with NUL for each space: a PT_GNU_RELRO entry of one page, then an empty one, which decides.
 printf '\177ELF\2\1\1%9s\3%15s@%21s8 \2%7sR\345td%13s0%23s\20%14sR\345td%13s0%38s' '' '' '' '' '' '' '' '' '' |
   tr ' ' '\0' > "$elf_seed/elf-two-relro"
-# A library with a symbol whose name is in a segment with a file offset at the top of the address range.
 put() { printf '%b' "$2" | dd of="$elf_seed/$name" bs=1 seek="$(($1))" conv=notrunc status=none; }
+# A static program with only a PT_GNU_RELRO entry of one page and glibc's ABI tag, which decides if 3.0
+# reports RELRO.
+name="elf-static-note"
+truncate -s 196 "$elf_seed/$name"
+put 0 '\177ELF\2\1\1' && put 16 '\2\0\76\0\1' && put 32 '\100' && put 52 '\100\0\70\0\2'
+put 64 'R\345td' && put 105 '\20' && put 120 '\4' && put 128 '\260' && put 152 '\24'
+put 176 '\4\0\0\0\4\0\0\0\1\0\0\0GNU'
+# A library with a symbol whose name is in a segment with a file offset at the top of the address range.
 for far in '\0\360' '\0\340' '\377\377'; do
   name="elf-far-segment-${far//\\/}"
   truncate -s 4096 "$elf_seed/$name"
