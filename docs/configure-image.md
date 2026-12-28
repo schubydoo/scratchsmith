@@ -26,10 +26,10 @@ command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one c
 The interval, the timeout and the retries are Docker's defaults, and you cannot change them. A
 runtime that reads only the OCI image config ignores the healthcheck.
 
-Write `--user` as two numbers, such as `1000:1000`. They need no entry in the image's `/etc/passwd`. With
-no group, Docker takes the group from that file, or uses `0` (root) if the uid is not in it, as with `1000`. A
-name works only if the file has it. By default, it has `root`, `nonroot` and `nobody`. With `--nss none` or
-`--nss dns`, the image has no such file.
+Write `--user` as two numbers, such as `1000:1000`. They need no entry in the image's `/etc/passwd`. Always
+give the group: with `1000` alone, the program runs with the group `0` (root), because that file has no entry
+for the uid 1000. A name works only if the file has it. By default, it has `root`, `nonroot` and `nobody`.
+With `--nss none` or `--nss dns`, the image has no such file.
 
 `--user` warns when the image runs as root: `root`, uid `0` in any spelling such as `00`, or an
 empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
@@ -145,18 +145,17 @@ nor `SSL_CERT_FILE`. Give it the bundle with an option of its own, such as `--x5
 
 ## Add a writable /tmp
 
-A scratch image has no `/tmp`, and many programs exit at startup without one. `--tmp` adds an
-empty `/tmp`, mode `1777` and owned by uid 0, the same as on a Linux host. If a library staged
-from an RPATH (a search path that a binary records for its libraries) under `/tmp` already made
-it, `/tmp` keeps that library and only its mode is set. The image's non-root user can then write
-there with no `--tmpfs` at run time.
+A scratch image has no `/tmp`, and many programs exit at startup without one. `--tmp` adds an empty `/tmp`,
+mode `1777` and owned by uid 0, the same as on a Linux host. The image's non-root user can then write there
+with no `--tmpfs` at run time.
 
 ```sh
 scratchsmith pack --tmp ./app
 ```
 
-An existing `/tmp` directory stays, and gets mode `1777`. If an earlier staging step left a file
-or a link at `/tmp`, `--tmp` fails the pack. `--add-file` with an image path of `/tmp` fails too,
+If the image already has a `/tmp` directory, for example because a library of the program is in it, the
+directory and its files stay, and it gets mode `1777`. If an earlier staging step left a file or a link at
+`/tmp`, `--tmp` fails the pack. `--add-file` with an image path of `/tmp` fails too,
 because `--tmp` already made that directory.
 
 The layer stays reproducible: the directory gets the same mode, owner and mtime on every
@@ -577,16 +576,17 @@ Try these in order, and test the image after each step:
     A static program that uses TLS can still need [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
 
 2. **`--strip`** removes symbols from the program and its libraries. Debuggers and some stack traces then
-   show less.
+   show less. It needs `strip` on the host.
 3. **`--nss`** names the [modules for name lookups](#trim-the-nss-modules) that stay in the image. The
-   default is `files,dns`.
+   default is `files,dns`. A static program has no modules, so it saves almost nothing there. It can still turn DNS
+   off for a Go program. So leave it out for a static program.
     - `--nss files` drops DNS. Use it if the program looks up no host names.
     - `--nss none` drops all modules, and `/etc/passwd` and `/etc/group` too. Use it only if the program
       looks up no users either.
 
-4. **`--upx`** compresses the program, but not its libraries. The program starts more slowly and can
-   break. `--smoke` shows only that it starts, so test its features too. A scan cannot see all that is in the
-   compressed program, so [some flags do not go with it](#compress-with-upx).
+4. **`--upx`** compresses the program, but not its libraries. It needs `upx` on the host. The program
+   starts more slowly and can break. `--smoke` shows only that it starts, so test its features too. A scan
+   cannot see all that is in the compressed program, so [some flags do not go with it](#compress-with-upx).
 
 For a dynamic program that looks up host names, all steps together are:
 
@@ -594,8 +594,8 @@ For a dynamic program that looks up host names, all steps together are:
 scratchsmith pack --strip --upx --smoke ./app
 ```
 
-If it looks up no host names, add the `--nss` value of step 3. If you do not know, keep the default. For a
-static program, leave out `--nss`.
+If it looks up no host names, add `--nss files`. If it looks up no users either, add `--nss none` in place of
+that. If you do not know, keep the default. For a static program, leave out `--nss`.
 
 Four small release builds, as the bytes that `pack` reports:
 

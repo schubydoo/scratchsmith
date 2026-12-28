@@ -2,8 +2,8 @@
 
 Instead of a long command line, put the defaults for `pack` in a `scratchsmith.toml` and load it
 with `--config`. Most keys below map to a `pack` flag or positional argument (the `[hooks]` keys
-have none), and **a command-line value overrides the file**. For a small file to start from, see
-[Pack a service](#pack-a-service).
+have none), and **a command-line value overrides the file**. An unknown key fails the pack with exit code 1,
+and the error lists the valid keys. For a small file to start from, see [Pack a service](#pack-a-service).
 
 A key with a dot is in a table of its own, so `fetch.source` is `source` in the `[fetch]` table. A
 `true` or `false` key defaults to `false`, except `hooks.enabled`.
@@ -174,6 +174,8 @@ docker run --rm -p 8080:8080 scratchsmith/app:packed
 
 - **Config file:** scratchsmith reads the file only if you pass `--config`.
 - **Paths:** `./dist/app` and `./app.conf` start at the directory where you run the command.
+- **Program path:** in the image, the program keeps its full path on the host, with links followed, such as
+  `/home/you/project/dist/app`. Use that path in `healthcheck` and `entrypoint`.
 - **Image name:** the image is `scratchsmith/<binary name>:packed`. No key changes that name. To give the
   image another one, run `docker tag scratchsmith/app:packed you/app:1.0`.
 - **Port:** there is no key for a port. Publish it with `-p`, as above. The image needs no `EXPOSE` for
