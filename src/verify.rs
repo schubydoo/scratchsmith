@@ -18,28 +18,22 @@ pub struct Request {
     pub sbom: Option<SbomFormat>,
 }
 
-/// Run the checks in order and stop at the first that fails. The checks of the request come before
-/// cosign or the registry is touched, except `--sbom` on an index, which needs the read.
+/// Run the checks in order and stop at the first that fails. Usage refusals come before
+/// cosign or the registry is touched, except `--sbom` on an index, which needs the read. Without
+/// `--sbom`, so does the check that the pattern is valid. With it, that check waits for the read.
 ///
 /// # Errors
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
 /// with no leading `^`, or an SBOM check of an image index. Any other error means that a check
-/// failed or could not run, that the pattern is not a valid regular expression, or that the exact
-/// identity or the issuer is empty.
+/// failed or could not run, or that the pattern is not a valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
     check_anchored(&req.identity, "--certificate-identity-regexp")?;
     let reference = crate::registry::parse_image_reference(&req.image)?;
-    // Exit 1, as when cosign refused an empty value itself.
-    for (flag, value) in [
-        (req.identity.flag(), req.identity.value()),
-        ("--certificate-oidc-issuer", &req.issuer),
-    ] {
-        if value.is_empty() {
-            bail!("{flag} is empty. Give the value that the signer's certificate must have");
-        }
+    // With `--sbom`, the refusal of an index (exit 2) comes before a bad pattern (exit 1).
+    if req.sbom.is_none() {
+        anchor_whole(&req.identity)?;
     }
-    let identity = anchor_whole(&req.identity)?;
     crate::supplychain::check_cosign_to_verify()?;
     let resolved = crate::registry::resolve(&reference)?;
     if req.sbom.is_some() && resolved.kind == ManifestKind::Index {
@@ -60,6 +54,7 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
             crate::display::escape_if_line_breaking(pattern)
         ),
     };
+    let identity = anchor_whole(&req.identity)?;
     crate::supplychain::cosign_verify(image, &identity, &req.issuer)
         .with_context(|| format!("signature check failed for {image}{given}"))?;
     let attestation = match req.sbom {

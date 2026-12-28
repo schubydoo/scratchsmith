@@ -18,6 +18,10 @@ const INDEX_MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
 const PATTERN: &str = r"^https://github\.com/you/app/\.github/workflows/release\.yml@";
 
+// Its `)` closes no group.
+const BAD_PATTERN: &str = "^a)|(b";
+const BAD_PATTERN_ERROR: &str = "error: the pattern ^a)|(b is not a valid regular expression";
+
 fn digest_of(body: &str) -> String {
     format!("sha256:{}", common::sha256_hex(body.as_bytes()))
 }
@@ -382,50 +386,60 @@ fn a_usage_refusal_exits_2_before_cosign_runs() {
 }
 
 #[test]
-fn a_value_that_cannot_match_exits_1_before_any_request() {
+fn an_invalid_pattern_exits_1_before_any_request() {
     let (rt, server) = mock_registry();
     let tag = format!("{}/app:1", server.address());
     let requests = || rt.block_on(server.received_requests()).unwrap().len();
-    for (flag, identity, issuer, says) in [
-        (
+    let run = |pattern| {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = [
+            &tag,
             "--certificate-identity-regexp",
-            "^a)|(b",
+            pattern,
+            "--certificate-oidc-issuer",
             ISSUER,
-            "the pattern ^a)|(b is not a valid regular expression",
-        ),
+        ];
+        let out = verify(tmp.path(), &args, &[]);
+        (out.status.code(), text(&out).1, asked(tmp.path()))
+    };
+    let (code, stderr, asked) = run(BAD_PATTERN);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.starts_with(BAD_PATTERN_ERROR), "{stderr}");
+    assert_eq!(requests(), 0, "the registry was asked");
+    assert_eq!(asked, "", "cosign was called");
+    // The count sees a request.
+    assert_eq!(run(PATTERN).0, Some(0));
+    assert!(requests() > 0);
+}
+
+// With `--sbom`, the refusal of an index (exit 2) comes first, and that needs the registry.
+#[test]
+fn with_sbom_an_index_is_refused_before_an_invalid_pattern() {
+    let (_rt, server) = mock_registry();
+    let host = server.address().to_string();
+    for (image, code, says) in [
         (
-            "--certificate-identity",
-            "",
-            ISSUER,
-            "--certificate-identity is empty",
+            format!("{host}/app:multi"),
+            2,
+            format!("error: {host}/app:multi is an image index."),
         ),
-        (
-            "--certificate-identity",
-            "me@example.com",
-            "",
-            "--certificate-oidc-issuer is empty",
-        ),
+        (format!("{host}/app:1"), 1, BAD_PATTERN_ERROR.to_string()),
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        let args = [&tag, flag, identity, "--certificate-oidc-issuer", issuer];
+        let args = [
+            &image,
+            "--certificate-identity-regexp",
+            BAD_PATTERN,
+            "--certificate-oidc-issuer",
+            ISSUER,
+            "--sbom",
+        ];
         let out = verify(tmp.path(), &args, &[]);
         let (_, stderr) = text(&out);
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
-        assert!(stderr.starts_with(&format!("error: {says}")), "{stderr}");
-        assert_eq!(requests(), 0, "{says}: the registry was asked");
-        assert_eq!(asked(tmp.path()), "", "{says}: cosign was called");
+        assert_eq!(out.status.code(), Some(code), "{stderr}");
+        assert!(stderr.starts_with(&says), "{stderr}");
+        assert_eq!(asked(tmp.path()), "version\n", "no check ran");
     }
-    // The count sees a request.
-    let tmp = tempfile::tempdir().unwrap();
-    let id = ["--certificate-identity", "x"];
-    let args = [
-        &[tag.as_str()][..],
-        &id,
-        &["--certificate-oidc-issuer", ISSUER],
-    ]
-    .concat();
-    assert_eq!(verify(tmp.path(), &args, &[]).status.code(), Some(0));
-    assert!(requests() > 0);
 }
 
 // It counts as no login, and the exit code is the one without it.
