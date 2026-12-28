@@ -36,8 +36,8 @@ cargo test            # a test whose optional tool is missing is skipped
 cargo run -- doctor   # shows which external tools you have
 ```
 
-Docker, `musl-gcc`, `strip`, `upx`, `cosign`, `syft` and the other tools are optional on your
-machine. If the variable `CI` is set there, a missing tool can fail its test. See
+Docker, `musl-gcc`, `strip`, `upx`, `cosign`, `syft` and most other tools are optional on your
+machine ([Tools for the tests](#tools-for-the-tests) names the main ones that are not). If the variable `CI` is set there, a missing tool can fail its test. See
 [Tests in CI](#tests-in-ci).
 
 ### Where the code is
@@ -50,7 +50,7 @@ machine. If the variable `CI` is set there, a missing tool can fail its test. Se
 | Which libraries the image gets | `src/resolver.rs` (shared parts, and glibc's search path entries), `src/resolver/glibc.rs`, `src/resolver/musl.rs`, `src/resolver/elf_info.rs` (what one ELF declares), `src/resolver/root.rs` (reads inside a `--sysroot` root) | `src/resolver/tests.rs`, `src/resolver/musl/tests.rs`, `tests/fixtures.rs` |
 | How files get into the image | `src/stager.rs` | `src/stager/tests.rs`, `tests/stager.rs` |
 | The image, its archive, and the load into Docker, podman or nerdctl | `src/image.rs` | unit tests in the same file, `tests/pack.rs` |
-| Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport), `src/registry/pull.rs` (image pull, not used yet) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `src/registry/pull/tests.rs`, `tests/pack_push_mock.rs` |
+| Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport), `src/registry/fields.rs` (the fields that `index` and `verify` read of a manifest or config), `src/registry/pull.rs` (image pull, not used yet) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `src/registry/pull/tests.rs`, `tests/registry_parse.rs`, `tests/pack_push_mock.rs` |
 | SBOM, scan and signature | `src/supplychain.rs` | unit tests in the same file, `tests/cli.rs`, `tests/pack_push_mock.rs` |
 
 `--strip` is an example. Its flag is the field `strip` in `src/cli.rs`, and its key is the field
@@ -67,10 +67,12 @@ tests regenerate the loader cache with it. A stripped container image is one pla
 missing. A musl pack never calls it, since musl reads no loader cache.
 
 In such an image, the program `kill` (package `procps`) can be missing too, and a few tests fail
-without it. If tests fail with `Too many open files`, run `ulimit -n 4096` in the same shell first.
+without it. A few also fail without `bash` or the coreutils, such as `mkfifo` and `timeout`. `cc` is always
+needed. If tests fail with `Too many open files`, run `ulimit -n 4096` in the same shell first.
 
 On your own machine, the tools in this list are optional. If one is absent, its tests **skip** and
-`cargo test` still passes:
+`cargo test` still passes. The same holds for most of the others that [CI needs](#tests-in-ci), such as
+`openssl` and the arm64 cross compiler:
 
 - `musl-gcc`: builds the musl fixtures
 - a static libc (`libc.a`, in `libc6-dev` on Debian): most tests of a dynamic tini
@@ -126,10 +128,10 @@ runner.
 
 </details>
 
-`tini`, `grype`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host locale
-sources and the host's `os-release` stay optional everywhere. So do the other host libraries that
-some tests borrow, such as `libz.so.1` and `libm.so.6`. The x86_64-only `$PLATFORM` CPU-name test
-skips on other architectures. `skopeo` is optional in the PR suite, but the ignored distro-image
+Some things stay optional everywhere, such as `tini`, `grype`, `busybox`, the `registry:2` pull,
+Docker's containerd image store, the host locale sources and the host's `os-release`. So do the other
+host libraries that some tests borrow, such as `libz.so.1` and `libm.so.6`. The x86_64-only
+`$PLATFORM` CPU-name test skips on other architectures. `skopeo` is optional in the PR suite, but the ignored distro-image
 tests (below) fail without it when the strict gate is on.
 
 The strict gate is on if `CI` is set to anything except `0`, `false`, `no`, `off` or an empty value,

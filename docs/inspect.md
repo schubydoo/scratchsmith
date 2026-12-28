@@ -362,8 +362,9 @@ error for each one in the final image, with its path and type. It also warns abo
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
-      storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay loads it,
-      with the files that `unpack` shows.
+      storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
+      loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's
+      other names can differ there.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
@@ -394,7 +395,8 @@ run a refused image until you know who built it, or that the cause of the refusa
 
 `unpack` also refuses these, with exit `1`:
 
-- an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
+- an entry or a hard link that leaves the target, or whose own path lies beneath a symlink from a lower layer.
+  If only the target of a hard link is reached through such a symlink, `unpack` warns
   (see [How `unpack` applies the layers, and the links that it refuses](#how-unpack-applies-the-layers-and-the-links-that-it-refuses))
 - an archive whose `manifest.json` names another image than its `index.json`, or whose `index.json`
   gives one name to two images
@@ -536,8 +538,9 @@ A directory that a layer uses but does not list, such as the parent of a file or
 `0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
 already there, keep their mode.
 
-A file, FIFO or device whose tar entry has a blank mode gets the mode `0000`, as in Docker and podman. We
-know of no tool that writes one. If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it.
+A file, FIFO or device whose tar entry has a blank mode gets the mode `0000`, as in Docker and podman.
+If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it. `unpack` refuses a
+directory with a blank mode, with exit `1`. We know of no tool that writes either.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
@@ -668,9 +671,10 @@ These cases are fine or need care:
   replaces nothing.
 - A symlink that the same layer adds is followed only while it leads through no symlink from a
   lower layer. If the layer's own link leads through a symlink from a lower layer, `unpack`
-  refuses an entry written through it. The same rule covers a hard link to the link of a lower
-  layer. `unpack` finds this case only as it writes the layer. So the whiteouts and earlier
-  entries of the layer are already applied when it exits `1`.
+  refuses an entry written through it. The same rule covers an entry written through a
+  hard link to a symlink of a lower layer. That hard link alone only gives a warning. `unpack` finds such
+  an entry only as it writes the layer. So the whiteouts and earlier entries of the layer are already
+  applied when it exits `1`.
 
 `unpack` reads every gzip member of a layer, as Docker does. A PAX global header describes
 no file, so `unpack` skips each one that it does not refuse. It finds a name in use through a link of

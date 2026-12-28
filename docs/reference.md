@@ -258,6 +258,13 @@ says what the running tool gets.
 [until 3.0](deprecations.md#smoke-exit-125), and a container that has not started after 15 seconds.
 [Smoke-run the image](check-image.md#smoke-run-the-image) has the other results of a smoke run.
 
+### An empty or invalid signer in `verify`
+
+`verify` exits `1`, not `2`, if `--certificate-identity` or `--certificate-oidc-issuer` is empty, or if
+the `--certificate-identity-regexp` pattern is not a valid regular expression. A pattern that is empty
+or does not start with `^` exits `2`. So does a run that also has a bad image reference, or `--sbom` on
+an image index.
+
 ## History of the exit codes
 
 These releases changed an exit code or fixed one. The "wrong-exit-`0` rule" is
