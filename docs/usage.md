@@ -293,7 +293,7 @@ Scratchsmith asks the registry about each blob before it uploads it. A blob that
 has is not uploaded again, such as an unchanged layer on a re-run or a new tag.
 
 That check is a pull. When the check for a blob fails, scratchsmith uploads that blob. The check
-fails in these cases:
+fails, for example, in these cases:
 
 - The login can push but not pull.
 - The push is anonymous, and the registry's token server gives no pull token without a login.
