@@ -205,8 +205,10 @@ directory of the archive must be writable. A pack that is interrupted can leave 
 an error.
 
 A new archive gets the file mode that your umask gives, so other users can usually read it. The
-archive can hold `--add-file` content. A replaced archive keeps the mode of the old file. For a
-private image, write the archive to a directory that only you can open.
+archive can hold `--add-file` content. A replaced archive keeps the permission bits
+of the old file, also while it is written, but no setuid, setgid or sticky bit. Its owner and
+group are those of a new file. For a private image, write the archive to a directory that only you
+can open.
 
 <details markdown="1">
 <summary markdown="block">
