@@ -349,10 +349,11 @@ impl OldAccess {
 
 // Whether `gid`, as `stat` shows it, is one group. A user namespace shows each group that it does not
 // have as the overflow gid, a number that can be a group of its own as well. `overflow` and `map` are
-// the texts of `/proc/sys/kernel/overflowgid` and `/proc/self/gid_map`. Without them, no.
+// the texts of `/proc/sys/kernel/overflowgid` and `/proc/self/gid_map`, empty if they cannot be read.
+// Then the overflow gid is the kernel's default, and not every group has a mapping.
 fn is_one_group(gid: u32, overflow: &str, map: &str) -> bool {
     let maps_every_group = map.split_whitespace().eq(["0", "0", "4294967295"]);
-    maps_every_group || overflow.trim().parse().is_ok_and(|shown: u32| shown != gid)
+    maps_every_group || overflow.trim().parse().unwrap_or(65534) != gid
 }
 
 // The deprecation line for an archive that GitHub Actions' runner may read and that no check saw.
@@ -1354,7 +1355,10 @@ mod tests {
             (100, "65534\n", "", true),
             (100, "100\n", some, false),
             (100, "", every, true),
-            (100, "", some, false),
+            (100, "", some, true),
+            (100, "", "", true),
+            (65534, "", some, false),
+            (65534, "", "", false),
         ] {
             let case = format!("{gid} {overflow:?} {map:?}");
             assert_eq!(is_one_group(gid, overflow, map), want, "{case}");
