@@ -386,6 +386,7 @@ deletes any file:
 - a sparse entry
 - an entry with a `..` part
 - a hard link above the image root
+- a symlink with no target, unless it names the image root or is a whiteout
 - a PAX record with a wrong length or no `=`
 
 It also refuses an entry that a container runtime reads another way:

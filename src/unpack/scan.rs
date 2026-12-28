@@ -359,6 +359,16 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             if e.header().entry_type().is_hard_link() {
                 hard_link_rel(&e, &path)?;
             }
+            // tar fails on it in the second pass, but `extract_entry` skips one that names the root.
+            if e.header().entry_type().is_symlink()
+                && e.link_name_bytes().is_none()
+                && !rel.as_os_str().is_empty()
+            {
+                bail!(
+                    "refusing entry {} in a layer: a symlink with no target",
+                    shown(path.display(), SHOWN_MAX)
+                );
+            }
             // The legacy form of a directory, as tar unpacks it (TASK-324).
             let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
             let link =
