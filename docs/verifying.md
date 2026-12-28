@@ -179,7 +179,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 ```
 
 - **Identity:** give exactly one of `--certificate-identity` (an exact value) and
-  `--certificate-identity-regexp` (a pattern).
+  `--certificate-identity-regexp` (a pattern). An empty identity or issuer
+  [is refused](security-changes.md#an-empty-identity-or-issuer), whatever version of cosign you have.
 - **What the pattern accepts:** the pattern above ends after the `@`, so it accepts every branch and tag of
   that workflow. To accept only version tags, end it with
   `@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$`. To accept one branch, end it with `@refs/heads/main$`.

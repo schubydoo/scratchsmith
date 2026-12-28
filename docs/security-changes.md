@@ -16,6 +16,7 @@ an input since that version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
+| 2.9.2 | `verify` | [An empty identity or issuer](#an-empty-identity-or-issuer), whatever version of cosign you have | `1` |
 | 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address): a redirect of an upload, a manifest push, a manifest read by its tag or `/v2/`, or a token server for an anonymous token | `1`, or a warning if the command can go on |
 | 2.9.1 | `pack`, `index`, `verify` | [A manifest or image config over 16 MiB](#a-manifest-or-image-config-over-16-mib-from-a-registry) from a registry: a manifest for `index` and `verify`, an image config for `index`. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
@@ -901,6 +902,26 @@ A realm is the token server that a registry names for logins.
   `COSIGN_TRUSTED_ROOT` for a private Sigstore, still apply.
 - **Also hits:** a check of a signature by a key, which has no identity.
 - **What to do:** for a signature by a key, run `cosign verify --key`.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### An empty identity or issuer
+
+</summary>
+
+- **Changed in:** 2.9.2
+- **Before:** cosign 1.x with `COSIGN_EXPERIMENTAL=1` does not compare an empty
+  `--certificate-identity` or `--certificate-oidc-issuer`. Through 2.9.1, `verify` then could exit `0`
+  for another signer.
+- **Now:** `verify` refuses an empty value itself and exits `1`, whatever version of cosign you have. The
+  error names the empty option.
+- **Also hits:** a job whose variable for one of the two is not set, or that leaves the issuer empty to
+  accept any issuer.
+- **What to do:** set both values. [With `scratchsmith verify`](verifying.md#with-scratchsmith-verify) shows
+  them.
 
 </details>
 

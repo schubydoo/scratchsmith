@@ -442,6 +442,68 @@ fn with_sbom_an_index_is_refused_before_an_invalid_pattern() {
     }
 }
 
+// The fake cosign exits 0 for every value, so the refusal is scratchsmith's own.
+#[test]
+fn an_empty_identity_or_issuer_exits_1_and_never_reaches_a_check() {
+    let (rt, server) = mock_registry();
+    let app = format!("{}/app", server.address());
+    let (image, index) = (format!("{app}:1"), format!("{app}:multi"));
+    let requests = || rt.block_on(server.received_requests()).unwrap().len();
+    let run = |image: &str, id: [&str; 2], issuer: &str, sbom: bool| {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut args = vec![image, id[0], id[1], "--certificate-oidc-issuer", issuer];
+        if sbom {
+            args.push("--sbom");
+        }
+        let out = verify(tmp.path(), &args, &[]);
+        let (stdout, stderr) = text(&out);
+        (out.status.code(), stdout, stderr, asked(tmp.path()))
+    };
+    let exact = |value| ["--certificate-identity", value];
+    let pattern = |value| ["--certificate-identity-regexp", value];
+    for (id, issuer, flag) in [
+        (exact(""), ISSUER, "--certificate-identity"),
+        (exact(""), "", "--certificate-identity"),
+        (exact("me@example.com"), "", "--certificate-oidc-issuer"),
+        (pattern(PATTERN), "", "--certificate-oidc-issuer"),
+    ] {
+        let says = format!("error: {flag} is empty. Set it to the ");
+        for image in [&image, &index] {
+            let before = requests();
+            let (code, stdout, stderr, asked) = run(image, id, issuer, false);
+            assert_eq!(code, Some(1), "{id:?} {issuer:?}: {stderr}");
+            assert!(stderr.starts_with(&says), "{stderr}");
+            assert_eq!(stdout, "", "a failure prints no report");
+            assert_eq!(asked, "", "cosign was called");
+            assert_eq!(requests(), before, "the registry was asked");
+        }
+        // With `--sbom`, the refusal of an index comes first, and that needs the registry.
+        let (code, stdout, stderr, asked) = run(&image, id, issuer, true);
+        assert_eq!(code, Some(1), "{id:?} {issuer:?}: {stderr}");
+        assert!(stderr.starts_with(&says), "{stderr}");
+        assert_eq!(stdout, "", "a failure prints no report");
+        assert_eq!(asked, "version\n", "no check ran");
+        let (code, _, stderr, _) = run(&index, id, issuer, true);
+        assert_eq!(code, Some(2), "{id:?} {issuer:?}: {stderr}");
+        assert!(stderr.contains("is an image index."), "{stderr}");
+        // A bad reference is still a usage error.
+        for sbom in [false, true] {
+            let (code, _, stderr, _) = run("Not A Ref!", id, issuer, sbom);
+            assert_eq!(code, Some(2), "{id:?} {issuer:?}: {stderr}");
+        }
+    }
+    // An empty pattern stays a usage error, also with an empty issuer.
+    for (issuer, sbom) in [(ISSUER, false), (ISSUER, true), ("", false), ("", true)] {
+        let (code, _, stderr, asked) = run(&image, pattern(""), issuer, sbom);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(
+            stderr.starts_with("error: --certificate-identity-regexp is empty."),
+            "{stderr}"
+        );
+        assert_eq!(asked, "", "cosign was called");
+    }
+}
+
 // It counts as no login, and the exit code is the one without it.
 #[test]
 fn a_docker_config_that_cannot_be_read_warns_once() {
