@@ -1733,7 +1733,7 @@ fn open_up(dir: &Path) -> std::io::Result<()> {
 }
 
 // Whether a warning is about an entry of a layer: a device, a FIFO, a PAX global header, an AUFS
-// directory, file capabilities or one that a runtime refuses. The others are about the index and the config.
+// directory, file capabilities, a file's mode or owner, or one that a runtime refuses. The others are about the index and the config.
 fn about_a_layer(warning: &str) -> bool {
     warning.starts_with("wrote an empty file at ")
         || warning.starts_with("some container runtimes ")
@@ -1748,7 +1748,7 @@ fn about_a_type(warning: &str) -> bool {
     warning.starts_with("Docker and podman refuse a layer of the image: its entry ")
 }
 
-// Whether a warning says that the list of file capabilities can lack some. No input here has as many as
+// Whether a warning says that the list of file capabilities can be wrong or incomplete. No input here has as many as
 // the limit of the list, so the warning about that is wrong.
 fn about_capabilities(warning: &str) -> bool {
     warning.starts_with("unpack cannot decode the file capabilities ")
