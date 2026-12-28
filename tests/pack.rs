@@ -3062,14 +3062,9 @@ fn a_locale_is_compiled_into_an_output_directory_that_starts_with_a_dash() {
     let root = packed_in_place(tmp.path(), "-V3", &["--locale", "fr_FR.UTF-8"], &bin);
     let locales = root.join("usr/lib/locale");
     assert!(locales.join("fr_FR.UTF-8/LC_CTYPE").exists());
-    let asked = Command::new("locale")
-        .args(["-k", "yesexpr"])
-        .env("LOCPATH", &locales)
-        .env("LC_ALL", "fr_FR.UTF-8")
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&asked.stdout);
-    assert!(said.contains("oO"), "not the French locale: {asked:?}");
+    // The expression for "yes". The host's `locale` could not load the files on GitHub's runner.
+    let messages = std::fs::read(locales.join("fr_FR.UTF-8/LC_MESSAGES/SYS_LC_MESSAGES")).unwrap();
+    assert!(messages.windows(2).any(|w| w == b"oO"), "not French");
 }
 
 #[test]
