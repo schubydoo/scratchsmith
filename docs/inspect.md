@@ -362,8 +362,8 @@ error for each one in the final image, with its path and type. It also warns abo
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
-      storage, as Docker and podman normally use it, cannot load the layer. Rootless Docker 29 with
-      the containerd image store and storage without overlay load it, with the files that `unpack` shows. The mode and owner of the file's
+      storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
+      loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's
       other names can differ there.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.

@@ -37,7 +37,7 @@ cargo run -- doctor   # shows which external tools you have
 ```
 
 Docker, `musl-gcc`, `strip`, `upx`, `cosign`, `syft` and most other tools are optional on your
-machine ([Tools for the tests](#tools-for-the-tests) names the ones that are not). If the variable `CI` is set there, a missing tool can fail its test. See
+machine ([Tools for the tests](#tools-for-the-tests) names the main ones that are not). If the variable `CI` is set there, a missing tool can fail its test. See
 [Tests in CI](#tests-in-ci).
 
 ### Where the code is
@@ -67,7 +67,8 @@ tests regenerate the loader cache with it. A stripped container image is one pla
 missing. A musl pack never calls it, since musl reads no loader cache.
 
 In such an image, the program `kill` (package `procps`) can be missing too, and a few tests fail
-without it. A few also fail without `mkfifo` and `timeout` (coreutils), and `cc` is always needed. If tests fail with `Too many open files`, run `ulimit -n 4096` in the same shell first.
+without it. A few also fail without `bash` or the coreutils, such as `mkfifo` and `timeout`. `cc` is always
+needed. If tests fail with `Too many open files`, run `ulimit -n 4096` in the same shell first.
 
 On your own machine, the tools in this list are optional. If one is absent, its tests **skip** and
 `cargo test` still passes. The same holds for most of the others that [CI needs](#tests-in-ci), such as
