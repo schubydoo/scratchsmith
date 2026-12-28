@@ -1451,11 +1451,12 @@ added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and 
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>--fail-on<span class="w"> </span>no-nx<span class="w"> </span>./app<span class="w"> </span><span class="o">&amp;&amp;</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span>--sbom<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>--deny<span class="w"> </span>libssl.so.1.1<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span>--max-size<span class="w"> </span>50M<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>--sign<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span>./app
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--packages<span class="w"> </span>sbom<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span>--deny<span class="w"> </span>libssl.so.1.1<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--max-size<span class="w"> </span>50M<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>--sign<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">  </span>./app
 </code></pre></div>
 <p>To try the gates with no registry, replace the whole <code>--push ... --sign \</code> line with
 <code>--oci-archive app.oci.tar \</code>. Keep the backslash at its end.</p>
@@ -1493,9 +1494,15 @@ added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and 
 </tr>
 </tbody>
 </table>
-<p>The scan gate can pass without a check of the libc, for example on Alpine or with <code>--packages none</code>. See
-<a href="#what-the-scan-gate-can-miss">What the scan gate can miss</a>. <code>no-relro</code> accepts partial RELRO. To require full
-RELRO, use <code>--fail-on partial-relro</code>.</p>
+<ul>
+<li><strong>Keep <code>--packages sbom</code>.</strong> With it, the pack fails if the host has no dpkg or rpm database, such as Alpine,
+  or if the lookup fails. Without it, the scan gate can pass without a check of the libc. The flag does not
+  catch every damaged rpm database. See <a href="#what-the-scan-gate-can-miss">What the scan gate can miss</a>. With
+  <code>--format json</code>, write <code>--packages report,sbom</code> to keep the list <code>packages</code> in the report.</li>
+<li><strong>Leave it out for a static program on a host with no such database.</strong> The pack fails there too, although
+  the image has no library.</li>
+<li><strong><code>no-relro</code> accepts partial RELRO.</strong> To require full RELRO, use <code>--fail-on partial-relro</code>.</li>
+</ul>
 <p>A Go program built with <code>CGO_ENABLED=0 go build</code> is not PIE and has no RELRO, so it fails <code>no-pie</code> and
 <code>no-relro</code>. For it, use only <code>--fail-on no-nx</code>.</p>
 <p>A static musl program, such as a default Rust musl build, has no working RELRO, whatever the linker flags are.
@@ -1560,7 +1567,7 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">      </span><span class="no">| VERSION=v&lt;ver&gt; BIN_DIR="$RUNNER_TEMP/scratchsmith" bash</span>
 <a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="w">    </span><span class="no">"$RUNNER_TEMP/scratchsmith/scratchsmith" lint \</span>
 <a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a><span class="w">      </span><span class="no">--fail-on no-pie --fail-on no-relro --fail-on no-nx ./dist/app</span>
-<a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
+<a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span><span class="w">    </span><span class="c1"># with a commit SHA, add `version: v&lt;ver&gt;` under `with`</span>
 <a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a><span class="w">  </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pack</span>
 <a id="__codelineno-6-17" name="__codelineno-6-17" href="#__codelineno-6-17"></a><span class="w">  </span><span class="c1"># env:                                   # only if you accept findings</span>
 <a id="__codelineno-6-18" name="__codelineno-6-18" href="#__codelineno-6-18"></a><span class="w">  </span><span class="c1">#   GRYPE_CONFIG: grype-accepted.yaml    # the file must be in your repository</span>
@@ -1568,8 +1575,9 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <a id="__codelineno-6-20" name="__codelineno-6-20" href="#__codelineno-6-20"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
 <a id="__codelineno-6-21" name="__codelineno-6-21" href="#__codelineno-6-21"></a><span class="w">    </span><span class="nt">sbom</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <a id="__codelineno-6-22" name="__codelineno-6-22" href="#__codelineno-6-22"></a><span class="w">    </span><span class="nt">scan-fail-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">high</span>
-<a id="__codelineno-6-23" name="__codelineno-6-23" href="#__codelineno-6-23"></a><span class="w">    </span><span class="nt">max-size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">50MB</span>
-<a id="__codelineno-6-24" name="__codelineno-6-24" href="#__codelineno-6-24"></a><span class="w">    </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--push ghcr.io/you/app:${{ github.ref_name }} --sign</span>
+<a id="__codelineno-6-23" name="__codelineno-6-23" href="#__codelineno-6-23"></a><span class="w">    </span><span class="nt">packages</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">report,sbom</span><span class="w">                  </span><span class="c1"># fail if the packages cannot be read</span>
+<a id="__codelineno-6-24" name="__codelineno-6-24" href="#__codelineno-6-24"></a><span class="w">    </span><span class="nt">max-size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">50MB</span>
+<a id="__codelineno-6-25" name="__codelineno-6-25" href="#__codelineno-6-25"></a><span class="w">    </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--push ghcr.io/you/app:${{ github.ref_name }} --sign</span>
 </code></pre></div>
 <ul>
 <li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>. For a static musl program, leave
@@ -1585,10 +1593,19 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
   packages then, so the gate can pass. With an apk database, a pack with a gate warns, except
   with <code>--packages none</code>. See
   <a href="#name-the-packages-behind-the-bundled-files">Name the packages behind the bundled files</a>.</li>
-<li>Those packages too, if the host has a database but no tool to read it, the lookup or the records fail, or
-  <code>rpm</code> names no package from <a href="#hosts-with-no-package-database">a damaged database</a>.
-  That is <a href="../deprecations/#gate-without-package-records">deprecated</a>: 3.0 fails a pack with a gate.</li>
-<li>A library that no package of the host owns, if grype does not know its file.</li>
+<li>
+<p>The same packages, if the host has a dpkg or rpm database but <code>pack</code> cannot use it:</p>
+<ul>
+<li>The host has no tool that reads it.</li>
+<li>The tool fails, or <code>pack</code> cannot make the package records, for example because an <code>--add-file</code> is at
+  their path.</li>
+<li><code>rpm</code> names no package, because <a href="#hosts-with-no-package-database">the database is damaged</a>.</li>
+</ul>
+<p>This is <a href="../deprecations/#gate-without-package-records">deprecated</a>: 3.0 fails a pack with a gate.</p>
+</li>
+<li>
+<p>A library that no package of the host owns, if grype does not know its file.</p>
+</li>
 <li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
   <a href="../configure-image/#compress-with-upx">deprecated</a>.</li>
 <li>Findings that your own grype configuration ignores.</li>

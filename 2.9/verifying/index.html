@@ -1251,6 +1251,10 @@ identity.</p>
 <a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 <p><strong>Each command exits <code>0</code> if its check passed.</strong> If one fails, do not use the file or the image.</p>
+<p>A tag can move after the check. So pull the image by the digest that cosign checked. It is in the output of
+<code>cosign verify</code>, in the field <code>docker-manifest-digest</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/schubydoo/scratchsmith@sha256:...
+</code></pre></div>
 <p>Each signature comes from a workflow of the scratchsmith repository:</p>
 <table>
 <thead>
@@ -1299,7 +1303,7 @@ file is <code>scratchsmith-v&lt;ver&gt;.cdx.json</code>, and it is listed in <co
 provenance cover it too. It reflects the <code>Cargo.lock</code> graph of the <code>scratchsmith</code> package, so it
 includes build- and dev-dependencies, not only the crates that link into the shipped binary. It
 leaves out the fuzz harness, which shares the lockfile but does not ship. To download it:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>gh<span class="w"> </span>release<span class="w"> </span>download<span class="w"> </span>v&lt;ver&gt;<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span>--pattern<span class="w"> </span>scratchsmith-v&lt;ver&gt;.cdx.json
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>gh<span class="w"> </span>release<span class="w"> </span>download<span class="w"> </span>v&lt;ver&gt;<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span>--pattern<span class="w"> </span>scratchsmith-v&lt;ver&gt;.cdx.json
 </code></pre></div>
 <h3 id="docker-hub-floating-tags-and-pre-releases">Docker Hub, floating tags and pre-releases<a class="headerlink" href="#docker-hub-floating-tags-and-pre-releases" title="Permanent link">&para;</a></h3>
 <p>From v2.7.0 on, <code>docker.io/scratchsmith/scratchsmith</code> holds the same images with the same digests.
@@ -1320,19 +1324,19 @@ use the <code>vX.Y.Z</code> pattern above. Like <code>:latest</code>, they move 
 <h3 id="check-that-a-file-belongs-to-the-release">Check that a file belongs to the release<a class="headerlink" href="#check-that-a-file-belongs-to-the-release" title="Permanent link">&para;</a></h3>
 <p>GitHub signs the list of files of each release. To compare a downloaded file with that list, run
 this command, which needs <code>gh</code> 2.83.0 or newer, signed in:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>gh<span class="w"> </span>release<span class="w"> </span>verify-asset<span class="w"> </span>v&lt;ver&gt;<span class="w"> </span>scratchsmith-v&lt;ver&gt;-linux-amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>gh<span class="w"> </span>release<span class="w"> </span>verify-asset<span class="w"> </span>v&lt;ver&gt;<span class="w"> </span>scratchsmith-v&lt;ver&gt;-linux-amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith
 </code></pre></div>
 <p>It shows that the file is in the release, not who built it. So run it in addition to
 <code>gh attestation verify</code>, not in its place.</p>
 <h3 id="verifying-from-the-bundle">Verifying from the bundle<a class="headerlink" href="#verifying-from-the-bundle" title="Permanent link">&para;</a></h3>
 <p>To check the provenance against the <code>scratchsmith.intoto.jsonl</code> that ships in the release, instead
 of fetching it from GitHub, download it and pass it with <code>--bundle</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>gh<span class="w"> </span>release<span class="w"> </span>download<span class="w"> </span>v&lt;ver&gt;<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span>--pattern<span class="w"> </span>scratchsmith.intoto.jsonl
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>gh<span class="w"> </span>attestation<span class="w"> </span>verify<span class="w"> </span>scratchsmith-v&lt;ver&gt;-linux-amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">  </span>--bundle<span class="w"> </span>scratchsmith.intoto.jsonl<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">  </span>--signer-workflow<span class="w"> </span>schubydoo/scratchsmith/.github/workflows/release-binaries.yml<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">  </span>--source-ref<span class="w"> </span>refs/heads/main
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>gh<span class="w"> </span>release<span class="w"> </span>download<span class="w"> </span>v&lt;ver&gt;<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span>--pattern<span class="w"> </span>scratchsmith.intoto.jsonl
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>gh<span class="w"> </span>attestation<span class="w"> </span>verify<span class="w"> </span>scratchsmith-v&lt;ver&gt;-linux-amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span>--bundle<span class="w"> </span>scratchsmith.intoto.jsonl<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">  </span>--signer-workflow<span class="w"> </span>schubydoo/scratchsmith/.github/workflows/release-binaries.yml<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span>--source-ref<span class="w"> </span>refs/heads/main
 </code></pre></div>
 <p><code>gh</code> still fetches Sigstore's trusted root. For a machine with no network, save it first on one
 that has it, with <code>gh attestation trusted-root &gt; trusted_root.jsonl</code>, and add
@@ -1382,9 +1386,9 @@ lists them.</p>
 <p><code>scratchsmith verify</code> checks the signature with cosign, which must be installed. Only cosign
 <a href="#verifying-releases">2.6.3 or newer</a> finds a signature that cosign 3 made. The command takes cosign's
 names for the identity and issuer flags:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>verify<span class="w"> </span>ghcr.io/you/app@sha256:...<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>verify<span class="w"> </span>ghcr.io/you/app@sha256:...<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 <ul>
 <li><strong>Identity:</strong> give exactly one of <code>--certificate-identity</code> (an exact value) and
@@ -1397,7 +1401,11 @@ names for the identity and issuer flags:</p>
   <code>^.*@example\.com$</code>.</li>
 <li><strong>A pattern with <code>|</code>:</strong> each alternative matches only
   <a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">at the start of the identity</a>.
-  The <code>$</code> closes only the alternative where it stands. So write <code>^(a|b)$</code>.</li>
+  The <code>$</code> closes only the alternative where it stands. So write <code>^(a|b)$</code>. If cosign was built with Go before
+  1.26, an alternative such as <code>[Bb]c</code> can make another one match the other case of its first letter, as in
+  <code>^([Bb]c|B)</code>, or, as in <code>^(B|[Bb]c)</code>, miss an identity that it should match. The official builds are good
+  from 2.6.4 for cosign 2 and from 3.1.1 for cosign 3, and <code>cosign version</code> shows <code>GoVersion</code>. With an older
+  one, use <code>--certificate-identity</code>, or <code>^(?i)</code> to ignore case in the whole pattern.</li>
 <li><strong><code>--sbom</code>:</strong> add it if you signed with <code>--sbom --sign</code>, with the same <code>--sbom-format</code> if you set one
   (<code>cyclonedx-json</code> is the default). It also checks the SBOM attestation, so it fails for an image
   signed with no SBOM. It is refused for an index.</li>
@@ -1465,24 +1473,24 @@ the SBOM is complete.</p>
 </table>
 <h3 id="with-cosign-directly">With cosign directly<a class="headerlink" href="#with-cosign-directly" title="Permanent link">&para;</a></h3>
 <p>What <a href="#verifying-releases">Verifying releases</a> says about cosign applies here too.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nv">IMAGE</span><span class="o">=</span>ghcr.io/you/app:latest<span class="w">   </span><span class="c1"># or the @sha256:... reference that the pack printed</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># The signature that --sign made</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>cosign<span class="w"> </span>verify<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>
-<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="c1"># The SBOM attestation that --sbom --sign made (CycloneDX, the default --sbom-format)</span>
-<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>cosign<span class="w"> </span>verify-attestation<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--type<span class="w"> </span>cyclonedx<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span>&gt;<span class="w"> </span>/dev/null
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">IMAGE</span><span class="o">=</span>ghcr.io/you/app:latest<span class="w">   </span><span class="c1"># or the @sha256:... reference that the pack printed</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="c1"># The signature that --sign made</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>cosign<span class="w"> </span>verify<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="c1"># The SBOM attestation that --sbom --sign made (CycloneDX, the default --sbom-format)</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>cosign<span class="w"> </span>verify-attestation<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--type<span class="w"> </span>cyclonedx<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span>&gt;<span class="w"> </span>/dev/null
 </code></pre></div>
 <p>With <code>--sbom-format spdx-json</code>, use <code>--type spdxjson</code>. Pass a tag only if you trust it not to
 move. The digest reference that the pack printed (<code>signed ...@sha256:...</code>, or the <code>signed</code> field
 in <code>--format json</code>) pins the exact image. To read the attested SBOM, drop the <code>&gt; /dev/null</code> and
 decode its payload:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>cosign<span class="w"> </span>verify-attestation<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--type<span class="w"> </span>cyclonedx<span class="w"> </span>&lt;identity<span class="w"> </span>flags<span class="w"> </span>as<span class="w"> </span>above&gt;<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span>.payload<span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.predicate
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>cosign<span class="w"> </span>verify-attestation<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--type<span class="w"> </span>cyclonedx<span class="w"> </span>&lt;identity<span class="w"> </span>flags<span class="w"> </span>as<span class="w"> </span>above&gt;<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span>.payload<span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.predicate
 </code></pre></div>
 <h3 id="a-program-from-pack-go-or-pack-github">A program from <code>pack go</code> or <code>pack github</code><a class="headerlink" href="#a-program-from-pack-go-or-pack-github" title="Permanent link">&para;</a></h3>
 <p>The signature says who packed the image, not who wrote the module or made the release file. The two
