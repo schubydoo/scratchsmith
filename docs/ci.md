@@ -151,6 +151,7 @@ crane tag "$image" "$TAG"
 
     Your build also sees these secrets. If it runs code that you do not trust, build in an earlier step,
     outside `withCredentials`, and remove the `make` line of the script.
+
 - By default, cosign records the signature in Sigstore's public log.
 - For Docker Hub, set `REGISTRY=https://index.docker.io/v1/` and `IMAGE=docker.io/you/app`. cosign and
   crane look for the login under that address.

@@ -406,6 +406,7 @@ image.
 
     Past a limit, an explicit `sbom` or `image` in `--packages` (or the `packages` key) exits `1`. The
     default and `report` warn, and the exit code stays `0`.
+
 - **Also hits:** a far larger database than usual (20,000 dpkg packages take a few seconds).
 - **What to do:** pack with `--packages none`.
 
@@ -1279,6 +1280,7 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
       `user.fuseoverlayfs.opaque`
 
     Old images with files in AUFS directories, such as `.wh..wh.plnk`, unpack with a warning.
+
 - **Also hits:** a layer from a tool that does not see the layers below, or from GNU tar with `--xattrs`
   over the upper directory of an overlay mount. Podman 1.7 may have written `user.fuseoverlayfs.opaque`.
 - **What to do:** put the file at the target of the link, such as `run/app.pid` for `var/run/app.pid`. In

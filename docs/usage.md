@@ -260,8 +260,8 @@ The login comes from your Docker configuration. In CI, you can write `config.jso
 - If a credential helper fails, the command stops and names the registry.
 - A registry on another machine needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
-Scratchsmith checks the `--push` reference before it stages anything. A malformed reference exits
-2. `index` checks its target and source references the same way.
+Scratchsmith checks the `--push` reference before it stages anything. A malformed reference
+exits 2. `index` checks its target and source references the same way.
 
 In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-archive` or `--no-build`
 on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
