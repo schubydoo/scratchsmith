@@ -85,7 +85,7 @@ pub(super) fn strip_program(
 
 // The program starts and answers `--version`.
 pub(super) fn tool_runs(program: &str) -> bool {
-    std::process::Command::new(program)
+    crate::proc::tool(program)
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())

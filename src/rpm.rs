@@ -111,7 +111,7 @@ fn cached(cache: &OnceLock<PathBuf>, probe: impl FnOnce() -> Option<PathBuf>) ->
 // Every rpm and rpmdb spawn in this module starts here. Under LC_ALL=C rpm prints the
 // sentences that `said_no` reads, in every locale the user runs.
 fn rpm_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::proc::tool(program);
     cmd.env("LC_ALL", "C");
     cmd
 }
