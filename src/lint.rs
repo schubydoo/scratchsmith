@@ -149,10 +149,16 @@ pub(crate) fn loads_in_another_way(elf: &Elf, bytes: &[u8]) -> Option<String> {
 /// the loader can read them in another way. A byte-level entry point for fuzzing.
 #[must_use]
 pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
+    Some(postures_from_bytes(bytes)?.0)
+}
+
+/// As [`hardening_from_bytes`], with the posture that 3.0 will report after it.
+#[must_use]
+pub fn postures_from_bytes(bytes: &[u8]) -> Option<(Hardening, Hardening)> {
     let elf = Elf::parse(bytes).ok()?;
     loads_in_another_way(&elf, bytes)
         .is_none()
-        .then(|| postures(&elf).0)
+        .then(|| postures(&elf))
 }
 
 /// Whether a kernel could load the file by a layout other than the declared one, which is the one

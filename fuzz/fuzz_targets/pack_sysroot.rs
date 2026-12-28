@@ -22,10 +22,12 @@
 //!
 //! The program can lie in a host tree beside the root, with links into the root and libraries of its own.
 //! Such a library ships only if the program, or a library of that tree, searches its folder or names it in
-//! a path. More programs, and libraries at their own place in the image, can join. The image has each file
-//! of `--add-binary` at its place. Where a file of the image needs a library by its path there, without the
-//! root's prefix, the image has a file or a link at that path, unless an added file is where a folder must
-//! be. This leaves out a file of `--add-file`, and a tini that `pack` could not complete.
+//! a path. The root can have a library at the path of one of that tree, with an added program that finds
+//! it, so two libraries have one place in the image. More programs, and libraries at their own place in the
+//! image, can join. The image has each file of `--add-binary` at its place. Where a file of the image needs
+//! a library by its path there, without the root's prefix, the image has a file or a link at that path,
+//! unless an added file is where a folder must be. This leaves out a file of `--add-file`, and a tini that
+//! `pack` could not complete.
 //!
 //! The root can have a dynamic tini for `--init`, and links and libraries for `--add-file`, with each of
 //! the `--symlinks` modes. A pack without `--init` shows what the image had before tini came. Each of its
@@ -50,6 +52,8 @@ mod elf;
 
 // In the warning on another copy that the cache leads to.
 const SHARED_CACHE: &str = "share one loader cache";
+// After the path of a library that the image does not have, in the same warning.
+const HERE: &str = " on this machine";
 // In the warning on a dynamic tini that will not start.
 const NOT_ADDED: &str = "`pack` did not add them";
 // How an error ends if the host refused a write (EPERM, EACCES, EROFS). Nothing in the target's own folder
@@ -263,6 +267,9 @@ enum What {
     Load(usize),
     // The program is in the host tree, which has this file.
     Host(Place, Hosted),
+    // The program is in the host tree, which has a library here. The root has another one at the same path,
+    // the added program there is the packed one again, and each finds its own if it searches for it.
+    Shared(Place),
     // The library with this index, at the given place in the image, or at its own.
     Library(usize, Option<u8>),
     // As many more programs in this folder. With `true`, as the packed one, or else as the added one.
@@ -300,21 +307,21 @@ impl Extra {
 
     fn more(self) -> What {
         let ([first, second], which) = (self.names, usize::from(self.of / 4));
+        let at = Place {
+            dir: first,
+            name: second,
+        };
         match self.what / 8 % 4 {
-            0 | 1 => {
-                let at = Place {
-                    dir: first,
-                    name: second,
-                };
-                What::Host(
-                    at,
-                    match self.of % 4 {
-                        0 | 1 => Hosted::Link(which),
-                        2 => Hosted::Library(None),
-                        _ => Hosted::Library(Some(self.of / 4)),
-                    },
-                )
-            }
+            // `Host` too before, as the values below 128 still are.
+            0 | 1 if self.what >= 128 => What::Shared(at),
+            0 | 1 => What::Host(
+                at,
+                match self.of % 4 {
+                    0 | 1 => Hosted::Link(which),
+                    2 => Hosted::Library(None),
+                    _ => Hosted::Library(Some(self.of / 4)),
+                },
+            ),
             2 => What::Library(which, (self.of % 4 == 3).then_some(first)),
             _ => What::Programs(first, 1 + second % 4, self.of.is_multiple_of(2)),
         }
@@ -398,6 +405,7 @@ impl Input {
     fn hosted(&self) -> Vec<(Place, Hosted)> {
         let hosted = self.extras().filter_map(|extra| match extra.what() {
             What::Host(at, file) => Some((at, file)),
+            What::Shared(at) => Some((at, Hosted::Library(None))),
             _ => None,
         });
         hosted.collect()
@@ -501,6 +509,35 @@ fn write_host(input: &Input, root: &Path, host: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+// The added program of `What::Shared` with its place in the image, if there is one. Writes it, and the
+// libraries at the paths of those in the host tree `tree`.
+fn write_shared(
+    input: &Input,
+    root: &Path,
+    tree: &Path,
+) -> std::io::Result<Option<(PathBuf, PathBuf)>> {
+    let (machine, loader) = target();
+    let in_root = root.join(tree.strip_prefix("/").unwrap_or(tree));
+    let mut added = None;
+    for extra in input.extras() {
+        let What::Shared(at) = extra.what() else {
+            continue;
+        };
+        for dir in DIRS.iter().chain([&COLON_DIR]) {
+            std::fs::create_dir_all(in_root.join(dir))?;
+        }
+        // Without `HOST_MARK`, so not the bytes of the other one.
+        let library = Object::default().bytes(root, machine, None, None, &More::default());
+        std::fs::write(in_root.join(at.path()), library)?;
+        let own = Path::new(PROGRAM_DIR).join("ssfz-shared");
+        let program = &input.case.program;
+        let program = program.bytes(root, machine, Some(loader), None, &More::default());
+        std::fs::write(in_root.join(&own), program)?;
+        added = Some((in_root.join(&own), tree.join(own)));
+    }
+    Ok(added)
 }
 
 // The added files that the extras give, each with its place in the image. Writes the programs among them.
@@ -717,7 +754,8 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         Some((at, false)) => includes.push(format!("/{}", at.path().display())),
         None => {}
     }
-    for (src, dst) in write_more(input, root)? {
+    let shared = write_shared(input, root, &tree)?;
+    for (src, dst) in write_more(input, root)?.into_iter().chain(shared) {
         add_at(src, dst);
     }
     let (add_files, symlinks) = added_files(input, root)?;
@@ -769,7 +807,8 @@ fn advised(warning: &str) -> Option<AddFile> {
     Some(AddFile::parse(spec.unwrap_or(word)).expect("the option parses"))
 }
 
-// The path that a program loads for a name, the name, and the path that `pack` found.
+// The path that a program loads for a name, the name, and the path that `pack` found, with `HERE` if the
+// image has nothing of it.
 fn other_copy(warning: &str) -> Option<(&str, &str, &str)> {
     let rest = warning.strip_prefix("in the image, ")?;
     let (rest, _) = rest.split_once(", which `pack` found for it")?;
@@ -790,11 +829,16 @@ fn check_other_copy(image: &Path, warning: &str) {
         let first = paths.get(name.as_bytes()).and_then(|paths| paths.first());
         assert_eq!(first, Some(&loaded.as_bytes()), "{warning}");
     }
-    let [loaded, found] = [loaded, found].map(|path| {
+    let in_image = |path: &str| {
         let file = opened(image, Path::new(path));
         file.unwrap_or_else(|| panic!("no {path}: {warning}"))
-    });
-    assert_ne!(loaded, found, "{warning}");
+    };
+    let loaded = in_image(loaded);
+    if let Some(found) = found.strip_suffix(HERE) {
+        assert!(Path::new(found).is_file(), "no {found}: {warning}");
+    } else {
+        assert_ne!(loaded, in_image(found), "{warning}");
+    }
 }
 
 // Each file and link of the image.
@@ -1235,6 +1279,58 @@ fn check_host_tree(dir: u8, name: u8) {
     assert!(packs(vec![Entry::Origin, Entry::Beside(dir)]));
 }
 
+// The program in the host tree and the added one of the root each have their own library `name`, at one path
+// in the folder `dir`. The image has one place for both, and keeps that of the added program.
+fn check_shared_place(dir: u8, name: u8) {
+    let case = Case {
+        program: Object {
+            needed: vec![Need::Name(name)],
+            search: vec![Entry::Beside(dir)],
+            runpath: true,
+        },
+        ..Case::default()
+    };
+    let ran = run_plain(case, vec![more(16, 0, [dir, name])]).expect("a plain case packs");
+    let copies: Vec<_> = ran.iter().filter_map(|w| other_copy(w)).collect();
+    let at = Place { dir, name }.path();
+    let [(loaded, _, found)] = copies[..] else {
+        panic!("one library is lost: {ran:?}");
+    };
+    let found = found.strip_suffix(HERE).expect("the image has no copy");
+    assert!(Path::new(found).ends_with(Path::new("host").join(&at)));
+    assert!(loaded.ends_with(&format!("/../../{}", at.display())));
+}
+
+// The image holds the added `libd.so` only at its `DST`, and at its own path the link to the library
+// `other`, which has this `DT_SONAME`. A third library needs both, so one file is at the places of two
+// libraries.
+fn check_link_at_own_place(other: u8) {
+    let library = |name, soname, needed: &[u8]| Library {
+        at: Place { dir: 1, name },
+        soname,
+        object: Object {
+            needed: needed.iter().map(|name| Need::Name(*name)).collect(),
+            search: vec![Entry::Dir(1)],
+            runpath: false,
+        },
+    };
+    let case = Case {
+        program: Object {
+            search: vec![Entry::Dir(1)],
+            ..Object::default()
+        },
+        libraries: vec![
+            library(3, None, &[1]),
+            library(1, None, &[3, other]),
+            library(other, Some(3), &[]),
+        ],
+        ..Case::default()
+    };
+    let ran = run_plain(case, vec![more(2, 3, [2, 0])]).expect("a plain case packs");
+    let copies: Vec<_> = ran.iter().filter_map(|w| other_copy(w)).collect();
+    assert_eq!(copies, [("/opt/a/libd.so", "libd.so", "/opt/b/libd.so")]);
+}
+
 // The one string of the search path is the name of the folder.
 fn check_colon_dir() {
     let case = Case {
@@ -1399,6 +1495,10 @@ fn before_the_first_run() {
     check_origin(6);
     check_host_tree(2, 0);
     check_host_tree(6, 6);
+    check_shared_place(2, 0);
+    // Sorted before and after `libd.so`.
+    check_link_at_own_place(0);
+    check_link_at_own_place(6);
     check_colon_dir();
     check_own_places();
     check_many_programs();
