@@ -66,10 +66,11 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
 
 - **Search order.** For a needed name with no `/`, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the
-  default directories. An object can hold more than one RPATH list or RUNPATH list. Then the last
-  list counts first, and [the others come after the default
-  directories](#entries-that-only-scratchsmith-searches). The closed sections below have the special
-  cases.
+  default directories. In a Debian or Ubuntu root, those are the multiarch directories, then `lib`,
+  then `lib64`. In any other root, `lib64` comes first and the multiarch directories last. An object
+  can hold more than one RPATH list or RUNPATH list. Then the last list counts first, and [the others
+  come after the default directories](#entries-that-only-scratchsmith-searches). The closed sections
+  below have the special cases.
 - **RUNPATH hides RPATH.** An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.
