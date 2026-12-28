@@ -1,8 +1,8 @@
 use super::*;
 use crate::report::{FileCapabilities, PrivilegedPath, UnpackReport};
 use crate::unpack::fixtures::{
-    archive_of_layers, assert_escaped, file, pax, pax_bytes, raw_name, tar_entries, tar_of,
-    tar_of_raw_names, tar_raw, tar_shapes, tar_with_modes, EVIL, TAR,
+    archive_of_layers, assert_escaped, file, pax, pax_bytes, raw_layer, raw_name, tar_entries,
+    tar_of, tar_of_raw_names, tar_raw, tar_shapes, tar_with_modes, EVIL, TAR,
 };
 use crate::unpack::run;
 use std::io::Cursor;
@@ -2657,4 +2657,99 @@ fn a_link_that_changes_the_capabilities_of_a_lower_name_leaves_the_list_unsure()
     ] {
         assert_eq!(capabilities_of(layers).len(), files);
     }
+}
+
+// An empty entry with the raw bytes `mode` as its mode field.
+fn blank_mode(
+    name: &str,
+    kind: tar::EntryType,
+    target: &str,
+    mode: [u8; 8],
+) -> (tar::Header, Vec<u8>) {
+    let (mut entry, body) = file(name, b"");
+    entry.set_entry_type(kind);
+    entry.as_old_mut().linkname[..target.len()].copy_from_slice(target.as_bytes());
+    entry.as_old_mut().mode = mode;
+    (entry, body)
+}
+
+// Applies `entries` after a whiteout of the lower file `keep`, with the lower file `low` and the
+// lower link `sym` to it. Gives the error, if any, and whether `keep` is still there.
+fn over_lower_files(entries: Vec<(tar::Header, Vec<u8>)>) -> (Option<String>, bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("keep"), b"x").unwrap();
+    std::fs::write(tmp.path().join("low"), b"x").unwrap();
+    std::os::unix::fs::symlink("low", tmp.path().join("sym")).unwrap();
+    let mut layer = vec![file(".wh.keep", b"")];
+    layer.extend(entries);
+    let layer = raw_layer(layer);
+    let done = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default());
+    let err = done.err().map(|err| format!("{err:#}"));
+    (err, tmp.path().join("keep").exists())
+}
+
+// TASK-1095. Docker and podman read a blank mode as 0 and set it on the file. A user who is not root
+// cannot open such a file, and later layers still link, replace and delete it.
+#[test]
+fn a_hard_link_with_a_blank_mode_gives_its_file_mode_0() {
+    use tar::EntryType::{Link, Regular};
+    for mode in [[0; 8], [b' '; 8], *b"\x000000000"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = |name, target| blank_mode(name, Link, target, mode);
+        let first = tar_entries(&[("keep", Regular, 0o644, ""), ("low", Regular, 0o4755, "")]);
+        let second = tar_raw(vec![
+            file(".wh.keep", b""),
+            file("f", b"F"),
+            link("h", "f"),
+            link("l", "low"),
+            file("g", b"G"),
+            link("i", "g"),
+            file("gone", b""),
+            link("j", "gone"),
+        ]);
+        let third = tar_entries(&[
+            ("again", Link, 0o4711, "h"),
+            ("i", Regular, 0o600, "new"),
+            (".wh.gone", Regular, 0o644, ""),
+        ]);
+        let layers = [(TAR, &first[..]), (TAR, &second), (TAR, &third)];
+        let report = run(
+            &archive_of_layers(tmp.path(), &layers),
+            &tmp.path().join("out"),
+        )
+        .unwrap();
+        let out = tmp.path().join("out");
+        for (name, wanted) in [
+            ("f", 0o711),
+            ("h", 0o711),
+            ("again", 0o711),
+            ("low", 0),
+            ("l", 0),
+            ("g", 0),
+            ("i", 0o600),
+            ("j", 0),
+        ] {
+            assert_eq!(mode_of(&out.join(name)), wanted, "{name}");
+        }
+        assert!(!out.join("keep").exists() && !out.join("gone").exists());
+        // The link took the setuid bit of `low`, and the last link gave its file one.
+        assert_eq!(report.stripped_setid, ["/again", "/f", "/h"]);
+        let privileged: Vec<_> = report.privileged_paths.iter().map(|p| &p.path).collect();
+        assert_eq!(privileged, ["/again", "/f", "/h"]);
+    }
+}
+
+#[test]
+fn a_symlink_with_no_target_is_refused_before_a_deletion() {
+    use tar::EntryType::Symlink;
+    let (err, kept) = over_lower_files(vec![blank_mode("s", Symlink, "", *b"0000777\0")]);
+    assert!(kept, "deleted before the refusal");
+    let err = err.unwrap();
+    assert_eq!(
+        err,
+        "refusing entry \"s\" in a layer: a symlink with no target"
+    );
+    // It names the image root, which unpack leaves alone.
+    let (err, _) = over_lower_files(vec![blank_mode(".", Symlink, "", *b"0000777\0")]);
+    assert_eq!(err, None);
 }
