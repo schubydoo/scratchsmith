@@ -81,8 +81,8 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 /// # Errors
 ///
 /// Fails if `machine` is not `x86_64` or `aarch64`, if a directory or library cannot be read for
-/// another reason than its permissions, if a soname link cannot be made, or if the cache would pass
-/// 4 GiB.
+/// another reason than its permissions or a path that is too long, if a soname link cannot be made, or
+/// if the cache would pass 4 GiB.
 pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>> {
     encode(&scan(root, conf_dirs, machine)?)
 }
@@ -103,7 +103,7 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
 /// # Errors
 ///
 /// Fails if a link cannot be made for another reason, or a wrong one not removed. Also if a directory
-/// or library cannot be read for another reason than its permissions.
+/// or library cannot be read for another reason than its permissions or a path that is too long.
 pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Scan> {
     // The links are for this host's ldconfig, so an unlisted machine has the host's `char`.
     let (triplet, signed) = target(machine).map_or(
