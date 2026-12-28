@@ -225,7 +225,7 @@ scratchsmith pack --add-binary /usr/bin/bash:/bin/bash ./app
 A library that the packed binary needs too is staged once. The image's `ld.so.cache` (or, for
 musl, its search path file and links), `--deny` and `--require`, `--strip`, the SBOM and
 `--packages` all cover the added libraries. The added file itself, a program or a library, keeps its
-symbols with `--strip`, unless `pack` also stages it at the same path as a library that another file needs.
+symbols with `--strip`, unless `pack` also stages it at the same path as a library of the image.
 An added library that only another added library needs can keep them too. A copy at another `DST` keeps them.
 The added file is copied like an `--add-file` entry, so the same destination rules apply to it, with one exception: a library that the
 image already has at `DST` because a program or another library needs it does not fail the pack, and stays as the

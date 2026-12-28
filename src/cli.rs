@@ -421,7 +421,7 @@ pub struct PackArgs {
     /// Strip symbols from the binary and libraries (strip --strip-unneeded; for another
     /// architecture, the target's binutils strip or llvm-strip). A file from
     /// --add-binary keeps its symbols, unless pack also stages it at the same path as a
-    /// library that another file needs.
+    /// library of the image.
     #[arg(long)]
     pub strip: bool,
     /// Compress the packed binary with UPX (it self-decompresses at runtime). Not with
