@@ -575,18 +575,30 @@ pub(super) fn walk_links(
 }
 
 /// What a link on the way of `path`, a path under a `--sysroot` root, leads to on this host, if it leads
-/// to nothing in the root. A relative link counts only if this host's own walk of `path` finds something:
-/// a root without its rpm database can keep the link `var/lib/rpm` to another directory of the root.
+/// to nothing in the root. Both walks start at the last directory of `path` that the root has, so a link
+/// before it does not count: the host can have more in its own directory there than the root. A relative
+/// link counts only if this host's own walk finds something: a root without its rpm database can
+/// keep the link `var/lib/rpm` to another directory of the root.
 pub(crate) fn only_on_host(root: &Path, path: &Path) -> Option<PathBuf> {
-    if is_host(root) || canonical_in(root, path).is_some() {
+    if is_host(root) {
         return None;
     }
+    let mut parts = path.strip_prefix(root).ok()?.components();
+    let mut at = root.to_path_buf();
+    loop {
+        at.push(parts.next()?);
+        match canonical_in(root, &at) {
+            Some(real) => at = real,
+            None => break,
+        }
+    }
+    at.extend(parts);
     let mut way = Way {
         keeps_end: true,
         ..Way::default()
     };
-    walk_links(root, path.strip_prefix(root).ok()?, None, &mut way);
-    std::fs::canonicalize(path).ok().or_else(|| {
+    walk_links(root, at.strip_prefix(root).ok()?, None, &mut way);
+    std::fs::canonicalize(&at).ok().or_else(|| {
         let end = Path::new("/").join(way.dead_end?);
         end.exists().then_some(end)
     })

@@ -169,8 +169,14 @@ impl Readers {
 // Why a lookup in `root` leaves out a database path that only this host has.
 fn link_to_host(db: Option<&packages::Database>, root: &Path) -> Option<String> {
     let (path, host) = packages::link_to_host(db, root)?;
+    // A link can spell a place in the root by its path on this host.
+    let why = if host.starts_with(root) {
+        "names nothing when it is read inside the root"
+    } else {
+        "is on this host and not in the root"
+    };
     Some(format!(
-        "{} leads through a link to {}, which is on this host and not in the root",
+        "{} leads through a link to {}, which {why}",
         display::printable(&path),
         display::printable(&host)
     ))
@@ -244,8 +250,9 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //   missing tool, a failed lookup, failed records, a file at their path or, for some `--sysroot`
 //   roots, on the way to it, and no package from a damaged rpm database print a deprecation. An apk
 //   database gives a plain warning, because no tool here can read it, so 3.0 does not fail it
-//   (decision-243). So does, for each selection, a dpkg database that is not read beside an rpm one, and
-//   a database path that a link leads out of the root;
+//   (decision-243). So does, for each selection, a dpkg database that is not read beside an rpm one. A
+//   link out of the root to a database path gives a plain warning too, but with no database to read, an
+//   explicit `sbom` or `image` fails as below, and the error names the link;
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside. A

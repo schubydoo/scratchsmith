@@ -394,7 +394,8 @@ although they have known vulnerabilities. A limit of grype's own, such as `GRYPE
 gate here too, if grype reports it: it gives the same warning, and 3.0 fails the pack. The warning comes
 for a dpkg or rpm database if:
 
-- This host has no `dpkg-query` or `rpm` that works, as in the `:toolbox` image. Pack on a host that has it.
+- This host has no `dpkg-query` or `rpm` that works, as in the `:toolbox` image, and `pack` reads no other
+  database. Pack on a host that has it.
 - The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
   `--packages report` to scan without the packages.
 - `rpm` finds a package in a damaged database but names none for the bundled files, also with an

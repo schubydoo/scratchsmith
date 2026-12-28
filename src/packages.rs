@@ -1782,6 +1782,49 @@ mod tests {
         assert_eq!(link_to_host(None, &root), None);
     }
 
+    // An absolute link to a directory that the root has too: what only the host has in its own one is
+    // nothing that the root lacks. A link in it still counts, if it leads out of the root.
+    #[test]
+    fn a_directory_that_the_root_has_too_hides_nothing() {
+        use std::os::unix::fs::symlink;
+        for (link, below) in [
+            ("var/lib/dpkg", ""),
+            ("var/lib/rpm", ""),
+            ("var", "lib/dpkg"),
+            ("var", "lib/rpm"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            let (root, host) = (base.join("root"), base.join("host"));
+            let same = root.join(host.strip_prefix("/").unwrap());
+            std::fs::create_dir_all(&same).unwrap();
+            std::fs::create_dir_all(root.join(link).parent().unwrap()).unwrap();
+            symlink(&host, root.join(link)).unwrap();
+            let of_host = host.join(below);
+            std::fs::create_dir_all(of_host.join("triggers")).unwrap();
+            for name in ["status", "arch", "triggers/File", "rpmdb.sqlite"] {
+                std::fs::write(of_host.join(name), "x").unwrap();
+            }
+            let case = format!("{link}, {below}");
+            assert_eq!(link_to_host(None, &root), None, "{case}");
+            if below.is_empty() {
+                let name = if link.ends_with("rpm") {
+                    "rpmdb.sqlite"
+                } else {
+                    "arch"
+                };
+                symlink("gone", same.join(name)).unwrap();
+                assert_eq!(link_to_host(None, &root), None, "{case}");
+                std::fs::remove_file(same.join(name)).unwrap();
+                let file = base.join("file");
+                std::fs::write(&file, "x").unwrap();
+                symlink(&file, same.join(name)).unwrap();
+                let found = Some((root.join(link).join(name), file));
+                assert_eq!(link_to_host(None, &root), found, "{case}");
+            }
+        }
+    }
+
     // A root brings its database but not its tools: the tool this host lacks is named, and a
     // database this host can read, or none, names nothing.
     #[test]

@@ -562,7 +562,7 @@ happens without one depends on what you asked for:
 
 | You set | Result on a host with neither database |
 |---|---|
-| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, except with a scan gate and an apk database, or if a link in a `--sysroot` root leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root). 3.0 does not fail that pack |
+| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, except with a scan gate and an apk database, which 3.0 does not fail, or if a link in a `--sysroot` root leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root) |
 | `--packages report` | `packages` is `null`, with a warning |
 | `--packages` with `image` | The pack fails. Scratchsmith does not ship an image without the data that you asked for |
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |

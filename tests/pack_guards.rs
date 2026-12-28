@@ -720,26 +720,29 @@ fn a_lookup_names_the_database_that_it_leaves_out() {
     const STATUS: &str = "var/lib/dpkg/status";
     let no_tool = "has a dpkg database beside the rpm one";
     let link = "which is on this host and not in the root";
+    let spelled = "which names nothing when it is read inside the root";
+    // `info` is where a chain of links leads for the `info` of dpkg.
     for (tool, databases, info, expected) in [
-        (
-            "rpm",
-            &[(RPM, "x"), (STATUS, "x")][..],
-            false,
-            Some(no_tool),
-        ),
-        ("rpm", &[(RPM, "x"), (STATUS, "")], false, None),
-        ("rpm", &[(RPM, "x")], false, None),
-        ("dpkg-query", &[(STATUS, "x")], false, None),
+        ("rpm", &[(RPM, "x"), (STATUS, "x")][..], "", Some(no_tool)),
+        ("rpm", &[(RPM, "x"), (STATUS, "")], "", None),
+        ("rpm", &[(RPM, "x")], "", None),
+        ("dpkg-query", &[(STATUS, "x")], "", None),
         // dpkg-query needs its `info` to name an owner.
-        ("dpkg-query", &[(STATUS, "x")], true, Some(link)),
+        ("dpkg-query", &[(STATUS, "x")], "info", Some(link)),
+        (
+            "dpkg-query",
+            &[(STATUS, "x")],
+            "root/srv/info",
+            Some(spelled),
+        ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let (root, app) = root_with(&base, databases);
-        if info {
-            std::fs::create_dir(base.join("info")).unwrap();
-            std::fs::create_dir(root.join("srv")).unwrap();
-            symlink(base.join("info"), root.join("srv/one")).unwrap();
+        if !info.is_empty() {
+            std::fs::create_dir_all(root.join("srv")).unwrap();
+            std::fs::create_dir(base.join(info)).unwrap();
+            symlink(base.join(info), root.join("srv/one")).unwrap();
             symlink("/srv/one", root.join("var/lib/dpkg/info")).unwrap();
         }
         database_tools(&base, tool);
@@ -751,7 +754,7 @@ fn a_lookup_names_the_database_that_it_leaves_out() {
             let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(report["packages"].is_null(), args.len() == 2, "{case}");
             let said = report["warnings"].to_string();
-            for part in [no_tool, link] {
+            for part in [no_tool, link, spelled] {
                 let times = usize::from(expected == Some(part));
                 assert_eq!(said.matches(part).count(), times, "{part}: {case}");
             }

@@ -49,8 +49,9 @@ fn dpkg_reads(dir: &str, name: &OsStr) -> bool {
     }
 }
 
-/// What a copy takes from `dir`, dpkg's directory under `root`: the directory itself, the files and
-/// directories in it, and each link one level down.
+/// The paths where a link can hide a part of the dpkg database in `dir` under `root`: `dir` itself, each
+/// of `DPKG_FILES` and `DPKG_DIRS` in it, also one that is not there, and in those directories each link
+/// that `dpkg_reads` picks.
 pub(super) fn dpkg_paths(root: &Path, dir: &Path) -> Vec<PathBuf> {
     let mut paths = vec![dir.to_path_buf()];
     paths.extend(DPKG_FILES.iter().chain(&DPKG_DIRS).map(|n| dir.join(n)));
