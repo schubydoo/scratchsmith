@@ -52,6 +52,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - id: scope
+        # safe-output: the script prints code=true or code=false
         run: python3 scripts/ci_scope.py >> "$GITHUB_OUTPUT"
 
   lint:
@@ -89,6 +90,9 @@ jobs:
             echo "$hits"
             exit 1
           fi
+      # shellcheck and arbitre do not look at what a line of $GITHUB_OUTPUT holds.
+      - name: Step outputs with no stray line break
+        run: python3 scripts/check_output_writes.py
       # Each job that sets up Rust uses the compiler that ships, except msrv and the stable
       # canary. The check runs here and not in binary-dep-pins.yml, whose path filter would miss
       # a new workflow file, and which is not a required check.

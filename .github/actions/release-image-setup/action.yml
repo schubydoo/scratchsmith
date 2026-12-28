@@ -39,6 +39,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
         TAG: ${{ github.ref_name }}
+      # safe-output: the script prints latest= and minor=, each true or false
       run: python3 scripts/floating_tags.py "$TAG" >> "$GITHUB_OUTPUT"
     - name: Install cosign
       uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
