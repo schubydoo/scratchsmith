@@ -7,8 +7,8 @@
 //! the check that a stopped process is gone, `dso_bytes` and `dso32_bytes`, the ELF builders,
 //! `check_schema_goldens`, the check of the JSON Schema goldens of the contract,
 //! `blessing`, which every golden check asks before it rewrites its golden, `rerun`, which
-//! runs one test again in a process of its own, and `write_program`, which writes a file that the
-//! test then runs.
+//! runs one test again in a process of its own, `write_program`, which writes a file that the
+//! test then runs, and `https_front`, which puts TLS in front of a mock server.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -46,7 +46,7 @@
 ///   is unreadable.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
 /// - `openssl` ships on `ubuntu-latest`, for the test server in `src/registry/session/tests.rs`
-///   whose certificate is not trusted.
+///   whose certificate is not trusted, and for the certificate of `https_front`.
 /// - `jq` ships on `ubuntu-latest`, for the documented comparison of two `unpack` reports in
 ///   `tests/cli.rs`.
 /// - `ubuntu-latest` ships the CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and
@@ -344,6 +344,84 @@ pub fn write_program(path: &std::path::Path, bytes: impl AsRef<[u8]>) {
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success(), "writing {}: {status}", path.display());
+}
+
+/// An https address in front of a plain server.
+pub struct HttpsFront {
+    pub address: std::net::SocketAddr,
+    /// The certificate, which signs itself: the value for `SSL_CERT_FILE`.
+    pub cert: std::path::PathBuf,
+}
+
+/// Serve https on `127.0.0.2` for each of the servers `to`, with one certificate in `dir`. scratchsmith
+/// takes only `localhost`, `127.0.0.1` and `::1` for a local registry, so it speaks https here.
+/// `None` without an `openssl` that makes the certificate. The servers run until the process ends.
+pub fn https_front<const N: usize>(
+    dir: &std::path::Path,
+    to: [std::net::SocketAddr; N],
+) -> Option<[HttpsFront; N]> {
+    use tokio_rustls::rustls::{self, pki_types, pki_types::pem::PemObject};
+    // Not a CA: a server's own certificate must not be one.
+    let config =
+        "[req]\nprompt=no\ndistinguished_name=name\nx509_extensions=ext\n[name]\nCN=front\n\
+                  [ext]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.2\n";
+    std::fs::write(dir.join("front.cnf"), config).unwrap();
+    let made = std::process::Command::new("openssl")
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        ])
+        .args([
+            "-config",
+            "front.cnf",
+            "-keyout",
+            "front.key",
+            "-out",
+            "front.pem",
+        ])
+        .current_dir(dir)
+        .output();
+    if !made.is_ok_and(|out| out.status.success()) {
+        return None;
+    }
+    let cert = dir.join("front.pem");
+    let chain = vec![pki_types::CertificateDer::from_pem_file(&cert).unwrap()];
+    let key = pki_types::PrivateKeyDer::from_pem_file(dir.join("front.key")).unwrap();
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let config = rustls::ServerConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .unwrap();
+    let tls = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    Some(to.map(|to| {
+        let listener = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let tls = tls.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                while let Ok((from, _)) = listener.accept().await {
+                    let tls = tls.clone();
+                    // A client that goes away ends only its own connection.
+                    tokio::spawn(async move {
+                        let mut from = tls.accept(from).await.ok()?;
+                        let mut to = tokio::net::TcpStream::connect(to).await.ok()?;
+                        tokio::io::copy_bidirectional(&mut from, &mut to).await.ok()
+                    });
+                }
+            });
+        });
+        HttpsFront {
+            address,
+            cert: cert.clone(),
+        }
+    }))
 }
 
 /// Whether `BLESS` asks a golden check to rewrite its golden. Panics under `CI`: a rewrite

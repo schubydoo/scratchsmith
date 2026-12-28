@@ -649,12 +649,13 @@ does. If a login fails for a challenge with a hidden or repeated realm, see
 
 Before scratchsmith uses a stored login, scratchsmith asks the registry's `/v2/` address for the
 challenge, without the login. scratchsmith follows up to 10 redirects there, until an answer holds a
-challenge. The last answer decides what happens to the login, and no later answer sends the login to
+challenge. If a registry with `https` redirects to a plain `http` address, scratchsmith does not ask that
+address, and the command fails with exit code 1. Make the registry, or the proxy before it, redirect to
+`https`. The last answer decides what happens to the login, and no later answer sends the login to
 another address:
 
-- A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
-  through an `http` address, other than a loopback one for a local registry, the command fails with
-  exit code 1. Make the registry, or the proxy before it, redirect to `https`.
+- A Bearer challenge: the token exchange, even if the registry offers Basic too. If a local registry
+  redirected through an `http` address that is not a loopback one, the command fails with exit code 1.
 - Another challenge, such as Basic: the registry itself gets the username and password, as Basic
   auth.
 - No challenge: scratchsmith goes on without the username and password. If the command then fails
@@ -679,10 +680,25 @@ redirects. The login, or the token that scratchsmith got for the login, goes alo
 redirects stay at the scheme, host and port of the registry. The first
 redirect to another address drops the login for the rest of that request. See [Security changes](security-changes.md#login-after-a-second-redirect).
 
-Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
-token. If that request fails, scratchsmith prints a warning with the reason and goes on without a
-token. The command then fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
-there is no such warning: a token that the server refuses fails the command.
+For these requests, scratchsmith does not follow a redirect from a registry with `https` to a plain `http`
+address, also not to one on your own host:
+
+- An upload, the push of a manifest or an index, and the read of a manifest by its tag: the command fails
+  with exit code 1.
+- The check if the registry has a blob: scratchsmith uploads the blob.
+
+A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it can redirect these requests to any
+`http` address.
+See [Security changes](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address).
+
+Without a login, except at Docker Hub, scratchsmith asks `/v2/` for the token server too. If that server is on another host than
+the registry, scratchsmith asks it for an anonymous token. For a registry with `https`, scratchsmith sends
+these requests, and each redirect of them, only to `https` addresses. The host can be any, also one in
+your own network. If scratchsmith refuses an address, or the request for the token fails, scratchsmith
+prints a warning with the reason and goes on without a token. The command then fails only if the registry
+needs one. At Docker Hub, or a token server at the registry's own address, there is no such warning about the
+token server. There, scratchsmith asks for a token only if the registry needs one, and the command fails if
+the server refuses the token or redirects to plain `http`.
 
 If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then

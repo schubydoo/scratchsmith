@@ -918,6 +918,7 @@ fn send_via_transport(
         client,
         LastPut::default(),
         Access::Push,
+        "127.0.0.1".into(),
         request,
     ))
 }
@@ -1151,6 +1152,115 @@ fn a_token_request_is_redirected_only_without_a_login() {
         assert_eq!(answer.unwrap().status(), want);
         assert_eq!(logins_at(&away).is_empty(), login);
     }
+}
+
+// The redirects of an https registry. The pull of an image follows none to plain http, also not of a
+// read by digest.
+#[test]
+fn only_a_read_by_digest_is_redirected_to_plain_http_and_not_in_a_pull() {
+    let tmp = tempfile::tempdir().unwrap();
+    let digest = format!("sha256:{}", "0".repeat(64));
+    let paths = [
+        "manifests/tag",
+        "manifests/{d}",
+        "blobs/{d}",
+        "blobs/uploads/1",
+    ]
+    .map(|at| format!("/v2/app/{}", at.replace("{d}", &digest)));
+    let (home, away) = two_origins(307, &[("/token", "http://{away}/end")]);
+    for at in &paths {
+        let to = format!("http://{}/end?sig=s3cret", away.address());
+        let answer = ResponseTemplate::new(307).insert_header("Location", to.as_str());
+        block_on(
+            Mock::given(path(at.as_str()))
+                .respond_with(answer)
+                .mount(&home),
+        );
+    }
+    let fronts = crate::test_support::https_front(tmp.path(), [*home.address()]);
+    let [front] = crate::test_support::required!(fronts, "no openssl that makes a certificate");
+    let cert = std::fs::read(&front.cert).unwrap();
+    let cert = reqwest::Certificate::from_pem(&cert).unwrap();
+    let client = registry_client(Duration::from_secs(5))
+        .tls_certs_only([cert])
+        .build()
+        .unwrap();
+    // The endpoint, the first request, and whether its redirect is followed.
+    let send = |endpoint: &str, access, method: &str, url: &str, token: bool| {
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(url)
+            .body(transport::Body::from(""))
+            .unwrap();
+        if token {
+            request.extensions_mut().insert(NoRedirect);
+        }
+        let before = logins_at(&away).len();
+        let answer = block_on(registry_transport(
+            client.clone(),
+            LastPut::default(),
+            access,
+            endpoint.into(),
+            request,
+        ));
+        let asked = logins_at(&away).len() - before;
+        match answer {
+            Ok(answer) => assert_eq!((answer.status().as_u16(), asked), (200, 1), "{url}"),
+            Err(e) => {
+                assert_eq!(asked, 0, "{url}");
+                let want = format!("https: http://{}/end", away.address());
+                let e = e.to_string();
+                assert!(e.starts_with(REFUSED_REDIRECT) && e.ends_with(&want), "{e}");
+            }
+        }
+        asked == 1
+    };
+    let name = front.address.to_string();
+    for access in [Access::Pull, Access::Push, Access::PullImage] {
+        for at in &paths {
+            let https = format!("https://{name}{at}");
+            for method in ["GET", "HEAD", "PUT"] {
+                let by_digest = method == "GET" && at.ends_with(&digest);
+                let want = by_digest && access != Access::PullImage;
+                let got = send(&name, access, method, &https, false);
+                assert_eq!(got, want, "{access:?} {method} {at}");
+                // A token server can have any path.
+                assert!(!send(&name, access, method, &https, true), "{method} {at}");
+                // For a local registry, also a redirect of an https address goes on.
+                assert!(send("localhost:5000", access, method, &https, false));
+            }
+            let http = format!("http://{}{at}", home.address());
+            assert!(send("localhost:5000", access, "PUT", &http, false), "{at}");
+        }
+        let token = format!("https://{name}/token");
+        assert!(!send(&name, access, "GET", &token, true), "{access:?}");
+    }
+}
+
+#[test]
+fn only_a_local_registry_can_name_a_plain_http_address() {
+    let leaves =
+        |endpoint: &str, to: &str| leaves_https(endpoint, &reqwest::Url::parse(to).unwrap());
+    for to in [
+        "http://10.0.0.1/",
+        "http://127.0.0.1/",
+        "http://[::1]:5000/",
+        "HTTP://a.example",
+    ] {
+        for local in ["localhost:5000", "127.0.0.1", "[::1]:5000"] {
+            assert!(!leaves(local, to), "{local} {to}");
+        }
+        for remote in [
+            "ghcr.io",
+            "index.docker.io",
+            "127.0.0.2:5000",
+            "localhost.example",
+        ] {
+            assert!(leaves(remote, to), "{remote} {to}");
+        }
+    }
+    // No address range is refused over https.
+    assert!(!leaves("ghcr.io", "https://127.0.0.1/"));
 }
 
 // A blob store's address holds a signature in its query. No answer comes from these.

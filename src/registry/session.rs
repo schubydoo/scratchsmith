@@ -2,7 +2,8 @@
 //! token exchange at a checked realm, and the HTTP clients. The clients follow no redirect. `follow`
 //! and `probe_v2` do that, and an exchange that sends a login refuses one. A username and password
 //! and an identity token are both exchanged here for a bearer token. A Basic login goes to oci-client
-//! only through its token cache.
+//! only through its token cache. `leaves_https` says which address a request of an https registry may
+//! not go to.
 
 use super::{LastPut, CONTENT_DIGEST};
 use anyhow::{bail, Context, Result};
@@ -12,7 +13,7 @@ use oci_client::secrets::RegistryAuth;
 use oci_client::token_cache::RegistryTokenType;
 use oci_client::transport::{self, BoxError, EffectiveUrl, NoRedirect};
 use oci_client::{Client, Reference, RegistryOperation};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 /// What to do with a Docker-config credential. "No credential" resolves to a `RegistryAuth`
@@ -283,12 +284,14 @@ async fn hold_basic(client: &Client, reference: &Reference, auth: RegistryAuth) 
 
 /// The token that a registry with its token server elsewhere, as GitLab has, gives without a login.
 /// oci-client 0.20.0 asks only a realm that has the registry's own origin, or Docker Hub's. That
-/// rule protects a login, and no credential is sent here, so any realm will do. `None` leaves the
+/// rule protects a login, and no credential is sent here. But the answer counts: a token in it goes to
+/// the registry, and a warning quotes an error page. So the realm of an https registry, and each redirect
+/// from it, must be https (`leaves_https`). The host can be any. `None` leaves the
 /// token to oci-client: for Docker Hub and for a realm at the registry, where it also gets a new one
 /// when the first expires, and when the registry names no realm that can be asked, or its `/v2/` gives
-/// no answer. An error is a token server that gave no token. The caller must show it: oci-client then
-/// says only that it does not trust the realm. A redirect of the realm is followed, as
-/// `registry_transport` follows one for oci-client's own request.
+/// no answer. An error is a token server that gave no token, or an address that `leaves_https` refuses.
+/// The caller must show it: oci-client then says only that it does not trust the realm. A redirect of the
+/// realm is followed, as `registry_transport` follows one for oci-client's own request.
 async fn anonymous_token(
     http: &reqwest::Client,
     endpoint: &str,
@@ -297,8 +300,10 @@ async fn anonymous_token(
     if is_docker_hub(endpoint) {
         return Ok(None);
     }
-    let Ok(Probe::Answer { answer, .. }) = probe_v2(http, endpoint).await else {
-        return Ok(None);
+    let answer = match probe_v2(http, endpoint).await {
+        Ok(Probe::Answer { answer, .. }) => answer,
+        Ok(Probe::Refused(why)) => bail!(why),
+        Ok(Probe::Failed(_)) | Err(_) => return Ok(None),
     };
     let found = bearer_challenges(&answer);
     let Some(challenge) = first_with_realm(&found) else {
@@ -317,9 +322,15 @@ async fn anonymous_token(
     }
     url.query_pairs_mut().append_pair("scope", scope);
     let asked = shown(shown_url(&url).as_str());
+    if leaves_https(endpoint, &url) {
+        bail!(
+            "{endpoint} names the token server {asked}, which is not https; scratchsmith asks only \
+             an https token server for a registry with https"
+        );
+    }
     let request = http.get(url).build().map_err(with_shown_url);
     let res = match request {
-        Ok(request) => follow(http, request).await,
+        Ok(request) => follow(http, request, Some(endpoint)).await,
         Err(e) => Err(e.into()),
     };
     let res = res
@@ -384,6 +395,7 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
                 answered = Some((answer, plain_hop, redirected || n > 0));
                 break;
             }
+            Ok(Probe::Refused(why)) => bail!(why),
             Err(failed) if n == 0 => return Err(anyhow::Error::msg(failed.why)),
             Ok(Probe::Failed(failed)) | Err(failed) => failed,
         };
@@ -451,6 +463,8 @@ enum Probe {
     },
     // No challenge, but a 429 or 5xx, or a redirect target that gave no answer.
     Failed(FailedProbe),
+    // A redirect that `leaves_https` refuses, so its target was not asked. Escaped for display.
+    Refused(String),
 }
 
 struct FailedProbe {
@@ -471,8 +485,9 @@ fn can_pass(e: &reqwest::Error) -> bool {
 
 // Ask `/v2/` for the auth challenge, with no login. A registry can redirect `/v2/` to the
 // address that holds its challenge, so the redirects are followed, by hand because the token
-// client follows none. An answer that already has a challenge is the last one. So is a redirect
-// with no `Location` that parses. An error when the registry itself gives no answer.
+// client follows none, and each target is checked before it is asked. An answer that already has a
+// challenge is the last one. So is a redirect with no `Location` that parses. An error when the
+// registry itself gives no answer.
 async fn probe_v2(
     http: &reqwest::Client,
     endpoint: &str,
@@ -503,6 +518,12 @@ async fn probe_v2(
         else {
             break;
         };
+        if leaves_https(endpoint, &next) {
+            return Ok(Probe::Refused(format!(
+                "asking {v2} for an auth challenge: {}",
+                refused_redirect(&next)
+            )));
+        }
         let followed = match http.get(next.clone()).send().await {
             Ok(followed) => followed,
             Err(e) => {
@@ -704,6 +725,12 @@ pub(super) fn registry_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
     let text = match err.downcast_ref() {
         // It displays as `Generic error: Some("...")`.
         Some(OciDistributionError::GenericError(Some(text))) => text.clone(),
+        // It displays its source, so the chain would say it twice.
+        Some(OciDistributionError::TransportError(e))
+            if e.to_string().starts_with(REFUSED_REDIRECT) =>
+        {
+            e.to_string()
+        }
         // Its text can quote the answer, which can be a token.
         Some(OciDistributionError::RegistryTokenDecodeError(_)) => NO_TOKEN.to_string(),
         _ => format!("{err:#}"),
@@ -974,6 +1001,27 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     }
 }
 
+/// Whether `to` is a plain http address and the registry `endpoint` is reached over https. Anyone on the
+/// path could write that answer, or read what is sent. Ask this before the request. For the requests of
+/// oci-client, `registry_transport` decides which ones it asks for. A loopback address is no exception, because the registry chose
+/// it and not the user. A local registry speaks http itself, so it can name any address.
+fn leaves_https(endpoint: &str, to: &reqwest::Url) -> bool {
+    to.scheme() == "http" && registry_scheme(endpoint) == "https"
+}
+
+/// The error for a redirect to `to` that `leaves_https` refuses. The address comes last, because an
+/// error is cut at its end.
+fn refused_redirect(to: &reqwest::Url) -> String {
+    format!(
+        "{REFUSED_REDIRECT}; make the server that sent it, or the proxy before it, redirect to \
+         https: {}",
+        shown(shown_url(to).as_str())
+    )
+}
+
+// How that error starts.
+pub(super) const REFUSED_REDIRECT: &str = "refusing a redirect from https to plain http";
+
 // `http` for a localhost registry (matching Docker's insecure-localhost default), `https`
 // otherwise — the string form of `registry_protocol`, for the URLs we build by hand.
 fn registry_scheme(registry: &str) -> &'static str {
@@ -1106,11 +1154,16 @@ fn with_shown_url(mut e: reqwest::Error) -> reqwest::Error {
 /// Send `request` with a client that follows no redirect, and follow its redirects here, as
 /// `redirected` says. A redirect that cannot be followed is the answer: one with no `Location` that
 /// parses, or for a streamed body, which scratchsmith never sends.
+///
+/// With `https_of`, the registry that the request is for, a redirect from https that `leaves_https`
+/// refuses is an error, and its target is not asked.
 async fn follow(
     client: &reqwest::Client,
     mut request: reqwest::Request,
+    https_of: Option<&str>,
 ) -> std::result::Result<reqwest::Response, BoxError> {
     let home = request.url().clone();
+    let https_of = https_of.filter(|_| home.scheme() == "https");
     let mut followed = 0;
     loop {
         let again = request.try_clone();
@@ -1124,6 +1177,9 @@ async fn follow(
         let (301 | 302 | 303 | 307 | 308, Some(to), Some(again)) = (status, to, again) else {
             return Ok(answer);
         };
+        if https_of.is_some_and(|endpoint| leaves_https(endpoint, &to)) {
+            return Err(refused_redirect(&to).into());
+        }
         if followed == REDIRECTS {
             let last = answer.url().origin().ascii_serialization();
             return Err(format!("{TOO_MANY_REDIRECTS}{last}").into());
@@ -1171,6 +1227,10 @@ fn redirected(
 /// oci-client marks its token requests `NoRedirect` to protect a login. One with no login is
 /// followed, because an anonymous token endpoint can redirect.
 ///
+/// For an https `endpoint`, `follow` refuses a redirect to plain http. Not for a read by digest, whose
+/// bytes oci-client compares with that digest, except in the pull of an image, where no released
+/// command depends on it.
+///
 /// `EffectiveUrl` is what oci-client needs to answer a 401 of the registry. The answer to a PUT goes
 /// to `last_put`, and oci-client gets no digest from it: it fails a push whose digest header is wrong
 /// or unknown to it, but the registry has the manifest by then, so scratchsmith compares it.
@@ -1180,6 +1240,7 @@ async fn registry_transport(
     client: reqwest::Client,
     last_put: LastPut,
     access: Access,
+    endpoint: Arc<str>,
     request: transport::Request,
 ) -> std::result::Result<transport::Response, BoxError> {
     let token = request.extensions().get::<NoRedirect>().is_some();
@@ -1190,12 +1251,19 @@ async fn registry_transport(
     let put = request.method() == reqwest::Method::PUT;
     // `/v2/<name>/blobs/<digest>`. A name can hold a part `blobs` too, but not at that place. The
     // registry chooses the address of the token server, so that one can look the same.
-    let blob = !token && request.uri().path().rsplit('/').nth(1) == Some("blobs");
+    let mut path = request.uri().path().rsplit('/');
+    let (name, kind) = (path.next().unwrap_or_default(), path.next());
+    let blob = !token && kind == Some("blobs");
+    // A tag holds no `:`.
+    let by_digest = blob || (!token && kind == Some("manifests") && name.contains(':'));
+    let any_scheme =
+        by_digest && request.method() == reqwest::Method::GET && access != Access::PullImage;
     let request = reqwest::Request::try_from(request)?;
     let answer = if stay {
         client.execute(request).await?
     } else {
-        follow(&client, request).await?
+        let https_of = (!any_scheme).then_some(&*endpoint);
+        follow(&client, request, https_of).await?
     };
     let url = answer.url().as_str().parse();
     let limit = access
@@ -1264,6 +1332,7 @@ fn registry_clients(endpoint: &str, access: Access) -> Result<Clients> {
         let registry = registry.build()?;
         let last_put = LastPut::default();
         let kept = last_put.clone();
+        let name: Arc<str> = endpoint.into();
         let config = ClientConfig {
             protocol: registry_protocol(endpoint),
             ..Default::default()
@@ -1272,7 +1341,8 @@ fn registry_clients(endpoint: &str, access: Access) -> Result<Clients> {
             registry: Client::new_with_transport(
                 config,
                 tower::service_fn(move |request| {
-                    registry_transport(registry.clone(), kept.clone(), access, request)
+                    let name = name.clone();
+                    registry_transport(registry.clone(), kept.clone(), access, name, request)
                 }),
             ),
             http: http.build()?,
