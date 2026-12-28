@@ -342,10 +342,24 @@ fn a_token_server_that_gives_no_anonymous_token_is_named_with_its_reason() {
 // Serve a linux/amd64 image in `app`, as a source for `index`, with the tag `amd64`. Returns its
 // digest.
 async fn mount_index_source(server: &wiremock::MockServer) -> String {
+    mount_index_source_of(server, 0, 0).await
+}
+
+// As `mount_index_source`, with the manifest and the config filled up with spaces to these sizes.
+async fn mount_index_source_of(
+    server: &wiremock::MockServer,
+    manifest_size: usize,
+    config_size: usize,
+) -> String {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
-    let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", common::sha256_hex(config));
+    let pad = |json: String, size: usize| {
+        let spaces = size.saturating_sub(json.len());
+        json + &" ".repeat(spaces)
+    };
+    let config = r#"{"architecture":"amd64","os":"linux"}"#.to_string();
+    let config = pad(config, config_size);
+    let config_digest = format!("sha256:{}", common::sha256_hex(config.as_bytes()));
     let child = serde_json::json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.manifest.v1+json",
@@ -357,10 +371,11 @@ async fn mount_index_source(server: &wiremock::MockServer) -> String {
         "layers": [],
     })
     .to_string();
+    let child = pad(child, manifest_size);
     let child_digest = format!("sha256:{}", common::sha256_hex(child.as_bytes()));
     let manifest = ResponseTemplate::new(200)
         .set_body_raw(child, "application/vnd.oci.image.manifest.v1+json");
-    let blob = ResponseTemplate::new(200).set_body_bytes(config.to_vec());
+    let blob = ResponseTemplate::new(200).set_body_bytes(config);
     for (at, answer) in [
         ("/v2/app/manifests/amd64".to_string(), manifest.clone()),
         (format!("/v2/app/manifests/{child_digest}"), manifest),
@@ -373,6 +388,74 @@ async fn mount_index_source(server: &wiremock::MockServer) -> String {
             .await;
     }
     child_digest
+}
+
+// Run `index` for the source with the tag `amd64` at `server`, with no login. Returns the exit code and
+// stderr.
+fn index_anonymously(server: &wiremock::MockServer) -> (Option<i32>, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = format!("{}/app", server.address());
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["index", &format!("{app}:1"), &format!("{app}:amd64")])
+        .env("HOME", tmp.path())
+        .env("DOCKER_CONFIG", tmp.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), stderr)
+}
+
+const ANSWER_LIMIT: usize = 16 * 1024 * 1024;
+
+#[test]
+fn an_index_source_with_a_manifest_or_config_over_16_mib_exits_1_and_names_the_limit() {
+    for (manifest, config, refused) in [
+        (ANSWER_LIMIT, ANSWER_LIMIT, None),
+        (ANSWER_LIMIT + 1, 0, Some(("the manifest", "the manifest"))),
+        (
+            0,
+            ANSWER_LIMIT + 1,
+            Some(("the config", "the image config")),
+        ),
+    ] {
+        let (rt, server) = mock_registry();
+        rt.block_on(mount_index_source_of(&server, manifest, config));
+        let (code, stderr) = index_anonymously(&server);
+        let puts = rt.block_on(server.received_requests()).unwrap();
+        let puts = puts.iter().filter(|r| r.method.as_str() == "PUT").count();
+        let want = refused.map_or_else(String::new, |(pulled, what)| {
+            format!(
+                "error: pulling {pulled} for {}/app:amd64: HTTP transport error: \
+                 refusing to read more than 16777216 bytes (16 MiB) of {what}\n",
+                server.address()
+            )
+        });
+        assert_eq!(stderr, want);
+        assert_eq!(code, Some(i32::from(refused.is_some())), "{stderr}");
+        assert_eq!(puts, usize::from(refused.is_none()), "{manifest} {config}");
+    }
+}
+
+// The registry has the image by then, and nothing reads the body of these answers.
+#[test]
+fn a_push_succeeds_whatever_the_size_of_the_answers() {
+    use wiremock::matchers::{method, path_regex};
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    rt.block_on(mount_index_source(&server));
+    for (verb, status) in [("POST", 202), ("PATCH", 202), ("PUT", 201)] {
+        let answer = wiremock::ResponseTemplate::new(status)
+            .insert_header("Location", "/upload")
+            .set_body_bytes(vec![b'x'; ANSWER_LIMIT + 1]);
+        let any = wiremock::Mock::given(method(verb)).and(path_regex("^/"));
+        rt.block_on(any.respond_with(answer).with_priority(1).mount(&server));
+    }
+    for (code, stderr) in [push_anonymously(&server, bin), index_anonymously(&server)] {
+        assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    }
 }
 
 #[test]

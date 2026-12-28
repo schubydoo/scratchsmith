@@ -620,6 +620,12 @@ anonymous access and the plain HTTP rule.
   press Ctrl-C. A slow transfer that still moves gives no warning. On a very slow connection, the end of
   an upload can give one, because scratchsmith does not see the data that the system still has to send.
 
+`index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
+config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.
+The answer to an upload or to the push of a manifest can have any size. `unpack` has a
+[lower limit](inspect.md#the-limits-of-unpack) of 4 MiB for these files in an archive. See
+[Security changes](security-changes.md#a-manifest-or-image-config-over-16-mib-from-a-registry).
+
 If the host has no CA certificate store that works, such as a minimal container, `--push`,
 `index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
 warning when they do. To use your own certificates, set `SSL_CERT_FILE`. `pack github` follows the
@@ -727,7 +733,8 @@ covers scratchsmith's own messages. A message of cosign that scratchsmith passes
 cosign wrote them.
 
 scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
-fails.
+fails. For an anonymous token at Docker Hub, or at a token server at the registry's own address, the limit
+is 16 MiB.
 
 </details>
 

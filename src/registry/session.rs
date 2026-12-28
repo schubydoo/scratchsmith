@@ -4,10 +4,14 @@
 //! and an identity token are both exchanged here for a bearer token. A Basic login goes to oci-client
 //! only through its token cache. `leaves_https` says which address a request of an https registry may
 //! not go to. A bearer token from here is renewed here too (`Held`), because oci-client cannot do it.
-//! `silence` warns about a registry that does not answer.
+//! `silence` warns about a registry that does not answer, and `capped` limits what is held of an answer.
 
+mod capped;
 mod silence;
 
+pub(super) use self::capped::OVER_LIMIT;
+
+use self::capped::Capped;
 use self::silence::Silence;
 use super::{LastPut, CONTENT_DIGEST};
 use anyhow::{bail, Context, Result};
@@ -200,9 +204,9 @@ impl Access {
         }
     }
 
-    // The most that an answer may hold, except a blob, which its reader bounds. oci-client reads
-    // each other answer whole into memory. Only for a pull that no released command makes, because
-    // the limit would refuse a manifest that `verify` and `index` accept.
+    // The most that an answer may hold in the pull of an image, except a blob, which its reader bounds.
+    // oci-client reads each other answer whole into memory. The other sessions have `capped`, whose
+    // limit is higher: this one would refuse a manifest that `verify` and `index` accept.
     fn answer_limit(self) -> Option<usize> {
         match self {
             Access::PullImage => usize::try_from(crate::unpack::MAX_JSON_BYTES).ok(),
@@ -1446,7 +1450,9 @@ fn redirected(
 /// to `last_put`, and oci-client gets no digest from it: it fails a push whose digest header is wrong
 /// or unknown to it, but the registry has the manifest by then, so scratchsmith compares it.
 ///
-/// `access` can limit an answer (`Access::answer_limit`).
+/// Each answer has a limit on what is read of it: `Access::answer_limit` in the pull of an image, else
+/// `capped::LIMIT`, also for a blob, because only the config of an `index` source is one. Past it, a
+/// success is an error, and a failure keeps its status and loses the rest of its text.
 ///
 /// If the registry itself refuses a token that scratchsmith got (`Held`) with a 401, the request goes out
 /// once more with the next token. A 401 to that one is the answer.
@@ -1476,6 +1482,12 @@ async fn registry_transport(
     let blob = !token && kind == Some("blobs");
     // A tag holds no `:`.
     let by_digest = blob || (!token && kind == Some("manifests") && name.contains(':'));
+    let what = match kind {
+        _ if token => "the answer of the token server",
+        Some("manifests") => "the manifest",
+        Some("blobs") => "the image config",
+        _ => "the answer of the registry",
+    };
     let any_scheme =
         by_digest && request.method() == reqwest::Method::GET && access != Access::PullImage;
     let mut request = reqwest::Request::try_from(request)?;
@@ -1518,7 +1530,8 @@ async fn registry_transport(
         }
         head.map(|()| transport::Body::from(body))
     } else {
-        silence::body(answer, silence)
+        let refuse = answer.status().is_success().then_some(what);
+        silence::body(answer, silence).map(|body| transport::Body::wrap(Capped::new(body, refuse)))
     };
     if let Ok(url) = url {
         answer.extensions_mut().insert(EffectiveUrl(url));

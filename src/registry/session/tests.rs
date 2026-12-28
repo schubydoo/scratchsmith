@@ -2612,6 +2612,129 @@ fn an_upload_that_stops_gives_a_warning_and_can_go_on() {
     assert!(said.is_some_and(|s| s.contains("taken no data for 1 seconds")));
 }
 
+// What oci-client reads of an answer with no end to a GET of `at`: its status, and the size of each
+// part or the error. The answer starts with `status` and `header`.
+fn read_endless(
+    at: &str,
+    status: &'static str,
+    header: &'static str,
+) -> (u16, std::result::Result<Vec<usize>, String>) {
+    use std::io::Write;
+    let (address, server) = one_connection(move |mut conn| {
+        read_head(&mut conn);
+        let mut part = vec![b' '; 1 << 16];
+        if header.contains("chunked") {
+            part = [b"10000\r\n", part.as_slice(), b"\r\n"].concat();
+        }
+        write!(conn, "HTTP/1.1 {status}\r\n{header}\r\n\r\n").unwrap();
+        // The client closes the connection. The end here is for a client that does not.
+        let sent = (0..16 * capped::LIMIT / part.len())
+            .take_while(|_| conn.write_all(&part).is_ok())
+            .count();
+        // What is over the limit waits in the socket buffers.
+        assert!(sent * part.len() < 4 * capped::LIMIT, "{sent} parts sent");
+    });
+    let session = transport_with(plain_client(), Access::Push, &address, SECOND);
+    let request = http::Request::builder()
+        .uri(format!("http://{address}{at}"))
+        .body(transport::Body::empty())
+        .unwrap();
+    let got = block_on(async {
+        let answer = registry_transport(session, request).await.unwrap();
+        let status = answer.status().as_u16();
+        let mut body = answer.into_body();
+        let mut parts = Vec::new();
+        while let Some(frame) = std::future::poll_fn(|cx| {
+            http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)
+        })
+        .await
+        {
+            match frame {
+                Ok(frame) => parts.push(frame.into_data().unwrap().len()),
+                Err(e) => return (status, Err(e.to_string())),
+            }
+        }
+        (status, Ok(parts))
+    });
+    server.join().unwrap();
+    got
+}
+
+#[test]
+fn an_answer_with_no_end_is_read_up_to_the_limit_whatever_its_length_says() {
+    for header in [
+        "Content-Length: 1099511627776",
+        "Transfer-Encoding: chunked",
+        "Connection: close",
+    ] {
+        for (at, what) in [
+            ("/v2/app/manifests/1", "the manifest"),
+            ("/v2/app/blobs/sha256:0", "the image config"),
+            ("/v2/", "the answer of the registry"),
+        ] {
+            let want = format!("refusing to read more than 16777216 bytes (16 MiB) of {what}");
+            assert_eq!(
+                read_endless(at, "200 OK", header),
+                (200, Err(want)),
+                "{at} {header}"
+            );
+        }
+        // A failure stays one, with its status, and its text is cut.
+        assert_eq!(
+            read_endless("/v2/app/manifests/1", "404 Not Found", header),
+            (404, Ok(vec![capped::LIMIT])),
+            "{header}"
+        );
+    }
+}
+
+// oci-client asks for the token itself if the token server is at the registry.
+#[test]
+fn a_token_answer_over_the_limit_is_refused_and_named() {
+    let server = block_on(MockServer::start());
+    let challenge = format!("Bearer realm=\"{}/token\"", server.uri());
+    let token = |size: usize| {
+        let mut body = br#"{"token":"t"}"#.to_vec();
+        body.resize(size, b' ');
+        ResponseTemplate::new(200).set_body_bytes(body)
+    };
+    let reference: Reference = format!("{}/app:1", server.address()).parse().unwrap();
+    let asked = |size| {
+        block_on(async {
+            server.reset().await;
+            Mock::given(path("/token"))
+                .respond_with(token(size))
+                .mount(&server)
+                .await;
+            Mock::given(header("Authorization", "Bearer t"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            Mock::given(method("HEAD"))
+                .respond_with(
+                    ResponseTemplate::new(401)
+                        .insert_header("WWW-Authenticate", challenge.as_str()),
+                )
+                .mount(&server)
+                .await;
+            let clients = registry_clients(reference.resolve_registry(), Access::Push).unwrap();
+            let client = clients.registry;
+            client
+                .store_auth_if_needed(reference.resolve_registry(), &RegistryAuth::Anonymous)
+                .await;
+            client
+                .blob_exists(&reference, "sha256:0")
+                .await
+                .map_err(|e| blob_check_failure(e).shown)
+        })
+    };
+    assert!(asked(capped::LIMIT).unwrap());
+    assert_eq!(
+        asked(capped::LIMIT + 1).unwrap_err(),
+        "refusing to read more than 16777216 bytes (16 MiB) of the answer of the token server"
+    );
+}
+
 // Read an answer whose server waits `pause` before each of its 4 parts. The reader waits `own` after
 // the first part. Returns the last warning.
 fn download_slowly(pause: Duration, own: Duration) -> Option<String> {
@@ -2626,12 +2749,12 @@ fn download_slowly(pause: Duration, own: Duration) -> Option<String> {
         }
     });
     let session = transport_with(plain_client(), Access::Pull, &address, SECOND);
-    let request = request_to(&address, "GET", "");
+    let request = reqwest::Request::try_from(request_to(&address, "GET", "")).unwrap();
     let read = block_on(async {
-        let mut body = registry_transport(session.clone(), request)
-            .await
-            .unwrap()
-            .into_body();
+        // Below `capped`, which reads all parts without a pause of its own.
+        let silence = session.silence.as_ref();
+        let answer = silence::execute(&session.client, request, silence).await;
+        let mut body = silence::body(answer.unwrap(), silence).into_body();
         let mut read = 0;
         while let Some(frame) = std::future::poll_fn(|cx| {
             http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)
