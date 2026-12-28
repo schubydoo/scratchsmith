@@ -26,98 +26,6 @@ To push the image to a registry, see [Push to GHCR and sign](#push-to-ghcr-and-s
 on a vulnerability, a library or a size, see
 [Security gates in CI](check-image.md#security-gates-in-ci).
 
-`sbom: true` needs syft, which a GitHub-hosted runner does not have. Install it in an earlier step:
-
-```yaml
-- uses: anchore/sbom-action/download-syft@<sha>    # pin it, as with every action
-- uses: schubydoo/scratchsmith@v<ver>
-  with:
-    binary: ./dist/app
-    sbom: true                 # writes sbom.json
-```
-
-A musl binary (x86_64 only) packs the same way, but `pack` reads its libraries from the runner,
-so the runner needs musl's loader at `/lib/ld-musl-x86_64.so.1`. On an Ubuntu runner, install
-the `musl` package in an earlier step. See [Pack a musl binary](platforms.md#pack-a-musl-binary).
-musl needs scratchsmith v2.3.0 or later.
-
-To pack an arm64 glibc binary on an amd64 runner (or the other way round), set `sysroot` to a
-root of the binary's architecture, such as the one the `gcc-aarch64-linux-gnu` package
-installs:
-
-```yaml
-- run: sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-- uses: schubydoo/scratchsmith@v<ver>
-  with:
-    binary: ./dist/app-arm64
-    sysroot: /usr/aarch64-linux-gnu
-```
-
-With `smoke`, the runner also needs an emulator for that architecture, which
-`docker/setup-qemu-action` registers. See
-[Pack for another architecture](platforms.md#pack-for-another-architecture).
-`sysroot` needs scratchsmith v2.4.0 or later.
-
-Ten inputs take **one value per line**: `cmd`, `env`, `label`, `healthcheck`, `add-file`,
-`add-binary`, `locale`, `include`, `deny`, and `require`. Set image metadata, gate on vulnerabilities, or cap
-the size:
-
-```yaml
-- uses: schubydoo/scratchsmith@v<ver>
-  with:
-    binary: ./dist/app
-    env: |
-      LANG=C.UTF-8
-    workdir: /data
-    label: |
-      org.opencontainers.image.source=https://github.com/you/app
-      role=api
-    healthcheck: |
-      ${{ github.workspace }}/dist/app
-      --health
-    scan: true
-    scan-fail-on: high        # needs grype on the runner, see Security gates in GitHub Actions
-    max-size: 25MB
-```
-
-To install grype, see
-[Security gates in GitHub Actions](check-image.md#security-gates-in-github-actions).
-
-From v2.7.2, grype does not read a `.grype.yaml` of your repository. Only its `fail-on-severity` still counts, like
-`scan-fail-on`. To have grype read the whole file, set `GRYPE_CONFIG: .grype.yaml` in the `env` of the
-step. See [The configuration of syft and grype](check-image.md#the-configuration-of-syft-and-grype).
-
-The binary is staged at its real absolute path on the runner, and that path is also the default
-entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short one like `/app`.
-
-The action packs a file. It has no input for a source, so it does not run `pack go` or
-`pack github`. To pack a Go program from its module in a workflow, set up Go, install the CLI (see
-[Installation](installation.md)) and run it in a `run` step, or build the program first and
-pass its path as `binary`:
-
-```yaml
-- uses: actions/setup-go@<sha>    # pin it, as with every action
-  with:
-    go-version: stable
-- uses: sigstore/cosign-installer@<sha>    # so that install.sh also checks the signature of the release
-- run: |
-    curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v<ver>/install.sh \
-      | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
-    echo "$RUNNER_TEMP/scratchsmith" >> "$GITHUB_PATH"
-- run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
-```
-
-Use `pack go` only for a module you trust, with or without `--cgo`. The job log or the image
-can get parts of any text file that the job can read. With `--cgo`, C code can copy any file that the job
-can read into the image as a whole, for example a registry login that an earlier step wrote.
-[Go and GitHub sources](pack-go.md#fetch-and-pack-a-go-module) has the details. From v2.7.0,
-[`--cgo --cgo-confine`](pack-go.md#build-with-cgo) limits what the build can read, and keeps a
-`GITHUB_TOKEN` in the job's environment from the build.
-
-`pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
-The script comes from that release's tag too, not `main`, so a later change to it cannot
-change what the job runs.
-
 ## Push to GHCR and sign
 
 This workflow packs, pushes and signs an image for each version tag:
@@ -162,13 +70,11 @@ jobs:
 - The program keeps its path on the runner, such as `/home/runner/work/app/app/dist/app`, and that path is
   the entrypoint of the image. A healthcheck or an `entrypoint` must name it. In the workflow, write it as
   `${{ github.workspace }}/dist/app`.
-- The action installs cosign for you. If `TUF_MIRROR` or `TUF_ROOT` is set for its step, and does not work
-  or serves another Sigstore, the check of a good release fails too. The error names the variable. Set it
-  only on other steps.
+- The action installs cosign for you.
 - You can pin each action to a commit SHA. The scratchsmith action then also needs `version`, as the start
   of this page says.
-- Read the image with its digest from the field `signed` in the output `report`. The output `image`
-  is empty with `--push`.
+- To get the image reference with its digest, read the field `signed` of the output `report`, as the last step
+  above does. The output `image` is empty with `--push`.
 - `smoke` does not work with `--push`. To test the image first, add this step before the one that pushes:
 
     ```yaml
@@ -199,6 +105,106 @@ To push with no signature, log in first and set the `push` input:
     binary: ./dist/app
     push: ghcr.io/${{ github.repository }}:latest   # must be lowercase: spell it out if the name has capitals
 ```
+
+## Write an SBOM in the workflow
+
+`sbom: true` needs syft, which a GitHub-hosted runner does not have. Install it in an earlier step:
+
+```yaml
+- uses: anchore/sbom-action/download-syft@<sha>    # pin it, as with every action
+- uses: schubydoo/scratchsmith@v<ver>
+  with:
+    binary: ./dist/app
+    sbom: true                 # writes sbom.json
+```
+
+## Set metadata, a scan gate and a size limit
+
+Ten inputs take **one value per line**: `cmd`, `env`, `label`, `healthcheck`, `add-file`,
+`add-binary`, `locale`, `include`, `deny`, and `require`. Set image metadata, gate on vulnerabilities, or cap
+the size:
+
+```yaml
+- uses: schubydoo/scratchsmith@v<ver>
+  with:
+    binary: ./dist/app
+    env: |
+      LANG=C.UTF-8
+    workdir: /data
+    label: |
+      org.opencontainers.image.source=https://github.com/you/app
+      role=api
+    healthcheck: |
+      ${{ github.workspace }}/dist/app
+      --health
+    scan: true
+    scan-fail-on: high        # needs grype on the runner, see Security gates in GitHub Actions
+    max-size: 25MB
+```
+
+To install grype, see
+[Security gates in GitHub Actions](check-image.md#security-gates-in-github-actions).
+
+From v2.7.2, grype does not read a `.grype.yaml` of your repository. Only its `fail-on-severity` still counts, like
+`scan-fail-on`. To have grype read the whole file, set `GRYPE_CONFIG: .grype.yaml` in the `env` of the
+step. See [The configuration of syft and grype](check-image.md#the-configuration-of-syft-and-grype).
+
+The binary is staged at its real absolute path on the runner, and that path is also the default
+entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short one like `/app`.
+
+## Pack a musl or an arm64 program
+
+A musl binary (x86_64 only) packs the same way, but `pack` reads its libraries from the runner,
+so the runner needs musl's loader at `/lib/ld-musl-x86_64.so.1`. On an Ubuntu runner, install
+the `musl` package in an earlier step. See [Pack a musl binary](platforms.md#pack-a-musl-binary).
+musl needs scratchsmith v2.3.0 or later.
+
+To pack an arm64 glibc binary on an amd64 runner (or the other way round), set `sysroot` to a
+root of the binary's architecture, such as the one the `gcc-aarch64-linux-gnu` package
+installs:
+
+```yaml
+- run: sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+- uses: schubydoo/scratchsmith@v<ver>
+  with:
+    binary: ./dist/app-arm64
+    sysroot: /usr/aarch64-linux-gnu
+```
+
+With `smoke`, the runner also needs an emulator for that architecture, which
+`docker/setup-qemu-action` registers. See
+[Pack for another architecture](platforms.md#pack-for-another-architecture).
+`sysroot` needs scratchsmith v2.4.0 or later.
+
+## Run pack go in a workflow
+
+The action packs a file. It has no input for a source, so it does not run `pack go` or
+`pack github`. To pack a Go program from its module in a workflow, set up Go, install the CLI (see
+[Installation](installation.md)) and run it in a `run` step, or build the program first and
+pass its path as `binary`:
+
+```yaml
+- uses: actions/setup-go@<sha>    # pin it, as with every action
+  with:
+    go-version: stable
+- uses: sigstore/cosign-installer@<sha>    # so that install.sh also checks the signature of the release
+- run: |
+    curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v<ver>/install.sh \
+      | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
+    echo "$RUNNER_TEMP/scratchsmith" >> "$GITHUB_PATH"
+- run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
+```
+
+Use `pack go` only for a module you trust, with or without `--cgo`. The job log or the image
+can get parts of any text file that the job can read. With `--cgo`, C code can copy any file that the job
+can read into the image as a whole, for example a registry login that an earlier step wrote.
+[Go and GitHub sources](pack-go.md#fetch-and-pack-a-go-module) has the details. From v2.7.0,
+[`--cgo --cgo-confine`](pack-go.md#build-with-cgo) limits what the build can read, and keeps a
+`GITHUB_TOKEN` in the job's environment from the build.
+
+`pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
+The script comes from that release's tag too, not `main`, so a later change to it cannot
+change what the job runs.
 
 ## Inputs
 
@@ -288,6 +294,10 @@ the `packages` input to `none`.
 | `require` | | If a listed library does not ship, the pack fails. One per line. See [Check the image](check-image.md#gate-on-libraries). |
 | `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not with `output`. See [the rules](#push). |
 | `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended. See [the rules](#args). A `--config` file passed here runs its `[hooks]` commands on the runner. |
+
+Only if you use your own Sigstore mirror: do not set `TUF_MIRROR` or `TUF_ROOT` for the step of the action. If
+the variable does not work or serves another Sigstore, the check of a good scratchsmith release fails. The
+error names the variable. Set it only on other steps.
 
 ## Outputs
 
