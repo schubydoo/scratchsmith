@@ -180,7 +180,7 @@ fn each_program_loads_the_copy_it_resolved_to_in_an_arm64_image() {
 
 // glibc's loader compares a number in a library name as a C `int`, which wraps, and searches the cache by
 // that order. The program finds each library over a link in RUNPATH that the image lacks, so only through
-// the cache. In the order of the full numbers, the loader does not find the first name beside the third.
+// the cache. In the order of the full numbers, the loader misses a name of the list in the file.
 #[test]
 fn the_loader_finds_each_library_with_a_number_past_int() {
     let tmp = tempfile::tempdir().unwrap();

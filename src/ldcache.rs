@@ -75,8 +75,8 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 /// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf`
 /// that lists `conf_dirs`, in its file format, less an entry that leads to a file of another type,
 /// which ld.so refuses. Names with a number past a C `int` can be in another order than `ldconfig`
-/// gives them, in which ld.so finds more of them. Like `ldconfig`, it creates a missing soname link,
-/// or replaces a wrong one, next to a library whose file name is not its soname.
+/// gives them, in which ld.so usually finds more of them. Like `ldconfig`, it creates a missing
+/// soname link, or replaces a wrong one, next to a library whose file name is not its soname.
 ///
 /// # Errors
 ///
@@ -190,8 +190,8 @@ fn sort_by_soname<T>(
 ) {
     let compare = |a: &T, b: &T| libcmp(soname(b), soname(a), signed).then_with(|| then(a, b));
     if rows.iter().any(|row| number_wraps(soname(row))) {
-        // With two numbers 2^31 apart, `libcmp` puts each name before the other. The numbers decide
-        // then, not the places of the rows, so that equal names stay together.
+        // If the first numbers that differ are 2^31 apart, `libcmp` puts each name before the other.
+        // The numbers decide then, not the places of the rows, so that equal names stay together.
         let compare = |a: &T, b: &T| match compare(a, b) {
             Ordering::Less if compare(b, a).is_lt() => numbers(soname(b)).cmp(numbers(soname(a))),
             order => order,
