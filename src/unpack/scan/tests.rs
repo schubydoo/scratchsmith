@@ -1051,7 +1051,8 @@ fn a_marker_beneath_a_file_that_the_layer_replaced_deletes_nothing() {
 // (TASK-1016). Each tree is the one that podman shows with overlay storage, if that can load the layer.
 // It cannot load `n/.wh.q` with `.wh.n`, `d/n/.wh.q` before `.wh.d`, nor the four rows where an entry
 // beneath `z` comes before a marker. A warning says where its vfs storage can show another tree. A row
-// with a plain marker beneath the file `low` has none, although vfs refuses it.
+// with a plain marker beneath the file `low` has none, although vfs refuses it, unless a marker before
+// it deletes `low`.
 #[test]
 fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
     use tar::EntryType::{Directory, Symlink};
