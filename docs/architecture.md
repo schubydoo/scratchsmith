@@ -98,7 +98,8 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   warn that the loader will not load it. [3.0 refuses the file](deprecations.md#library-of-another-architecture).
   The search also skips a library of the other byte order or, for a 32-bit ARM binary, of the other float
   type (hard or soft), as the `ld.so` of Debian does. If there is no better copy, that file stages with
-  no warning. An ARM library that names no float type fits both.
+  no warning. If the better copy needs a library that is missing, or is refused, the file also stages, with
+  a warning. An ARM library that names no float type fits both.
 - **A sysroot.** Platforms says
   [how paths under the root are read](platforms.md#how-scratchsmith-reads-paths-under-the-root).
 
@@ -369,7 +370,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    its last two parts. Under a `--sysroot` root, the file has
    [a limit of 1 MiB](security-changes.md#sysroot-musl-path-file-past-its-limit). With no such file, it
    is `/lib:/usr/local/lib:/usr/lib`. When the system path finds a library outside those defaults, the
-   image gets its own path file that lists that directory and the defaults. If an added program gives the loader another name, its path file is another one.
+   image gets its own path file that lists that directory and the defaults. If an added program gives
+   the loader another name, its path file is another one.
 7. **"Already loaded" goes by file name.** musl never reads `DT_SONAME`. A name matches an
    object found under the same file name, or the same file by device and inode.
 8. **A glibc libc is not loaded.** musl takes a library that defines `__libc_start_main` and

@@ -323,8 +323,10 @@ pub struct Resolution {
     /// report. Also, if only the old order finds every library (`walk_in_order`), each library that
     /// the loader's order misses, or the file that it meets and that is refused. For musl, also those
     /// of `MuslWalk::opened_in`. For glibc, also each file outside the `--sysroot` root that `Outside`
-    /// refuses while another copy of the name ships, and each search path entry through a file
-    /// (`GapKind::ThroughFile`) that leads to a library.
+    /// refuses while another copy of the name ships, each search path entry through a file
+    /// (`GapKind::ThroughFile`) that leads to a library, and each copy that ld.so skips but the walk
+    /// keeps, because the one that ld.so takes lacks a library or is refused (`Rules::Of292`). With a
+    /// `--sysroot` root, also each needed name or loader path that ends in `/` or `/.` after a file.
     pub arch_warnings: Vec<String>,
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
     /// standard error too.
@@ -1320,7 +1322,7 @@ impl Opener {
         let how = (program.keeps_host_dir, true, Order::AsLoaded);
         let root = (program.path.as_path(), info, info.needed.len());
         let start = LoadedAtStart::default();
-        let (_, at_start) = walk_glibc(root, how, sysroot, &[], start, &once)?;
+        let (_, at_start) = walk_glibc(root, how, sysroot, &[], &start, &once)?;
         Ok(Self {
             program: program.path.clone(),
             at_start,
@@ -1361,7 +1363,7 @@ impl Opener {
             let known = start.loaded.entry(name.clone());
             known.or_insert_with(|| file.clone());
         }
-        let walked = walk_glibc(root, how, sysroot, &[], start, &once)?;
+        let walked = walk_glibc(root, how, sysroot, &[], &start, &once)?;
         Ok(with_start(walked.0, library, &once))
     }
 }
@@ -2769,7 +2771,7 @@ fn walk_from(
             own_name,
             ..LoadedAtStart::default()
         };
-        let walked = walk_glibc(root, how, sysroot, &build_includes, start, source);
+        let walked = walk_glibc(root, how, sysroot, &build_includes, &start, source);
         walked.map(|(resolution, _)| resolution)
     })
 }
@@ -2857,7 +2859,7 @@ fn find_loader(
 // search as it is, because the image's ld.so.cache lists the directory and still loads the
 // library, so a pack that works today keeps working. The entry only earns a note. One exception:
 // `GapKind::ThroughFile` is searched last, or in its place if the libraries cannot all be found
-// otherwise (`How::old_files`), and earns a warning.
+// otherwise (`Rules::Of276`), and earns a warning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Gap {
     owner: PathBuf,

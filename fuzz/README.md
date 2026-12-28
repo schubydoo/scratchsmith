@@ -64,8 +64,8 @@ but one directory that holds libraries has an escape in its name.
 With `musl` set, the binary loads through `/lib/ld-musl-x86_64.so.1`, so the same graph runs
 the musl walk instead. `musl_path_file` writes the bytes of musl's search path file, and the
 target first checks that `parse_musl_path_file` splits them into absolute entries, each
-listed once, with no `:`, newline or NUL. The musl walk's note quotes a search path string, so the target checks that no note
-carries a character that breaks a line.
+listed once, with no `:`, newline or NUL. The musl walk's note quotes a search path string, so
+the target checks that no note carries a character that breaks a line.
 
 ## Functions with no target
 

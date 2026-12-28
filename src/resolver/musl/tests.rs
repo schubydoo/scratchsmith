@@ -2300,7 +2300,7 @@ fn a_program_outside_the_root_finds_the_libraries_beside_it() {
     }
 }
 
-// TASK-1106. Each copy that 2.9.2 found is still the one taken, and an entry that does not start with
+// TASK-1106. A name that the search under the root finds keeps that copy, and an entry that does not start with
 // `$ORIGIN` names no host directory.
 #[test]
 fn a_library_beside_a_program_outside_the_root_comes_last() {

@@ -1476,7 +1476,7 @@ impl<'a> MuslWalk<'a> {
             return Some((hit, Via::System(self.system[i].1.clone())));
         }
         // musl searches these in their place. Up to 2.9.2 the walk did not, so they come last: a
-        // library that it found then stays the same.
+        // name that the search under the root finds keeps that copy.
         object.for_children.lists().find_map(|path| {
             let (place, hit) = path.find_beside(root, name)?;
             Some((hit, Via::Own(path, place)))

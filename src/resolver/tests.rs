@@ -6751,17 +6751,17 @@ fn a_library_of_another_byte_order_or_float_type_is_the_last_choice() {
     }
 }
 
-// TASK-1106. ldconfig caches no library of another CPU, so ld.so goes on to the default folders.
+// TASK-1106. ld.so takes from the cache only a library for its own CPU, so it goes on to the default folders.
 #[test]
 fn a_copy_of_another_cpu_in_a_colon_dir_is_the_last_choice() {
     let x86 = elf(&[], &[], &[], None);
     let arm64 = elf_aarch64();
-    let got = copy_taken(
-        &x86,
-        &["/x:y"],
-        &[("x:y", arm64.clone()), ("usr/lib", x86.clone())],
-    );
-    assert_eq!(got, ("usr/lib".into(), vec![]));
+    // On x86_64, ldconfig lists the 32-bit x86 one, and ld.so skips it by its flags.
+    for other in [&arm64, &elf_32()] {
+        let copies = [("x:y", other.clone()), ("usr/lib", x86.clone())];
+        let got = copy_taken(&x86, &["/x:y"], &copies);
+        assert_eq!(got, ("usr/lib".into(), vec![]));
+    }
     // ldconfig caches this one by the name of its link. The walk takes it where it finds no other.
     let by_link = ElfInfo {
         soname: Some("libx.so.1".into()),
@@ -6795,6 +6795,90 @@ fn a_copy_of_another_cpu_in_a_colon_dir_is_the_last_choice() {
         };
         assert!(warning.contains("the only copy found, which is a 64-bit AARCH64"));
     }
+}
+
+// TASK-1106. 2.9.2 packed these with the copy that the loader skips, so 2.x must (COMPATIBILITY.md).
+#[test]
+fn the_copy_of_292_stays_if_the_fitting_one_lacks_a_library() {
+    let x86 = elf(&[], &[], &[], None);
+    let lacking = elf(&["libgone.so"], &[], &[], None);
+    let big = ElfInfo {
+        big_endian: true,
+        ..x86.clone()
+    };
+    let by_link = ElfInfo {
+        soname: Some("libx.so.1".into()),
+        ..lacking.clone()
+    };
+    for (runpaths, first, skipped, second, fitting, cpu) in [
+        (&["/b:/a"][..], "b", &big, "a", &lacking, false),
+        (&["/x:y"], "x:y", &elf_aarch64(), "usr/lib", &lacking, true),
+        (&["/x:y"], "x:y", &elf_32(), "usr/lib", &lacking, true),
+        (&["/x:y"], "x", &elf_32(), "x:y", &by_link, true),
+        (
+            &["/c:d", "/x:y"],
+            "x:y",
+            &elf_aarch64(),
+            "c:d",
+            &by_link,
+            true,
+        ),
+    ] {
+        let copies = [(first, skipped.clone()), (second, fitting.clone())];
+        let (taken, warnings) = copy_taken(&x86, runpaths, &copies);
+        assert_eq!(taken, first, "{warnings:?}");
+        // The one of another CPU has its deprecation warning, as in 2.9.2.
+        let (old, kept): (Vec<_>, Vec<_>) = warnings.iter().partition(|w| w.contains("3.0"));
+        assert_eq!(old.len(), usize::from(cpu), "{warnings:?}");
+        assert!(old.iter().all(|w| w.contains("a copy on the search path")));
+        let [kept] = &kept[..] else {
+            panic!("{warnings:?}");
+        };
+        assert!(kept.contains("which the loader skips"), "{kept}");
+        assert!(
+            kept.contains(&format!("{second}/libx.so, but with that copy")),
+            "{kept}"
+        );
+    }
+}
+
+// TASK-1106. As above, with real files: the later copy is no ELF, or damaged.
+#[test]
+fn the_copy_of_292_stays_if_the_fitting_one_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let program = |runpath: &str| {
+        let mut strtab = b"\0libx.so\0".to_vec();
+        let at = strtab.len() as u64;
+        strtab.extend(runpath.as_bytes());
+        strtab.push(0);
+        // DT_NEEDED and DT_RUNPATH.
+        dso_bytes(goblin::elf::header::EM_X86_64, [(1, 1), (29, at)], strtab)
+    };
+    let arm64 = dso_bytes(goblin::elf::header::EM_AARCH64, [], vec![0]);
+    let x86 = dso_bytes(goblin::elf::header::EM_X86_64, [], vec![0]);
+    let put = |path: &str, bytes: &[u8]| {
+        let at = root.join(path);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, bytes).unwrap();
+        at
+    };
+    let exe = put("exe", &program("/x:y"));
+    let skipped = put("x:y/libx.so", &arm64);
+    let run = || resolve(&exe, &Sysroot::new(root));
+    for bytes in [&b"no library"[..], &x86[..70]] {
+        put("usr/lib/libx.so", bytes);
+        let res = run().unwrap();
+        assert_eq!(res.libs[0].path, skipped);
+        assert_eq!(res.arch_warnings.len(), 2, "{:?}", res.arch_warnings);
+        assert_eq!(res.deprecated.len(), 1, "{:?}", res.deprecated);
+    }
+    let good = put("usr/lib/libx.so", &x86);
+    assert_eq!(run().unwrap().libs[0].path, good);
+    // Without the skipped copy, the refusal stays.
+    put("usr/lib/libx.so", b"no library");
+    fs::remove_file(&skipped).unwrap();
+    assert!(run().is_err());
 }
 
 #[test]
