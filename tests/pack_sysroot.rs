@@ -4417,6 +4417,28 @@ fn init_adds_the_loader_and_the_libraries_of_a_dynamic_tini() {
     assert!(own["after"].as_u64() < own["before"].as_u64(), "{own}");
 }
 
+// The folder of tini's loader does not make it a musl program.
+#[test]
+fn init_adds_a_glibc_loader_from_a_folder_named_for_musl() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let loader = "/opt/ld-musl-tools/ld.so";
+    std::fs::create_dir(root.at("opt/ld-musl-tools")).unwrap();
+    std::fs::copy(root.at(&root.libs[0]), root.at(loader)).unwrap();
+    let link = format!("-Wl,-rpath,/opt/own,--dynamic-linker={loader}");
+    root.tini("cc", &[&link]);
+    let (staged, _, warning) = root.rootfs("musl-folder", "app/prog", &["--init"]);
+    assert_eq!(warning, "");
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    std::fs::create_dir(staged.join("proc")).unwrap();
+    let mut run = in_rootfs(&staged, Path::new("/tini"));
+    let run = run.args(["--", "/app/prog"]).output().unwrap();
+    assert_eq!(run.status.code(), Some(7), "{}", text(&run));
+}
+
 // TASK-706. The package of a library that came with tini is in the report.
 #[test]
 fn init_libraries_have_their_package_in_the_report() {

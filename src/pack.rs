@@ -3383,7 +3383,7 @@ mod tests {
                     e_type: goblin::elf::header::ET_DYN,
                     pie: false,
                     no_open: false,
-                    loader_ends_at_nul: true,
+                    plain_loader: true,
                     libc: None,
                 }))
             }
@@ -3455,7 +3455,7 @@ mod tests {
             e_type: goblin::elf::header::ET_DYN,
             pie: false,
             no_open: false,
-            loader_ends_at_nul: true,
+            plain_loader: true,
             libc,
         };
         let versions = resolver::SymbolVersions {
@@ -3519,7 +3519,7 @@ mod tests {
             e_type: goblin::elf::header::ET_DYN,
             pie: false,
             no_open: false,
-            loader_ends_at_nul: true,
+            plain_loader: true,
             libc: None,
         };
         // Their walk pins what it read, as a real walk does, so the record survives only when
@@ -3572,7 +3572,7 @@ mod tests {
             e_type: goblin::elf::header::ET_DYN,
             pie: false,
             no_open: false,
-            loader_ends_at_nul: true,
+            plain_loader: true,
             libc: None,
         };
         theirs.objects.insert(

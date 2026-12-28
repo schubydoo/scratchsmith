@@ -5,7 +5,8 @@ use scratchsmith::ldcache::{TooManySonames, NAME_KEPT_MAX};
 // Fuzz the untrusted-ELF parsing path: arbitrary bytes -> dynamic-linking facts. Scratchsmith
 // is a "point it at any binary" tool, so a malformed ELF must return an error, never panic.
 fuzz_target!(|data: &[u8]| {
-    // The reader accepts what goblin's whole parse accepts, and reads the same facts.
+    // The reader accepts what goblin's whole parse accepts, and reads the same facts. Only
+    // the loader path can end earlier.
     scratchsmith::elf::assert_reads_as_goblin(data);
     // The byte-level DT_SONAME check that runs on every staged ELF before the host's ldconfig.
     let whole = scratchsmith::ldcache::climbing_soname(data);
@@ -141,7 +142,7 @@ fn one_reading(data: &[u8]) {
     let path = of(PT_INTERP)
         .next()
         .and_then(|ph| data.get(ph.file_range()));
-    let path = path.and_then(|path| path.strip_suffix(b"\0"));
+    let path = path.and_then(|path| path.strip_suffix(b"\0")?.split(|b| *b == 0).next());
     assert!(
         path.is_none_or(|path| !path.starts_with(b"/") || std::str::from_utf8(path).is_ok()),
         "{path:?}"

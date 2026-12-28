@@ -16,7 +16,7 @@ use anyhow::{bail, Result};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::hash::{BuildHasher, RandomState};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -822,8 +822,7 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
 ///
 /// [`resolve`]: super::resolve
 pub(crate) struct MuslOpener {
-    interpreter: Option<String>,
-    loader_name: Option<OsString>,
+    info: ElfInfo,
     program: PathBuf,
     loaded: MuslLoaded,
     inherited: MuslView,
@@ -892,8 +891,7 @@ impl MuslOpener {
             &mut Vec::new(),
         );
         Ok(Self {
-            interpreter: info.interpreter.clone(),
-            loader_name: info.loader_name.clone(),
+            info: info.clone(),
             program: path.to_path_buf(),
             loaded,
             inherited: MuslView::default().below(of_program(inherited, sysroot.root.path(), path)),
@@ -908,8 +906,7 @@ impl MuslOpener {
         once: &OnceSource,
     ) -> Result<Resolution> {
         // The library loads through the program's loader, which also names the path file.
-        info.interpreter.clone_from(&self.interpreter);
-        info.loader_name.clone_from(&self.loader_name);
+        info.take_loader(&self.info);
         let start = MuslStart {
             inherited: self.inherited.clone(),
             loaded: self.loaded.clone(),

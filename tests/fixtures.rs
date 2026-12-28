@@ -815,8 +815,9 @@ fn a_program_with_a_padded_loader_path_packs_and_starts() {
     for ((compile, loader), libc) in compilers.into_iter().zip(loaders).zip(["glibc", "musl"]) {
         let (app, other) = (dir.join(libc), dir.join(format!("{libc}-other")));
         with_loader_path(&other, compile, format!("{loader}\0").as_bytes());
-        for rest in ["\0\0\0\0", "ld-musl-\0"] {
-            with_loader_path(&app, compile, format!("{loader}\0{rest}").as_bytes());
+        for rest in [&b"\0\0\0\0"[..], b"ld-musl-\0", b"\xff\0"] {
+            let raw = [loader.as_bytes(), b"\0", rest].concat();
+            with_loader_path(&app, compile, &raw);
             check_loader(&app, &other, loader, libc);
         }
     }
@@ -887,6 +888,50 @@ fn a_loader_path_with_no_nul_at_its_end_reads_as_before() {
     let lint = json_of("lint", &app);
     assert_eq!(lint["libc"], "musl");
     assert_eq!(lint["fortify_detectable"], false);
+}
+
+// Nor one whose path is too long or ends like a folder. The walk of a root finds a file for each.
+#[test]
+fn a_loader_path_that_the_kernel_does_not_open_fails_as_before() {
+    let Some((bin, glibc)) = glibc_fixture().filter(|_| cc_available()) else {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    pack_rootfs(&root, &[bin.as_ref()]).unwrap(); // has the loader and libc
+    let folder = root.join("opt/ld-musl-tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(&glibc, folder.join("ld.so")).unwrap();
+    let (app, rootfs) = (base.join("app"), base.join("rootfs"));
+    let sysroot = format!("--sysroot={}", root.display());
+    let long = |size: usize| format!("/opt/ld-musl-tools/{}ld.so\0", "./".repeat((size - 25) / 2));
+    assert_eq!([long(4095).len(), long(4097).len()], [4095, 4097]);
+    for (raw, packs) in [
+        ("/opt/ld-musl-tools/ld.so\0".into(), true),
+        (long(4095), true),
+        (long(4097), false),
+        ("/opt/ld-musl-tools/ld.so/\0".into(), false),
+        ("/opt/ld-musl-tools/ld.so/.\0".into(), false),
+        (format!("{glibc}\0\0\0"), true),
+        (format!("{glibc}/\0\0\0"), false),
+        (format!("{glibc}/.\0\0\0"), false),
+    ] {
+        with_loader_path(&app, cc::<String>, raw.as_bytes());
+        let shown = &raw[..raw.len().min(40)];
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let pack = pack_rootfs(&rootfs, &[sysroot.as_ref(), app.as_ref()]);
+        assert_eq!(pack.is_ok(), packs, "{shown:?}: {pack:?}");
+        let mut graph = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        let graph = graph.args(["graph", &sysroot]).arg(&app).output().unwrap();
+        assert_eq!(graph.status.success(), packs, "{shown:?}: {graph:?}");
+        if packs && chroot_available() {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let status = in_rootfs(&rootfs, &app).output().unwrap().status;
+            assert_eq!(status.code(), Some(7), "{shown:?}");
+        }
+    }
 }
 
 // A dynamic musl program and its library, linked with an `$ORIGIN` RUNPATH, pack into a rootfs

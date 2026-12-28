@@ -73,7 +73,7 @@ impl LinkInfoSource for Tree {
             e_type: goblin::elf::header::ET_DYN,
             pie: false,
             no_open: false,
-            loader_ends_at_nul: true,
+            plain_loader: true,
             libc: None,
         }))
     }
