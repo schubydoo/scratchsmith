@@ -15,8 +15,8 @@ name: Docs
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
 # Scorecard). pip caching is deliberately NOT used (a cache-poisoning vector in
-# a publishing workflow; zizmor). The deploy job pushes via an explicit tokened
-# remote, not persisted checkout credentials (zizmor artipacked). Python deps are
+# a publishing workflow; zizmor). The deploy job pushes with the token that git gets
+# from gh, not persisted checkout credentials (zizmor artipacked). Python deps are
 # hash-pinned: docs/requirements.txt is a uv/pip-compile lockfile installed with
 # --require-hashes, so every transitive package is verified (Scorecard
 # Pinned-Dependencies). Bump via docs/requirements.in + recompile (Renovate).
@@ -124,10 +124,13 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # git asks gh for the token, and gh reads GH_TOKEN from the environment of the step that
+          # pushes, so each such step sets it and no git config holds it.
+          gh auth setup-git --hostname github.com
           git fetch origin gh-pages --depth=1 || true
       - name: Deploy
         env:
+          GH_TOKEN: ${{ github.token }} # for the push of mike
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
           PROMOTE: ${{ github.event.inputs.promote_to_latest }}
@@ -166,6 +169,8 @@ jobs:
             mike deploy --push --update-aliases dev
           fi
       - name: Update the redirects and llms.txt at the site root
+        env:
+          GH_TOKEN: ${{ github.token }} # for the push at the end
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -236,9 +241,12 @@ jobs:
           # Only in the artifact, not on gh-pages: the pages job reads it back from the live site.
           echo "$sha" > "$RUNNER_TEMP/gh-pages/deployed.txt"
           {
+            # safe-output: this script sets it to true or false
             echo "deploy=$deploy"
+            # safe-output: a commit that git rev-parse printed
             echo "sha=$sha"
             # deploy-pages fails on two artifacts of one name, and a re-run uploads a second one.
+            # safe-output: the runner sets a number
             echo "artifact=github-pages-$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

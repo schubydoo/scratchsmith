@@ -82,7 +82,9 @@ jobs:
           set -euo pipefail
           branch="rustsec-autofix"
           bot="scratchsmith-ci[bot]@users.noreply.github.com"
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # git asks gh for the token, and gh reads GH_TOKEN from this step's environment.
+          gh auth setup-git --hostname github.com
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
           # `--head` matches the branch name only, so a fork PR from a same-named branch also
           # matches, and auto-merge would land the fork's code. Keep only this repo's PR, and
           # address it by number from here on, never by branch name.

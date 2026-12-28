@@ -94,6 +94,7 @@ jobs:
               echo "::warning::couldn't query the release PR's pin state; skipping this push-triggered prepare (fail-closed) so a pinned release can't be downgraded. Re-dispatch knope-prepare to refresh, with override_version if the PR is pinned."
             fi
           fi
+          # safe-output: this script sets it to true or false
           echo "has=$has" >> "$GITHUB_OUTPUT"
           echo "pending changeset fragments: $count; override: '${OVERRIDE:-}'"
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2

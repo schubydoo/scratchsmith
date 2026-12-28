@@ -75,11 +75,14 @@ jobs:
           else
             tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName')"
           fi
-          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          # Bash matches the whole value, line breaks included.
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::refusing to act on non-release tag '$tag' (expected vMAJOR.MINOR.PATCH)"
             exit 1
           fi
+          # safe-output: the check above allows no line break
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # safe-output: a part of the same tag
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -136,7 +139,9 @@ jobs:
           git checkout -B "$branch"
           git add Formula/scratchsmith.rb
           git commit -m "chore: bump Homebrew formula to ${VERSION}"
-          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${branch}"
+          # git asks gh for the token, and gh reads GH_TOKEN from this step's environment.
+          gh auth setup-git --hostname github.com
+          git push --force "https://github.com/${GITHUB_REPOSITORY}.git" "HEAD:${branch}"
           # `--head` matches the branch name only, so a fork PR from a branch named like this one
           # matches too, and would stop the bump PR from being opened. Keep only this
           # repository's PR, and address it by number from here on (TASK-348 F52).

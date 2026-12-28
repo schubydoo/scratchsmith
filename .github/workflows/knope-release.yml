@@ -94,6 +94,7 @@ jobs:
             case "$release" in
               true|false)
                 echo "merge of the release PR: $release"
+                # safe-output: true or false, by this case
                 echo "release=$release" >> "$GITHUB_OUTPUT"
                 exit 0 ;;
             esac
