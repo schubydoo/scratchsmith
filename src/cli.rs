@@ -418,8 +418,8 @@ pub struct PackArgs {
     #[arg(long = "healthcheck", value_name = "CMD", allow_hyphen_values = true)]
     pub healthcheck: Vec<String>,
     /// Strip symbols from the binary and libraries (strip --strip-unneeded; for another
-    /// architecture, the target's binutils strip or llvm-strip). A file that --add-binary
-    /// names is not stripped, only the libraries that it needs.
+    /// architecture, the target's binutils strip or llvm-strip). Of a program from
+    /// --add-binary, only the libraries are stripped.
     #[arg(long)]
     pub strip: bool,
     /// Compress the packed binary with UPX (it self-decompresses at runtime). Not with

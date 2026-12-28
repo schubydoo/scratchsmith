@@ -268,7 +268,7 @@ the `packages` input to `none`.
 | `user` | *(empty: the non-root `65532:65532`)* | Image user `UID[:GID]`. A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `label` | | OCI image labels, one `KEY=VALUE` per line. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
-| `strip` | `false` | Strip symbols from the binary and libraries. A file that `add-binary` names is not stripped, only the libraries that it needs. |
+| `strip` | `false` | Strip symbols from the binary and libraries. Of a program from `add-binary`, only the libraries are stripped. |
 | `upx` | `false` | Compress the binary with UPX (needs `upx` on the runner). With `scan-fail-on`, `sbom` or `scan`, it is [refused or deprecated](configure-image.md#compress-with-upx). |
 | `smoke` | `false` | Run the built image once, and fail the job if the binary cannot start. Not with `output`, with `--push`, `--oci-archive` or `--no-build` in `args`, or with a `--config` file that sets `push`. See [Check the image](check-image.md#smoke-run-the-image). |
 | `sbom` | `false` | Generate an SBOM of the packed rootfs (needs `syft` on the runner). |

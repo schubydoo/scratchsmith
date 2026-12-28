@@ -33,7 +33,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `user` | `--user` | Image user `UID[:GID]`. Default: the non-root `65532:65532`. A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). A program from a source also gets [two labels](pack-go.md#fetch-and-pack-a-go-module) that name it. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
-| `strip` | `--strip` | Strip symbols from the binary and libraries. A file that `add-binary` names is not stripped, only the libraries that it needs. A non-ELF `--include` file ships unchanged. |
+| `strip` | `--strip` | Strip symbols from the binary and libraries. Of a program from `add-binary`, only the libraries are stripped. A non-ELF `--include` file ships unchanged. |
 | `upx` | `--upx` | Compress the packed binary with UPX (it self-decompresses at runtime). With `scan-fail-on`, `sbom` or `scan`, it is [refused or deprecated](configure-image.md#compress-with-upx). |
 | `smoke` | `--smoke` | Run the built image once, and fail the pack if the binary cannot start. Not with `push`, `--oci-archive` or `--no-build`. See [Check the image](check-image.md#smoke-run-the-image). |
 | `sbom` | `--sbom` | Write an SBOM of the packed rootfs (requires `syft`). |
