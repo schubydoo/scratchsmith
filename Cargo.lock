@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "scratchsmith"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "anyhow",
  "clap",
