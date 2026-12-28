@@ -145,7 +145,8 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
 - **If scratchsmith ends early.** A signal to scratchsmith acts on the build as on
   [any running tool](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Then
   scratchsmith removes the temporary directory it built into, `scratchsmith-go-*` in `$TMPDIR` (or
-  `/tmp`). The directory stays if that takes more than 2 seconds, or after a SIGKILL. Go's own
+  `/tmp`). It has 2 seconds for that, and up to 1 of them can go to the wait for a killed build to
+  end. What it cannot remove in that time stays, and so does the directory after a SIGKILL. Go's own
   `go-build*` directory can stay there too.
 
 </details>

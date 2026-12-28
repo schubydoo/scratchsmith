@@ -157,9 +157,9 @@ const TOOLS: &[Tool] = &[
 pub struct ToolStatus {
     pub name: &'static str,
     /// The tool's version (its `Version:` or `GitVersion:` line, else the first line) when
-    /// found; `None` when absent, or when its version command failed. `Some("no answer")` (tini:
-    /// then its path) when the tool did not answer within `PROBE_LIMIT`, with `limit` set to
-    /// `NO_ANSWER`.
+    /// found; `None` when absent, or when its version command failed (tini: then
+    /// `Some("version unknown")` and its path). `Some("no answer")` (tini: then its path) when the
+    /// tool did not answer within `PROBE_LIMIT`, with `limit` set to `NO_ANSWER`.
     pub version: Option<String>,
     pub purpose: &'static str,
     pub hint: &'static str,
@@ -215,7 +215,7 @@ fn render(statuses: &[ToolStatus], out: &mut impl Write) -> std::io::Result<()> 
             },
             None => writeln!(
                 out,
-                "  MISS  {:10} not found — {}; {}",
+                "  MISS  {:10} not found, or it failed — {}; {}",
                 status.name, status.purpose, status.hint
             )?,
         }
@@ -581,7 +581,7 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "  ok    strip      2.42  (shrink)\n\
              \x20 warn  rpm        4.11  (records) — too old\n\
-             \x20 MISS  docker     not found — load; install docker\n"
+             \x20 MISS  docker     not found, or it failed — load; install docker\n"
         );
     }
 

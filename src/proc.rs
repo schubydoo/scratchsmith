@@ -232,18 +232,24 @@ fn drain_relays(until: Instant) {
 
 /// The commands to try for an external tool, in order: the next one only if the start of the one
 /// before finds no program (`ErrorKind::NotFound`). The pack and `doctor` both take them from here, so
-/// that `doctor` finds no tool that the pack does not (TASK-1102). `--init` has `stager::find_tini`.
+/// that `doctor` finds no tool that the pack does not (TASK-1102). Two are not looked for here: tini,
+/// which has `stager::find_tini` for both, and the compiler that `$CC` names, which `doctor` does not
+/// check.
 pub(crate) fn tool_commands(name: &str) -> impl Iterator<Item = Command> {
     // Its folder is not always on PATH.
     let more: &[&str] = match name {
         "ldconfig" => &["/usr/sbin/ldconfig", "/sbin/ldconfig"],
         _ => &[],
     };
-    std::iter::once(tool(name)).chain(more.iter().map(Command::new))
+    std::iter::once(Command::new(name)).chain(more.iter().map(Command::new))
 }
 
 /// The command for an external tool that [`tool_commands`] looks for on PATH only.
 pub(crate) fn tool(name: &str) -> Command {
+    debug_assert!(
+        tool_commands(name).count() == 1,
+        "{name} has more places: use tool_commands"
+    );
     Command::new(name)
 }
 
@@ -620,12 +626,15 @@ impl Drop for DirAtSignal {
     }
 }
 
-// Again for a while on a failure: a thread of scratchsmith, or a child that is still ending, can
-// make a file in it meanwhile.
-fn remove_at_signal(dir: &std::path::Path) {
+// Again for a while for those that fail: a thread of scratchsmith, or a child that is still ending,
+// can make a file in one meanwhile. Each gets a try first, so one that cannot go does not keep the rest.
+fn remove_at_signal(mut dirs: Vec<std::path::PathBuf>) {
     let until = Instant::now() + GRACE;
-    while let Err(e) = crate::tempdir::remove(dir) {
-        if e.kind() == std::io::ErrorKind::NotFound || Instant::now() >= until {
+    loop {
+        dirs.retain(|dir| {
+            crate::tempdir::remove(dir).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+        });
+        if dirs.is_empty() || Instant::now() >= until {
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -644,9 +653,7 @@ fn remove_dirs(children: Vec<rustix::process::Pid>) {
         while !left.is_empty() && Instant::now() < until && children.iter().any(|&pid| alive(pid)) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        for dir in &left {
-            remove_at_signal(dir);
-        }
+        remove_at_signal(left);
         drop(done);
     });
     if started.is_ok() {
@@ -1774,6 +1781,14 @@ pub(crate) mod tests {
         drop(routed);
     }
 
+    // Else `doctor` would find a tool in a place that the pack skips (TASK-1102).
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "ldconfig has more places")]
+    fn a_tool_with_more_places_is_not_started_from_path_alone() {
+        let _ = tool("ldconfig");
+    }
+
     const DIRS_AT_SIGNAL: &str = "SCRATCHSMITH_TEST_DIRS_AT_SIGNAL";
 
     // The child half of the test below: `DIRS` belongs to the whole process.
@@ -1782,7 +1797,18 @@ pub(crate) mod tests {
         if std::env::var_os(DIRS_AT_SIGNAL).is_none() {
             return;
         }
-        let dir = DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp")).unwrap();
+        let make = || DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp")).unwrap();
+        // The first one cannot be removed (root can), and must not keep the other from its removal.
+        let blocked = make();
+        let locked = blocked.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("file"), "x").unwrap();
+        let mode = |mode| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+            std::fs::set_permissions(&locked, mode)
+        };
+        mode(0o000).unwrap();
+        let dir = make();
         std::fs::write(dir.path().join("file"), "x").unwrap();
         // TASK-992: with more levels than the process may open files.
         std::fs::create_dir_all(dir.path().join("d/".repeat(200))).unwrap();
@@ -1802,7 +1828,12 @@ pub(crate) mod tests {
         remove_dirs(vec![Pid::from_child(&child)]);
         // `alive` reaped it already.
         let _ = child.wait();
-        assert!(!dir.path().exists());
+        // So that the drop can remove it.
+        let _ = mode(0o700);
+        assert!(
+            !dir.path().exists(),
+            "a blocked directory kept the next one"
+        );
         assert!(
             seen.path().join("seen").exists(),
             "the directory went before the child was dead"

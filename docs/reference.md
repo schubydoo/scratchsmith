@@ -517,8 +517,9 @@ them, but scratchsmith passes none on.
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
-SIGKILL, and waits up to 2 seconds more until its reader has taken the last output. Then it ends by the
-signal it got. A second Ctrl-C or SIGTERM in that time changes nothing.
+SIGKILL. It takes up to 2 seconds to remove
+[some of its temporary directories](#temporary-directories), and waits up to 2 seconds more until its
+reader has taken the last output. Then it ends by the signal it got. A second Ctrl-C or SIGTERM in that time changes nothing.
 
 `cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's Ctrl-C
 or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM
@@ -554,8 +555,8 @@ with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` 
 
 scratchsmith can be PID 1 in a container, as in the toolbox image started by `docker run` without
 `--init`. There the kernel does not let it end by its own signal. Once a tool or hook has started,
-it exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for SIGTERM. Ctrl-Z
-does nothing there.
+or `pack github` has checked its file, it exits with 128 plus the signal number instead, so 130 for
+SIGINT and 143 for SIGTERM. Ctrl-Z does nothing there.
 
 </details>
 
@@ -781,10 +782,11 @@ gone before the program is taken out.
 If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the directory of the
 program (`scratchsmith-go-*` or `scratchsmith-github-*`), `scratchsmith-signature-*` and the two
 directories of the `--packages` lookup: the copy of the package database, `scratchsmith-db-*`, and the
-rpm database of the records. What it cannot remove within 2 seconds stays, and all of them stay after
+rpm database of the records. It has 2 seconds for that, and up to 1 of them can go to the wait for a
+killed tool to end. What it cannot remove in that time stays, and all of them stay after
 another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
-`--output` directory that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
-default `sbom.json`. Remove the output directory before you pack again. A
+`--output` directory that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file
+or directory beside the default `sbom.json`. Remove the output directory before you pack again. A
 `scratchsmith-github-*` that stayed holds up to 2 GB. A copy of a package
 database that stayed can also be in
 [one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the
