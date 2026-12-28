@@ -362,8 +362,8 @@ error for each one in the final image, with its path and type. It also warns abo
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
-      storage, as Docker and podman normally use it, cannot load the layer. Rootless Docker 29 and
-      storage without overlay load it, with the files that `unpack` shows. The mode and owner of the file's
+      storage, as Docker and podman normally use it, cannot load the layer. Rootless Docker 29 with
+      the containerd image store and storage without overlay load it, with the files that `unpack` shows. The mode and owner of the file's
       other names can differ there.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
@@ -539,7 +539,8 @@ A directory that a layer uses but does not list, such as the parent of a file or
 already there, keep their mode.
 
 A file, FIFO or device whose tar entry has a blank mode gets the mode `0000`, as in Docker and podman.
-`unpack` refuses a directory with a blank mode, with exit `1`. We know of no tool that writes either. If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it.
+If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it. `unpack` refuses a
+directory with a blank mode, with exit `1`. We know of no tool that writes either.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
@@ -671,8 +672,9 @@ These cases are fine or need care:
 - A symlink that the same layer adds is followed only while it leads through no symlink from a
   lower layer. If the layer's own link leads through a symlink from a lower layer, `unpack`
   refuses an entry written through it. The same rule covers an entry written through a
-  hard link to a symlink of a lower layer. That hard link alone only gives a warning. `unpack` finds this case only as it writes the layer. So the whiteouts and earlier
-  entries of the layer are already applied when it exits `1`.
+  hard link to a symlink of a lower layer. That hard link alone only gives a warning. `unpack` finds such
+  an entry only as it writes the layer. So the whiteouts and earlier entries of the layer are already
+  applied when it exits `1`.
 
 `unpack` reads every gzip member of a layer, as Docker does. A PAX global header describes
 no file, so `unpack` skips each one that it does not refuse. It finds a name in use through a link of

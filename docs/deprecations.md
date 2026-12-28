@@ -24,8 +24,9 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 2.6.4 and read up. Most rows name a flag or a command. If you do not use it, skip the row. A release with
 no row has only rarer changes, or none. A command that fails exits `1`, unless the row names another code.
 Rarer cases, such as an archive that `tar --sparse` wrote, are in
-[the table of all security changes](security-changes.md#the-cases-by-version), or only in the
-[changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md) if they are not about security.
+[the table of all security changes](security-changes.md#the-cases-by-version). If they are not about
+security, they are in [History of the exit codes](reference.md#history-of-the-exit-codes) or the
+[changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md).
 
 | New in | What changed | What to do |
 |---|---|---|

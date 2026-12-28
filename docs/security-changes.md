@@ -676,7 +676,8 @@ image.
 - **Now:** the archive keeps the group and the access ACL too. If `pack` cannot keep one of them, the
   archive has no ACL. Its group and all other users then both get only the permissions that all of these
   had in the old file: its group, all other users, and each user and group that its ACL names. So `0644`
-  stays, and `0640` becomes `0600`. If `pack` cannot read the ACL, they get none. If this changes the bits, a warning names the archive. The exit code is the same.
+  stays, and `0640` becomes `0600`. If `pack` cannot read the ACL, they get none. If this
+  changes the bits, a warning names the archive. The exit code is the same.
 - **Also hits:** a shared directory where you replace the archive of another user, whose group you are not
   in. A group, or all other users, that could read the new archive before can then no longer read it.
 - **What to do:** set the bits with `chmod`. For one group only, first use `chgrp` to give the archive a
@@ -1433,7 +1434,7 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 
 </summary>
 
-- **Changed in:** 2.7.5 and 2.7.6
+- **Changed in:** 2.7.5, 2.7.6 and 2.9.2
 - **Before:** through 2.7.5, if another user changed the target directory while `unpack` ran, `unpack`
   could set the mode of an entry on a file or directory that is not from the image.
 - **Now:** the mode of a hard link goes to the file that it was made from. If another directory, with
