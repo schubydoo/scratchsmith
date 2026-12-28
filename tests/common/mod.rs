@@ -26,8 +26,9 @@ pub mod differential;
 ///
 /// `/usr/bin/id` packs much faster than the debug binary of scratchsmith, which is over 100 MB.
 /// `id` is 11.8 MB on Ubuntu 26.04 and far smaller on Debian, so a test that packs often or
-/// compresses uses [`small_program`]. On the usual hosts it is linked against glibc, exercises the NSS staging, and prints a checkable `uid=`. On a musl host such as Alpine
-/// it is busybox, so a test that needs glibc uses [`glibc_fixture`].
+/// compresses uses [`small_program`]. On the usual hosts it is linked against glibc, exercises the
+/// NSS staging, and prints a checkable `uid=`. On a musl host such as Alpine it is busybox, so a
+/// test that needs glibc uses [`glibc_fixture`].
 ///
 /// `None` when absent, so a caller skips rather than panicking on a minimal host. The one
 /// dogfood test still packs scratchsmith itself, to prove the real binary works.
@@ -52,7 +53,8 @@ pub fn small_fixture_str() -> Option<&'static str> {
 ///
 /// `small_fixture` is not small everywhere: on Ubuntu 26.04 `id` is the Rust coreutils program of
 /// 11.8 MB, which `upx --best` takes about 30 s to compress. This one looks a user up as `id` does,
-/// and holds data that upx can compress. With no C compiler it is `small_fixture`, so a test needs no more than before.
+/// and holds data that upx can compress. With no C compiler it is `small_fixture`, so a test needs
+/// no more than before.
 pub fn small_program(dir: &Path) -> Option<PathBuf> {
     if !cc_available() {
         return small_fixture().map(Path::to_path_buf);
