@@ -496,8 +496,10 @@ runs:
         "${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" "${args[@]}" | tee "$report_file"
         report="$(cat "$report_file")"
         image="$(jq -r '.tag // empty' "$report_file")"
-        rootfs="$(jq -r '.staged_dir // empty' "$report_file")"
-        # A path can hold a line break, so each value stands between two lines of a random marker.
+        # A path can hold line breaks. $( ) drops them at the end, so an x keeps them there, and each
+        # value stands between two lines of a random marker.
+        rootfs="$(jq -j '(.staged_dir // "") + "x"' "$report_file")"
+        rootfs="${rootfs%x}"
         marker="ss-$(cat /proc/sys/kernel/random/uuid)"
         {
           echo "image<<$marker"

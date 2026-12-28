@@ -5,7 +5,8 @@ The runner reads these files line by line, so a line break in the value of ``nam
 new entry. Each write in a workflow, an action or a shell script must therefore be one of these:
 
 * ``echo`` or ``printf`` with fixed text: ``echo "run=true"``.
-* A value between two lines of a random marker, in one ``{ ... } >> "$GITHUB_OUTPUT"`` group::
+* A value between two lines of a random marker, in one ``{ ... } >> "$GITHUB_OUTPUT"`` group, with
+  the marker set in the same step::
 
       marker="$(cat /proc/sys/kernel/random/uuid)"
       {
@@ -38,13 +39,15 @@ FILES = (
 )
 
 MENTION = re.compile(r"GITHUB_(?:OUTPUT|ENV)\b|\bgithub\.(?:output|env)\b")
-WRITE = re.compile(r"""^(.*?)\s*(?:>>|\|\s*tee\s+-a)\s*"?\$\{?GITHUB_(?:OUTPUT|ENV)\b\}?"?""")
+WRITE = re.compile(r"""^(.*?)\s*(?:>>|\|\s*tee\s+-a)\s*"?\$\{?GITHUB_(?:OUTPUT|ENV)\b\}?"?(?=\s*(?:;|$)|\s+#)""")
 REASON = re.compile(r"^#\s*safe-output:\s*\S")
 # Only the last command of a line goes to the file, so other commands may stand before it.
 BEFORE = r"^(?:.*(?:[;&|)]|\b(?:then|else|do))\s+)?"
-FIXED = r"""(?:echo|printf)\s+(?:"[^"$`]*"|'[^']*'|[\w=.:/-]+)$"""
+# GitHub replaces ${{ }} before the shell runs, so quotes do not make it fixed text.
+FIXED = r"""(?:echo|printf)\s+(?:"[^"$`]*"|'(?:(?!\$\{\{)[^'])*'|[\w=.:/-]+)$"""
 OPEN = re.compile(r"""^echo\s+"[\w-]+<<\$\{?(\w+)\}?"$""")
-RANDOM = r"=.*(?:/random/uuid|/dev/urandom|\buuidgen\b|\bopenssl rand\b)"
+RANDOM = r"""="?[\w-]*\$\(.*(?:/random/uuid|/dev/urandom|\buuidgen\b|\bopenssl rand\b)"""
+RUN = re.compile(r"^\s*(?:- )?run:\s")
 
 
 def reasoned(lines: list[str], at: int) -> bool:
@@ -66,6 +69,15 @@ def check(name: str, text: str) -> tuple[list[str], int]:
     def fault(at: int, why: str) -> None:
         errors.append(f"{name}:{at + 1}: {why}: {lines[at]}")
 
+    def random(marker: str, at: int) -> bool:
+        """Whether the last line of this step above `at` that names the marker sets it at random."""
+        for n in range(at - 1, -1, -1):
+            if not lines[n].startswith("#") and re.search(rf"(?<![\w${{]){marker}\b", lines[n]):
+                return re.match(marker + RANDOM, lines[n]) is not None
+            if RUN.match(raw[n]):
+                break
+        return False
+
     def group(first: int, last: int) -> None:
         marker, opened = "", 0
         for at in range(first, last):
@@ -73,9 +85,11 @@ def check(name: str, text: str) -> tuple[list[str], int]:
             if marker:
                 if re.fullmatch(rf'echo\s+"\$\{{?{marker}\}}?"', line):
                     marker = ""
+                elif not line.startswith("#") and re.search(rf"(?<![\w${{]){marker}\b", line):
+                    fault(at, "this line changes the marker")
             elif found := OPEN.match(line):
                 marker, opened = found[1], at
-                if not re.search(rf"^{marker}{RANDOM}", "\n".join(lines[:at]), re.M):
+                if not random(marker, at):
                     fault(at, "the marker is not random")
             elif line and not line.startswith("#") and not re.match(FIXED, line) and not reasoned(lines, at):
                 fault(at, "the value can hold a line break")
