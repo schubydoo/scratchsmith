@@ -78,8 +78,7 @@ version.
 | 2.7.0 | `pack` | `--smoke`: [a library version that the program needs only weakly](#smoke-run-whose-loader-refused-a-library-version) passes again | `0` |
 | 2.7.0 | `pack` | `--scan-fail-on`: [a file that grype could not unpack or copy](#scan-fail-on-file-not-checked) in `$TMPDIR` | `1` |
 | 2.7.0 | `pack` | `--no-build --output`: [another user changes the directory](#output-directory-that-changes-while-pack-runs) while `pack` runs | `1` |
-| 2.7.0 | `unpack` | An archive with [a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header) | `1` |
-| 2.7.0 | `unpack` | A [PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry) | `1` |
+| 2.7.0 | `unpack` | A [PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry), in a layer or in the archive itself | `1` |
 | 2.6.5 | `pack` | A binary or `--add-binary` file that [changes while `pack` runs](#a-library-loader-or-included-file-swapped-while-pack-runs) no longer ships without its libraries | `1` if written in place |
 | 2.6.5 | `pack` | [An `--oci-archive` to a stream in GitHub Actions](#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions), such as a pipe, that holds a workflow command | `1` |
 | 2.6.4 | `pack` | An ELF with [more than 65536 `DT_SONAME` entries](#an-elf-with-more-than-65536-dt_soname-entries-to-check) to check | `1` |
@@ -862,22 +861,6 @@ size, and a change to it while `unpack` runs.
 <details markdown="1">
 <summary markdown="block">
 
-### An OCI archive with a PAX global header after an extension header
-
-</summary>
-
-- **Changed in:** 2.7.0
-- **Before:** through 2.6.5, `unpack` accepted such an archive, as `docker load` does, though tar readers
-  disagree about its file names. A layer has [the same
-  case](#a-pax-global-header-between-an-extension-header-and-its-entry).
-- **Now:** `unpack` refuses the archive and exits `1`.
-- **Also hits:** nothing known, and `unpack` has no way around the refusal.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
-
 ### An OCI archive with two `index.json` files, or a name image tools read another way
 
 </summary>
@@ -1196,6 +1179,8 @@ layer entry that deletes a file from the layers below.
 <details markdown="1">
 <summary markdown="block">
 
+<a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a>
+
 ### A PAX global header between an extension header and its entry
 
 </summary>
@@ -1203,9 +1188,9 @@ layer entry that deletes a file from the layers below.
 - **Changed in:** 2.7.0
 - **Before:** if a PAX global header stands between an extension header, such as a GNU long name, and its
   entry, Docker drops the extension header, but GNU tar and Python's `tarfile` apply it. So they can show
-  different file names. Through 2.6.5, `unpack` accepted such a layer.
-- **Now:** `unpack` exits `1` before it writes or deletes any file for the layer. The error starts with
-  `pax global extensions entry found between`.
+  different file names. Through 2.6.5, `unpack` accepted this in a layer and in the archive itself.
+- **Now:** `unpack` exits `1`, and the error holds `pax global extensions entry found between`. For a layer,
+  it does so before it writes or deletes any file for it.
 - **Also hits:** an image that Docker accepts, but we found no tool that writes one. `unpack` has no way
   around it.
 
