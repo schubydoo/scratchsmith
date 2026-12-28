@@ -1596,8 +1596,8 @@ rules of its own loader (glibc's or musl's).</p>
 </code></pre></div>
 <p>A library that the packed binary needs too is staged once. The image's <code>ld.so.cache</code> (or, for
 musl, its search path file and links), <code>--deny</code> and <code>--require</code>, <code>--strip</code>, the SBOM and
-<code>--packages</code> all cover the added libraries. The added program itself is copied like an
-<code>--add-file</code> entry, so the same destination rules apply to it, with one exception: a library that the
+<code>--packages</code> all cover the added libraries. <code>--strip</code> leaves the added program
+itself as it is. That program is copied like an <code>--add-file</code> entry, so the same destination rules apply to it, with one exception: a library that the
 image already has at <code>DST</code> because a program or another library needs it does not fail the pack, and stays as the
 image has it, which can be a link. Any other added file is copied as a file, whatever <code>--symlinks</code> says, so a
 symlinked <code>SRC</code> brings its target's content.</p>
@@ -1944,7 +1944,7 @@ that module out with <code>--nss</code>. For the reason, see
 </li>
 <li>
 <p><strong><code>--strip</code></strong> removes symbols from the program and its libraries. Debuggers and some stack traces then
-   show less. It needs <code>strip</code> on the host.</p>
+   show less. It needs <code>strip</code> on the host. Of a program from <code>--add-binary</code>, it strips only the libraries.</p>
 </li>
 <li>
 <p><strong><code>--nss</code></strong> names the <a href="#trim-the-nss-modules">modules for name lookups</a> that stay in the image. The

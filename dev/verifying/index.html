@@ -1401,7 +1401,11 @@ names for the identity and issuer flags:</p>
   <code>^.*@example\.com$</code>.</li>
 <li><strong>A pattern with <code>|</code>:</strong> each alternative matches only
   <a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">at the start of the identity</a>.
-  The <code>$</code> closes only the alternative where it stands. So write <code>^(a|b)$</code>.</li>
+  The <code>$</code> closes only the alternative where it stands. So write <code>^(a|b)$</code>. If cosign was built with Go before
+  1.26, an alternative such as <code>[Bb]c</code> can make another one match the other case of its first letter, as in
+  <code>^([Bb]c|B)</code>, or, as in <code>^(B|[Bb]c)</code>, miss an identity that it should match. The official builds are good
+  from 2.6.4 for cosign 2 and from 3.1.1 for cosign 3, and <code>cosign version</code> shows <code>GoVersion</code>. With an older
+  one, use <code>--certificate-identity</code>, or <code>^(?i)</code> to ignore case in the whole pattern.</li>
 <li><strong><code>--sbom</code>:</strong> add it if you signed with <code>--sbom --sign</code>, with the same <code>--sbom-format</code> if you set one
   (<code>cyclonedx-json</code> is the default). It also checks the SBOM attestation, so it fails for an image
   signed with no SBOM. It is refused for an index.</li>

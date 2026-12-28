@@ -1441,6 +1441,8 @@ prints as <code>~ path (mode 0755 -&gt; 0644)</code>, so a lost exec bit or a wo
 directory in only one tree prints as <code>+ path/ (empty directory)</code> or <code>- path/ (empty directory)</code>.
 A directory that holds anything shows through the files in it. <code>diff</code> then prints the total
 size delta.</p>
+<p><code>diff</code> does not compare owners, hard links, extended attributes or the image config, such as its
+entrypoint and labels. A difference in only these passes <code>--exit-code</code>.</p>
 <p>Stage both builds on one builder. Two builders with different umasks give trees that differ in mode
 although their images are the same, as
 <a href="#file-modes-in-a-staged-tree-and-in-the-image-layer">File modes in a staged tree and in the image layer</a>
