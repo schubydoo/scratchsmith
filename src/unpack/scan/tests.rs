@@ -1050,9 +1050,8 @@ fn a_marker_beneath_a_file_that_the_layer_replaced_deletes_nothing() {
 // Runtimes make the directory of a marker, and a marker deletes nothing beneath a lower file
 // (TASK-1016). Each tree is the one that podman shows with overlay storage, if that can load the layer.
 // It cannot load `n/.wh.q` with `.wh.n`, nor the four rows where an entry beneath `z` comes before a
-// marker. A warning says where its vfs storage can show another tree. Some rows have none although vfs
-// differs: it keeps an empty directory for `.wh.d` before `d/n/.wh.q` and for `.wh.low` before
-// `low/.wh.q`, and refuses a plain marker beneath the file `low`.
+// marker. A warning says where its vfs storage can show another tree. A row with a plain marker beneath the
+// file `low` has none, although vfs refuses it.
 #[test]
 fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
     use tar::EntryType::{Directory, Symlink};
@@ -1067,7 +1066,12 @@ fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
         (vec![file("n/.wh..wh..opq")], &["d/", "d/f", "low", "n/"], ""),
         // Another marker deletes it, wherever it stands in the tar.
         (vec![file("n/.wh.q"), file(".wh.n")], &all, ""),
-        (vec![file(".wh.d"), file("d/n/.wh.q")], &["low"], ""),
+        (
+            vec![file(".wh.d"), file("d/n/.wh.q")],
+            &["low"],
+            "the whiteout \"d/n/.wh.q\" comes after \".wh.d\", which deletes its directory",
+        ),
+        (vec![file("d/n/.wh.q"), file(".wh.d")], &["low"], ""),
         // An opaque one keeps it.
         (vec![opaque, file("d/e/.wh.q"), file("d/e/k/.wh.q")], &["d/", "d/e/", "d/e/k/", "low"], ""),
         (
@@ -1082,7 +1086,11 @@ fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
         (vec![file("low/a/.wh.q"), dir("low/")], &["d/", "d/f", "low/", "low/a/"], ""),
         (vec![dir("low/"), file("low/a/.wh..wh..opq")], &["d/", "d/f", "low/", "low/a/"], ""),
         (vec![file("low/.wh.q"), dir("low/")], &["d/", "d/f", "low/"], ""),
-        (vec![file(".wh.low"), file("low/.wh.q")], &["d/", "d/f"], ""),
+        (
+            vec![file(".wh.low"), file("low/.wh.q")],
+            &["d/", "d/f"],
+            "the whiteout \"low/.wh.q\" comes after \".wh.low\", which deletes its directory",
+        ),
         (
             vec![file("low/.wh..wh..opq")],
             &["d/", "d/f", "low/"],
@@ -1230,6 +1238,73 @@ fn a_marker_deletes_a_directory_that_only_other_markers_make() {
                 wrong.push(format!("{markers:?}: {done:?} {tree:?}"));
             }
             markers.reverse();
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// TASK-1083. Storage without overlay keeps an empty directory of a marker that comes after the one that deletes
+// it, with or without a lower layer that has it. The rows from the third on follow from the code of the
+// runtimes, and none was run.
+#[test]
+fn a_marker_after_the_one_that_deletes_its_directory_gets_a_warning() {
+    let comes_after = |marker: &str, by: &str| {
+        format!(
+            "some container runtimes can show other files than the unpacked tree holds: the whiteout \
+             \"{marker}\" comes after \"{by}\", which deletes its directory"
+        )
+    };
+    let after = |marker, by| Some(comes_after(marker, by));
+    let mut wrong = Vec::new();
+    for (markers, warns) in [
+        (
+            &["a/.wh.b", "a/b/c/.wh.x"][..],
+            after("a/b/c/.wh.x", "a/.wh.b"),
+        ),
+        (&["a/b/c/.wh.x", "a/.wh.b"], None),
+        (&[".wh.d", "d/n/.wh.q"], after("d/n/.wh.q", ".wh.d")),
+        (&["d/n/.wh.q", ".wh.d"], None),
+        (&["a/.wh.b", "a/b/.wh.x"], after("a/b/.wh.x", "a/.wh.b")),
+        (
+            &["a/.wh.b", "a/b/c/.wh..wh..opq"],
+            after("a/b/c/.wh..wh..opq", "a/.wh.b"),
+        ),
+        // A third marker deletes the directory again.
+        (&["a/.wh.b", "a/b/c/.wh.x", "a/.wh.b"], None),
+        (&["a/.wh.b", "a/b/c/.wh.x", ".wh.a"], None),
+        (
+            &["a/.wh..wh..opq", "a/.wh.b", "a/b/c/.wh.x"],
+            after("a/b/c/.wh.x", "a/.wh.b"),
+        ),
+        // It leaves the directory above, which the first one deletes.
+        (
+            &["a/.wh.b", "a/b/c/.wh.x", "a/b/.wh.c"],
+            after("a/b/.wh.c", "a/.wh.b"),
+        ),
+        // Between two that delete it, one of them above the other.
+        (
+            &[".wh.a", "a/b/c/.wh.x", "a/.wh.b"],
+            after("a/.wh.b", ".wh.a"),
+        ),
+        // Beside a deleted directory, also one whose name starts the same way.
+        (&["a/.wh.b", "a/b-/.wh.x", "a/z/.wh.x", "a/.wh.y"], None),
+        (
+            &["a/.wh.b", "a/b/c/.wh.x", "a/k/.wh.x", "a/m/.wh.x"],
+            after("a/b/c/.wh.x", "a/.wh.b"),
+        ),
+    ] {
+        let markers: Vec<String> = markers.iter().map(ToString::to_string).collect();
+        for lower in [&["keep"][..], &["keep", "a/b/c/x", "a/keep", "d/n/q"]] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut applied = Applied::default();
+            let lower: Vec<String> = lower.iter().map(ToString::to_string).collect();
+            for layer in [layer_of(&lower), layer_of(&markers)] {
+                apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
+            }
+            let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
+            if !warnings.iter().eq(&warns) {
+                wrong.push(format!("{markers:?} over {lower:?}: {warnings:?}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

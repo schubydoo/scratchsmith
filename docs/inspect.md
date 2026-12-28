@@ -353,6 +353,8 @@ error for each one in the final image, with its path and type. It also warns abo
     - an opaque whiteout above the directory of an earlier whiteout that has no entry. That directory stays,
       empty, unless another whiteout of the layer deletes it.
     - an opaque whiteout beneath a file of a lower layer. A directory replaces that file.
+    - a whiteout in a directory that an earlier whiteout of the layer deletes, such as `d/n/.wh.q` after
+      `.wh.d`. The unpacked tree has no such directory, and some container runtimes show it, empty.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
