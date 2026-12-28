@@ -237,7 +237,8 @@ can then still hold the start of a last line that has no line break. That text i
 
 A run ended by a signal sent to scratchsmith ends by that signal. As PID 1 of a pid namespace, as in a
 container, the kernel drops that signal. There, scratchsmith exits `128` plus the signal number, such as
-`143` for SIGTERM, once a tool or hook has started. This is outside the `0`/`1`/`2` contract.
+`143` for SIGTERM, once a tool or hook has started, or `pack github` has checked its file. This is
+outside the `0`/`1`/`2` contract.
 
 A crash of scratchsmith's own, such as an abort by SIGABRT, is not such a run. It is not an exit code
 that the contract promises. From 2.8.0, a release binary also aborts if a calculation overflows an
@@ -777,13 +778,14 @@ With [the check of the signer](pack-go.md#check-who-signed-the-file), there must
 copy of the release file while cosign runs. That copy has a name, in `scratchsmith-signature-*`, and it is
 gone before the program is taken out.
 
-If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes `scratchsmith-signature-*` and
-the two directories of the `--packages` lookup: the copy of the package database, `scratchsmith-db-*`,
-and the rpm database of the records. They stay if that takes more than 2 seconds, or after another
-signal. The other directories can stay behind after any signal, and so can an `--output` directory
-that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
-default `sbom.json`. Remove the output directory before you pack again. The directory of the program
-is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. A copy of a package
+If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the directory of the
+program (`scratchsmith-go-*` or `scratchsmith-github-*`), `scratchsmith-signature-*` and the two
+directories of the `--packages` lookup: the copy of the package database, `scratchsmith-db-*`, and the
+rpm database of the records. What it cannot remove within 2 seconds stays, and all of them stay after
+another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
+`--output` directory that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
+default `sbom.json`. Remove the output directory before you pack again. A
+`scratchsmith-github-*` that stayed holds up to 2 GB. A copy of a package
 database that stayed can also be in
 [one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the
 directories under `$TMPDIR` too.

@@ -323,7 +323,7 @@ pub struct PackedSource {
 }
 
 /// A program from a source, ready to pack. The temporary directory that holds it is
-/// removed when this drops.
+/// removed when this drops, or when a signal ends scratchsmith.
 #[derive(Debug)]
 pub struct Fetched {
     /// The program on the host.
@@ -334,7 +334,7 @@ pub struct Fetched {
     /// Labels for the image, `KEY=VALUE`: the module or repository, and the version.
     pub labels: Vec<String>,
     /// Holds the program, so it must live until the pack ends.
-    _dir: crate::tempdir::PrivateDir,
+    _dir: crate::proc::DirAtSignal,
 }
 
 impl Fetched {
@@ -345,7 +345,7 @@ impl Fetched {
         source: PackedSource,
         warnings: Vec<String>,
         labels: Vec<String>,
-        dir: crate::tempdir::PrivateDir,
+        dir: crate::proc::DirAtSignal,
     ) -> Self {
         Self {
             binary,
@@ -443,7 +443,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, folders: &[Folder]) -> Result<Fetch
         _ => None,
     };
     let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
-    let dir = crate::tempdir::private_tempdir("scratchsmith-go-")
+    let dir = crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir("scratchsmith-go-"))
         .context("creating a directory for the Go build")?;
     let target = format!("{}@{}", spec.package, spec.version);
     let (name, limit) = (&spec.name, GO_INSTALL_LIMIT);

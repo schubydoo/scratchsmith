@@ -563,7 +563,8 @@ fn dirs() -> MutexGuard<'static, Vec<std::path::PathBuf>> {
 
 /// A temporary directory that a signal which ends scratchsmith removes too, after the children
 /// ended. For one that can be large: the copy of a root's package database, a new rpm database, the
-/// copy of a release file for cosign, and the download and the root of an image pull.
+/// copy of a release file for cosign, the program of `pack go` or `pack github`, and the download and
+/// the root of an image pull.
 #[derive(Debug)]
 pub(crate) struct DirAtSignal(crate::tempdir::PrivateDir);
 
@@ -614,12 +615,18 @@ fn remove_at_signal(dir: &std::path::Path) {
     }
 }
 
-// Remove what is in `DIRS`. On a thread, lock included, so a file system that hangs cannot hold up
-// the signal for more than `GRACE`.
-fn remove_dirs() {
+// Remove what is in `DIRS`, once `children` are dead: a SIGKILL takes a moment, and one that still
+// runs, such as a build, could make its directory again. On a thread, lock included, so a file system
+// that hangs or a large tree cannot hold up the signal for more than `GRACE`. Half of it at most is for
+// the children, because an orphan that nobody reaps holds its group.
+fn remove_dirs(children: Vec<rustix::process::Pid>) {
     let (done, removed) = std::sync::mpsc::channel::<()>();
     let started = std::thread::Builder::new().spawn(move || {
         let left = dirs().clone();
+        let until = Instant::now() + GRACE / 2;
+        while !left.is_empty() && Instant::now() < until && children.iter().any(|&pid| alive(pid)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         for dir in &left {
             remove_at_signal(dir);
         }
@@ -658,7 +665,7 @@ fn end_by(signal: i32) -> ! {
     for &pid in signalled.iter().filter(|&&pid| alive(pid)) {
         send(pid, rustix::process::Signal::KILL, true);
     }
-    remove_dirs();
+    remove_dirs(signalled);
     let until = Instant::now() + GRACE;
     drain_relays(until);
     crate::actions::drain_filters(until);
@@ -1767,12 +1774,26 @@ pub(crate) mod tests {
             ..rustix::process::getrlimit(rustix::process::Resource::Nofile)
         };
         rustix::process::setrlimit(rustix::process::Resource::Nofile, few).unwrap();
-        remove_dirs();
+        // It ends by itself, and the directory must still be there then.
+        let seen = tempfile::tempdir().unwrap();
+        let mut child = Command::new("sh")
+            .args(["-c", r#"sleep 0.3; [ -d "$0" ] && : > "$1""#])
+            .args([dir.path(), &seen.path().join("seen")])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        remove_dirs(vec![Pid::from_child(&child)]);
+        // `alive` reaped it already.
+        let _ = child.wait();
         assert!(!dir.path().exists());
+        assert!(
+            seen.path().join("seen").exists(),
+            "the directory went before the child was dead"
+        );
         // As when `Drop` is stuck in a removal.
         let stuck = dirs();
         let started = Instant::now();
-        remove_dirs();
+        remove_dirs(Vec::new());
         assert!(started.elapsed() < GRACE * 3);
         drop(stuck);
     }
