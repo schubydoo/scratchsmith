@@ -311,6 +311,12 @@ impl Extra {
         has.then(|| one(&ATTRIBUTES, self.at.wrapping_add(self.to)))
     }
 
+    // A mode field with no digit, in place of the mode 0. It reads two bits as `attribute` does, but
+    // only where that gives none.
+    fn blank(self) -> bool {
+        self.what & 0x40 != 0 && self.how & 0xf0 == 0x30
+    }
+
     // The form of its kind, up to 15.
     fn form(self) -> u8 {
         self.how % 16
@@ -381,6 +387,9 @@ impl Extra {
             },
         );
         h.set_mode(one(&MODES, self.how >> 4));
+        if self.blank() {
+            h.as_old_mut().mode = [0; 8];
+        }
         h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
         let body = [self.how];
         let body = if what == What::File { &body[..] } else { b"" };
@@ -434,9 +443,11 @@ impl Extra {
             _ => None,
         };
         let attribute = extracted && attribute.is_some_and(|(_, refused)| refused);
+        // A marker's too.
+        let blank = what == What::Dir && self.blank();
         Meant {
             extracted,
-            refused: attribute || refused && (extracted || what == What::Marker),
+            refused: attribute || blank || refused && (extracted || what == What::Marker),
             attribute,
             placed: placed.map(|node| (name, node)),
         }
@@ -2620,8 +2631,33 @@ fn before_the_first_run() {
         assert!(right, "{expected:?} expected, not {outcome:?}: {spec:?}");
     }
     layers_that_unpack();
+    blank_modes_match();
     a_sound_pax_entry_unpacks();
     odd_paths_match();
+}
+
+// A blank mode on each kind, which only a folder may not have. The hard link `b` names the file `d/a`, and
+// `d/b` the symlink `a`.
+fn blank_modes_match() {
+    let blank = |what: u8, at, to, form: u8| Extra {
+        what: 0x40 | what,
+        at,
+        to,
+        how: 0x30 | form,
+    };
+    let kinds = vec![
+        blank(0, 0o12, 0, 0),
+        blank(6, 0o132, 0, 0),
+        blank(4, 0o42, 0, 0),
+        blank(2, 0, 0o12, 1),
+        blank(3, 1, 0o12, 1),
+        blank(3, 0o22, 0, 1),
+        blank(5, 0o232, 0, 0),
+    ];
+    assert_eq!(run(&only(kinds)).expect("the target's own files"), Ok(7));
+    let outcome = run(&only(vec![blank(1, 0, 0, 0)])).expect("the target's own files");
+    let err = outcome.expect_err("a blank mode");
+    assert!(err.contains("not a plain octal number"), "{err}");
 }
 
 // Over a file `a` and a directory `d`, whiteouts whose directory the image lacks, or has as a file, or
