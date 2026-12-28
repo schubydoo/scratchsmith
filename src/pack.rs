@@ -2532,7 +2532,7 @@ mod tests {
                 "org.opencontainers.image.source=https://example.com/hello".into(),
                 "org.opencontainers.image.version=v1.0.0".into(),
             ],
-            crate::tempdir::private_tempdir(".tmp").unwrap(),
+            crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp")).unwrap(),
         );
         let mut opts = PackOptions {
             notes: vec!["a note from the pack".into()],

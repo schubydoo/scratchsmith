@@ -8,7 +8,6 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 
 /// User-configurable image metadata. Empty fields fall back to defaults: the entrypoint
 /// defaults to the packed binary, and PATH is always present.
@@ -856,7 +855,7 @@ fn merged_env(user: &[String]) -> Vec<String> {
 // image after that name was removed.
 fn load_archive(runtime: Runtime, archive: &Path, watched: bool) -> Result<()> {
     let engine = runtime.binary();
-    let mut cmd = Command::new(engine);
+    let mut cmd = crate::proc::tool(engine);
     cmd.arg("load").arg("-i").arg(archive);
     let out = if watched {
         crate::proc::output_watched(&mut cmd)

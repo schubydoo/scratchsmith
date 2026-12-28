@@ -171,8 +171,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   and `/dev/shm`. It skips a place where another user could replace that directory, and a link at one
   of the last three names. `/dev/shm`, and on many systems `/tmp`, keep the copy in memory. If no
   place works, the lookup fails. The directory is removed after the lookup. If
-  [a signal](reference.md#temporary-directories) such as Ctrl-C ends scratchsmith, the removal has
-  2 seconds.
+  [a signal](reference.md#temporary-directories) such as Ctrl-C ends scratchsmith, scratchsmith
+  has 2 seconds for the removal, and up to 1 of them can go to the wait for a killed tool to end. What
+  it cannot remove in that time stays.
 - Scratchsmith refuses some databases, and the error names the file or directory. An explicit
   `sbom` or `image` then fails the pack with exit `1`. Otherwise the report warns and names no
   packages. Fix what the error names, or pack with `--packages none`. It refuses:
