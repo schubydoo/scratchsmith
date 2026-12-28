@@ -2178,3 +2178,95 @@ fn a_musl_programs_dir_swapped_for_a_host_link_after_locate_reads_no_host_byte()
         assert_not_found(&res.expect_err(how));
     });
 }
+
+// TASK-1106. `base/root` with the loader, and a program outside it at `base/host/exe`.
+fn outside(base: &Path) -> (PathBuf, PathBuf) {
+    let (root, exe) = (base.join("root"), base.join("host/exe"));
+    touch(&root.join(LOADER.trim_start_matches('/')));
+    touch(&exe);
+    (root, exe)
+}
+
+fn resolve_outside(base: &Path, infos: HashMap<PathBuf, ElfInfo>) -> Resolution {
+    let (sysroot, exe) = (Sysroot::new(base.join("root")), base.join("host/exe"));
+    resolve_with(&exe, &sysroot, &[], &with_leaves(base, infos)).unwrap()
+}
+
+// TASK-1106. The program and a library beside it each read `$ORIGIN` as their own host directory.
+#[test]
+fn a_program_outside_the_root_finds_the_libraries_beside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (_, exe) = outside(base);
+    let (one, two) = (
+        base.join("host/lib/libone.so"),
+        base.join("host/two/libtwo.so"),
+    );
+    touch(&one);
+    touch(&two);
+    for origin in ["$ORIGIN", "${ORIGIN}"] {
+        let infos = HashMap::from([
+            (
+                exe.clone(),
+                bin(&["libone.so"], &[], &[&format!("{origin}/lib")]),
+            ),
+            (
+                one.clone(),
+                elf(&["libtwo.so"], &[], &[&format!("{origin}/../two")], None),
+            ),
+        ]);
+        let res = resolve_outside(base, infos);
+        assert_eq!(res.missing, [] as [String; 0], "{origin}");
+        assert_eq!(path_of(&res, "libone.so"), one, "{origin}");
+        assert_eq!(path_of(&res, "libtwo.so"), two, "{origin}");
+        assert_eq!(res.arch_warnings, [] as [String; 0], "{origin}");
+    }
+}
+
+// TASK-1106. Each copy that 2.9.2 found is still the one taken, and an entry that does not start with
+// `$ORIGIN` names no host directory.
+#[test]
+fn a_library_beside_a_program_outside_the_root_comes_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (root, exe) = outside(base);
+    let host = base.join("host/lib/libone.so");
+    touch(&host);
+    let run = |runpath: &str| {
+        let infos = HashMap::from([(exe.clone(), bin(&["libone.so"], &[], &[runpath]))]);
+        resolve_outside(base, infos)
+    };
+    let absolute = host.parent().unwrap().display().to_string();
+    assert_eq!(run(&absolute).missing, ["libone.so"]);
+    assert_eq!(run("/x/$ORIGIN/lib").missing, ["libone.so"]);
+    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), host);
+    let system = root.join("usr/lib/libone.so");
+    touch(&system);
+    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), system);
+    let rerooted = root.join(host.strip_prefix("/").unwrap());
+    touch(&rerooted);
+    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), rerooted);
+}
+
+// TASK-1106. A library in the root, found through a link beside the program, takes no host file.
+#[test]
+fn a_library_in_the_root_behind_a_host_link_finds_nothing_beside_the_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (root, exe) = outside(base);
+    let real = root.join("opt/libone.so");
+    touch(&real);
+    touch(&base.join("host/secret/libsecret.so"));
+    fs::create_dir(base.join("host/lib")).unwrap();
+    std::os::unix::fs::symlink(&real, base.join("host/lib/libone.so")).unwrap();
+    let infos = HashMap::from([
+        (exe.clone(), bin(&["libone.so"], &[], &["$ORIGIN/lib"])),
+        (
+            real.clone(),
+            elf(&["libsecret.so"], &[], &["$ORIGIN/../secret"], None),
+        ),
+    ]);
+    let res = resolve_outside(base, infos);
+    assert_eq!(path_of(&res, "libone.so"), real);
+    assert_eq!(res.missing, ["libsecret.so"]);
+}

@@ -4,12 +4,12 @@
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, is_host, is_kept, keep_new, last_list, load_interpreter,
-    loaded_at_start, locate, lookups_max, names_of, names_token, open_dir, open_flags_in, open_in,
-    push_unique, refuse_unless_library, refuse_unless_regular, reroot, started, surely_lacks,
-    walk_real, with_start, DepEdge, ElfInfo, Folders, GoblinSource, Hit, Libc, LinkInfoSource,
-    OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
-    Way, REFUSED_LIBRARY,
+    find_lib, from_build, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
+    load_interpreter, loaded_at_start, locate, lookups_max, names_of, names_token, open_dir,
+    open_flags_in, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
+    started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo, Folders, GoblinSource, Hit,
+    Libc, LinkInfoSource, OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView,
+    StartFile, Sysroot, WalkItem, Way, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -516,6 +516,8 @@ struct OwnPath {
     literal: HashSet<PathBuf>,
     // Each made once, for the first name that needs it.
     dirs: OnceCell<Dirs<Place>>,
+    // For `find_beside`.
+    beside: OnceCell<Dirs<Place>>,
     texts: OnceCell<(RandomState, Vec<Text>)>,
     skips: OnceCell<Option<&'static str>>,
     // Whether musl drops the whole path, because it cannot read `$ORIGIN` of the program that has it.
@@ -607,6 +609,20 @@ impl OwnPath {
         let dirs = self
             .dirs
             .get_or_init(|| Dirs::new(root, self.places(), dir_of));
+        dirs.find(root, name, dir_of)
+    }
+
+    // As `find`, for a file outside a `--sysroot` root: in the host's directories that its entries
+    // from `$ORIGIN` name. `dir` reads those under the root. A file in the root names no host file.
+    fn find_beside(&self, root: &Path, name: &str) -> Option<(Place, PathBuf)> {
+        if is_host(root) || self.object.starts_with(root) || self.origin_dir.starts_with(root) {
+            return None;
+        }
+        let dir_of = |place: Place| self.searched.dir(&self.raw, place.piece);
+        let dirs = self.beside.get_or_init(|| {
+            let from_origin = |place: &Place| leads_with_origin(self.entry_of(place.piece));
+            Dirs::new(root, self.places().filter(from_origin), dir_of)
+        });
         dirs.find(root, name, dir_of)
     }
 
@@ -1406,8 +1422,15 @@ impl<'a> MuslWalk<'a> {
             }
         }
         let host = |i: usize| Some(self.system[i].0.clone());
-        let (i, hit) = self.system_dirs.find(root, name, host)?;
-        Some((hit, Via::System(self.system[i].1.clone())))
+        if let Some((i, hit)) = self.system_dirs.find(root, name, host) {
+            return Some((hit, Via::System(self.system[i].1.clone())));
+        }
+        // musl searches these in their place. Up to 2.9.2 the walk did not, so they come last: a
+        // library that it found then stays the same.
+        object.for_children.lists().find_map(|path| {
+            let (place, hit) = path.find_beside(root, name)?;
+            Some((hit, Via::Own(path, place)))
+        })
     }
 
     // The directory of the library as musl names it, which is the `$ORIGIN` of the library. Warns if
