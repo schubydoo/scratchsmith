@@ -3,6 +3,7 @@ use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
 use crate::resolver::{ResolvedInterp, ResolvedLib};
 use crate::test_support::{optional, required};
 use std::fs;
+use std::process::Command;
 
 #[test]
 fn a_shared_object_is_named_by_its_file_name() {

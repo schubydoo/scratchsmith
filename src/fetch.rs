@@ -383,14 +383,13 @@ struct GoEnv {
 
 // Every go call in this module goes through here. GOTOOLCHAIN=local stops go from downloading
 // and running another toolchain. Set nothing else: each call adds its own environment.
-fn go_command_at(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
+fn local_go(mut command: Command) -> Command {
     command.env("GOTOOLCHAIN", "local");
     command
 }
 
 fn go_command() -> Command {
-    go_command_at("go")
+    local_go(crate::proc::tool("go"))
 }
 
 fn go_env() -> Result<GoEnv> {
@@ -557,7 +556,7 @@ fn go_install(
     ];
     let (mut command, hint) = if cgo == Cgo::Confined {
         let all = all_settings(&settings)?;
-        let mut command = go_command_at(go_in_its_root(&all)?);
+        let mut command = local_go(Command::new(go_in_its_root(&all)?));
         crate::stderr::line(format_args!("downloading the modules of {target}"));
         let mut dry_run = go_command();
         dry_run.args(["install", "-n", target]).envs(settings);

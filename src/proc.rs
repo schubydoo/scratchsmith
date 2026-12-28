@@ -230,6 +230,23 @@ fn drain_relays(until: Instant) {
     }
 }
 
+/// The commands to try for an external tool, in order: the next one only if the start of the one
+/// before finds no program (`ErrorKind::NotFound`). The pack and `doctor` both take them from here, so
+/// that `doctor` finds no tool that the pack does not (TASK-1102). `--init` has `stager::find_tini`.
+pub(crate) fn tool_commands(name: &str) -> impl Iterator<Item = Command> {
+    // Its folder is not always on PATH.
+    let more: &[&str] = match name {
+        "ldconfig" => &["/usr/sbin/ldconfig", "/sbin/ldconfig"],
+        _ => &[],
+    };
+    std::iter::once(tool(name)).chain(more.iter().map(Command::new))
+}
+
+/// The command for an external tool that [`tool_commands`] looks for on PATH only.
+pub(crate) fn tool(name: &str) -> Command {
+    Command::new(name)
+}
+
 /// Start `command`'s child in a process group of its own, so `wait_within` can stop it and every
 /// process in that group.
 pub(crate) fn own_group(command: &mut Command) {

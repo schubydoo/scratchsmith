@@ -139,8 +139,10 @@ names another compiler, `pack go --cgo` runs that one instead, but `doctor` chec
 report to standard output exits `1` (see [When output cannot be
 written](reference.md#when-output-cannot-be-written)). Each row starts with `ok`, `warn` or `MISS`.
 `warn` means that the tool is present but cannot do all of its job on this host. `MISS` means that
-the tool was not found. Each command that `doctor` runs (a version command, or `rpmdb --help`) gets
-5 seconds. A tool that does not answer in time is stopped, with every process in its group, and gets
+the tool was not found, or that its version command failed. `doctor` looks for each tool where `pack`
+does: on your `PATH`, for `ldconfig` then also in `/usr/sbin` and `/sbin`, and for `tini` only in
+[its fixed places](configure-image.md#add-an-init). Each command that `doctor` runs (a version
+command, or `rpmdb --help`) gets 5 seconds. A tool that does not answer in time is stopped, with every process in its group, and gets
 a `warn` row that says so. The report then goes on to the next tool.
 
 ## Shell completions

@@ -384,7 +384,7 @@ pub(crate) fn holds_database(root: &Path) -> bool {
 
 // The tool starts and answers `--version`.
 fn tool_runs(tool: &str) -> bool {
-    Command::new(tool)
+    crate::proc::tool(tool)
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())
@@ -978,7 +978,7 @@ fn as_strs(v: &[String]) -> Vec<&str> {
 // dpkg-query, reading the database under `root`. The host's `/` adds no argument, so a pack
 // without `--sysroot` runs exactly the command it always did.
 fn dpkg_command(root: &Path) -> Command {
-    let mut cmd = Command::new("dpkg-query");
+    let mut cmd = crate::proc::tool("dpkg-query");
     if !crate::resolver::is_host(root) {
         cmd.arg(format!("--admindir={}", admin_dir(root).display()));
     }
