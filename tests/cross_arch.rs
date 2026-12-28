@@ -178,6 +178,56 @@ fn each_program_loads_the_copy_it_resolved_to_in_an_arm64_image() {
     }
 }
 
+// glibc's loader compares a number in a library name as a C `int`, which wraps, and searches the cache by
+// that order. The program finds each library over a link in RUNPATH that the image lacks, so only through
+// the cache. In the order of the full numbers, the loader misses a name of the list in the file.
+#[test]
+fn the_loader_finds_each_library_with_a_number_past_int() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let Some(_) = build(&dir) else { return };
+    if !tool_available("qemu-aarch64") {
+        return skip_required("no qemu-aarch64 (qemu-user)");
+    }
+    let app = dir.join("numbers");
+    std::fs::create_dir_all(app.join("zz")).unwrap();
+    std::os::unix::fs::symlink("zz", app.join("lib64")).unwrap();
+    let empty = dir.join("empty.c");
+    std::fs::write(&empty, "").unwrap();
+    let main = dir.join("numbers.c");
+    std::fs::write(&main, "int main(void) { return 0; }\n").unwrap();
+    let names = ["libq0.so", "libq1500000000.so", "libq3000000000.so"]
+        .into_iter()
+        .chain(include_str!("wrapped-sonames.txt").lines());
+    let mut libs = Vec::new();
+    for name in names {
+        let lib = app.join("zz").join(name);
+        let made = Command::new(CROSS_CC)
+            .args(["-shared", "-nostdlib", &format!("-Wl,-soname,{name}"), "-o"])
+            .args([&lib, &empty])
+            .status();
+        assert!(made.unwrap().success());
+        libs.push(lib);
+    }
+    let program = app.join("numbers");
+    let made = Command::new(CROSS_CC)
+        .args(["-Wl,--no-as-needed", "-Wl,--enable-new-dtags"])
+        .args(["-Wl,-rpath,$ORIGIN/lib64", "-o"])
+        .args([&program, &main])
+        .args(&libs)
+        .status();
+    assert!(made.unwrap().success());
+    let rootfs = dir.join("rootfs");
+    scratchsmith::pack::stage_only(&program, &rootfs, &opts()).unwrap();
+    let out = Command::new("qemu-aarch64")
+        .arg("-L")
+        .arg(&rootfs)
+        .arg(rootfs.join(program.strip_prefix("/").unwrap()))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
 // `$PLATFORM` in an arm64 RUNPATH expands to `aarch64`, the loader's own value there.
 #[test]
 fn platform_in_an_arm64_runpath_expands_to_aarch64() {
