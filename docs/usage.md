@@ -211,15 +211,15 @@ only you can open.
 
 A replaced archive keeps the permission bits, the group and the access ACL of the old file, also while
 it is written. It gets no setuid, setgid or sticky bit, and no ACL from the directory. Its owner is that
-of a new file. The system can refuse the group, for example if you are not in it, or the ACL. The new
-archive then has no ACL, and can have fewer permission bits:
+of a new file. If `pack` cannot keep the group or the ACL, for example because you are not in the group,
+the new archive has no ACL, and can have fewer permission bits:
 
 - The group keeps only the permissions that all other users have too. So `0640` becomes `0600`, and
   `0644` stays.
 - If the old file had an ACL, the group gets no permission at all.
 
 If this changes the bits, a warning names the archive, and the exit code is the same. Use `chgrp` to give
-the archive a group that you are in, and then set its bits with `chmod`. Later packs keep both.
+the archive a group that you are in, and then set its bits with `chmod`. Later packs normally keep both.
 
 <details markdown="1">
 <summary markdown="block">

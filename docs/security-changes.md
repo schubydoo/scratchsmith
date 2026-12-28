@@ -671,14 +671,14 @@ image.
 - **Changed in:** 2.9.2
 - **Before:** through 2.9.1, `pack --oci-archive` over an existing file kept its permission bits, but
   the archive had the group of a new file and lost the ACL of the old one.
-- **Now:** the archive keeps the group and the access ACL too. If the system refuses one of them, the
+- **Now:** the archive keeps the group and the access ACL too. If `pack` cannot keep one of them, the
   archive has no ACL, and its group keeps only the permissions that all other users have too. If the old
   file had an ACL, the group gets none. If this changes the bits, a warning names the archive. The exit
   code is the same.
 - **Also hits:** a shared directory where you replace the archive of another user, whose group you are not
   in. A group that could read the new archive before can then no longer read it.
 - **What to do:** use `chgrp` to give the archive a group that you are in, and then set its bits with
-  `chmod`. Later packs keep both.
+  `chmod`. Later packs normally keep both.
 
 </details>
 

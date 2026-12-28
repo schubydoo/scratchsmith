@@ -270,7 +270,7 @@ pub fn write_oci_archive(
 // The warning for a replaced archive at `out` that has not all the permission bits of the old one.
 fn fewer_bits(out: &Path, old: u32, new: u32) -> String {
     format!(
-        "warning: the system refused to keep the group or the ACL of the old {}, so the new archive \
+        "warning: could not keep the group or the ACL of the old {}, so the new archive \
          has mode {new:03o} and not {old:03o}. To let others read it, use chgrp to give it a group \
          that you are in, and then chmod",
         printable(out)
@@ -322,8 +322,10 @@ impl OldAccess {
         use std::os::unix::fs::MetadataExt;
         let same_group = if let Some(gid) = self.gid {
             // Some file systems refuse this also for the group that the file has, so look at the file.
-            let _ = rustix::fs::fchown(new, None, Some(rustix::fs::Gid::from_raw(gid)));
-            new.metadata()?.gid() == gid
+            // INVAL is a group without a mapping. A mount can have one too, which `gid_map` does not
+            // show, and then an equal number means nothing.
+            let given = rustix::fs::fchown(new, None, Some(rustix::fs::Gid::from_raw(gid)));
+            given != Err(Errno::INVAL) && new.metadata()?.gid() == gid
         } else {
             false
         };

@@ -177,7 +177,13 @@ fn replaces_with_fewer_bits(flags: &[&str], app: &str, own: u32, other: u32) -> 
         std::fs::set_permissions(&out, PermissionsExt::from_mode(old)).unwrap();
         if let Some(acl) = &acl {
             let flags = rustix::fs::XattrFlags::empty();
-            rustix::fs::setxattr(&out, ACL, acl, flags).unwrap();
+            match rustix::fs::setxattr(&out, ACL, acl, flags) {
+                Err(rustix::io::Errno::NOTSUP) => {
+                    skip_required("the file system has no ACLs");
+                    return true;
+                }
+                set => set.unwrap(),
+            }
         }
         // The second pack replaces the archive of the first, which has nothing more to lose.
         for warns in [old != new, false] {
@@ -185,14 +191,14 @@ fn replaces_with_fewer_bits(flags: &[&str], app: &str, own: u32, other: u32) -> 
             assert!(packed.status.success(), "{}", text(&packed));
             let said = String::from_utf8_lossy(&packed.stderr);
             let want = format!(
-                "warning: the system refused to keep the group or the ACL of the old {}, so the new \
+                "warning: could not keep the group or the ACL of the old {}, so the new \
                  archive has mode {new:o} and not {old:o}. To let others read it, use chgrp to give \
                  it a group that you are in, and then chmod\n",
                 out.display()
             );
             let case = format!("{flags:?} {old:o} {of_dir} {of_file} {acl:?}: {said}");
             assert_eq!(said.contains(&want), warns, "{case}");
-            assert_eq!(said.contains("refused to keep"), warns, "{case}");
+            assert_eq!(said.contains("could not keep"), warns, "{case}");
             let meta = std::fs::metadata(&out).unwrap();
             assert_eq!((meta.mode() & 0o7777, meta.gid()), (new, of_dir), "{case}");
             let kept = rustix::fs::getxattr(&out, ACL, &mut [0; 256][..]);
@@ -228,7 +234,7 @@ fn a_replaced_archive_on_a_file_system_without_acls_keeps_its_permission_bits() 
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(out.stdout, b"640\n", "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(!said.contains("refused to keep"), "{said}");
+    assert!(!said.contains("could not keep"), "{said}");
 }
 
 #[test]
