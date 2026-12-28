@@ -1,7 +1,7 @@
 //! The check that cosign can read an identity pattern, and matches what the pattern says. cosign has
 //! Go's `regexp`, and reads the pattern only after the download, which is too late for a usage error.
 //!
-//! Go 1.24 can also match something else than a valid pattern says. It takes a common first
+//! Go before 1.26 can also match something else than a valid pattern says. It takes a common first
 //! character out of the branches of an alternation, and does not look if only one of them ignores
 //! case. So `(?i:b)c|B` and `[Bb]c|B` match `b`.
 

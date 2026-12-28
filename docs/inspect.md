@@ -145,6 +145,9 @@ directory in only one tree prints as `+ path/ (empty directory)` or `- path/ (em
 A directory that holds anything shows through the files in it. `diff` then prints the total
 size delta.
 
+`diff` does not compare owners, hard links, extended attributes or the image config, such as its
+entrypoint and labels. A difference in only these passes `--exit-code`.
+
 Stage both builds on one builder. Two builders with different umasks give trees that differ in mode
 although their images are the same, as
 [File modes in a staged tree and in the image layer](#file-modes-in-a-staged-tree-and-in-the-image-layer)

@@ -334,8 +334,12 @@ also these:
 - `scripts/check_markdown_links.py`: checks the links in the Markdown files that lead to a file or
   heading of this repository, and that no old anchor in `scripts/docs_anchors.txt` is lost
 - `scripts/check_changesets.py`: checks the changesets
+- `scripts/check_output_writes.py`: checks that each write to `$GITHUB_OUTPUT` or `$GITHUB_ENV` is
+  fixed text, stands between two lines of a random marker, or has a `# safe-output: <reason>` comment
+  above it. It does not judge the reason, so a reviewer must
 
-Where one of the scripts cannot be sure, it only warns. Any other fault fails the `lint` job.
+Where one of the scripts cannot be sure, it only warns. The exception is `check_output_writes.py`, which
+fails on a write that it cannot read. Any other fault fails the `lint` job.
 
 ### What a PR without code skips
 
