@@ -251,8 +251,9 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //   roots, on the way to it, and no package from a damaged rpm database print a deprecation. An apk
 //   database gives a plain warning, because no tool here can read it, so 3.0 does not fail it
 //   (decision-243). So does, for each selection, a dpkg database that is not read beside an rpm one. A
-//   link out of the root to a database path gives a plain warning too, but with no database to read, an
-//   explicit `sbom` or `image` fails as below, and the error names the link;
+//   database path that a link leads out of the root gives a plain warning too, but with no database to
+//   read, an explicit `sbom` or `image` fails as below, and without an apk database the error names
+//   the link;
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside. A

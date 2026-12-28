@@ -577,8 +577,8 @@ pub(super) fn walk_links(
 /// What a link on the way of `path`, a path under a `--sysroot` root, leads to on this host, if it leads
 /// to nothing in the root. Both walks start at the last directory of `path` that the root has, so a link
 /// before it does not count: the host can have more in its own directory there than the root. A relative
-/// link counts only if this host's own walk finds something: a root without its rpm database can
-/// keep the link `var/lib/rpm` to another directory of the root.
+/// link with no absolute one before it counts only if this host's own walk finds something: a root
+/// without its rpm database can keep the link `var/lib/rpm` to another directory of the root.
 pub(crate) fn only_on_host(root: &Path, path: &Path) -> Option<PathBuf> {
     if is_host(root) {
         return None;
