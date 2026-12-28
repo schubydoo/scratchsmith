@@ -41,8 +41,8 @@ if [[ -d "$CARGO_ZIGBUILD_ZIG_COMMAND" || ! -x "$CARGO_ZIGBUILD_ZIG_COMMAND" ]];
 fi
 export CARGO_ZIGBUILD_ZIG_COMMAND
 
-# cargo-zigbuild writes the zig's path into linker wrappers in its cache folder, and any other
-# build on the host rewrites them, so this build could go on with that build's zig. Give each run
+# cargo-zigbuild writes the zig's path into linker wrappers in its cache folder. Another build of the
+# same user can rewrite them, and this build could then go on with that build's zig. Give each run
 # its own folder. Its new path also makes cargo link again when target/ holds a binary that another
 # zig linked. It is under target/, because the wrappers must be executable and /tmp can be noexec.
 mkdir -p target
