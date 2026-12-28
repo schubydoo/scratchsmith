@@ -1122,6 +1122,8 @@ fn compile_locale_with(program: &str, name: &str, target: &Path) -> Result<()> {
         .arg(&input)
         .arg("-f")
         .arg(&charmap)
+        // The path starts with `-` for a stage in place in such an `--output`.
+        .arg("--")
         .arg(target)
         .output()
         .with_context(|| {
@@ -1884,7 +1886,8 @@ fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
     for chunk in crate::proc::exec_runs(paths, budget) {
         let staged = dir_entries(chunk)?;
         let out = crate::proc::tool(program)
-            .arg("--strip-unneeded")
+            // The `--` as in `compile_locale_with`.
+            .args(["--strip-unneeded", "--"])
             .args(chunk)
             .output()
             .map_err(|e| not_started(program, "install binutils?", e))?;
@@ -1958,14 +1961,14 @@ fn run_upx(path: &Path) -> Result<()> {
     run_in_place("upx", "--best", path, "install upx?")
 }
 
-/// Run `program flag path`, rewriting the file in place, and fail loudly either way.
+/// Run `program flag -- path`, rewriting the file in place, and fail loudly either way.
 ///
 /// Both tools are absent on many hosts, so a spawn failure carries `hint` rather than a bare
 /// "No such file or directory", and a non-zero exit carries the tool's own stderr rather than
 /// a panic. The two call sites differ only in the program, the flag and that hint.
 fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()> {
     let out = crate::proc::tool(program)
-        .arg(flag)
+        .args([flag, "--"])
         .arg(path)
         .output()
         .map_err(|e| not_started(program, hint, e))?;
@@ -3196,10 +3199,21 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
             Err(e) => return Err(e).with_context(|| format!("reading {}", printable(path))),
         };
         let mut magic = [0u8; 4];
-        if file.read_exact_at(&mut magic, 0).is_err() || magic != ELF_MAGIC {
-            continue;
-        }
         let reading = || format!("reading {}", printable(path));
+        match file.read_exact_at(&mut magic, 0) {
+            Ok(()) if magic == ELF_MAGIC => {}
+            Ok(()) => continue,
+            // Too short for an ELF, or refused only now, as a network file system can do.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(e).with_context(reading),
+        }
         // The size is read once: bytes appended later are not read, and a file cut short
         // fails the read.
         let size = file.metadata().with_context(reading)?.len();

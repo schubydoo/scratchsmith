@@ -949,18 +949,29 @@ fn match_prefix_patterns(globs: &str, target: &str) -> bool {
 
 // `path.Match` for `*` and `?`, which never match a `/`.
 fn glob_match(glob: &str, name: &str) -> bool {
-    fn go(g: &[char], n: &[char]) -> bool {
-        match g.split_first() {
-            None => n.is_empty(),
-            Some(('*', rest)) => (0..=n.len())
-                .take_while(|&i| i == 0 || n[i - 1] != '/')
-                .any(|i| go(rest, &n[i..])),
-            Some(('?', rest)) => n.first().is_some_and(|c| *c != '/') && go(rest, &n[1..]),
-            Some((c, rest)) => n.first() == Some(c) && go(rest, &n[1..]),
+    let (glob, name): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
+    let (mut g, mut n) = (0, 0);
+    // After a mismatch, only the last `*` takes one more character. To retry the earlier ones too
+    // finds nothing new, and takes exponential time.
+    let mut star = None;
+    loop {
+        match (glob.get(g), name.get(n)) {
+            (Some('*'), _) => {
+                g += 1;
+                star = Some((g, n));
+            }
+            (None, None) => return true,
+            (Some('?'), Some(c)) if *c != '/' => (g, n) = (g + 1, n + 1),
+            (Some(want), Some(c)) if *want != '?' && want == c => (g, n) = (g + 1, n + 1),
+            _ => match star {
+                Some((after, end)) if name.get(end).is_some_and(|c| *c != '/') => {
+                    star = Some((after, end + 1));
+                    (g, n) = (after, end + 1);
+                }
+                _ => return false,
+            },
         }
     }
-    let (g, n): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
-    go(&g, &n)
 }
 
 /// What `go version -m` reports for the built program.
@@ -1254,6 +1265,16 @@ mod tests {
         assert!(!match_prefix_patterns("github.com/*x", "github.com/a/bx"));
         // A class this does not read counts as a match.
         assert!(match_prefix_patterns("github.com/[ab]", "github.com/zzz"));
+    }
+
+    // TASK-1104: with a retry of every `*`, this takes more than a minute.
+    #[test]
+    fn a_pattern_with_many_stars_is_matched_fast() {
+        let start = std::time::Instant::now();
+        let name = "a".repeat(60);
+        assert!(!glob_match(&format!("{}b", "a*".repeat(8)), &name));
+        assert!(glob_match(&"a*".repeat(8), &name));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
     // Every string of up to `max` characters of `alphabet`.
