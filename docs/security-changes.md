@@ -16,6 +16,7 @@ an input since that version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
+| 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address): a redirect of an upload, a manifest push, a manifest read by its tag or `/v2/`, or a token server for an anonymous token | `1`, or a warning if the command can go on |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir) that grype could not copy to `$TMPDIR`, or did not read | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a grype configuration that is added to the project during the scan](#a-project-entry-that-grype-reads-in-place-of-the-image) | `1` |
@@ -724,7 +725,9 @@ A realm is the token server that a registry names for logins.
 - **Now:** the realm must be `https`, and a redirect from it is refused. Else the command exits `1`. An
   `http` realm on a loopback address still works for a registry at `localhost`, `127.0.0.1` or `::1`. The
   command also exits `1` if `/v2/` redirects through `http` to a login challenge for a token, even if the
-  realm is `https`. [Logins and token servers](reference.md#logins-and-token-servers) has all rules.
+  realm is `https`. Since 2.9.1, a registry with `https` cannot redirect `/v2/`
+  [to `http` at all](#an-https-registry-that-leads-to-a-plain-http-address).
+  [Logins and token servers](reference.md#logins-and-token-servers) has all rules.
 - **Also hits:** a private registry whose token service or `/v2/` uses such an `http` address, or whose
   realm redirects. Docker Hub and GHCR keep working.
 - **What to do:** configure the token service to advertise an `https` realm that answers with no redirect.
@@ -768,6 +771,36 @@ A realm is the token server that a registry names for logins.
   redirects again. The command exits `1` with a `401` or `403`.
 - **What to do:** for the first, name the real registry in the image reference, and run `docker login`
   for it. For the second, configure the registry not to redirect to the other address.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### An `https` registry that leads to a plain `http` address
+
+</summary>
+
+- **Changed in:** 2.9.1
+- **Before:** through 2.9.0, `--push`, `index` and `verify` followed a redirect from a registry with `https`
+  to a plain `http` address, and asked a token server with `http` for an anonymous token. Anyone on the
+  network path could read what was sent there, or change the answer. A warning could show the error page
+  of that address, and a token from it went to the registry.
+- **Now:** in these cases, scratchsmith checks the address first and sends no request to it:
+    - A redirect of an upload, of the push of a manifest or an index, or of the read of a manifest by its
+      tag: the command exits `1`.
+    - A redirect of `/v2/`: with a stored login, the command exits `1`. Without one, it warns and goes on.
+    - A token server for an anonymous token, or a redirect from it: the command warns and goes on without a
+      token. It exits `1` if the registry needs the token. At Docker Hub, or a token server at the registry's
+      own address, there is no warning, and the command exits `1` if the registry needs the token.
+    - A redirect of the check if the registry has a blob: `--push` uploads the blob.
+
+    In these cases, an `http` address on your own host is refused too. Nothing changes for a registry at
+    `localhost`, `127.0.0.1` or `::1`, or for a redirect to another `https` address.
+- **Also hits:** a registry behind a TLS proxy that still advertises `http` in its redirects or as its token
+  server. Docker Hub, GHCR and the registry of GitLab.com keep working.
+- **What to do:** make the registry, or the proxy before it, name `https` addresses. Many registries do so if
+  the proxy sends the header `X-Forwarded-Proto: https`.
 
 </details>
 

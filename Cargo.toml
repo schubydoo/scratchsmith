@@ -99,6 +99,9 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 [dev-dependencies]
 # Deterministic mock registry for the identity-token exchange test (no live network).
 wiremock = "=0.6.5"
+# TLS in front of that registry (`https_front` in src/test_support.rs). Already in the build through
+# reqwest: no new crate is compiled.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 # The usage spec of the CLI, for the `usage diff --breaking` contract check (tests/usage_spec.rs).
 # Only the clap conversion: the default docs features pull in a template engine. The exact pin
 # matches USAGE_VERSION in ci.yml, because the committed released spec and the current one must

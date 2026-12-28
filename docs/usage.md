@@ -298,6 +298,7 @@ fails in these cases:
 - The login can push but not pull.
 - The push is anonymous, and the registry's token server gives no pull token without a login.
 - The registry does not answer the check (405).
+- A registry with `https` redirects the check to a plain `http` address.
 
 Add `--verbose` to see the answer for each blob, or why its check failed.
 

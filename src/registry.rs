@@ -8,7 +8,9 @@ mod session;
 pub(crate) use self::session::explicit_trust_store;
 pub use self::session::{bearer_in, extract_challenge_param, select_token, shown};
 
-use self::session::{open_session, registry_error, Access, Session, NO_TOKEN, TOO_MANY_REDIRECTS};
+use self::session::{
+    open_session, registry_error, Access, Session, NO_TOKEN, REFUSED_REDIRECT, TOO_MANY_REDIRECTS,
+};
 use crate::image::{self, ImageConfig};
 use crate::stager::StagedTree;
 use anyhow::{bail, Context, Result};
@@ -128,14 +130,14 @@ pub fn push_to_registry(
 // Why a blob check answered neither "present" nor "absent", for the `--verbose` line.
 #[derive(Debug)]
 struct BlobCheckFailure {
-    // Escaped and cut, with no URL in it.
+    // Escaped and cut, with no query of a URL in it.
     shown: String,
     // 401 or 403: the login may not pull.
     denied: bool,
 }
 
-// No URL is shown: a HEAD redirected to blob storage (S3, CloudFront, Azure SAS) carries a
-// signature in its query, and oci-client puts the final URL in its errors.
+// No URL of oci-client is shown: a HEAD redirected to blob storage (S3, CloudFront, Azure SAS) carries
+// a signature in its query, and oci-client puts the final URL in its errors.
 fn blob_check_failure(err: OciDistributionError) -> BlobCheckFailure {
     use OciDistributionError as E;
     // The status alone. `message` and `reason` are the server's own text.
@@ -159,7 +161,12 @@ fn blob_check_failure(err: OciDistributionError) -> BlobCheckFailure {
         // that one, these arms are all that blob_exists returns in oci-client 0.20.0: re-read them
         // on a bump.
         E::GenericError(Some(s)) if s == "failed to parse header value" => (s, None),
-        E::TransportError(e) if e.to_string().starts_with(TOO_MANY_REDIRECTS) => {
+        // The errors of `follow`, which show no query.
+        E::TransportError(e)
+            if [TOO_MANY_REDIRECTS, REFUSED_REDIRECT]
+                .iter()
+                .any(|text| e.to_string().starts_with(text)) =>
+        {
             (e.to_string(), None)
         }
         // A variant that reaches here after a bump may hold a URL or a token.

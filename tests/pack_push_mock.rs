@@ -339,7 +339,8 @@ fn a_token_server_that_gives_no_anonymous_token_is_named_with_its_reason() {
     );
 }
 
-// Serve a linux/amd64 image in `app`, as a source for `index`. Returns its digest.
+// Serve a linux/amd64 image in `app`, as a source for `index`, with the tag `amd64`. Returns its
+// digest.
 async fn mount_index_source(server: &wiremock::MockServer) -> String {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
@@ -361,6 +362,7 @@ async fn mount_index_source(server: &wiremock::MockServer) -> String {
         .set_body_raw(child, "application/vnd.oci.image.manifest.v1+json");
     let blob = ResponseTemplate::new(200).set_body_bytes(config.to_vec());
     for (at, answer) in [
+        ("/v2/app/manifests/amd64".to_string(), manifest.clone()),
         (format!("/v2/app/manifests/{child_digest}"), manifest),
         (format!("/v2/app/blobs/{config_digest}"), blob),
     ] {
@@ -1626,4 +1628,407 @@ fn a_ctrl_c_at_the_login_prompt_ends_cosign_and_scratchsmith() {
         stat.is_err() || stat.unwrap().contains(") Z "),
         "cosign runs on"
     );
+}
+
+// A registry for `app` at an https address, a second one like it, and a plain http one that counts
+// what a refused redirect would send. Each takes a push and serves the image `amd64`. The plain one
+// gives the token `PLAIN` at `/token` and refuses `/page` with that word.
+struct Https {
+    rt: tokio::runtime::Runtime,
+    registry: wiremock::MockServer,
+    other: wiremock::MockServer,
+    plain: wiremock::MockServer,
+    fronts: [common::HttpsFront; 2],
+    dir: tempfile::TempDir,
+    // The digest of the image.
+    source: String,
+}
+
+// What `Https::run` has stored for the registry.
+const NO_LOGIN: &str = "";
+const PASSWORD: &str = r#""auth":"dTpzM2NyZXQ=""#;
+const IDENTITY: &str = r#""auth":"dTpzM2NyZXQ=","identitytoken":"refresh""#;
+
+const REFUSED: &str =
+    "refusing a redirect from https to plain http; make the server that sent it, or \
+                       the proxy before it, redirect to https: ";
+const WITHOUT_TOKEN: &str = "scratchsmith goes on without a token for ";
+
+impl Https {
+    // `None` on a host with no `openssl`.
+    fn new() -> Option<Self> {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, registry) = mock_registry();
+        let ((_, other), (_, plain)) = (mock_registry(), mock_registry());
+        let fronts = common::https_front(dir.path(), [*registry.address(), *other.address()])?;
+        let mut source = String::new();
+        for server in [&registry, &other, &plain] {
+            source = rt.block_on(mount_index_source(server));
+        }
+        for (at, status) in [("/token", 200), ("/page", 403)] {
+            let answer = wiremock::ResponseTemplate::new(status)
+                .set_body_json(serde_json::json!({ "token": "PLAIN" }));
+            rt.block_on(
+                wiremock::Mock::given(wiremock::matchers::path(at))
+                    .respond_with(answer)
+                    .mount(&plain),
+            );
+        }
+        mount_get(&rt, &other, "/token", u64::MAX, 200, None);
+        Some(Https {
+            rt,
+            registry,
+            other,
+            plain,
+            fronts,
+            dir,
+            source,
+        })
+    }
+
+    fn other(&self) -> String {
+        format!("https://{}", self.fronts[1].address)
+    }
+
+    // Answer `verb` at a path of `server` that matches `at` with a redirect to the same path at `to`.
+    fn redirect(&self, server: &wiremock::MockServer, verb: &str, at: &str, to: &str) {
+        let to = to.to_string();
+        let on = move |req: &wiremock::Request| {
+            let query = req.url.query().map_or(String::new(), |q| format!("{q}&"));
+            let to = format!("{to}{}?{query}sig=s1gned", req.url.path());
+            wiremock::ResponseTemplate::new(307).insert_header("Location", to.as_str())
+        };
+        self.rt.block_on(
+            wiremock::Mock::given(wiremock::matchers::method(verb))
+                .and(wiremock::matchers::path_regex(at))
+                .respond_with(on)
+                .with_priority(1)
+                .mount(server),
+        );
+    }
+
+    // Run `command` against the registry: `push`, `index` of the image by its tag, `index @` by its
+    // digest, or `verify`. Returns the exit code and stderr.
+    fn run(&self, command: &str, login: &str, bin: &str) -> (Option<i32>, String) {
+        let host = self.fronts[0].address;
+        let (all, source) = (format!("{host}/app:all"), format!("{host}/app:amd64"));
+        let digest = format!("{host}/app@{}", self.source);
+        let args = match command {
+            "push" => vec![
+                "pack",
+                "--verbose",
+                "--packages",
+                "none",
+                "--push",
+                &all,
+                bin,
+            ],
+            "index" => vec!["index", &all, &source],
+            "index @" => vec!["index", &all, &digest],
+            _ => vec![
+                "verify",
+                &source,
+                "--certificate-identity",
+                "x",
+                "--certificate-oidc-issuer",
+                "https://example.com",
+            ],
+        };
+        let home = self.dir.path();
+        let logins = match login {
+            NO_LOGIN => "{}".to_string(),
+            login => format!(r#"{{"auths":{{"{host}":{{{login}}}}}}}"#),
+        };
+        std::fs::write(home.join("config.json"), logins).unwrap();
+        let found = r#"echo '[{"critical":{"type":"https://sigstore.dev/cosign/sign/v1"}}]'"#;
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .env("HOME", home)
+            .env("DOCKER_CONFIG", home)
+            .env("PATH", fake_tools(home, &[("cosign", found)]))
+            .env("SSL_CERT_FILE", &self.fronts[0].cert)
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), stderr)
+    }
+
+    // No request came to the plain server, and nothing that it says went anywhere.
+    fn assert_plain_not_asked(&self, what: &str, stderr: &str) {
+        assert_eq!(received(&self.rt, &self.plain), 0, "{what}: {stderr}");
+        assert!(!stderr.contains("PLAIN"), "{what}: {stderr}");
+        assert!(!stderr.contains("s1gned"), "{what}: {stderr}");
+        for server in [&self.registry, &self.other] {
+            for r in self.rt.block_on(server.received_requests()).unwrap() {
+                let auth = r.headers.get("authorization");
+                let plain = auth.is_some_and(|a| a.to_str().unwrap().contains("PLAIN"));
+                assert!(!plain, "{what}: {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_https_registry_cannot_redirect_a_write_or_a_read_by_tag_to_plain_http() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    for (command, verb, at) in [
+        ("push", "POST", "^/v2/app/blobs/uploads/"),
+        ("push", "PATCH", "^/upload"),
+        ("push", "PUT", "^/upload"),
+        ("push", "PUT", "^/v2/app/manifests/"),
+        ("index", "PUT", "^/v2/app/manifests/"),
+        ("index", "GET", "^/v2/app/manifests/amd64"),
+        ("verify", "GET", "^/v2/app/manifests/amd64"),
+    ] {
+        // To another https server that is asked, to the plain one, and to that one by the other.
+        for (first, second) in [(false, false), (true, false), (false, true)] {
+            let Some(https) = Https::new() else {
+                skip_required("no openssl that makes a certificate");
+                return;
+            };
+            let plain = https.plain.uri();
+            let to = if first { plain.clone() } else { https.other() };
+            https.redirect(&https.registry, verb, at, &to);
+            if second {
+                https.redirect(&https.other, verb, at, &plain);
+            }
+            let (code, stderr) = https.run(command, NO_LOGIN, bin);
+            let what = format!("{command} {verb} {at}, {first} {second}");
+            let refused = first || second;
+            assert_eq!(code, Some(i32::from(refused)), "{what}: {stderr}");
+            // Once: the text is long.
+            assert_eq!(
+                stderr.matches(&format!("{REFUSED}{plain}/")).count(),
+                usize::from(refused),
+                "{what}: {stderr}"
+            );
+            let at_other = received(&https.rt, &https.other);
+            assert_eq!(at_other > 0, !first, "{what}: {stderr}");
+            https.assert_plain_not_asked(&what, &stderr);
+        }
+    }
+}
+
+#[test]
+fn a_blob_check_that_is_redirected_to_plain_http_uploads_the_blob() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let Some(https) = Https::new() else {
+        skip_required("no openssl that makes a certificate");
+        return;
+    };
+    https.redirect(
+        &https.registry,
+        "HEAD",
+        "^/v2/app/blobs/",
+        &https.plain.uri(),
+    );
+    let (code, stderr) = https.run("push", NO_LOGIN, bin.to_str().unwrap());
+    assert_eq!(code, Some(0), "{stderr}");
+    let why = format!("({REFUSED}{}/v2/app/blobs/sha256:", https.plain.uri());
+    assert_eq!(stderr.matches(&why).count(), 2, "{stderr}");
+    let seen = https
+        .rt
+        .block_on(https.registry.received_requests())
+        .unwrap();
+    let uploads = seen
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT" && r.url.path() == "/upload");
+    assert_eq!(uploads.count(), 2, "{stderr}");
+    https.assert_plain_not_asked("push", &stderr);
+}
+
+#[test]
+fn a_read_by_digest_keeps_its_redirects() {
+    // The bytes are compared with the digest, so the address does not decide the result.
+    let Some(https) = Https::new() else {
+        skip_required("no openssl that makes a certificate");
+        return;
+    };
+    for at in ["^/v2/app/manifests/sha256:", "^/v2/app/blobs/sha256:"] {
+        https.redirect(&https.registry, "GET", at, &https.plain.uri());
+    }
+    let (code, stderr) = https.run("index @", NO_LOGIN, "");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(received(&https.rt, &https.plain), 2, "{stderr}");
+}
+
+#[test]
+fn an_https_registry_gets_no_anonymous_token_from_plain_http() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    // The realm, whether the registry needs the token, and the exit code of a push.
+    for (realm, needed, want) in [
+        ("{plain}/token", true, 1),
+        ("{plain}/token", false, 0),
+        ("{plain}/page", false, 0),
+        ("{other}/to-plain", true, 1),
+        ("{other}/to-plain", false, 0),
+        // Here oci-client asks for the token, and only if the registry needs it.
+        ("{registry}/to-plain", true, 1),
+        ("{registry}/to-plain", false, 0),
+        // These are asked.
+        ("{other}/token", true, 0),
+        ("{other}/to-https", true, 0),
+        ("{registry}/to-https", true, 0),
+    ] {
+        let Some(https) = Https::new() else {
+            skip_required("no openssl that makes a certificate");
+            return;
+        };
+        let (rt, plain) = (&https.rt, https.plain.uri());
+        let to_plain = format!("{plain}/token?sig=s1gned");
+        let to_https = format!("{}/token", https.other());
+        for server in [&https.registry, &https.other] {
+            for (at, to) in [("/to-plain", &to_plain), ("/to-https", &to_https)] {
+                mount_get(rt, server, at, u64::MAX, 307, Some(("Location", to)));
+            }
+        }
+        let url = realm
+            .replace("{plain}", &plain)
+            .replace("{other}", &https.other())
+            .replace(
+                "{registry}",
+                &format!("https://{}", https.fronts[0].address),
+            );
+        if needed {
+            need_token(rt, &https.registry, &url, "tok");
+        } else {
+            let bearer = format!(r#"Bearer realm="{url}",service="s""#);
+            let asks = Some(("WWW-Authenticate", bearer.as_str()));
+            mount_get(rt, &https.registry, "/v2/", u64::MAX, 401, asks);
+        }
+        let (code, stderr) = https.run("push", NO_LOGIN, bin);
+        let what = format!("{realm}, needed {needed}");
+        assert_eq!(code, Some(want), "{what}: {stderr}");
+        let host = https.fronts[0].address;
+        let why = if realm.starts_with("{plain}") {
+            format!("warning: {host} names the token server {url}, which is not https; ")
+        } else {
+            format!("{REFUSED}{plain}/token")
+        };
+        let at_registry = realm.starts_with("{registry}");
+        let refused = !realm.ends_with("/to-https") && realm != "{other}/token";
+        let asked = needed || !at_registry;
+        assert_eq!(stderr.contains(&why), refused && asked, "{what}: {stderr}");
+        assert_eq!(
+            stderr.contains(&format!("{WITHOUT_TOKEN}{host}")),
+            refused && !at_registry,
+            "{what}: {stderr}"
+        );
+        https.assert_plain_not_asked(&what, &stderr);
+        // The other commands open the session the same way.
+        if !needed {
+            for command in ["index", "verify"] {
+                let (code, stderr) = https.run(command, NO_LOGIN, bin);
+                assert_eq!(code, Some(0), "{command} {what}: {stderr}");
+                assert_eq!(
+                    stderr.contains(&why),
+                    !at_registry,
+                    "{command} {what}: {stderr}"
+                );
+                https.assert_plain_not_asked(&what, &stderr);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_login_check_that_is_redirected_to_plain_http_stops_only_a_login() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    for through_other in [false, true] {
+        let Some(https) = Https::new() else {
+            skip_required("no openssl that makes a certificate");
+            return;
+        };
+        let plain = https.plain.uri();
+        let to = if through_other {
+            https.other()
+        } else {
+            plain.clone()
+        };
+        https.redirect(&https.registry, "GET", "^/v2/$", &to);
+        https.redirect(&https.other, "GET", "^/v2/$", &plain);
+        let host = https.fronts[0].address;
+        let why = format!("asking https://{host}/v2/ for an auth challenge: {REFUSED}{plain}/v2/");
+        for (login, want) in [(NO_LOGIN, 0), (PASSWORD, 1), (IDENTITY, 1)] {
+            for command in ["push", "index", "verify"] {
+                let what = format!("{command} with {login:?}, {through_other}");
+                let (code, stderr) = https.run(command, login, bin);
+                assert_eq!(code, Some(want), "{what}: {stderr}");
+                let start = if want == 0 { "warning: " } else { "error: " };
+                assert!(
+                    stderr.contains(&format!("{start}{why}")),
+                    "{what}: {stderr}"
+                );
+                assert_eq!(
+                    stderr.contains(WITHOUT_TOKEN),
+                    want == 0,
+                    "{what}: {stderr}"
+                );
+                https.assert_plain_not_asked(&what, &stderr);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_local_http_registry_can_redirect_to_any_http_address() {
+    // 192.0.2.1 is an address for documentation. The proxy that answers for it is a mock.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let away = "http://192.0.2.1";
+    let (rt, server) = mock_registry();
+    let (_, proxy) = mock_registry();
+    mount_get(&rt, &proxy, "/token", u64::MAX, 200, None);
+    need_token(&rt, &server, &format!("{away}/token"), "tok");
+    let challenge = format!(r#"Bearer realm="{away}/token",service="s""#);
+    let asks = Some(("WWW-Authenticate", challenge.as_str()));
+    mount_get(&rt, &proxy, "/v2/", u64::MAX, 401, asks);
+    let to = |at: &str| {
+        let to = format!("{away}{at}");
+        wiremock::ResponseTemplate::new(307).insert_header("Location", to.as_str())
+    };
+    rt.block_on(async {
+        for (verb, at) in [("GET", "/v2/"), ("PUT", "/v2/app/manifests/1")] {
+            wiremock::Mock::given(wiremock::matchers::method(verb))
+                .and(wiremock::matchers::path(at))
+                .respond_with(to(at))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+        }
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--push"])
+        .arg(format!("{}/app:1", server.address()))
+        .arg(bin)
+        .env("HOME", tmp.path())
+        .env("DOCKER_CONFIG", tmp.path())
+        .env("http_proxy", proxy.uri())
+        .env("no_proxy", "127.0.0.1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let seen = rt.block_on(proxy.received_requests()).unwrap();
+    let seen: Vec<_> = seen.iter().map(|r| r.url.path().to_string()).collect();
+    assert_eq!(seen, ["/v2/", "/token", "/v2/app/manifests/1"], "{stderr}");
 }
