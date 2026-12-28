@@ -479,12 +479,12 @@ image.
 - **Changed in:** 2.7.0, 2.7.4, 2.7.6 and 2.7.7
 - **Before:** grype exits 0 when it cannot unpack an archive or copy a file, such as an RPM package
   database, [in `$TMPDIR`](check-image.md#files-that-syft-and-grype-copy-to-tmpdir). Through 2.6.5,
-  `--scan-fail-on` then passed without a check of it.
-- **Now:** the pack exits `1`. Common causes are a `$TMPDIR` with too little room, or one that is missing
-  or read-only with `--no-build`, or a file size limit. Since 2.7.4, it also does for an archive name of
-  about 245 bytes or more, and if grype could not copy a file whose path in the image starts with
-  `/gomodule-`. Since 2.7.6, it does for any other error, such as no free memory or a lost network file
-  system. Since 2.7.7, it also does if grype made the copy and could not read it back.
+  `--scan-fail-on` then passed without a check of it. Through 2.7.3, it still did if the path of that file
+  in the image starts with `/gomodule-`, and through 2.7.6 after some errors.
+- **Now:** the pack exits `1` for any such error, also if grype made the copy and could not read it back.
+  Common causes are a `$TMPDIR` with too little room, or one that is missing or read-only with
+  `--no-build`, or a file size limit. Rare ones are an archive name of about 245 bytes or more, no free
+  memory and a lost network file system.
 - **Also hits:** an image with nothing to find in that file.
 - **What to do:** set `TMPDIR` to a writable directory with more room, or on another file system if this
   one refuses the name of an archive. Shorten a long archive name.
