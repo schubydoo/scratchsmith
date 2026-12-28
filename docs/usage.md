@@ -206,10 +206,20 @@ directory of the archive must be writable. A pack that is interrupted can leave 
 an error.
 
 A new archive gets the file mode that your umask gives, so other users can usually read it. The
-archive can hold `--add-file` content. A replaced archive keeps the permission bits
-of the old file, also while it is written, but no setuid, setgid or sticky bit. Its owner and
-group are those of a new file. For a private image, write the archive to a directory that only you
-can open.
+archive can hold `--add-file` content. For a private image, write the archive to a directory that
+only you can open.
+
+A replaced archive keeps the permission bits, the group and the access ACL of the old file, also while
+it is written. It gets no setuid, setgid or sticky bit, and no ACL from the directory. Its owner is that
+of a new file. The system can refuse the group, for example if you are not in it, or the ACL. The new
+archive then has no ACL, and fewer permission bits:
+
+- The group keeps only the permissions that all other users have too. So `0640` becomes `0600`, and
+  `0644` stays.
+- If the old file had an ACL, the group gets no permission at all.
+
+If this changes the bits, a warning names the archive, and the exit code is the same. Use `chgrp` to give
+the archive a group that you are in, and then set its bits with `chmod`. Later packs keep both.
 
 <details markdown="1">
 <summary markdown="block">

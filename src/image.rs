@@ -229,7 +229,10 @@ pub fn write_oci_archive(
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let replaced = existing.as_ref().filter(|m| m.is_file());
+    let replaced = existing
+        .as_ref()
+        .filter(|m| m.is_file())
+        .map(|m| OldAccess::of(out, m));
     let open_mode = if replaced.is_some() { 0o600 } else { 0o666 };
     let tmp = tempfile::Builder::new()
         .prefix(".scratchsmith-oci-")
@@ -241,19 +244,98 @@ pub fn write_oci_archive(
     tests::OPENED_MODE.set(Some(
         tmp.as_file().metadata()?.permissions().mode() & 0o7777,
     ));
-    // A replaced archive keeps its permission bits, but no setuid, setgid or sticky bit. Its owner
-    // and group are those of a new file. The descriptor already held still writes to a 0400 file.
+    // A replaced archive keeps its permission bits, group and access ACL, but no setuid, setgid or
+    // sticky bit. Its owner is that of a new file. The descriptor already held still writes to a
+    // 0400 file.
+    let mut narrowed = None;
     if let Some(old) = replaced {
-        let mode = old.permissions().mode() & 0o777;
+        let mode = old.give_to(tmp.as_file())?;
+        #[cfg(test)]
+        tests::BEFORE_BITS.set(Some(tmp.as_file().metadata()?));
         tmp.as_file()
             .set_permissions(std::fs::Permissions::from_mode(mode))?;
+        narrowed = (mode != old.mode).then_some((old.mode, mode));
     }
     write(&mut tmp.as_file())?;
     // On any error above or here, dropping `tmp` removes the sibling. A signal does not: an
     // interrupted pack can leave one `.scratchsmith-oci-*.tmp` beside the archive.
     tmp.persist(out)
         .with_context(|| format!("moving the OCI archive into place at {}", printable(out)))?;
+    if let Some((old, new)) = narrowed {
+        crate::stderr::line(format_args!("{}", fewer_bits(out, old, new)));
+    }
     Ok(())
+}
+
+// The warning for a replaced archive at `out` that has not all the permission bits of the old one.
+fn fewer_bits(out: &Path, old: u32, new: u32) -> String {
+    format!(
+        "warning: the system refused to keep the group or the ACL of the old {}, so the new archive \
+         has mode {new:03o} and not {old:03o}. To let others read it, use chgrp to give it a group \
+         that you are in, and then chmod",
+        printable(out)
+    )
+}
+
+const ACCESS_ACL: &std::ffi::CStr = c"system.posix_acl_access";
+
+// Who could read and write the archive that a new one replaces, apart from its owner.
+struct OldAccess {
+    // The rwx bits. With an ACL, those of the group are its mask.
+    mode: u32,
+    gid: u32,
+    // An error other than `NODATA` and `NOTSUP` hides whether there is one.
+    acl: rustix::io::Result<Option<Vec<u8>>>,
+}
+
+impl OldAccess {
+    fn of(path: &Path, meta: &std::fs::Metadata) -> Self {
+        use rustix::io::Errno;
+        use std::os::unix::fs::MetadataExt;
+        // As large as an attribute can be.
+        let mut acl = vec![0; 1 << 16];
+        let acl = match rustix::fs::lgetxattr(path, ACCESS_ACL, &mut acl[..]) {
+            Ok(len) => {
+                acl.truncate(len);
+                Ok(Some(acl))
+            }
+            Err(Errno::NODATA | Errno::NOTSUP) => Ok(None),
+            Err(e) => Err(e),
+        };
+        Self {
+            mode: meta.mode() & 0o777,
+            gid: meta.gid(),
+            acl,
+        }
+    }
+
+    // Give the group and the ACL to `new`, a file of mode 0600, and return the mode that it can have.
+    // The group comes first, as the ACL sets the bits too. Without the old group, the group bits would
+    // go to the members of another one, so they keep only what everybody has. Without the old ACL they
+    // go, as they are only its mask. An ACL on `new` before this is the default ACL of the directory.
+    fn give_to(&self, new: &std::fs::File) -> std::io::Result<u32> {
+        use rustix::io::Errno;
+        use std::os::unix::fs::MetadataExt;
+        let group = rustix::fs::fchown(new, None, Some(rustix::fs::Gid::from_raw(self.gid)));
+        // INVAL is a group that this user namespace does not have. They all show as one number, so
+        // an equal number means nothing then.
+        let same_group = group != Err(Errno::INVAL) && new.metadata()?.gid() == self.gid;
+        if let (true, Ok(Some(acl))) = (same_group, &self.acl) {
+            let flags = rustix::fs::XattrFlags::empty();
+            if rustix::fs::fsetxattr(new, ACCESS_ACL, acl, flags).is_ok() {
+                return Ok(self.mode);
+            }
+        }
+        let bare = matches!(
+            rustix::fs::fremovexattr(new, ACCESS_ACL),
+            Ok(()) | Err(Errno::NODATA | Errno::NOTSUP)
+        );
+        Ok(match (bare && self.acl == Ok(None), same_group) {
+            (true, true) => self.mode,
+            (true, false) => self.mode & (self.mode << 3 | !0o070),
+            (false, _) => self.mode & !0o070,
+        })
+    }
 }
 
 // The deprecation line for an archive that GitHub Actions' runner may read and that no check saw.
@@ -1152,6 +1234,133 @@ mod tests {
     // The mode that the last archive's sibling file had when it was opened.
     thread_local!(pub(super) static OPENED_MODE: std::cell::Cell<Option<u32>> =
         const { std::cell::Cell::new(None) });
+
+    // The sibling file of the last archive that replaced one, just before its mode was set.
+    thread_local!(pub(super) static BEFORE_BITS: std::cell::Cell<Option<std::fs::Metadata>> =
+        const { std::cell::Cell::new(None) });
+
+    // An ACL with read and write for the owner and these entries: a tag, its permissions and an ID.
+    fn acl(entries: &[(u8, u8, u32)]) -> Vec<u8> {
+        let mut acl = vec![2, 0, 0, 0];
+        for (tag, may, id) in [&[(1, 6, u32::MAX)], entries].concat() {
+            acl.extend([tag, 0, may, 0]);
+            acl.extend(id.to_le_bytes());
+        }
+        acl
+    }
+
+    // Nothing for the owning group, read for one more user, and nothing for the others.
+    fn acl_for_one_user() -> Vec<u8> {
+        let all = u32::MAX;
+        acl(&[(2, 4, 12345), (4, 0, all), (0x10, 4, all), (0x20, 0, all)])
+    }
+
+    // `false` if the file system has no ACLs.
+    fn set_acl(path: &Path, name: &str, acl: &[u8]) -> bool {
+        match rustix::fs::setxattr(path, name, acl, rustix::fs::XattrFlags::empty()) {
+            Err(rustix::io::Errno::NOTSUP) => false,
+            set => {
+                set.unwrap();
+                true
+            }
+        }
+    }
+
+    fn access_acl(path: &Path) -> Option<Vec<u8>> {
+        let mode = std::fs::metadata(path).unwrap();
+        OldAccess::of(path, &mode).acl.unwrap()
+    }
+
+    #[test]
+    fn a_replaced_oci_archive_keeps_its_group() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let own = rustix::process::getegid();
+        let groups = rustix::process::getgroups().unwrap();
+        let other = groups.into_iter().find(|group| *group != own);
+        let other = crate::test_support::required!(other, "this user is in one group only");
+        let (_tmp, staged, dir) = archive_dir();
+        let out = dir.join("img.tar");
+        std::fs::write(&out, b"the previous archive").unwrap();
+        std::os::unix::fs::chown(&out, None, Some(other.as_raw())).unwrap();
+        std::fs::set_permissions(&out, PermissionsExt::from_mode(0o640)).unwrap();
+        write_archive(&staged, &out).unwrap();
+        assert_eq!(std::fs::metadata(&out).unwrap().gid(), other.as_raw());
+        assert_eq!(mode_of(&out), 0o640);
+        // The group was there before the group could read, and before the first byte.
+        let before = BEFORE_BITS.take().unwrap();
+        let state = (before.gid(), before.mode() & 0o777, before.len());
+        assert_eq!(state, (other.as_raw(), 0o600, 0));
+    }
+
+    #[test]
+    fn a_replaced_oci_archive_has_the_acl_of_the_old_file_and_no_other() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let (_tmp, staged, dir) = archive_dir();
+        let inherited = acl_for_one_user();
+        if !set_acl(&dir, "system.posix_acl_default", &inherited) {
+            return crate::test_support::skip_required("the file system has no ACLs");
+        }
+        let out = dir.join("img.tar");
+        std::fs::write(&out, b"the previous archive").unwrap();
+        assert!(access_acl(&out).is_some(), "the directory gives an ACL");
+        rustix::fs::removexattr(&out, ACCESS_ACL).unwrap();
+        std::fs::set_permissions(&out, PermissionsExt::from_mode(0o640)).unwrap();
+        write_archive(&staged, &out).unwrap();
+        assert_eq!((access_acl(&out), mode_of(&out)), (None, 0o640));
+
+        let all = u32::MAX;
+        let own = acl(&[(4, 0, all), (8, 4, 54321), (0x10, 4, all), (0x20, 0, all)]);
+        assert!(set_acl(&out, "system.posix_acl_access", &own));
+        write_archive(&staged, &out).unwrap();
+        assert_eq!((access_acl(&out), mode_of(&out)), (Some(own), 0o640));
+        // The ACL gives its bits, so they are there with it, before the first byte.
+        let before = BEFORE_BITS.take().unwrap();
+        assert_eq!((before.mode() & 0o777, before.len()), (0o640, 0));
+
+        // A new archive still takes the ACL of the directory.
+        let fresh = dir.join("fresh.tar");
+        write_archive(&staged, &fresh).unwrap();
+        assert!(access_acl(&fresh).is_some());
+    }
+
+    #[test]
+    fn a_new_file_without_the_old_group_or_acl_is_open_to_no_other_group() {
+        use std::os::unix::fs::MetadataExt;
+        if rustix::process::geteuid().is_root() {
+            return crate::test_support::skip_required("root can give a file any group");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // The kernel gives a file to no group that its owner is not in, and takes no malformed ACL.
+        let foreign = 3_999_999_999;
+        let own = std::fs::metadata(dir.path()).unwrap().gid();
+        let broken = || Ok(Some(vec![0; 4]));
+        let unread = || Err(rustix::io::Errno::IO);
+        let one_user = || Ok(Some(acl_for_one_user()));
+        for (mode, gid, acl, want) in [
+            (0o640, foreign, Ok(None), 0o600),
+            (0o644, foreign, Ok(None), 0o644),
+            (0o664, foreign, Ok(None), 0o644),
+            (0o660, foreign, Ok(None), 0o600),
+            (0o755, foreign, Ok(None), 0o755),
+            (0o644, foreign, one_user(), 0o604),
+            (0o644, own, broken(), 0o604),
+            (0o640, own, unread(), 0o600),
+            (0o640, own, Ok(None), 0o640),
+        ] {
+            let case = format!("{mode:o} {gid} {acl:?}");
+            let new = dir.path().join("new");
+            std::fs::write(&new, "").unwrap();
+            // What a default ACL would leave there.
+            if !set_acl(&new, "system.posix_acl_access", &acl_for_one_user()) {
+                return crate::test_support::skip_required("the file system has no ACLs");
+            }
+            let old = OldAccess { mode, gid, acl };
+            let given = old.give_to(&std::fs::File::open(&new).unwrap()).unwrap();
+            assert_eq!(given, want, "{case}");
+            assert_eq!(access_acl(&new), None, "{case}");
+            std::fs::remove_file(&new).unwrap();
+        }
+    }
 
     // In a child, because the umask belongs to the process. With none, the mode at open shows as asked.
     #[test]

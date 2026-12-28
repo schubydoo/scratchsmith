@@ -43,7 +43,9 @@
 /// - `ci.yml` installs `cosign` in both suite jobs, for the test in `tests/pack.rs` that signs a
 ///   pushed image with a local key.
 /// - Both suite jobs and `msrv` run as the runner's non-root user, so a directory with mode `000`
-///   is unreadable.
+///   is unreadable. That user is in more groups than its own, as the Docker tests run without
+///   `sudo`, so a test can give a file another group.
+/// - The temporary directory of `ubuntu-latest` is on ext4, which has POSIX ACLs.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
 /// - `openssl` ships on `ubuntu-latest`, for the test server in `src/registry/session/tests.rs`
 ///   whose certificate is not trusted, and for the certificate of `https_front`.

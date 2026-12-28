@@ -16,6 +16,7 @@ an input since that version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
+| 2.9.2 | `pack` | `--oci-archive`: a replaced archive that [cannot keep the group or ACL of the old file](#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file) gets fewer group permissions | warning |
 | 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address): a redirect of an upload, a manifest push, a manifest read by its tag or `/v2/`, or a token server for an anonymous token | `1`, or a warning if the command can go on |
 | 2.9.1 | `pack`, `index`, `verify` | [A manifest or image config over 16 MiB](#a-manifest-or-image-config-over-16-mib-from-a-registry) from a registry: a manifest for `index` and `verify`, an image config for `index`. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
@@ -657,6 +658,27 @@ image.
 - **Also hits:** an archive on a pipe that holds such text by chance, about once in each 5 to 6 MiB.
 - **What to do:** give `--oci-archive` a file path. [An archive on a
   stream](ci.md#an-archive-on-a-stream-in-github-actions) has the details.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### An OCI archive that cannot keep the group or ACL of the old file
+
+</summary>
+
+- **Changed in:** 2.9.2
+- **Before:** through 2.9.1, `pack --oci-archive` over an existing file kept its permission bits, but
+  the archive had the group of a new file and lost the ACL of the old one.
+- **Now:** the archive keeps the group and the access ACL too. If the system refuses one of them, the
+  archive has no ACL, and its group keeps only the permissions that all other users have too. If the old
+  file had an ACL, the group gets none. If this changes the bits, a warning names the archive. The exit
+  code is the same.
+- **Also hits:** a shared directory where you replace the archive of another user, whose group you are not
+  in. A group that could read the new archive before can then no longer read it.
+- **What to do:** use `chgrp` to give the archive a group that you are in, and then set its bits with
+  `chmod`. Later packs keep both.
 
 </details>
 
