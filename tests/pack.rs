@@ -166,6 +166,7 @@ fn replaces_with_fewer_bits(flags: &[&str], app: &str, own: u32, other: u32) -> 
         (0o664, 0o644, own, other, None),
         (0o644, 0o644, own, other, None),
         (0o640, 0o600, other, other, None),
+        (0o604, 0o600, own, other, None),
         (0o644, 0o604, own, own, Some(acl(2))),
         (0o644, 0o604, own, own, Some(acl(8))),
     ] {

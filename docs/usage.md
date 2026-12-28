@@ -214,9 +214,11 @@ it is written. It gets no setuid, setgid or sticky bit, and no ACL from the dire
 of a new file. If `pack` cannot keep the group or the ACL, for example because you are not in the group,
 the new archive has no ACL, and can have fewer permission bits:
 
-- The group keeps only the permissions that all other users have too. So `0640` becomes `0600`, and
-  `0644` stays.
-- If the old file had an ACL, the group gets no permission at all.
+- The group and all other users keep only the permissions that both had. So `0640` and `0604` become
+  `0600`, and `0644` stays.
+- If the old file had an ACL, the group gets no permission at all. All other users keep only the
+  permissions that the ACL also gave the group and each user and group that it names, or none if `pack`
+  cannot read the ACL.
 
 If this changes the bits, a warning names the archive, and the exit code is the same. Use `chgrp` to give
 the archive a group that you are in, and then set its bits with `chmod`. Later packs normally keep both.

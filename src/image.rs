@@ -314,9 +314,10 @@ impl OldAccess {
     }
 
     // Give the group and the ACL to `new`, a file of mode 0600, and return the mode that it can have.
-    // The group comes first, as the ACL sets the bits too. Without the old group, the group bits would
-    // go to the members of another one, so they keep only what everybody has. Without the old ACL they
-    // go, as they are only its mask. An ACL on `new` before this is the default ACL of the directory.
+    // The group comes first, as the ACL sets the bits too. Without the old group, its members count
+    // as others and another group takes its place, so both keep only what both had. Without the old ACL,
+    // the group bits go, as they are only its mask, and whoever it names counts as others too. An ACL on
+    // `new` before this is the default ACL of the directory.
     fn give_to(&self, new: &std::fs::File) -> std::io::Result<u32> {
         use rustix::io::Errno;
         use std::os::unix::fs::MetadataExt;
@@ -341,12 +342,39 @@ impl OldAccess {
             rustix::fs::fremovexattr(new, ACCESS_ACL),
             Ok(()) | Err(Errno::NODATA | Errno::NOTSUP)
         );
-        Ok(match (bare && self.acl == Ok(None), same_group) {
-            (true, true) => self.mode,
-            (true, false) => self.mode & (self.mode << 3 | !0o070),
-            (false, _) => self.mode & !0o070,
-        })
+        let others = match &self.acl {
+            Ok(None) if same_group => 7,
+            Ok(None) => self.mode >> 3 & 7,
+            Ok(Some(acl)) => least_access(acl).unwrap_or(0),
+            Err(_) => 0,
+        };
+        let group = match (bare && self.acl == Ok(None), same_group) {
+            (true, true) => 7,
+            (true, false) => self.mode & 7,
+            (false, _) => 0,
+        };
+        Ok(self.mode & (0o700 | group << 3 | others))
     }
+}
+
+// What the owning group and each user and group that `acl` names could all do: the permissions that are
+// in each of these entries and in the mask. `None` if this is not such an ACL.
+fn least_access(acl: &[u8]) -> Option<u32> {
+    // A version, then entries of a tag, permissions and an ID, all little-endian.
+    let (entries, rest) = acl.strip_prefix(&[2, 0, 0, 0])?.as_chunks::<8>();
+    let (mut least, mut group, mut mask) = (7, false, false);
+    for entry in entries {
+        match u16::from_le_bytes([entry[0], entry[1]]) {
+            // The owner and the others.
+            1 | 0x20 => continue,
+            2 | 8 => {}
+            4 => group = true,
+            0x10 => mask = true,
+            _ => return None,
+        }
+        least &= u32::from(entry[2]);
+    }
+    (rest.is_empty() && group && mask).then_some(least)
 }
 
 // Whether `gid`, as `stat` shows it, is one group. A user namespace shows each group that it does not
@@ -1376,6 +1404,26 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_acl_gives_no_access() {
+        let good = acl_for_one_user();
+        assert_eq!(least_access(&good), Some(0));
+        let all = u32::MAX;
+        let read = acl(&[(4, 4, all), (8, 6, 54321), (0x10, 6, all), (0x20, 0, all)]);
+        assert_eq!(least_access(&read), Some(4));
+        // Each cut leaves half an entry, or no mask. Only the entry of the others can go.
+        for len in 0..read.len() - 8 {
+            assert_eq!(least_access(&read[..len]), None, "{len}");
+        }
+        let longer = [&read[..], &[0]].concat();
+        let version = [&[3], &read[1..]].concat();
+        let no_group = acl(&[(0x10, 4, all), (0x20, 4, all)]);
+        let tag = acl(&[(4, 4, all), (0x10, 4, all), (0x40, 4, all)]);
+        for bad in [longer, version, no_group, tag] {
+            assert_eq!(least_access(&bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn a_new_file_without_the_old_group_or_acl_is_open_to_no_other_group() {
         use std::os::unix::fs::MetadataExt;
         if rustix::process::geteuid().is_root() {
@@ -1387,16 +1435,29 @@ mod tests {
         let own = std::fs::metadata(dir.path()).unwrap().gid();
         let broken = || Ok(Some(vec![0; 4]));
         let unread = || Err(rustix::io::Errno::IO);
-        let one_user = || Ok(Some(acl_for_one_user()));
+        let all = u32::MAX;
+        let named = |group, user, mask| {
+            let entries = [(2, user, 12345), (4, group, all), (0x10, mask, all)];
+            Ok(Some(acl(&[&entries[..], &[(0x20, 4, all)]].concat())))
+        };
         for (mode, gid, acl, want) in [
             (0o640, foreign, Ok(None), 0o600),
             (0o644, foreign, Ok(None), 0o644),
             (0o664, foreign, Ok(None), 0o644),
             (0o660, foreign, Ok(None), 0o600),
             (0o755, foreign, Ok(None), 0o755),
-            (0o644, foreign, one_user(), 0o604),
-            (0o644, own, broken(), 0o604),
-            (0o640, own, unread(), 0o600),
+            (0o604, foreign, Ok(None), 0o600),
+            (0o606, foreign, Ok(None), 0o600),
+            (0o646, foreign, Ok(None), 0o644),
+            // An ACL for the group, for one user and as the mask.
+            (0o644, foreign, named(4, 4, 4), 0o604),
+            (0o644, foreign, named(4, 0, 4), 0o600),
+            (0o644, foreign, named(0, 4, 4), 0o600),
+            (0o604, foreign, named(4, 4, 0), 0o600),
+            (0o666, foreign, named(6, 4, 6), 0o604),
+            (0o644, own, broken(), 0o600),
+            (0o644, own, unread(), 0o600),
+            (0o604, own, Ok(None), 0o604),
             (0o640, own, Ok(None), 0o640),
         ] {
             let case = format!("{mode:o} {gid} {acl:?}");
