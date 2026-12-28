@@ -175,12 +175,79 @@ pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<V
 
 // `compare` in cache.c: descending by soname. All entries that `encode` gets share one flags value
 // and no hwcaps, and the sort is stable, as ldconfig's insertion is.
-fn sort(entries: &mut [Entry], signed: bool) {
-    entries.sort_by(|a, b| libcmp(&b.soname, &a.soname, signed));
+fn sort(entries: &mut Vec<Entry>, signed: bool) {
+    sort_by_soname(entries, |e| &e.soname, signed, |_, _| Ordering::Equal);
+}
+
+// Stable, descending by soname in the order of `libcmp`, then by `then`. Without a number past `int`,
+// `libcmp` is a total order. With one it can go in a circle, where `sort_by` may panic.
+fn sort_by_soname<T>(
+    rows: &mut Vec<T>,
+    soname: impl Fn(&T) -> &[u8],
+    signed: bool,
+    then: impl Fn(&T, &T) -> Ordering,
+) {
+    let compare = |a: &T, b: &T| libcmp(soname(b), soname(a), signed).then_with(|| then(a, b));
+    if rows.iter().any(|row| number_wraps(soname(row))) {
+        let mut sorted = Vec::with_capacity(rows.len());
+        sort_for_search(std::mem::take(rows), &compare, &mut sorted);
+        *rows = sorted;
+    } else {
+        rows.sort_by(compare);
+    }
+}
+
+// Whether `libcmp` reads a run of digits in `name` that does not fit a C `int`.
+fn number_wraps(name: &[u8]) -> bool {
+    name.split(|b| !b.is_ascii_digit()).any(|run| {
+        let value = run.iter().try_fold(0i32, |value, digit| {
+            value.checked_mul(10)?.checked_add(i32::from(digit - b'0'))
+        });
+        value.is_none()
+    })
+}
+
+// ld.so looks at the middle entry first, then at the middle of one half. So the entry with as many
+// before it as after it goes to the middle, and each half is sorted the same way. For a total order
+// that is the stable sort. In a circle, ldconfig's insertion often leaves a name on the side where
+// ld.so does not look. This order rarely does: only if no entry has the right number before it. The cost is
+// quadratic.
+fn sort_for_search<T>(rows: Vec<T>, compare: &impl Fn(&T, &T) -> Ordering, sorted: &mut Vec<T>) {
+    let middle = rows.len().saturating_sub(1) / 2;
+    // Equal entries keep their order.
+    let goes_before = |a: usize, b: usize| compare(&rows[a], &rows[b]).then(a.cmp(&b)).is_lt();
+    let mut nearest = None;
+    for at in 0..rows.len() {
+        let before = (0..rows.len()).filter(|&other| goes_before(other, at));
+        let off = before.count().abs_diff(middle);
+        if nearest.is_none_or(|(least, _)| off < least) {
+            nearest = Some((off, at));
+        }
+        if off == 0 {
+            break;
+        }
+    }
+    let Some((_, pivot)) = nearest else {
+        return;
+    };
+    let sides: Vec<bool> = (0..rows.len()).map(|at| goes_before(at, pivot)).collect();
+    let (mut before, mut at_pivot, mut after) = (Vec::new(), None, Vec::new());
+    for (at, (row, is_before)) in rows.into_iter().zip(sides).enumerate() {
+        if at == pivot {
+            at_pivot = Some(row);
+        } else if is_before {
+            before.push(row);
+        } else {
+            after.push(row);
+        }
+    }
+    sort_for_search(before, compare, sorted);
+    sorted.extend(at_pivot);
+    sort_for_search(after, compare, sorted);
 }
 
 /// Put `entries` of a scan for `machine` in the cache order that a scan of `dirs` gives.
-pub(crate) fn reorder(entries: &mut [Entry], dirs: &[PathBuf], machine: u16) {
+pub(crate) fn reorder(entries: &mut Vec<Entry>, dirs: &[PathBuf], machine: u16) {
     let positions = positions(dirs);
     entries.sort_by_key(|e| {
         e.dir()
@@ -959,11 +1026,12 @@ pub(crate) fn set_types(cache: &mut Vec<u8>, entries: &[Entry]) -> Result<()> {
         .collect();
     // `compare` in cache.c, then the order of the directories.
     let signed = std::ffi::c_char::MIN != 0;
-    rows.sort_by(|(a, a_at, _), (b, b_at, _)| {
-        libcmp(&b.soname, &a.soname, signed)
-            .then(b.flags.cmp(&a.flags))
-            .then(a_at.cmp(b_at))
-    });
+    sort_by_soname(
+        &mut rows,
+        |(e, ..)| &e.soname,
+        signed,
+        |(a, a_at, _), (b, b_at, _)| b.flags.cmp(&a.flags).then(a_at.cmp(b_at)),
+    );
     for (to, (_, _, row)) in table.as_chunks_mut::<ENTRY>().0.iter_mut().zip(&rows) {
         *to = *row;
     }
@@ -1063,6 +1131,11 @@ fn skipped(name: &[u8]) -> bool {
 
 /// `_dl_cache_libcmp`: runs of digits compare as numbers and sort after other characters.
 /// `signed` is the target's C `char`, which decides how bytes above 0x7f compare.
+///
+/// Keep the arithmetic as it is, wrapping included. ld.so does a binary search with this same compare, so
+/// a cache in another order hides libraries from it: with numbers compared by their full value, it
+/// does not find `libq1500000000.so` beside `libq3000000000.so`. A number past `int` makes this no
+/// total order, so sort with `sort_by_soname`, never with `sort_by` alone.
 pub(crate) fn libcmp(a: &[u8], b: &[u8], signed: bool) -> Ordering {
     let at = |name: &[u8], pos: usize| -> i32 {
         let byte = name.get(pos).copied().unwrap_or(0);
@@ -1193,7 +1266,7 @@ pub fn index(bytes: &[u8]) -> Result<HashMap<&[u8], Vec<&[u8]>>> {
 ///
 /// # Errors
 ///
-/// Fails if `bytes` is not a new-format cache, or if an entry or its strings run past the end.
+/// Fails if `bytes` is not a new-format cache, or if its header, an entry or a string runs past the end.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
     use anyhow::bail;
     let u32_at = |o: usize| -> Result<u32> {
@@ -1210,6 +1283,10 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
         bail!("not a new-format ld.so.cache");
     }
     let n = u32_at(20)? as usize;
+    // As in `index`: `set_types` writes to the table.
+    n.checked_mul(ENTRY)
+        .and_then(|len| bytes.get(HEADER..len.checked_add(HEADER)?))
+        .context("truncated ld.so.cache")?;
     (0..n)
         .map(|i| {
             let o = HEADER + i * ENTRY;
@@ -2613,6 +2690,116 @@ pub(crate) mod tests {
         assert_eq!(libcmp(b"lib\xe9", b"liba", true), Less);
         assert_eq!(libcmp(b"lib\xe9", b"liba", false), Greater);
         assert_eq!(libcmp(b"lib", b"lib\xe9", true), Greater);
+        // Past `int` the difference wraps, so the larger number can come first.
+        assert_eq!(libcmp(b"libq3000000000", b"libq1500000000", true), Greater);
+        assert_eq!(libcmp(b"libq3000000000", b"libq0", true), Less);
+        assert_eq!(libcmp(b"libq1500000000", b"libq0", true), Greater);
+    }
+
+    // The binary search of ld.so (`search_cache` in dl-cache.c): the path that it opens for `name`.
+    fn loader_opens<'a>(cached: &'a [Entry], name: &[u8]) -> Option<&'a [u8]> {
+        let (mut left, mut right) = (0, cached.len());
+        while left < right {
+            let mut at = left + (right - left - 1) / 2;
+            match libcmp(name, &cached[at].soname, true) {
+                Ordering::Less => left = at + 1,
+                Ordering::Greater => right = at,
+                Ordering::Equal => {
+                    while at > 0 && libcmp(name, &cached[at - 1].soname, true).is_eq() {
+                        at -= 1;
+                    }
+                    return Some(&cached[at].path);
+                }
+            }
+        }
+        None
+    }
+
+    // `sort_by` panics on the first list, whose numbers compare in a circle, and ldconfig's insertion
+    // hides a library of the last one.
+    #[test]
+    fn the_loader_finds_each_library_whose_number_wraps() {
+        let hashes: Vec<&str> = include_str!("../tests/wrapped-sonames.txt")
+            .lines()
+            .collect();
+        assert_eq!(hashes.len(), 40);
+        let pair = ["libq1500000000.so", "libq3000000000.so"];
+        let circle = [
+            "libq0.so",
+            "libq1500000000.so",
+            "libq2500000000.so",
+            "libq3000000000.so",
+            "libq3500000000.so",
+        ];
+        // With two directories, both hold each library, and the first one leads.
+        let lists = [&hashes[..], &pair, &circle];
+        let dirs = [&["/b"][..], &["/b", "/a"]];
+        for (names, dirs) in lists
+            .iter()
+            .flat_map(|names| dirs.map(|dirs| (names, dirs)))
+        {
+            let mut entries: Vec<Entry> = dirs
+                .iter()
+                .flat_map(|dir| names.iter().map(|name| entry(name, dir, 0x0303)))
+                .collect();
+            let all = entries.clone();
+            sort(&mut entries, true);
+            assert_eq!(entries.len(), all.len());
+            for e in &all {
+                assert!(entries.contains(e), "{e:?}");
+                let first = all.iter().find(|first| first.soname == e.soname);
+                let want = first.map(|e| &e.path[..]);
+                assert_eq!(loader_opens(&entries, &e.soname), want, "{e:?}");
+            }
+            // The other sort, of a cache that ldconfig wrote.
+            let mut cache = encode(&all).unwrap();
+            set_types(&mut cache, &all).unwrap();
+            assert_eq!(parse(&cache).unwrap(), entries);
+        }
+    }
+
+    // A name with a wrapped number changes the way of the sort, not the order of a list without a circle.
+    #[test]
+    fn sort_for_search_is_the_stable_sort_of_a_total_order() {
+        let compare = |a: &(u32, u32), b: &(u32, u32)| b.0.cmp(&a.0);
+        for len in 0..40 {
+            let rows: Vec<_> = (0..len).map(|i| (i * 7 % 11, i)).collect();
+            let mut want = rows.clone();
+            want.sort_by(compare);
+            let mut sorted = Vec::new();
+            sort_for_search(rows, &compare, &mut sorted);
+            assert_eq!(sorted, want);
+        }
+    }
+
+    #[test]
+    fn number_wraps_past_int() {
+        for name in [
+            "libq2147483647.so",
+            "libq.so.1.2",
+            "libq0000000000001.so",
+            "",
+        ] {
+            assert!(!number_wraps(name.as_bytes()), "{name}");
+        }
+        for name in ["libq2147483648.so", "lib1.so.20261227235959"] {
+            assert!(number_wraps(name.as_bytes()), "{name}");
+        }
+    }
+
+    #[test]
+    fn parse_refuses_a_cut_header_and_a_cut_entry() {
+        let mut header = [MAGIC, &[0; 4]].concat();
+        assert_eq!(header.len(), 24);
+        assert!(parse(&header).is_err());
+        assert!(set_types(&mut header, &[]).is_err());
+        // One entry, of which the flags and the two offsets are there.
+        let mut cut = [MAGIC, &1u32.to_le_bytes()].concat();
+        cut.resize(HEADER + 12, 0);
+        assert!(parse(&cut).is_err());
+        assert!(set_types(&mut cut, &[]).is_err());
+        // No entries is a whole cache.
+        assert_eq!(parse(&encode(&[]).unwrap()).unwrap(), []);
     }
 
     #[test]
