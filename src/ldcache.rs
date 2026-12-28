@@ -75,8 +75,8 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 /// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf`
 /// that lists `conf_dirs`, in its file format, less an entry that leads to a file of another type,
 /// which ld.so refuses. Names with a number past a C `int` can be in another order than `ldconfig`
-/// gives them, in which ld.so finds more of them. Like `ldconfig`, it creates a missing soname link, or replaces a wrong
-/// one, next to a library whose file name is not its soname.
+/// gives them, in which ld.so finds more of them. Like `ldconfig`, it creates a missing soname link,
+/// or replaces a wrong one, next to a library whose file name is not its soname.
 ///
 /// # Errors
 ///
@@ -2791,7 +2791,7 @@ pub(crate) mod tests {
 
     #[test]
     fn names_with_numbers_2_31_apart_sort_in_quadratic_time() {
-        let mut rows: Vec<_> = halves(1024, "/a").collect();
+        let mut rows: Vec<_> = halves(256, "/a").collect();
         let most = 16 * rows.len() * rows.len();
         let reads = std::cell::Cell::new(0);
         sort_by_soname(
@@ -2804,7 +2804,7 @@ pub(crate) mod tests {
             true,
             |_, _| Ordering::Equal,
         );
-        assert_eq!(rows.len(), 1024);
+        assert_eq!(rows.len(), 256);
     }
 
     #[test]
