@@ -1840,6 +1840,7 @@ fails in these cases:</p>
 <li>The login can push but not pull.</li>
 <li>The push is anonymous, and the registry's token server gives no pull token without a login.</li>
 <li>The registry does not answer the check (405).</li>
+<li>A registry with <code>https</code> redirects the check to a plain <code>http</code> address.</li>
 </ul>
 <p>Add <code>--verbose</code> to see the answer for each blob, or why its check failed.</p>
 </details>

@@ -2302,12 +2302,13 @@ does. If a login fails for a challenge with a hidden or repeated realm, see
 <a href="../security-changes/#a-registry-login-challenge-with-a-hidden-or-repeated-realm">Security changes</a>.</p>
 <p>Before scratchsmith uses a stored login, scratchsmith asks the registry's <code>/v2/</code> address for the
 challenge, without the login. scratchsmith follows up to 10 redirects there, until an answer holds a
-challenge. The last answer decides what happens to the login, and no later answer sends the login to
+challenge. If a registry with <code>https</code> redirects to a plain <code>http</code> address, scratchsmith does not ask that
+address, and the command fails with exit code 1. Make the registry, or the proxy before it, redirect to
+<code>https</code>. The last answer decides what happens to the login, and no later answer sends the login to
 another address:</p>
 <ul>
-<li>A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
-  through an <code>http</code> address, other than a loopback one for a local registry, the command fails with
-  exit code 1. Make the registry, or the proxy before it, redirect to <code>https</code>.</li>
+<li>A Bearer challenge: the token exchange, even if the registry offers Basic too. If a local registry
+  redirected through an <code>http</code> address that is not a loopback one, the command fails with exit code 1.</li>
 <li>Another challenge, such as Basic: the registry itself gets the username and password, as Basic
   auth.</li>
 <li>No challenge: scratchsmith goes on without the username and password. If the command then fails
@@ -2328,10 +2329,24 @@ token.</p>
 redirects. The login, or the token that scratchsmith got for the login, goes along only while the
 redirects stay at the scheme, host and port of the registry. The first
 redirect to another address drops the login for the rest of that request. See <a href="../security-changes/#login-after-a-second-redirect">Security changes</a>.</p>
-<p>Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
-token. If that request fails, scratchsmith prints a warning with the reason and goes on without a
-token. The command then fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
-there is no such warning: a token that the server refuses fails the command.</p>
+<p>For these requests, scratchsmith does not follow a redirect from a registry with <code>https</code> to a plain <code>http</code>
+address, also not to one on your own host:</p>
+<ul>
+<li>An upload, the push of a manifest or an index, and the read of a manifest by its tag: the command fails
+  with exit code 1.</li>
+<li>The check if the registry has a blob: scratchsmith uploads the blob.</li>
+</ul>
+<p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> has <code>http</code> itself, so it can redirect these requests to any
+<code>http</code> address. See <a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">Security changes</a>.</p>
+<p>Without a login, for a registry other than Docker Hub, scratchsmith asks <code>/v2/</code> for the token server too. If
+that server is on another host than the registry, scratchsmith asks it for an anonymous token. For a
+registry with <code>https</code>, scratchsmith sends these requests, and each redirect of them, only to <code>https</code>
+addresses. The host can be any, also one in your own network. If scratchsmith refuses an address, or the
+request for the token fails, scratchsmith prints a warning with the reason and goes on without a token. The
+command then fails only if the registry needs one.</p>
+<p>At Docker Hub, or a token server at the registry's own address, there is no such warning about the token
+server. The command fails only if the registry needs a token and gets none from that server, for example
+because it refuses or redirects to plain <code>http</code>.</p>
 <p>If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of <code>/v2/</code> or after a failed try. Then
 scratchsmith prints a warning and goes on without them, unless the realm answered with a redirect.</p>
