@@ -578,8 +578,8 @@ Try these in order, and test the image after each step:
     A static program that uses TLS can still need [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
 
 2. **`--strip`** removes symbols from the program and its libraries. Debuggers and some stack traces then
-   show less. It needs `strip` on the host. Of a file from `--add-binary`, it strips only
-   [the libraries that the file needs](#add-a-program-with-its-libraries).
+   show less. It needs `strip` on the host. A file from `--add-binary`
+   [can keep its symbols](#add-a-program-with-its-libraries).
 3. **`--nss`** names the [modules for name lookups](#trim-the-nss-modules) that stay in the image. The
    default is `files,dns`. A static program has no modules, so it saves almost nothing there. It can still turn DNS
    off for a Go program. So leave it out for a static program.
