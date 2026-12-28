@@ -2688,6 +2688,40 @@ fn an_answer_with_no_end_is_read_up_to_the_limit_whatever_its_length_says() {
     }
 }
 
+// Its reader bounds it and writes it to a file, so it must come in parts.
+#[test]
+fn a_blob_in_the_pull_of_an_image_has_no_limit_here_and_is_not_held_whole() {
+    let size = capped::LIMIT + 1;
+    let server = block_on(MockServer::start());
+    block_on(
+        Mock::given(path("/v2/app/blobs/sha256:0"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; size]))
+            .mount(&server),
+    );
+    let address = server.address().to_string();
+    let session = transport_with(plain_client(), Access::PullImage, &address, SECOND);
+    let request = http::Request::builder()
+        .uri(format!("http://{address}/v2/app/blobs/sha256:0"))
+        .body(transport::Body::empty())
+        .unwrap();
+    let (read, largest) = block_on(async {
+        let answer = registry_transport(session, request).await.unwrap();
+        let mut body = answer.into_body();
+        let (mut read, mut largest) = (0, 0);
+        while let Some(frame) = std::future::poll_fn(|cx| {
+            http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)
+        })
+        .await
+        {
+            let part = frame.unwrap().into_data().unwrap().len();
+            (read, largest) = (read + part, largest.max(part));
+        }
+        (read, largest)
+    });
+    assert_eq!(read, size);
+    assert!(largest < size / 4, "one part has {largest} bytes");
+}
+
 // oci-client asks for the token itself if the token server is at the registry.
 #[test]
 fn a_token_answer_over_the_limit_is_refused_and_named() {

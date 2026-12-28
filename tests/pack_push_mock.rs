@@ -436,7 +436,7 @@ fn an_index_source_with_a_manifest_or_config_over_16_mib_exits_1_and_names_the_l
     }
 }
 
-// The registry has the image by then, and nothing reads the body of these answers.
+// Nothing reads the body of these answers. After the last PUT, the registry has the image already.
 #[test]
 fn a_push_succeeds_whatever_the_size_of_the_answers() {
     use wiremock::matchers::{method, path_regex};
@@ -455,6 +455,36 @@ fn a_push_succeeds_whatever_the_size_of_the_answers() {
     }
     for (code, stderr) in [push_anonymously(&server, bin), index_anonymously(&server)] {
         assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    }
+}
+
+// The token server is at the registry's own address, so oci-client asks for the token.
+#[test]
+fn a_push_exits_1_if_the_answer_with_its_anonymous_token_is_over_16_mib() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    for (size, code, want) in [
+        (ANSWER_LIMIT, 0, ""),
+        (
+            ANSWER_LIMIT + 1,
+            1,
+            "refusing to read more than 16777216 bytes (16 MiB) of the answer of the token server",
+        ),
+    ] {
+        let (rt, server) = mock_registry();
+        need_token(&rt, &server, &format!("{}/token", server.uri()), "tok");
+        let mut answer = br#"{"token":"tok"}"#.to_vec();
+        answer.resize(size, b' ');
+        rt.block_on(
+            wiremock::Mock::given(wiremock::matchers::path("/token"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(answer))
+                .mount(&server),
+        );
+        let (got, stderr) = push_anonymously(&server, bin);
+        assert_eq!(got, Some(code), "{size}: {stderr}");
+        assert!(stderr.contains(want), "{size}: {stderr}");
     }
 }
 

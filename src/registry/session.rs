@@ -204,9 +204,10 @@ impl Access {
         }
     }
 
-    // The most that an answer may hold in the pull of an image, except a blob, which its reader bounds.
-    // oci-client reads each other answer whole into memory. The other sessions have `capped`, whose
-    // limit is higher: this one would refuse a manifest that `verify` and `index` accept.
+    // The most that an answer may hold in the pull of an image, except a successful blob, which its
+    // reader (`Blob::pull`) bounds. oci-client reads each other answer whole into memory. The other
+    // sessions have `capped`, whose limit is higher: this one would refuse a manifest that `verify` and
+    // `index` accept.
     fn answer_limit(self) -> Option<usize> {
         match self {
             Access::PullImage => usize::try_from(crate::unpack::MAX_JSON_BYTES).ok(),
@@ -1469,9 +1470,10 @@ fn redirected(
 /// to `last_put`, and oci-client gets no digest from it: it fails a push whose digest header is wrong
 /// or unknown to it, but the registry has the manifest by then, so scratchsmith compares it.
 ///
-/// Each answer has a limit on what is read of it: `Access::answer_limit` in the pull of an image, else
-/// `capped::LIMIT`, also for a blob, because only the config of an `index` source is one. Past it, a
-/// success is an error, and a failure keeps its status and loses the rest of its text.
+/// What is read of an answer has a limit. In the pull of an image, it is `Access::answer_limit`, and any
+/// answer past it is an error. A successful blob has none here, because its reader (`Blob::pull`) bounds it.
+/// Else it is `capped::LIMIT`, also for a blob, because only the config of an `index` source is one. Past
+/// it, a success is an error, and a failure keeps its status and loses the rest of its text.
 ///
 /// If the registry itself refuses a token that scratchsmith got (`Held`) with a 401, the request goes out
 /// once more with the next token. A 401 to that one is the answer. After a redirect to another origin
@@ -1550,7 +1552,12 @@ async fn registry_transport(
         head.map(|()| transport::Body::from(body))
     } else {
         let refuse = answer.status().is_success().then_some(what);
-        silence::body(answer, silence).map(|body| transport::Body::wrap(Capped::new(body, refuse)))
+        let answer = silence::body(answer, silence);
+        if access == Access::PullImage {
+            answer
+        } else {
+            answer.map(|body| transport::Body::wrap(Capped::new(body, refuse)))
+        }
     };
     if let Ok(url) = url {
         answer.extensions_mut().insert(EffectiveUrl(url));
