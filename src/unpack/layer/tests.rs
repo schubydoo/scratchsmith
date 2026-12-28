@@ -3127,7 +3127,8 @@ fn a_hard_link_to_a_lower_file_or_through_a_lower_link_gets_a_warning() {
     );
 }
 
-// A layer that holds the target of each link loads, whatever way its links lead there.
+// Overlay storage finds the target of a link that the layer itself holds, whatever way its links lead
+// there. Some runtimes refuse the rows that store a path twice, for that reason alone.
 #[test]
 fn a_hard_link_to_a_file_of_its_own_layer_gets_no_warning() {
     let hard = |name, target| link_as(target, name, tar::EntryType::Link);
