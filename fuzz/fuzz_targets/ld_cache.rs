@@ -15,9 +15,10 @@ use libfuzzer_sys::fuzz_target;
 use scratchsmith::ldcache::{self, Entry, HostCache};
 use scratchsmith::resolver::canonical_in;
 use scratchsmith::stager::link_value_inside;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 
 #[path = "common/elf.rs"]
@@ -42,26 +43,36 @@ const AARCH64: u16 = 183;
 #[derive(Arbitrary, Debug)]
 enum Name {
     Known(u8),
+    // Half of these numbers do not fit a C `int`, so they wrap in the loader's compare.
+    Number(u32),
+    // Eight numbers, each 0 or 2^31, by the bits. Two such numbers are each before the other.
+    Halves(u8),
     Raw(Vec<u8>),
 }
 
 impl Name {
-    fn bytes(&self) -> &[u8] {
+    fn bytes(&self) -> Cow<'_, [u8]> {
         match self {
-            Name::Known(i) => pick(&NAMES, *i),
-            Name::Raw(raw) => raw,
+            Name::Known(i) => pick(&NAMES, *i).into(),
+            Name::Number(n) => format!("libn{n}.so").into_bytes().into(),
+            Name::Halves(bits) => {
+                let runs = (0..8).map(|bit| ["0", "2147483648"][usize::from(bits >> bit & 1)]);
+                let runs: Vec<_> = runs.collect();
+                format!("lib{}.so", runs.join("_")).into_bytes().into()
+            }
+            Name::Raw(raw) => raw.into(),
         }
     }
 
     // As the name of a file in one of `DIRS`.
-    fn file(&self) -> Option<&OsStr> {
+    fn file(&self) -> Option<OsString> {
         let raw = self.bytes();
         let ok = !raw.is_empty()
-            && raw.len() <= 64
-            && raw != b"."
-            && raw != b".."
+            && raw.len() <= 96
+            && *raw != *b"."
+            && *raw != *b".."
             && !raw.iter().any(|b| matches!(b, b'/' | 0));
-        ok.then(|| OsStr::from_bytes(raw))
+        ok.then(|| OsString::from_vec(raw.into_owned()))
     }
 }
 
@@ -89,7 +100,8 @@ impl Content {
                 let machine = pick(&[X86_64, AARCH64, I386], *machine);
                 let soname = soname.as_ref().map(Name::bytes);
                 let soname = soname.filter(|name| name.len() <= 300 && !name.contains(&0));
-                let soname: Vec<_> = soname.map(|name| (DT_SONAME, name)).into_iter().collect();
+                let soname = soname.as_deref().map(|name| (DT_SONAME, name));
+                let soname: Vec<_> = soname.into_iter().collect();
                 elf::dynamic(*wide, machine, None, &soname, &[])
             }
             Content::Elf(rest) => {
@@ -146,6 +158,9 @@ struct Tree {
     host: bool,
     aarch64: bool,
     files: Vec<File>,
+    // More libraries with a number in the name, in one directory: Rust checks the order of a sort only
+    // for more than 20 entries.
+    numbers: Vec<u32>,
     links: Vec<Link>,
     conf: Vec<u8>,
     // A soname, and the directory from which a program must get it.
@@ -435,6 +450,7 @@ fn before_the_first_run() {
             name: name(b"a"),
             content: Content::Other(Vec::new()),
         }],
+        numbers: Vec::new(),
         links: vec![Link {
             dir: 0,
             name: name(b"b"),
@@ -470,6 +486,11 @@ fn check(tree: &Tree) {
             let at = root.join(pick(&DIRS, file.dir)).join(name);
             let _ = std::fs::write(at, file.content.bytes());
         }
+    }
+    for n in tree.numbers.iter().take(48) {
+        let at = root.join(DIRS[0]).join(format!("libn{n}.so"));
+        let machine = if tree.aarch64 { AARCH64 } else { X86_64 };
+        let _ = std::fs::write(at, elf::dynamic(true, machine, None, &[], &[]));
     }
     let mut links = Vec::new();
     for link in tree.links.iter().take(16) {

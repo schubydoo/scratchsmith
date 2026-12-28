@@ -1,7 +1,8 @@
 # Generated artifacts: the demo SVG is machine-emitted terminal output whose text
 # wraps mid-word across <tspan>s (e.g. "Size" → "Siz"+"e"), which trips the checker.
+# The list of library names is random hex digits.
 [files]
-extend-exclude = ["docs/demo/scratchsmith.svg"]
+extend-exclude = ["docs/demo/scratchsmith.svg", "tests/wrapped-sonames.txt"]
 
 # Allow-list for crate/tech names that look like typos.
 [default.extend-words]

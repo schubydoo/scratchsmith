@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod common;
-use common::differential::{chroot_available, in_rootfs};
+use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     cc, cc_available, fake_tools, glibc_fixture, musl_gcc, pack_rootfs, skip_optional,
     skip_required, tool_available, walk_contains, write_program,
@@ -5309,6 +5309,85 @@ fn a_name_that_only_a_default_directory_has_gives_no_warning() {
         .unwrap()
         .status;
     assert_eq!(status.code(), Some(10));
+}
+
+// TASK-1087. Of a library in `/usr/lib` and in the directory of libc, `graph` in the root, `graph` and
+// `pack` with `--sysroot`, and the root's own loader all take one copy.
+#[test]
+fn a_library_in_two_default_directories_is_the_one_that_the_loader_takes() {
+    if !can_run_versions() {
+        return;
+    }
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let root = dir.join("root");
+    let scratchsmith = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let host = resolve(scratchsmith, &Sysroot::new("/")).unwrap();
+    let interp = host.interpreter.as_ref().unwrap();
+    let files = host.libs.iter().map(|lib| (&*lib.path, &*lib.path));
+    let own = Path::new("/scratchsmith");
+    for (from, to) in files.chain([(&*interp.source, &*interp.image_path), (scratchsmith, own)]) {
+        let to = root.join(to.strip_prefix("/").unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        // A child writes what this test runs, as with `write_program`.
+        let copied = Command::new("cp").arg(from).arg(to).status().unwrap();
+        assert!(copied.success());
+    }
+    let libc = host.libs.iter().find(|lib| lib.soname == "libc.so.6");
+    let libc_dir = libc.unwrap().path.parent().unwrap();
+    if libc_dir == Path::new("/usr/lib") {
+        skip_optional("libc is in /usr/lib, so there is no second directory");
+        return;
+    }
+    let p = |path: &Path| path.to_str().unwrap().to_string();
+    std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+    std::fs::create_dir_all(root.join("proc")).unwrap();
+    let source = dir.join("dup.c");
+    let soname = "-Wl,-soname,libdup.so.1";
+    let copies = [(Path::new("/usr/lib"), 11), (libc_dir, 22)];
+    for (at, code) in copies {
+        std::fs::write(&source, format!("int dup_id(void) {{ return {code}; }}")).unwrap();
+        let lib = root.join(at.strip_prefix("/").unwrap()).join("libdup.so.1");
+        cc(&["-shared", "-fPIC", soname, "-o", &p(&lib), &p(&source)]);
+    }
+    let taken = libc_dir.join("libdup.so.1");
+    let main = dir.join("main.c");
+    std::fs::write(
+        &main,
+        "int dup_id(void); int main(void) { return dup_id(); }",
+    )
+    .unwrap();
+    let lib = root.join(taken.strip_prefix("/").unwrap());
+    cc(&["-o", &p(&root.join("app")), &p(&main), &p(&lib)]);
+
+    let app = Path::new("/app");
+    let ran = in_rootfs(&root, app).output().unwrap();
+    assert_eq!(ran.status.code(), Some(22), "{}", text(&ran));
+
+    let native = in_rootfs(&root, own).args(["graph", "/app"]).output();
+    let mut sysroot = Command::new(scratchsmith);
+    let sysroot = sysroot.args(["graph", "--sysroot", &p(&root), &p(&root.join("app"))]);
+    for (out, taken) in [(native, &taken), (sysroot.output(), &lib)] {
+        let out = out.unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains(&p(taken)),
+            "{}",
+            text(&out)
+        );
+    }
+
+    let rootfs = dir.join("rootfs");
+    let args = ["--sysroot".as_ref(), root.as_os_str()];
+    pack_rootfs(&rootfs, &[&args[..], &[root.join("app").as_ref()]].concat()).unwrap();
+    assert!(!rootfs.join("usr/lib/libdup.so.1").exists());
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    let ran = in_rootfs(&rootfs, app).output().unwrap();
+    assert_eq!(ran.status.code(), Some(22), "{}", text(&ran));
 }
 
 // Pack with `args` and get the warnings of the report and each line of standard error that names 3.0.

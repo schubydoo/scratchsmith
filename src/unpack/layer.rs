@@ -1164,7 +1164,9 @@ fn link_mode<R: Read>(
         applied.mark_capability(image, None);
         return Ok(());
     }
-    let stored = e.header().mode().map_err(escape_tar_err)?;
+    // Where tar cannot read the mode, `read_two_ways` passed only one that Go reads as 0, and Docker sets
+    // that.
+    let stored = e.header().mode().unwrap_or(0);
     let mode = stored & 0o7777 & !0o6000;
     chmod_fd(file, mode, image)?;
     let id = DirId::of(&stat);

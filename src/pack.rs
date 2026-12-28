@@ -1621,7 +1621,7 @@ fn owned_files(
             .iter()
             .filter(|f| staged_meta(dest, &f.dst).is_some_and(|m| m.is_file()))
             .map(|f| {
-                let host = resolver::locate_in(opts.sysroot().root().path(), &f.src)
+                let host = resolver::locate_in(opts.sysroot.path(), &f.src)
                     .unwrap_or_else(|| f.src.clone());
                 (host, f.dst.clone())
             }),
