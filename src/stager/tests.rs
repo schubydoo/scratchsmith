@@ -3389,13 +3389,25 @@ fn a_library_that_the_loader_misses_in_the_cache_gets_a_warning() {
     let missed = crate::ldcache::missed(&fs::read(dest.join("etc/ld.so.cache")).unwrap(), machine);
     assert!(missed.len() > 10);
     assert_eq!(shown.len(), 1, "{shown:?}");
-    let first = String::from_utf8(missed.first().unwrap().clone()).unwrap();
+    let first = String::from_utf8(missed.first_key_value().unwrap().0.clone()).unwrap();
     assert!(
         shown[0].contains(&format!("ld.so.cache: \"{first}\", ")),
         "{shown:?}"
     );
     let more = format!(" and {} more. ", missed.len() - 10);
     assert!(shown[0].contains(&more), "{shown:?}");
+    // Two numbers that are equal modulo 2^32. The loader takes one library for both names.
+    let pair = ["libk1.so", "libk4294967297.so"].map(String::from);
+    let shown = warnings(&tmp.path().join("pair"), &pair);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let (one, long) = (
+        r#""/usr/lib/libk4294967297.so" for "libk1.so""#,
+        r#""/usr/lib/libk1.so" for "libk4294967297.so""#,
+    );
+    assert!(
+        shown[0].contains(one) != shown[0].contains(long),
+        "{shown:?}"
+    );
     // Few such names, and none, give no warning.
     let few = [
         "libq0.so",

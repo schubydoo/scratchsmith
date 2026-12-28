@@ -2373,8 +2373,8 @@ fn run_with_long_numbers(base: &Path, extra: &[&str]) -> Option<(PathBuf, std::p
         .output()
         .unwrap();
     assert!(pack.status.success(), "{pack:?}");
-    let stderr = String::from_utf8_lossy(&pack.stderr);
-    assert!(!stderr.contains("does not find"), "{stderr}");
+    // The text report on stdout holds the warnings.
+    assert!(!text(&pack).contains("the loader "), "{pack:?}");
     if !chroot_available() {
         skip_required("no unprivileged user namespace for `unshare -r chroot`");
         return None;

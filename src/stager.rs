@@ -2735,7 +2735,7 @@ fn generate_ld_cache_for(
     }
     if let Ok(body) = std::fs::read(&cache) {
         let machine = foreign.unwrap_or_else(crate::resolver::host_machine);
-        warnings.extend(missed_warning(&crate::ldcache::missed(&body, machine)));
+        warnings.extend(missed_warnings(&crate::ldcache::missed(&body, machine)));
     }
     crate::verbose::line(|| {
         let shown: Vec<_> = cached.iter().map(|d| d.display().to_string()).collect();
@@ -2744,23 +2744,44 @@ fn generate_ld_cache_for(
     Ok(warnings)
 }
 
-fn missed_warning(missed: &BTreeSet<Vec<u8>>) -> Option<String> {
+// One warning for the names that the loader does not find, and one for those of which it opens another
+// library.
+fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
     const SHOWN: usize = 10;
-    let names = missed.iter().take(SHOWN);
-    let names: Vec<_> = names
-        .map(|name| crate::display::quoted(&String::from_utf8_lossy(name)))
-        .collect();
-    let more = match missed.len() {
-        0 => return None,
-        count if count > SHOWN => format!(" and {} more", count - SHOWN),
-        _ => String::new(),
+    let quoted = |bytes: &[u8]| crate::display::quoted(&String::from_utf8_lossy(bytes));
+    let list = |names: Vec<String>| {
+        let more = match names.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        format!("{}{more}", names[..names.len().min(SHOWN)].join(", "))
     };
-    Some(format!(
-        "the loader does not find these libraries in the image's /etc/ld.so.cache: {}{more}. It reads \
-         a number above 2147483647 in a library name as another number. A program that finds one of \
-         them only there cannot load it. Use shorter numbers in the library names.",
-        names.join(", ")
-    ))
+    let (mut absent, mut taken) = (Vec::new(), Vec::new());
+    for (name, other) in missed {
+        match other {
+            None => absent.push(quoted(name)),
+            Some(path) => taken.push(format!("{} for {}", quoted(path), quoted(name))),
+        }
+    }
+    let why = "It reads a number above 2147483647 in a library name as another number.";
+    let then = "Use shorter numbers in the library names.";
+    let mut warnings = Vec::new();
+    if !absent.is_empty() {
+        warnings.push(format!(
+            "the loader does not find these libraries in the image's /etc/ld.so.cache: {}. {why} A \
+             program that finds one of them only there cannot load it. {then}",
+            list(absent)
+        ));
+    }
+    if !taken.is_empty() {
+        warnings.push(format!(
+            "the loader can take another library than the one with the name from the image's \
+             /etc/ld.so.cache: {}. {why} A program that finds one of these names only there can get \
+             the wrong library. {then}",
+            list(taken)
+        ));
+    }
+    warnings
 }
 
 // Each needed name that the loader looks up in the cache, with the directory in the image from which
