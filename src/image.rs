@@ -224,7 +224,7 @@ pub fn write_oci_archive(
     // `tempfile` gives it a random name and opens it O_EXCL, so a name planted in a shared
     // directory (a symlink to some other file) is never followed. Mode 0666 at open means the
     // umask applies, which is the mode `File::create` gave a new archive. One that replaces a file
-    // starts owner-only, so it is never more open than the old file.
+    // starts owner-only, so no other user can open it before it has the old permission bits.
     let dir = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -241,9 +241,8 @@ pub fn write_oci_archive(
     tests::OPENED_MODE.set(Some(
         tmp.as_file().metadata()?.permissions().mode() & 0o7777,
     ));
-    // A replaced archive keeps its permission bits, but no setuid, setgid or sticky bit. (Its
-    // owner cannot be carried over without privilege.) The descriptor already held still writes
-    // to a 0400 file.
+    // A replaced archive keeps its permission bits, but no setuid, setgid or sticky bit. Its owner
+    // and group are those of a new file. The descriptor already held still writes to a 0400 file.
     if let Some(old) = replaced {
         let mode = old.permissions().mode() & 0o777;
         tmp.as_file()
@@ -1156,12 +1155,12 @@ mod tests {
 
     // In a child, because the umask belongs to the process. With none, the mode at open shows as asked.
     #[test]
-    fn a_replaced_oci_archive_is_never_open_to_more_users_and_keeps_its_mode() {
+    fn a_replaced_oci_archive_starts_owner_only_and_keeps_its_permission_bits() {
         use std::os::unix::fs::PermissionsExt;
         const CHILD: &str = "SCRATCHSMITH_TEST_NO_UMASK";
         if std::env::var_os(CHILD).is_none() {
             let test = "image::tests::\
-                        a_replaced_oci_archive_is_never_open_to_more_users_and_keeps_its_mode";
+                        a_replaced_oci_archive_starts_owner_only_and_keeps_its_permission_bits";
             crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
             return;
         }
@@ -1172,7 +1171,7 @@ mod tests {
             format!("{:o}", mode & 0o7777)
         };
         let out = dir.join("img.tar");
-        for old in [0o600, 0o400, 0o644, 0o664, 0o1644] {
+        for old in [0o600, 0o400, 0o644, 0o664, 0o1644, 0o2755, 0o4755] {
             std::fs::write(&out, b"the previous archive").unwrap();
             std::fs::set_permissions(&out, std::fs::Permissions::from_mode(old)).unwrap();
             write_archive(&staged, &out).unwrap();
