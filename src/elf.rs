@@ -1671,7 +1671,7 @@ mod tests {
             (b"/ld.so/\0\0", Some("/ld.so/\0")),
             (b"/ld.so/.\0\0", Some("/ld.so/.\0")),
             (b"/ld.so/\0\xff\0", None),
-            // It can start with these, which read as before.
+            // An empty or a relative path reads as before.
             (b"\0\0\0", Some("\0\0")),
             (b"ld.so\0\0", Some("ld.so\0")),
             (b"ld.so\0\xff\0", None),
@@ -1698,7 +1698,7 @@ mod tests {
         assert_eq!(path, Some("/ld\0\0\0"));
     }
 
-    // Where the kernel does not take the path as it is, the folder of the loader still tells its libc.
+    // Where the path is not a `plain_loader`, a folder in it can still tell the libc.
     #[test]
     fn a_loader_path_that_the_kernel_does_not_take_tells_musl_as_before() {
         let long = |size: usize| {
