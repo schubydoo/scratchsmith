@@ -317,38 +317,24 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
 <details markdown="1">
 <summary markdown="block">
 
-### A binary that loads by another layout than it declares
-
-</summary>
-
-- **Changed in:** 2.7.2
-- **Before:** through 2.7.1, a crafted binary could declare another layout (32-bit or 64-bit, and the byte
-  order) than the one that a kernel loads it by. So `lint` could report hardening that the running program
-  does not have, and `--fail-on` passed.
-- **Now:** `lint` prints no report for such a binary and exits `1`, with or without `--fail-on`. `pack`
-  and `graph` [refuse it too](#an-elf-that-the-loader-can-read-in-another-way).
-- **Also hits:** in rare cases, a genuine 64-bit file of about 12 GiB or more. An x32 program is not
-  refused.
-- **What to do:** if that file has debug info or symbols to remove, run `lint` on a stripped copy.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
+<a id="a-binary-that-loads-by-another-layout-than-it-declares"></a>
 
 ### An ELF that the loader can read in another way
 
 </summary>
 
-- **Changed in:** 2.7.4 and 2.7.5
+- **Changed in:** 2.7.2, 2.7.4 and 2.7.5
 - **Before:** through 2.7.4, the kernel or the loader could read a crafted ELF in another way than
-  scratchsmith. So the image and the report could miss what the program loads, and `lint --fail-on` could
-  pass on other data.
-- **Now:** `pack`, `graph` and `lint` exit `1` for such a file, for example one with a second, different
-  loader path (`PT_INTERP`). `pack` and `graph` check the libraries and the loader too.
-- **Also hits:** a program with a loader path that is not UTF-8, and rarely a 64-bit file of about 12 GiB
-  or more. See also [the layout case](#a-binary-that-loads-by-another-layout-than-it-declares).
-- **What to do:** link the first with another loader path, and strip the second.
+  scratchsmith. So the image and the report could miss what the program loads. `lint` could report hardening
+  that the running program does not have, and `--fail-on` passed.
+- **Now:** `pack`, `graph` and `lint` exit `1` for such a file. Examples are a second, different loader path
+  (`PT_INTERP`), or another layout (32-bit or 64-bit, and the byte order) than the one that a kernel loads it
+  by. `lint` prints no report for it, with or without `--fail-on`. `pack` and `graph` check the libraries
+  and the loader too.
+- **Also hits:** a program with a loader path that is not UTF-8, and rarely a genuine 64-bit file of about
+  12 GiB or more. An x32 program is not refused.
+- **What to do:** link the first with another loader path. If the second has debug info or symbols to remove,
+  strip it, or run `lint` on a stripped copy.
 
 </details>
 
