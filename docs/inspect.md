@@ -9,9 +9,9 @@ Some sections are closed at first. Select the title of a section to open it.
 To see the libraries `pack` resolves for the binary, without building an image, run `graph`:
 
 ```sh
-scratchsmith graph ./app                            # ASCII tree of the resolved deps
-scratchsmith graph --format json ./app              # machine-readable adjacency list
-scratchsmith graph --include libplugin.so.1 ./app   # add a dlopen'd library, like pack
+scratchsmith graph ./app                                      # ASCII tree of the resolved deps
+scratchsmith graph --format json ./app                        # machine-readable adjacency list
+scratchsmith graph --include /opt/app/plugins/liba.so ./app   # add a dlopen'd library, like pack
 ```
 
 The tree's first line is `binary: `, the binary's file name and, in parentheses, its real path, for
@@ -40,13 +40,32 @@ under its payload sizes (`size.entries` in `--format json`).
 | Field | Meaning |
 |---|---|
 | `root` | The binary's real path |
-| `interpreter` | The loader. Null if the binary has none, or if it did not resolve |
+| `interpreter` | The path of the loader that the binary names. If the loader has a node, its `id` is the real path, which can be another one, and which has the root in front with `--sysroot`. Null if the binary has none, or if it did not resolve |
 | `libc` | `"glibc"` or `"musl"`. Null when `interpreter` is null. **[open to new values](reference.md#for-scripts)** |
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written, and with `--sysroot`, one for each of the first 16 files outside the root that [a library in the root may not take](security-changes.md#sysroot-path-that-leads-out-of-the-root) while another copy is found, and one for each search path entry [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by. For a musl program, also one for each library that its loader can miss, because it reads `$ORIGIN` as another directory, or cannot read it in a program whose path is too long, or skips an entry that is too long. A line that names 3.0 is a [deprecation](deprecations.md#deprecated-input-shapes), and `graph` prints it on standard error too |
+| `warnings` | The warnings, as text for people. Empty when there are none. The list below has the cases |
 | `notes` | From 2.8. The notes about the search, without the `note: ` in front. Empty when there are none. A note is text for people, and its wording can change |
+
+`warnings` can hold a line for each of these:
+
+- A library of another ELF class or machine than the binary.
+- A library that [the loader can fail to find](configure-image.md#library-only-an-include-finds), for each object
+  that needs it, or the file that Scratchsmith refuses. This comes only if `graph` finds every library only with
+  one search for the program and all `--include` libraries together.
+- For a glibc program: a needed name with a `$` token, for each object that needs it, if the library was found at
+  the name as written.
+- For a glibc program with `--sysroot`: a file outside the root that
+  [a library in the root may not take](security-changes.md#sysroot-path-that-leads-out-of-the-root), while another
+  copy is found. Only the first 16 such files get a line.
+- For a glibc program with `--sysroot`: a search path entry
+  [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by.
+- For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
+  read it because the path of the program is too long, or skips an entry that is too long.
+
+A line that names 3.0 is a [deprecation](deprecations.md#deprecated-input-shapes), and `graph` prints it on
+standard error too.
 
 Some lines are only on standard error, and in no field: the `note:` lines that are only about a
 missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
