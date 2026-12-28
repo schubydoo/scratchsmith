@@ -521,6 +521,10 @@ Fedora image, `unpack` sets it only after the last layer. So a user who is not r
 and can remove the tree that a failed unpack leaves. A finished tree keeps the image's modes, so it may
 need `chmod -R u+w` before `rm -rf`.
 
+A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
+`0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
+already there, keep their mode.
+
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
 bits, owners and file capabilities. To pack against the root of a distro image, see

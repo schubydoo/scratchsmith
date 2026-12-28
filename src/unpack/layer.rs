@@ -12,9 +12,10 @@ use super::scan::{
 use super::sorted::{ends_above, ends_part, shared_len};
 use super::tar_guard::Described;
 use super::walk::{
-    chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, make_marker_dir,
+    chmod_fd, clear_dir, dir_mode, held_root, make_dir_in_root, make_dir_with, make_marker_dir,
     open_dir_handle, open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at,
-    stat_nofollow, DirId, MarkerParts, Root, Walk, Walked, AUFS_DIRS,
+    remove_empty_dirs, set_dir_mode, stat_nofollow, DirId, MarkerParts, Root, Walk, Walked,
+    AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -726,14 +727,11 @@ impl Unsure<'_> {
         let MarkerParts { first, last } = self.made;
         let goes =
             |end: &usize| !stays(*end) && *end <= last && first.is_some_and(|first| *end >= first);
-        if let Some(end) = ends_above(bytes).chain([bytes.len()]).find(goes) {
-            let gone = Path::new(OsStr::from_bytes(&bytes[..end]));
-            let parent = gone.parent().unwrap_or(Path::new(""));
-            let found = open_dir_in_root_at(root, parent, Walk::Strict)?;
-            if let (Some(Walked { dir, .. }), Some(name)) = (found, gone.file_name()) {
-                remove_at(&dir, name, &root.path.join(parent))?;
-            }
-        }
+        let ends: Vec<usize> = ends_above(bytes)
+            .chain([bytes.len()])
+            .filter(goes)
+            .collect();
+        remove_empty_dirs(root, bytes, &ends)?;
         self.made.first = first.filter(|first| stays(*first));
         if let Some((aside, image, _)) = self.aside.take_if(|(.., end)| !stays(*end)) {
             aside
@@ -1272,9 +1270,6 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
 // by path, and what is at that path can be a link by then. Here the mode goes to the directory that
 // was opened, never through a link.
 //
-// A user who can write in the parent can put another directory there before the open. A new directory
-// holds nothing, so where this finds something in one, unpack stops.
-//
 // When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
 // record it for `restore_dir_modes` and leave the directory open to its owner until then.
 fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
@@ -1290,20 +1285,7 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
         .with_context(|| format!("opening {}", shown_image()))?;
     #[cfg(test)]
     tests::step();
-    if dir_mode(&fd, image)? != open {
-        let empty = || match is_empty(&fd) {
-            // Under some umasks and default ACLs, a new directory cannot be listed yet.
-            Err(rustix::io::Errno::ACCESS) if closes_new_dirs(at.parent) => Ok(true),
-            read => read.with_context(|| format!("reading {}", shown_image())),
-        };
-        if new == 1 && !empty()? {
-            bail!(
-                "another directory took the place of {} while unpacking, so unpack stopped",
-                shown_image()
-            );
-        }
-        chmod_fd(&fd, open, image)?;
-    }
+    set_dir_mode(at.parent, &fd, new == 1, open, image)?;
     if wanted & 0o700 == 0o700 {
         applied.dir_modes.remove(image);
     } else if applied
@@ -1314,40 +1296,6 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
         applied.record(image)?;
     }
     Ok(())
-}
-
-// Whether the owner cannot list a new directory in `parent` until it has its mode. As in the kernel, a
-// default ACL of `parent` decides, and only without one the umask. `false` if this cannot tell.
-fn closes_new_dirs(parent: &OwnedFd) -> bool {
-    use rustix::io::Errno;
-    static UMASK: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    // The umask call can only read it by changing it, for every thread.
-    let umask = || {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let umask = status.lines().find_map(|l| l.strip_prefix("Umask:"))?;
-        u32::from_str_radix(umask.trim(), 8).ok()
-    };
-    // As large as an attribute can be. `parent` is an O_PATH handle, which fgetxattr refuses.
-    let mut acl = vec![0; 1 << 16];
-    let path = format!("/proc/self/fd/{}", parent.as_raw_fd());
-    let owner = match rustix::fs::getxattr(path, c"system.posix_acl_default", &mut acl[..]) {
-        // After a header of 4 bytes, each entry has a tag, 1 for the owner, the permissions and an ID.
-        Ok(len) => acl[..len].get(4..).and_then(|entries| {
-            let owner = entries.as_chunks::<8>().0.iter().find(|e| e[0] == 1)?;
-            Some(u32::from(owner[2]))
-        }),
-        Err(Errno::NODATA | Errno::NOTSUP) => UMASK.get_or_init(umask).map(|mask| !mask >> 6),
-        Err(_) => None,
-    };
-    owner.is_some_and(|may| may & 0o5 != 0o5)
-}
-
-// The mode of the directory behind `fd`.
-fn dir_mode(fd: &OwnedFd, image: &Path) -> Result<u32> {
-    let stat = rustix::fs::fstat(fd)
-        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
-    #[allow(clippy::useless_conversion)] // the field type differs between targets
-    Ok(u32::from(stat.st_mode) & 0o7777)
 }
 
 // Set each held-back directory mode, children before parents: `Path` orders by component, so

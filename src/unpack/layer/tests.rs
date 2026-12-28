@@ -389,6 +389,92 @@ fn a_directory_that_the_umask_closes_to_its_owner_gets_its_mode() {
     rustix::process::umask(usual);
 }
 
+// Another user can put a directory, or a file in one, where unpack made one. Neither goes with the rest.
+#[test]
+fn a_marker_directory_that_holds_something_is_not_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("t");
+    let parts = |first, last| MarkerParts {
+        first: Some(first),
+        last,
+    };
+    let clean_up = |made, next| {
+        let mut held = None;
+        let root = held_root(&mut held, &dest, Path::new("k")).unwrap();
+        let mut unsure = Unsure { made, aside: None };
+        unsure
+            .clean_up(root, Path::new("k/a/b/c"), Path::new(next))
+            .unwrap();
+        unsure.made.first
+    };
+    for (file, b_stays) in [("k/a/b/c/f", true), ("k/a/f", false)] {
+        std::fs::create_dir_all(dest.join("k/a/b/c")).unwrap();
+        std::fs::write(dest.join(file), b"theirs").unwrap();
+        assert_eq!(clean_up(parts(3, 7), ""), None);
+        assert_eq!(std::fs::read(dest.join(file)).unwrap(), b"theirs");
+        assert_eq!(dest.join("k/a/b").exists(), b_stays);
+        std::fs::remove_file(dest.join(file)).unwrap();
+    }
+    std::fs::create_dir_all(dest.join("k/a/b/c")).unwrap();
+    // The next path shares `k/a`, and the last part was never made.
+    std::fs::remove_dir(dest.join("k/a/b/c")).unwrap();
+    assert_eq!(clean_up(parts(3, 7), "k/a/x"), Some(3));
+    assert!(dest.join("k/a").exists() && !dest.join("k/a/b").exists());
+    assert_eq!(clean_up(parts(3, 3), ""), None);
+    assert!(dest.join("k").exists() && !dest.join("k/a").exists());
+}
+
+// TASK-1099. Docker and podman give 0755 to each directory that a layer needs but does not list, also to one
+// that only a whiteout makes. The target, and a directory that is there already, keep their mode.
+#[test]
+fn a_directory_that_the_layer_does_not_list_gets_mode_0755_under_any_umask() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    const CHILD: &str = "SCRATCHSMITH_TEST_UNLISTED_DIRS";
+    if std::env::var_os(CHILD).is_none() {
+        let test = "unpack::layer::tests::\
+                    a_directory_that_the_layer_does_not_list_gets_mode_0755_under_any_umask";
+        crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+        return;
+    }
+    let first = tar_entries(&[
+        ("a/b/c", Regular, 0o644, ""),
+        ("s/u/l", Symlink, 0o777, "x"),
+        ("h/i/l", Link, 0o644, "a/b/c"),
+        // Through a link of the layer, which takes the walk.
+        ("way", Symlink, 0o777, "real"),
+        ("real/", Directory, 0o711, ""),
+        ("way/v/w/f", Regular, 0o644, ""),
+        ("listed/", Directory, 0o700, ""),
+    ]);
+    let second = tar_entries(&[
+        ("w/x/.wh.y", Regular, 0o644, ""),
+        ("o/p/.wh..wh..opq", Regular, 0o644, ""),
+        ("listed/f", Regular, 0o644, ""),
+        ("there/n/f", Regular, 0o644, ""),
+    ]);
+    let layers = [(TAR, &first[..]), (TAR, &second)];
+    let made = [
+        "a", "a/b", "s", "s/u", "h", "h/i", "real/v", "real/v/w", "w", "w/x", "o", "o/p", "there/n",
+    ];
+    for umask in [0, 0o022, 0o077] {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = archive_of_layers(tmp.path(), &layers);
+        let out = tmp.path().join("out");
+        let usual = rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask));
+        std::fs::create_dir_all(out.join("there")).unwrap();
+        let done = run(&archive, &out);
+        rustix::process::umask(usual);
+        done.unwrap();
+        for path in made {
+            assert_eq!(mode_of(&out.join(path)), 0o755, "{path} under {umask:o}");
+        }
+        let kept = [("", 0o777 & !umask), ("there", 0o777 & !umask)];
+        for (path, mode) in kept.into_iter().chain([("listed", 0o700), ("real", 0o711)]) {
+            assert_eq!(mode_of(&out.join(path)), mode, "{path} under {umask:o}");
+        }
+    }
+}
+
 // TASK-996: a default ACL that closes new directories to their owner stops no unpack, and one that does
 // not close them opens no other directory.
 #[test]
@@ -399,11 +485,13 @@ fn a_directory_that_a_default_acl_closes_to_its_owner_gets_its_mode() {
         if !set_default_acl(tmp.path(), owner) {
             return crate::test_support::skip_optional("the file system has no ACLs");
         }
-        let mut layer = vec![("a/", dir, 0o755), ("a/b/", dir, 0o711), ("c/", dir, 0o500)];
-        // The owner can work in a directory that has no entry of its own only with these permissions.
-        if owner == 3 {
-            layer.push(("p/d/", dir, 0o750));
-        }
+        // `p` has no entry of its own.
+        let layer = [
+            ("a/", dir, 0o755),
+            ("a/b/", dir, 0o711),
+            ("c/", dir, 0o500),
+            ("p/d/", dir, 0o750),
+        ];
         let mut applied = Applied::default();
         let layer_tar = tar_with_modes(&layer);
         apply_layer(Cursor::new(&layer_tar), tmp.path(), &mut applied)
