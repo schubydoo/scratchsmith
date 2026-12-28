@@ -713,41 +713,27 @@ logins.
 <details markdown="1">
 <summary markdown="block">
 
-### An identity token sent to an `http` realm, or across a redirect
+<a id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect"></a>
+<a id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect"></a>
+
+### A registry login sent to an `http` realm, or across a redirect
 
 </summary>
 
-- **Changed in:** 2.0.3
-- **Before:** through 2.0.2, an identity token in the Docker config went to the realm over plain `http`
-  too, and along with a redirect from it. A registry, or anyone on the network path, could then read it.
+- **Changed in:** 2.0.3, 2.6.0, 2.6.1 and 2.7.1
+- **Before:** a login in the Docker config went to the realm over plain `http` too, and along with a redirect
+  from it. A registry, or anyone on the network path, could then read it. An identity token did so through
+  2.0.2, and a username and password through 2.5.0. Through 2.7.0, some answers, such as a redirect of
+  `/v2/`, could still send a password that way.
 - **Now:** the realm must be `https`, and a redirect from it is refused. Else the command exits `1`. An
-  `http` realm on a loopback address still works for a registry at `localhost`, `127.0.0.1` or `::1`.
-- **Also hits:** a private registry whose token service has only `http`, or redirects. Docker Hub and
-  GHCR keep working.
-- **What to do:** configure the token service to advertise an `https` realm that answers with no
-  redirect.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
-
-### A registry password sent to an `http` realm, or across a redirect
-
-</summary>
-
-- **Changed in:** 2.6.0, 2.6.1 and 2.7.1
-- **Before:** through 2.5.0, a username and password went to the realm over plain `http` too, and along
-  with a redirect from it. Through 2.7.0, this could still happen with some answers, such as a redirect
-  of `/v2/`.
-- **Now:** the [identity-token rules](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect)
-  apply. The command also exits `1` if `/v2/` redirects through `http` to a login challenge for a token,
-  even if the realm is `https`. [Logins and token servers](reference.md#logins-and-token-servers) has all
-  rules.
+  `http` realm on a loopback address still works for a registry at `localhost`, `127.0.0.1` or `::1`. The
+  command also exits `1` if `/v2/` redirects through `http` to a login challenge for a token, even if the
+  realm is `https`. [Logins and token servers](reference.md#logins-and-token-servers) has all rules.
 - **Also hits:** a private registry whose token service or `/v2/` uses such an `http` address, or whose
-  realm redirects.
-- **What to do:** as for an identity token. Also make the registry, or the proxy before it, redirect to
-  `https`. For a local test registry, use `localhost`, `127.0.0.1` or `::1`.
+  realm redirects. Docker Hub and GHCR keep working.
+- **What to do:** configure the token service to advertise an `https` realm that answers with no redirect.
+  Make the registry, or the proxy before it, redirect to `https`. For a local test registry, use
+  `localhost`, `127.0.0.1` or `::1`.
 
 </details>
 
@@ -760,7 +746,7 @@ logins.
 
 - **Changed in:** 2.6.3
 - **Before:** through 2.6.2, `--push`, `index` and `verify` took the first text `realm="` in a registry's
-  login challenge as the realm. The realm check of the cases above still applied, so this leaked nothing.
+  login challenge as the realm. The realm check of the case above still applied, so this leaked nothing.
 - **Now:** they read the `realm` parameter by RFC 7235, and the last one counts. So
   `Bearer realm="https://a", realm="https://b"` sends the login to `https://b`, not to `https://a`. The
   command exits `1` if there is no usable realm.
