@@ -188,7 +188,7 @@ jobs:
       matrix:
         part: [1, 2]
     runs-on: ubuntu-latest
-    # The slowest of 142 green runs on 2026-12-21 and 22 took 11.4 min without its apt install.
+    # The slowest of 142 green runs on 2026-12-21 and 22 took 11.4 min without its apt install, before the split.
     # .github/actions/apt-install stops a slow download after about 7 min. The dpkg step after it has
     # no limit of its own.
     timeout-minutes: 25
