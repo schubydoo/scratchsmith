@@ -3002,6 +3002,71 @@ fn a_user_with_no_uid_is_deprecated_without_an_image_too() {
     }
 }
 
+// Packs `bin` with `args` in `dir`, into a relative output directory `out` that a missing TMPDIR
+// makes the stage. So the paths of the staged files start as `out` does.
+fn packed_in_place(dir: &Path, out: &str, args: &[&str], bin: &Path) -> std::path::PathBuf {
+    let ran = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .env("TMPDIR", dir.join("missing"))
+        .current_dir(dir)
+        .args(["pack", "--no-build", "--packages", "none"])
+        .arg(format!("--output={out}"))
+        .args(args)
+        .arg(bin)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{args:?}: {stderr}");
+    assert!(stderr.contains("the pack stages it in"), "{stderr}");
+    dir.join(out)
+}
+
+// TASK-1097: strip and upx took such a path for an option.
+#[test]
+fn strip_and_upx_take_an_output_directory_that_starts_with_a_dash() {
+    if !strip_available() || !upx_available() {
+        skip_required("no strip or upx");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let Some(bin) = small_program(&dir) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let bin = bin.canonicalize().unwrap();
+    let staged = |out: &str, flag: &str| {
+        let root = packed_in_place(&dir, out, &[flag], &bin);
+        std::fs::read(root.join(bin.strip_prefix("/").unwrap())).unwrap()
+    };
+    let plain = std::fs::read(&bin).unwrap();
+    assert!(staged("-s1", "--strip").len() < plain.len());
+    assert!(staged("-u1", "--upx").windows(4).any(|w| w == b"UPX!"));
+}
+
+// TASK-1097: localedef read `-V3/...` as its option `-V`, printed its version and exited 0, so the
+// image had an empty locale directory.
+#[test]
+fn a_locale_is_compiled_into_an_output_directory_that_starts_with_a_dash() {
+    let source = Path::new("/usr/share/i18n/locales/fr_FR").exists();
+    let built = Path::new("/usr/lib/locale/fr_FR.UTF-8").exists();
+    if !source || built || !Path::new("/usr/bin/localedef").exists() {
+        skip_optional("host cannot compile fr_FR.UTF-8, or already has the directory");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let bin = bin.canonicalize().unwrap();
+    let root = packed_in_place(tmp.path(), "-V3", &["--locale", "fr_FR.UTF-8"], &bin);
+    let locales = root.join("usr/lib/locale");
+    assert!(locales.join("fr_FR.UTF-8/LC_CTYPE").exists());
+    // The expression for "yes". The host's `locale` could not load the files on GitHub's runner.
+    let messages = std::fs::read(locales.join("fr_FR.UTF-8/LC_MESSAGES/SYS_LC_MESSAGES")).unwrap();
+    assert!(messages.windows(2).any(|w| w == b"oO"), "not French");
+}
+
 #[test]
 fn engine_load_sink_via_pack() {
     if !docker_available() {

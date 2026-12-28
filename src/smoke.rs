@@ -81,12 +81,15 @@ impl SmokeOutcome {
     }
 
     /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
-    /// host with no emulator registered for that arch (`binfmt_misc`).
+    /// host with no emulator registered for that arch (`binfmt_misc`). A program that started can
+    /// print the phrase too, so it counts only after a non-zero exit code.
     #[must_use]
     pub fn exec_format_failed(&self) -> bool {
-        self.stderr
-            .to_ascii_lowercase()
-            .contains("exec format error")
+        self.code.is_some_and(|code| code != 0)
+            && self
+                .stderr
+                .to_ascii_lowercase()
+                .contains("exec format error")
     }
 
     /// True when the runtime says that the kernel refused to execute `entrypoint`, such as a file

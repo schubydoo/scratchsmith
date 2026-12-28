@@ -405,6 +405,22 @@ wrong-exit-`0` rule.
 
 </details>
 
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.9.2: a library that could not be read for the loader cache
+
+</summary>
+
+Up to 2.9.2, `pack` could exit `0` with no message although a read of a staged library, or of its
+directory, had failed, for example because of a disk error. The check of the library's soname then
+skipped it, or it got no soname link, and with a loader for another architecture no entry in
+`ld.so.cache`. From 2.9.3, `pack` names the file and exits `1`. A file that you have no permission to
+read is still skipped, because `ldconfig` cannot read it either. This shipped as a fix under the
+wrong-exit-`0` rule.
+
+</details>
+
 ## How scratchsmith escapes a path in its messages
 
 scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a

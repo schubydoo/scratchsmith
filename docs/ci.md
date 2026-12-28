@@ -230,6 +230,9 @@ is the same on two looks in a row. That keeps most half-written binaries out. If
 stalls for longer, the pack of the half-written file fails, and the finished file packs next.
 If the binary is gone for five seconds, scratchsmith says so one time and continues to watch.
 
+A new size or modification time starts a pack. If only the inode or the change time is new, as after
+`cp -p`, `mv` or `chmod`, scratchsmith reads the file and packs it only if its content is new.
+
 Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith passes the interrupt to a
 running tool or hook, then ends by it. So the exit status is the one your shell gives a process
 that Ctrl-C ended.

@@ -275,6 +275,11 @@ thread_local!(pub(crate) static FORCE_WALK: std::cell::Cell<bool> = const { std:
 thread_local!(pub(super) static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
     const { std::cell::Cell::new(None) });
 
+// Set by a test to have the walk of `canonical_in` fail with EIO at this path.
+#[cfg(test)]
+thread_local!(pub(crate) static WALK_FAILS_AT: std::cell::RefCell<Option<PathBuf>> =
+    const { std::cell::RefCell::new(None) });
+
 fn openat2_fails() -> Option<rustix::io::Errno> {
     #[cfg(test)]
     return if FORCE_WALK.with(std::cell::Cell::get) {
@@ -509,14 +514,33 @@ impl Way {
     }
 }
 
-// The walk of `canonical_in`. With `stop_in`, it returns the first link that it meets inside that
-// directory, with the rest of the path joined on, and `None` if it meets none.
+/// `canonical_in` for a `path` in `root`, with the error that ended the walk. That one takes each error
+/// for a missing path. `None` if the links loop.
+pub(crate) fn try_canonical_in(root: &Path, path: &Path) -> std::io::Result<Option<PathBuf>> {
+    match path.strip_prefix(root) {
+        Ok(rel) if !is_host(root) => try_walk_links(root, rel, None, &mut Way::default()),
+        _ => Ok(canonical_in(root, path)),
+    }
+}
+
+// `try_walk_links`, with `None` for an error too.
 pub(super) fn walk_links(
     root: &Path,
     rel: &Path,
     stop_in: Option<&Path>,
     way: &mut Way,
 ) -> Option<PathBuf> {
+    try_walk_links(root, rel, stop_in, way).ok().flatten()
+}
+
+// The walk of `canonical_in`. With `stop_in`, it returns the first link that it meets inside that
+// directory, with the rest of the path joined on, and `None` if it meets none.
+fn try_walk_links(
+    root: &Path,
+    rel: &Path,
+    stop_in: Option<&Path>,
+    way: &mut Way,
+) -> std::io::Result<Option<PathBuf>> {
     const MAX_LINKS: usize = 40;
     // The paths left to walk, the next one last, each with how much of it is done. A part is taken only
     // when the walk gets to it: a crafted search path can make a path of megabytes.
@@ -538,6 +562,10 @@ pub(super) fn walk_links(
         let mut at = root.join(&done);
         #[cfg(test)]
         tests::PARTS.set(tests::PARTS.get() + 1);
+        #[cfg(test)]
+        if WALK_FAILS_AT.with_borrow(|path| path.as_ref() == Some(&at)) {
+            return Err(rustix::io::Errno::IO.into());
+        }
         let meta = match std::fs::symlink_metadata(&at) {
             Ok(meta) => meta,
             Err(e) => {
@@ -545,7 +573,7 @@ pub(super) fn walk_links(
                     done.extend(std::iter::from_fn(|| next_part(&mut todo)));
                     way.dead_end = Some(done);
                 }
-                return None;
+                return Err(e);
             }
         };
         if !meta.file_type().is_symlink() {
@@ -558,12 +586,12 @@ pub(super) fn walk_links(
         done.pop();
         if stop_in.is_some_and(|dir| at.starts_with(dir)) {
             at.extend(std::iter::from_fn(|| next_part(&mut todo)));
-            return Some(at);
+            return Ok(Some(at));
         }
         links += 1;
-        let target = std::fs::read_link(&at).ok()?;
+        let target = std::fs::read_link(&at)?;
         if links > MAX_LINKS {
-            return None;
+            return Ok(None);
         }
         if target.is_absolute() {
             done = PathBuf::new();
@@ -571,7 +599,7 @@ pub(super) fn walk_links(
         }
         todo.push((Cow::Owned(target.into_os_string().into_vec()), 0));
     }
-    stop_in.is_none().then(|| root.join(done))
+    Ok(stop_in.is_none().then(|| root.join(done)))
 }
 
 /// What a link on the way of `path`, a path under a `--sysroot` root, leads to on this host, if it leads
