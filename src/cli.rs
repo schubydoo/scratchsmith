@@ -420,8 +420,8 @@ pub struct PackArgs {
     pub healthcheck: Vec<String>,
     /// Strip symbols from the binary and libraries (strip --strip-unneeded; for another
     /// architecture, the target's binutils strip or llvm-strip). A file from
-    /// --add-binary keeps its symbols, and only the libraries that it needs are stripped. An
-    /// added library is stripped where another file of the image needs it.
+    /// --add-binary keeps its symbols, unless pack also stages it at the same path as a
+    /// library that another file needs.
     #[arg(long)]
     pub strip: bool,
     /// Compress the packed binary with UPX (it self-decompresses at runtime). Not with
