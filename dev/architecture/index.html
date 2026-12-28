@@ -1342,10 +1342,11 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <ul>
 <li><strong>Search order.</strong> For a needed name with no <code>/</code>, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the
-  default directories. An object can hold more than one RPATH list or RUNPATH list. Then the last
-  list counts first, and <a href="#entries-that-only-scratchsmith-searches">the others come after the default
-  directories</a>. The closed sections below have the special
-  cases.</li>
+  default directories. In a Debian or Ubuntu root, those are the multiarch directories, then <code>lib</code>,
+  then <code>lib64</code>. In any other root, <code>lib64</code> comes first and the multiarch directories last. An object
+  can hold more than one RPATH list or RUNPATH list. Then the last list counts first, and <a href="#entries-that-only-scratchsmith-searches">the others
+  come after the default directories</a>. The closed sections
+  below have the special cases.</li>
 <li><strong>RUNPATH hides RPATH.</strong> An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.</li>
@@ -1585,10 +1586,12 @@ them all again.</p>
 and gid. The uncompressed <code>diff_id</code> and the gzip layer digest are computed separately, which avoids
 the classic unpullable-image bug.</p>
 <h2 id="the-musl-backend">The musl backend<a class="headerlink" href="#the-musl-backend" title="Permanent link">&para;</a></h2>
-<p>The binary's program interpreter (<code>PT_INTERP</code>) picks the rules. A loader path that contains <code>ld-musl</code>
-or <code>libc.musl</code> selects musl's rules for the whole graph. Any other loader selects the glibc rules
-above. The musl backend supports one loader only: <code>ld-musl-x86_64.so.1</code> on an x86_64 binary. <code>pack</code>
-and <code>graph</code> refuse any other musl loader name or architecture with exit <code>1</code>.
+<p>The binary's program interpreter (<code>PT_INTERP</code>) picks the rules. A loader whose file name contains
+<code>ld-musl</code> or <code>libc.musl</code> selects musl's rules for the whole graph. If the loader path is not absolute,
+ends in <code>/</code> or <code>/.</code>, has no NUL at its end or takes more than 4096 bytes, a folder with such a name
+does too. Any other loader selects the glibc rules above. The musl backend supports one loader only:
+<code>ld-musl-x86_64.so.1</code> on an x86_64 binary. <code>pack</code> and <code>graph</code> refuse any other musl loader name or
+architecture with exit <code>1</code>.
 Platforms says what <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> refuses.</p>
 <p>musl has no NSS: it reads <code>/etc/passwd</code>, <code>/etc/group</code>, <code>/etc/hosts</code> and <code>/etc/resolv.conf</code> directly.
 So a musl image gets no <code>nsswitch.conf</code>. <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a> has the
