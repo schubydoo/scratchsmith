@@ -41,6 +41,13 @@ cosign verify ghcr.io/schubydoo/scratchsmith:<ver> \
 
 **Each command exits `0` if its check passed.** If one fails, do not use the file or the image.
 
+A tag can move after the check. So pull the image by the digest that cosign checked. It is in the output of
+`cosign verify`, in the field `docker-manifest-digest`:
+
+```sh
+docker pull ghcr.io/schubydoo/scratchsmith@sha256:...
+```
+
 Each signature comes from a workflow of the scratchsmith repository:
 
 | What | Signed by the workflow | At |
