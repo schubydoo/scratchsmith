@@ -21,12 +21,16 @@ security case is on the page [Security changes](security-changes.md).
 
 This table lists the changes that are most likely to stop a job or to change its result. **Read each
 row whose version is newer than the one you use now.** From 2.6.3, for example, start at the rows for
-2.6.4 and read up. A command that fails exits `1`, unless the row names another code. Rarer cases, such as an
-archive that `tar --sparse` wrote, are in [the table of all security changes](security-changes.md#the-cases-by-version).
+2.6.4 and read up. Most rows name a flag or a command. If you do not use it, skip the row. A release with
+no row has only rarer changes, or none. A command that fails exits `1`, unless the row names another code.
+Rarer cases, such as an archive that `tar --sparse` wrote, are in
+[the table of all security changes](security-changes.md#the-cases-by-version).
 
 | New in | What changed | What to do |
 |---|---|---|
-| 2.8.0 | `--symlinks copy-unsafe` and `skip-unsafe` keep a link of an added file that [works in the image](configure-image.md#keep-a-symlink-as-a-symlink), where the text of its target seemed to lead outside. So a path can hold a link in place of a copy or of nothing, the program can open another file, and `--scan-fail-on` or `--smoke` can fail. `--scan-fail-on` also fails if a newly kept link needs [a second tree](security-changes.md#scan-with-a-dot-dot-link) that `pack` cannot make | To get the content in place of the link, add the target file itself at that path. For the second tree, set `TMPDIR` to a directory with more room. Or change the gate |
+| 2.9.0 | On Debian and Ubuntu, also in a `--sysroot` root of them, `pack` and `graph` search [the default directories](architecture.md#resolve) in another order: first the multiarch directory, such as `/usr/lib/x86_64-linux-gnu`, then `/usr/lib`, then `/usr/lib64`. Before, `/usr/lib64` came first. If a library is in more than one of them, the image can hold another copy. So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
+| 2.8.0 | With `--symlinks copy-unsafe` or `skip-unsafe`, more links of an added file stay links, because `pack` now checks if the link [works in the image](configure-image.md#keep-a-symlink-as-a-symlink). Before, `pack` copied the target of such a link, or left the link out. The program can now open another file, and `--scan-fail-on` or `--smoke` can fail | To get the content in place of the link, add the target file itself at that path. Or change the gate |
+| 2.8.0 | With the same two values, `--scan-fail-on` fails if a link that is now kept has a `..` part and `pack` [cannot make a second tree](security-changes.md#scan-with-a-dot-dot-link) for the scan | Set `TMPDIR` to a directory with more room |
 | 2.8.0 | On Linux 6.10 or later, [`pack go --cgo-confine`](pack-go.md#what-the-kernel-adds) stops more, by the version of the kernel: commands to devices other than `/dev/null`, then signals and Unix sockets to processes outside the build, then UDP. A build now fails if its compiler needs something that your kernel stops. One example is a wrapper with a server on the host | Set `CC` to the compiler itself. Leave `--cgo-confine` out only for code that you trust |
 | 2.8.0 | With only a dynamic tini, [`--init`](configure-image.md#add-an-init) also stages the loader and libraries that the image lacks. So `--max-size`, `--deny` or `--scan-fail-on` can fail | Install `tini-static`, or change the gate |
 | 2.8.0 | With `--sysroot`, `pack` reads a package database [behind an absolute link to a file or directory in the root](security-changes.md#sysroot-package-database). So `--scan-fail-on` also checks the packages of these roots | Update the packages in the root, or [handle the finding](check-image.md#list-the-findings) |
@@ -89,6 +93,7 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
+- **2.9:** the [GitHub Action](github-action.md#inputs) has the input `packages-confine`. The rest are fixes.
 - **2.8:** `pack github` can check [who signed the file](pack-go.md#check-who-signed-the-file).
   [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) limits where the package
   tools can write with `--sysroot`. `unpack` reports [file capabilities](inspect.md#the-unpack-json-report).
