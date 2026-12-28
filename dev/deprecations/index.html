@@ -1666,7 +1666,9 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 2.6.4 and read up. Most rows name a flag or a command. If you do not use it, skip the row. A release with
 no row has only rarer changes, or none. A command that fails exits <code>1</code>, unless the row names another code.
 Rarer cases, such as an archive that <code>tar --sparse</code> wrote, are in
-<a href="../security-changes/#the-cases-by-version">the table of all security changes</a>.</p>
+<a href="../security-changes/#the-cases-by-version">the table of all security changes</a>. If they are not about
+security, they are in <a href="../reference/#history-of-the-exit-codes">History of the exit codes</a> or the
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a>.</p>
 <table>
 <thead>
 <tr>
@@ -1688,7 +1690,7 @@ Rarer cases, such as an archive that <code>tar --sparse</code> wrote, are in
 </tr>
 <tr>
 <td>2.9.2</td>
-<td><code>unpack</code> gives a directory that no layer lists <a href="../inspect/#unpack-an-image">the mode <code>0755</code></a>. Before, your umask set it. With a umask other than <code>022</code>, <code>diff --exit-code</code> can now fail against a tree that an older version unpacked, and with <code>002</code> your group can no longer write to such a directory</td>
+<td><code>unpack</code> gives a directory that no layer lists <a href="../inspect/#unpack-an-image">the mode <code>0755</code></a>. Before, your umask set it. With a umask other than <code>022</code>, <code>diff --exit-code</code> can now fail against a tree that an older version unpacked, with <code>002</code> your group can no longer write to such a directory, and with <code>077</code> other users can enter it if they can enter the target</td>
 <td>Unpack both images again with one version. Or change the modes with <code>chmod</code></td>
 </tr>
 <tr>

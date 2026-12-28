@@ -1777,8 +1777,8 @@ only you can open.</p>
 <p>A replaced archive keeps the permission bits, the group and the access ACL of the old file, also while
 it is written. It gets no setuid, setgid or sticky bit, and no ACL from the directory. Its owner is that
 of a new file. If <code>pack</code> cannot keep the group or the ACL, for example because you are not in the group,
-the new archive has no ACL. Its group and all other users then both get only the permissions that the old
-file gave to its group, to all other users, and to each user and group that its ACL names. So <code>0644</code>
+the new archive has no ACL. Its group and all other users then both get only the permissions that all of
+these had in the old file: its group, all other users, and each user and group that its ACL names. So <code>0644</code>
 stays, and <code>0640</code> and <code>0604</code> become <code>0600</code>. If the ACL shut out one user, or <code>pack</code> cannot read it, only
 the owner keeps access.</p>
 <p>If this changes the bits, a warning names the archive, and the exit code is the same. To give access

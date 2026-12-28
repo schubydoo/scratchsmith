@@ -1425,9 +1425,9 @@ names for the identity and issuer flags:</p>
 <li><strong>A private image:</strong> <code>verify</code> reads the registry login from your Docker config, as <code>--push</code>
   does, under the same rules (see <a href="../reference/#registry-connections">Reference</a>).</li>
 </ul>
-<p>It exits <code>0</code> when every check passed, <code>1</code> when a check failed or could not run (for example the
-image is not found) or the identity or issuer is empty, and <code>2</code> when the command line is refused for
-another reason.</p>
+<p>It exits <code>0</code> when every check passed. It exits <code>1</code> when a check failed or could not run (for example
+the image is not found), when the identity or issuer is empty, or when the pattern is not a valid
+regular expression. It exits <code>2</code> when the command line is refused for another reason.</p>
 <p>A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.</p>
 <h4 id="the-verify-json-report">The <code>verify</code> JSON report<a class="headerlink" href="#the-verify-json-report" title="Permanent link">&para;</a></h4>

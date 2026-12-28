@@ -1642,8 +1642,9 @@ error for each one in the final image, with its path and type. It also warns abo
 <li>an entry of tar type <code>7</code> (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
   <code>unpack</code> writes a plain file.</li>
 <li>a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
-  storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay loads it,
-  with the files that <code>unpack</code> shows.</li>
+  storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
+  loads it, and so does rootless Docker 29 with the containerd image store, with the files that <code>unpack</code> shows. The mode and owner of the file's
+  other names can differ there.</li>
 </ul>
 </li>
 <li>Whiteouts in more absent directories than <a href="#the-limits-of-unpack">the limit</a>. <code>unpack</code> then makes none of
@@ -1675,7 +1676,8 @@ names what it refused. Some can hit honest input, such as:</p>
 run a refused image until you know who built it, or that the cause of the refusal is harmless.</p>
 <p><code>unpack</code> also refuses these, with exit <code>1</code>:</p>
 <ul>
-<li>an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
+<li>an entry or a hard link that leaves the target, or whose own path lies beneath a symlink from a lower layer.
+  If only the target of a hard link is reached through such a symlink, <code>unpack</code> warns
   (see <a href="#how-unpack-applies-the-layers-and-the-links-that-it-refuses">How <code>unpack</code> applies the layers, and the links that it refuses</a>)</li>
 <li>an archive whose <code>manifest.json</code> names another image than its <code>index.json</code>, or whose <code>index.json</code>
   gives one name to two images
@@ -1855,8 +1857,9 @@ need <code>chmod -R u+w</code> before <code>rm -rf</code>.</p>
 <p>A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 <code>0755</code> whatever your umask is, as in Docker and podman. The target directory, and a directory that is
 already there, keep their mode.</p>
-<p>A file, FIFO or device whose tar entry has a blank mode gets the mode <code>0000</code>, as in Docker and podman. We
-know of no tool that writes one. If you are not root, run <code>chmod -R u+r</code> on the tree before a <code>diff</code> or a scan of it.</p>
+<p>A file, FIFO or device whose tar entry has a blank mode gets the mode <code>0000</code>, as in Docker and podman.
+If you are not root, run <code>chmod -R u+r</code> on the tree before a <code>diff</code> or a scan of it. <code>unpack</code> refuses a
+directory with a blank mode, with exit <code>1</code>. We know of no tool that writes either.</p>
 <p>Combine <code>unpack</code> with <code>diff</code> to compare two images: unpack both, then run
 <code>scratchsmith diff old new</code>. <a href="#diff-two-builds">Diff two builds</a> also shows how to compare setuid
 bits, owners and file capabilities. To pack against the root of a distro image, see
@@ -1991,9 +1994,10 @@ over the link. Other runtimes follow the link. For example:</p>
   replaces nothing.</li>
 <li>A symlink that the same layer adds is followed only while it leads through no symlink from a
   lower layer. If the layer's own link leads through a symlink from a lower layer, <code>unpack</code>
-  refuses an entry written through it. The same rule covers a hard link to the link of a lower
-  layer. <code>unpack</code> finds this case only as it writes the layer. So the whiteouts and earlier
-  entries of the layer are already applied when it exits <code>1</code>.</li>
+  refuses an entry written through it. The same rule covers an entry written through a
+  hard link to a symlink of a lower layer. That hard link alone only gives a warning. <code>unpack</code> finds such
+  an entry only as it writes the layer. So the whiteouts and earlier entries of the layer are already
+  applied when it exits <code>1</code>.</li>
 </ul>
 <p><code>unpack</code> reads every gzip member of a layer, as Docker does. A PAX global header describes
 no file, so <code>unpack</code> skips each one that it does not refuse. It finds a name in use through a link of
