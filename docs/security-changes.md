@@ -1,18 +1,18 @@
 # Security changes
 
 Each case on this page closed a security hole, or kept one closed, in a minor or patch release, without a
-deprecation first.
-[Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle) gives the rule
-for them.
+deprecation first. [Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle)
+gives the rule.
 
-To see what an upgrade can stop, read the table [Upgrade within 2.x](deprecations.md#upgrade-within-2x)
-first. It has the changes that are most likely to stop a job. The table below has every change.
+For the changes that are most likely to stop a job, read
+[Upgrade within 2.x](deprecations.md#upgrade-within-2x) first. The table below has every change.
 
 ## The cases by version
 
-**Read the rows whose version is newer than the one you use now.** Each row links to its case, which says
-what else the change can hit and what to do. The last column is the exit code for such an input since that
-version.
+**Read the rows whose version is newer than the one you use now.** If there is none, an upgrade brings you no
+change from this page. The cases still say why the version that you use refuses an input. Each row links to
+its case, which says what else the change can hit and what to do. The last column is the exit code for such
+an input since that version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
