@@ -698,8 +698,8 @@ request for the token fails, scratchsmith prints a warning with the reason and g
 command then fails only if the registry needs one.
 
 At Docker Hub, or a token server at the registry's own address, there is no such warning about the token
-server. The command fails only if the registry needs a token and the server refuses it or redirects to plain
-`http`.
+server. The command fails only if the registry needs a token and gets none from that server, for example
+because it refuses or redirects to plain `http`.
 
 If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then
