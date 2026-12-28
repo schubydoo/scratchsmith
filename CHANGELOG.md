@@ -5,6 +5,52 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.9.2 (2026-12-28)
+
+### Fixes
+
+#### `verify` and `index` use less memory for a large manifest or config ([#1319](https://github.com/schubydoo/scratchsmith/pull/1319))
+
+`verify` and `index` now keep only the fields that they read from a manifest or an image config, not the whole file. What they accept and refuse does not change.
+
+#### Reproducing a release is not changed by another cargo-zigbuild build ([#1316](https://github.com/schubydoo/scratchsmith/pull/1316))
+
+Up to 2.9.1, `scripts/build-release-binary.sh` shared cargo-zigbuild's cache folder with your other cargo-zigbuild builds. So one with another zig at the same time could change the linker, and with it the bytes of the binary. Each run now uses its own cache folder. The script also stops with an error if the binary does not name the linker of the zig that it printed.
+
+#### `unpack` gives a file with a blank mode the mode `0000` ([#1322](https://github.com/schubydoo/scratchsmith/pull/1322))
+
+A file, FIFO or device whose tar entry has a blank mode field now gets the mode `0000`, as in Docker and podman. Before, it got the default mode of a new file. A user who is not root can no longer read such a file, so `diff` exits `1` for that tree and a scanner can miss the file: run `chmod -R u+r` on the tree first. We know of no tool that writes a blank mode.
+
+#### `unpack` warns about a whiteout in a directory that the layer deletes ([#1322](https://github.com/schubydoo/scratchsmith/pull/1322))
+
+If a whiteout lies in a directory that an earlier whiteout of the same layer deletes, some container runtimes show that directory, empty, and others do not. `unpack` still leaves it out, as overlay storage does, and now prints its warning that runtimes can show other files. We know of no tool that writes such a layer.
+
+#### `unpack` warns about a hard link that overlay storage cannot load ([#1322](https://github.com/schubydoo/scratchsmith/pull/1322))
+
+A hard link can lead to a file that only a lower layer holds, or through a symlink of a lower layer. `unpack` now warns that overlay storage, as Docker and podman normally use it, cannot load such a layer. The files, the report and the exit code stay as they were.
+
+#### `unpack` warns about a tar type that Docker and podman refuse ([#1322](https://github.com/schubydoo/scratchsmith/pull/1322))
+
+A layer with an entry of tar type `7` or of an unknown type still unpacks with exit `0`, and `unpack` now warns that Docker and podman refuse that layer. The report now also lists the file capabilities of such an entry.
+
+#### `unpack` gives a directory that no layer lists the mode `0755` ([#1322](https://github.com/schubydoo/scratchsmith/pull/1322))
+
+The parent of a file, or the directory of a whiteout, that the layers do not list now gets the mode `0755`, as in Docker and podman. Before, the umask of the user set it. With a umask other than `022`, `diff --exit-code` can now exit `1` for a new tree and one that an older version unpacked: unpack both images again. The target directory, and a directory that is already there, keep their mode.
+
+### Security
+
+#### A replaced `--oci-archive` keeps the group and ACL of the old file ([#1320](https://github.com/schubydoo/scratchsmith/pull/1320))
+
+When `pack --oci-archive` replaces a file, the new archive now keeps its group and access ACL too. If `pack` cannot keep one of them, then, as a security exception, the archive has no ACL, and its group and all other users get only the permissions that all of these had in the old file: its group, all other users, and each user and group that its ACL names. So `0644` stays, and `0640` becomes `0600`. A warning names the archive if its permission bits change, and the exit code is the same. To give access again, use `chmod`, for one group only after `chgrp` ([Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file)).
+
+#### `unpack` keeps the setuid and setgid bits of a file that a later layer links again ([#1322](https://github.com/schubydoo/scratchsmith/pull/1322))
+
+If a link of a later layer changes the mode or owner of a file that has other names, `privileged_paths` now lists those names with every setuid and setgid bit that a container runtime can give them. An owner is `null` if runtimes can give the file those bits with different owners, and `unpack` prints a warning. No exit code changes. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-setuid-file-that-a-later-layer-links-again).
+
+#### `verify` refuses an empty identity or issuer ([#1318](https://github.com/schubydoo/scratchsmith/pull/1318))
+
+With cosign 1.x and `COSIGN_EXPERIMENTAL=1`, an empty `--certificate-identity` or `--certificate-oidc-issuer` skipped that comparison. So through 2.9.1, `scratchsmith verify` could exit `0` for another signer, for example with an unset CI variable. Now, as a security exception, it exits `1`. Set both values. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#an-empty-identity-or-issuer).
+
 ## 2.9.1 (2026-12-28)
 
 ### Fixes
