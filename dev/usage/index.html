@@ -1835,7 +1835,7 @@ machine, give that server a <code>127.0.0.1</code> address as well.</p>
 <p>Scratchsmith asks the registry about each blob before it uploads it. A blob that the registry already
 has is not uploaded again, such as an unchanged layer on a re-run or a new tag.</p>
 <p>That check is a pull. When the check for a blob fails, scratchsmith uploads that blob. The check
-fails in these cases:</p>
+fails, for example, in these cases:</p>
 <ul>
 <li>The login can push but not pull.</li>
 <li>The push is anonymous, and the registry's token server gives no pull token without a login.</li>
