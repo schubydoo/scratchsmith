@@ -43,8 +43,10 @@ const AARCH64: u16 = 183;
 #[derive(Arbitrary, Debug)]
 enum Name {
     Known(u8),
-    // With numbers past 2^31, which wrap in the loader's compare.
+    // Half of these numbers do not fit a C `int`, so they wrap in the loader's compare.
     Number(u32),
+    // Eight numbers, each 0 or 2^31, by the bits. Two such numbers are each before the other.
+    Halves(u8),
     Raw(Vec<u8>),
 }
 
@@ -53,6 +55,11 @@ impl Name {
         match self {
             Name::Known(i) => pick(&NAMES, *i).into(),
             Name::Number(n) => format!("libn{n}.so").into_bytes().into(),
+            Name::Halves(bits) => {
+                let runs = (0..8).map(|bit| ["0", "2147483648"][usize::from(bits >> bit & 1)]);
+                let runs: Vec<_> = runs.collect();
+                format!("l{}.so", runs.join("_")).into_bytes().into()
+            }
             Name::Raw(raw) => raw.into(),
         }
     }

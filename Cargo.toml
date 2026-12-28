@@ -10,7 +10,7 @@ documentation = "https://schubydoo.github.io/scratchsmith/"
 readme = "README.md"
 keywords = ["container", "oci", "docker", "elf", "supply-chain"]
 categories = ["command-line-utilities"]
-# Ship only what a `cargo install` needs — src is self-contained (no build.rs, no include_str!),
+# Ship only what a `cargo install` needs — src is self-contained (no build.rs),
 # so keep docs/, .github/, CLAUDE.md, Formula/, mkdocs.yml etc. out of the published crate. The
 # one exception is the files that the unit tests read, so that `cargo test` passes on the package
 # too: the JSON Schema goldens and a list of library names.

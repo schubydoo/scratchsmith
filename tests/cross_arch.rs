@@ -180,7 +180,7 @@ fn each_program_loads_the_copy_it_resolved_to_in_an_arm64_image() {
 
 // glibc's loader compares a number in a library name as a C `int`, which wraps, and searches the cache by
 // that order. The program finds each library over a link in RUNPATH that the image lacks, so only through
-// the cache. The first two names are in another order by their full numbers.
+// the cache. In the order of the full numbers, the loader does not find the first name beside the third.
 #[test]
 fn the_loader_finds_each_library_with_a_number_past_int() {
     let tmp = tempfile::tempdir().unwrap();
@@ -196,7 +196,7 @@ fn the_loader_finds_each_library_with_a_number_past_int() {
     std::fs::write(&empty, "").unwrap();
     let main = dir.join("numbers.c");
     std::fs::write(&main, "int main(void) { return 0; }\n").unwrap();
-    let names = ["libq1500000000.so", "libq3000000000.so"]
+    let names = ["libq0.so", "libq1500000000.so", "libq3000000000.so"]
         .into_iter()
         .chain(include_str!("wrapped-sonames.txt").lines());
     let mut libs = Vec::new();

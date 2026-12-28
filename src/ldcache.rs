@@ -74,7 +74,8 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 
 /// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf`
 /// that lists `conf_dirs`, in its file format, less an entry that leads to a file of another type,
-/// which ld.so refuses. Like `ldconfig`, it creates a missing soname link, or replaces a wrong
+/// which ld.so refuses. Names with a number past a C `int` can be in another order than `ldconfig`
+/// gives them, in which ld.so finds more of them. Like `ldconfig`, it creates a missing soname link, or replaces a wrong
 /// one, next to a library whose file name is not its soname.
 ///
 /// # Errors
@@ -189,6 +190,12 @@ fn sort_by_soname<T>(
 ) {
     let compare = |a: &T, b: &T| libcmp(soname(b), soname(a), signed).then_with(|| then(a, b));
     if rows.iter().any(|row| number_wraps(soname(row))) {
+        // With two numbers 2^31 apart, `libcmp` puts each name before the other. The numbers decide
+        // then, not the places of the rows, so that equal names stay together.
+        let compare = |a: &T, b: &T| match compare(a, b) {
+            Ordering::Less if compare(b, a).is_lt() => numbers(soname(b)).cmp(numbers(soname(a))),
+            order => order,
+        };
         let mut sorted = Vec::with_capacity(rows.len());
         sort_for_search(std::mem::take(rows), &compare, &mut sorted);
         *rows = sorted;
@@ -207,11 +214,23 @@ fn number_wraps(name: &[u8]) -> bool {
     })
 }
 
-// ld.so looks at the middle entry first, then at the middle of one half. So the entry with as many
-// before it as after it goes to the middle, and each half is sorted the same way. For a total order
-// that is the stable sort. In a circle, ldconfig's insertion often leaves a name on the side where
-// ld.so does not look. This order rarely does: only if no entry has the right number before it. The cost is
-// quadratic.
+// The numbers in `name` as `libcmp` reads them.
+fn numbers(name: &[u8]) -> impl Iterator<Item = i32> + '_ {
+    let runs = name.split(|b| !b.is_ascii_digit());
+    runs.filter(|run| !run.is_empty()).map(|run| {
+        run.iter().fold(0i32, |value, digit| {
+            value.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+        })
+    })
+}
+
+// `compare` gives each pair one direction. ld.so looks at the middle entry first, then at the middle of
+// one half. So the entry with as many before it as after it goes to the middle, or else the nearest to
+// that, and each half is sorted the same way. For a total order that is the stable sort. In a circle,
+// ldconfig's insertion often leaves a name on the side where ld.so does not look, and this order rarely
+// does. It can if no entry has the right number before it, or if two numbers are 2^31 apart. For some
+// such names no order works. Some entry always has about a quarter of the rows or more on each side, so
+// the depth is logarithmic and the cost quadratic.
 fn sort_for_search<T>(rows: Vec<T>, compare: &impl Fn(&T, &T) -> Ordering, sorted: &mut Vec<T>) {
     let middle = rows.len().saturating_sub(1) / 2;
     // Equal entries keep their order.
@@ -1134,7 +1153,7 @@ fn skipped(name: &[u8]) -> bool {
 ///
 /// Keep the arithmetic as it is, wrapping included. ld.so does a binary search with this same compare, so
 /// a cache in another order hides libraries from it: with numbers compared by their full value, it
-/// does not find `libq1500000000.so` beside `libq3000000000.so`. A number past `int` makes this no
+/// does not find `libq0.so` beside `libq3000000000.so`. A number past `int` makes this no
 /// total order, so sort with `sort_by_soname`, never with `sort_by` alone.
 pub(crate) fn libcmp(a: &[u8], b: &[u8], signed: bool) -> Ordering {
     let at = |name: &[u8], pos: usize| -> i32 {
@@ -2719,9 +2738,12 @@ pub(crate) mod tests {
     // hides a library of the last one.
     #[test]
     fn the_loader_finds_each_library_whose_number_wraps() {
-        let hashes: Vec<&str> = include_str!("../tests/wrapped-sonames.txt")
-            .lines()
-            .collect();
+        let hashes: Vec<&str> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/wrapped-sonames.txt"
+        ))
+        .lines()
+        .collect();
         assert_eq!(hashes.len(), 40);
         let pair = ["libq1500000000.so", "libq3000000000.so"];
         let circle = [
@@ -2755,6 +2777,44 @@ pub(crate) mod tests {
             let mut cache = encode(&all).unwrap();
             set_types(&mut cache, &all).unwrap();
             assert_eq!(parse(&cache).unwrap(), entries);
+        }
+    }
+
+    // Each number is 0 or 2^31, so `libcmp` puts each of these names before each other one.
+    fn halves(count: usize, dir: &str) -> impl Iterator<Item = Entry> + '_ {
+        (0..count).map(move |i| {
+            let runs = (0..count.ilog2()).map(|bit| ["0", "2147483648"][i >> bit & 1]);
+            let runs: Vec<_> = runs.collect();
+            entry(&format!("lib{}.so", runs.join("_")), dir, 0x0303)
+        })
+    }
+
+    #[test]
+    fn names_with_numbers_2_31_apart_sort_in_quadratic_time() {
+        let mut rows: Vec<_> = halves(1024, "/a").collect();
+        let most = 16 * rows.len() * rows.len();
+        let reads = std::cell::Cell::new(0);
+        sort_by_soname(
+            &mut rows,
+            |e| {
+                reads.set(reads.get() + 1);
+                assert!(reads.get() <= most, "the sort is not quadratic");
+                &e.soname
+            },
+            true,
+            |_, _| Ordering::Equal,
+        );
+        assert_eq!(rows.len(), 1024);
+    }
+
+    #[test]
+    fn equal_names_with_numbers_2_31_apart_stay_together_in_their_order() {
+        let mut rows: Vec<_> = halves(16, "/b").chain(halves(16, "/a")).collect();
+        sort(&mut rows, true);
+        assert_eq!(rows.len(), 32);
+        for pair in rows.as_chunks::<2>().0 {
+            assert_eq!(pair[0].soname, pair[1].soname);
+            assert!(pair[0].path.starts_with(b"/b/") && pair[1].path.starts_with(b"/a/"));
         }
     }
 
