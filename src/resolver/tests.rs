@@ -7495,9 +7495,9 @@ fn default_dir_case(libc_dir: &str, copies: &[&str], merged: bool) -> (PathBuf, 
     (found.unwrap().to_path_buf(), lib)
 }
 
-// TASK-1087. The place of libc tells the order that the root's loader has built in.
+// TASK-1087. The place of libc tells a Debian root from the others.
 #[test]
-fn the_default_dirs_have_the_order_of_the_roots_loader() {
+fn a_debian_root_searches_the_multiarch_dirs_first() {
     let (x86, arm) = ("usr/lib/x86_64-linux-gnu", "usr/lib/aarch64-linux-gnu");
     for (libc, copies, merged, taken, lib) in [
         // Debian and Ubuntu.
@@ -7544,7 +7544,8 @@ fn the_default_dirs_have_the_order_of_the_roots_loader() {
             "lib64",
         ),
         ("usr/lib64", &["usr/lib64", x86], true, "usr/lib64", "lib64"),
-        // libc in `lib`, as on Arch.
+        // libc in `lib`, as on Arch. The order is not that loader's, which searches no `lib64`: there
+        // it is a link to `lib`.
         ("usr/lib", &["usr/lib", x86], true, "usr/lib", "lib"),
         (
             "usr/lib",
