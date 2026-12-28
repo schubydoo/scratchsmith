@@ -2659,7 +2659,7 @@ fn a_link_that_changes_the_capabilities_of_a_lower_name_leaves_the_list_unsure()
     }
 }
 
-// An empty entry whose mode field is blank.
+// An empty entry with the raw bytes `mode` as its mode field, to make a blank one.
 fn blank_mode(
     name: &str,
     kind: tar::EntryType,

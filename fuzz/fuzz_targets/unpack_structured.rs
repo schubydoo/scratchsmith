@@ -129,7 +129,7 @@ impl<'a> Arbitrary<'a> for Input {
 struct Extra {
     // The low 4 bits pick the kind and the next 2 the layer. The high bit puts the entry before the
     // layer's own, where a PAX global header counts as a leading one. The bit between them, with the
-    // high bit of `how`, gives the entry an overlay attribute.
+    // high bit of `how`, gives the entry an overlay attribute, or a blank mode as `blank` reads it.
     what: u8,
     // The path of the entry, as `path_of` reads it, or the image that a name is for.
     at: u8,
@@ -304,15 +304,15 @@ impl Extra {
         self.what >= 0x80
     }
 
-    // Two bits that no other field reads, so that most inputs from before the attributes decode to the
-    // same layers.
+    // Two bits that only `blank` reads too, where they give no attribute, so that most inputs from
+    // before the attributes decode to the same layers.
     fn attribute(self) -> Option<Attribute> {
         let has = self.what & 0x40 != 0 && self.how & 0x80 != 0;
         has.then(|| one(&ATTRIBUTES, self.at.wrapping_add(self.to)))
     }
 
-    // A mode field with no digit, in place of the mode 0. It reads two bits as `attribute` does, but
-    // only where that gives none.
+    // A mode field with no digit, in place of the mode 0. It needs the high bit of `how` clear, so an
+    // entry never has this and an attribute.
     fn blank(self) -> bool {
         self.what & 0x40 != 0 && self.how & 0xf0 == 0x30
     }
