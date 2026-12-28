@@ -283,7 +283,8 @@ const ACCESS_ACL: &std::ffi::CStr = c"system.posix_acl_access";
 struct OldAccess {
     // The rwx bits. With an ACL, those of the group are its mask.
     mode: u32,
-    gid: u32,
+    // `None` if the number does not tell which group it is.
+    gid: Option<u32>,
     // An error other than `NODATA` and `NOTSUP` hides whether there is one.
     acl: rustix::io::Result<Option<Vec<u8>>>,
 }
@@ -302,9 +303,12 @@ impl OldAccess {
             Err(Errno::NODATA | Errno::NOTSUP) => Ok(None),
             Err(e) => Err(e),
         };
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        let overflow = read("/proc/sys/kernel/overflowgid");
+        let known = is_one_group(meta.gid(), &overflow, &read("/proc/self/gid_map"));
         Self {
             mode: meta.mode() & 0o777,
-            gid: meta.gid(),
+            gid: known.then_some(meta.gid()),
             acl,
         }
     }
@@ -316,10 +320,15 @@ impl OldAccess {
     fn give_to(&self, new: &std::fs::File) -> std::io::Result<u32> {
         use rustix::io::Errno;
         use std::os::unix::fs::MetadataExt;
-        let group = rustix::fs::fchown(new, None, Some(rustix::fs::Gid::from_raw(self.gid)));
-        // INVAL is a group that this user namespace does not have. They all show as one number, so
-        // an equal number means nothing then.
-        let same_group = group != Err(Errno::INVAL) && new.metadata()?.gid() == self.gid;
+        let same_group = if let Some(gid) = self.gid {
+            // Some file systems refuse this also for the group that the file has, so look at the file.
+            let _ = rustix::fs::fchown(new, None, Some(rustix::fs::Gid::from_raw(gid)));
+            new.metadata()?.gid() == gid
+        } else {
+            false
+        };
+        // The kernel shows an entry for a user or group without a mapping with the ID -1, and refuses
+        // an ACL that has one.
         if let (true, Ok(Some(acl))) = (same_group, &self.acl) {
             let flags = rustix::fs::XattrFlags::empty();
             if rustix::fs::fsetxattr(new, ACCESS_ACL, acl, flags).is_ok() {
@@ -336,6 +345,14 @@ impl OldAccess {
             (false, _) => self.mode & !0o070,
         })
     }
+}
+
+// Whether `gid`, as `stat` shows it, is one group. A user namespace shows each group that it does not
+// have as the overflow gid, a number that can be a group of its own as well. `overflow` and `map` are
+// the texts of `/proc/sys/kernel/overflowgid` and `/proc/self/gid_map`. Without them, no.
+fn is_one_group(gid: u32, overflow: &str, map: &str) -> bool {
+    let maps_every_group = map.split_whitespace().eq(["0", "0", "4294967295"]);
+    maps_every_group || overflow.trim().parse().is_ok_and(|shown: u32| shown != gid)
 }
 
 // The deprecation line for an archive that GitHub Actions' runner may read and that no check saw.
@@ -1324,6 +1341,35 @@ mod tests {
     }
 
     #[test]
+    fn the_overflow_gid_is_one_group_only_where_every_group_is_mapped() {
+        let (every, some) = (
+            "         0          0 4294967295\n",
+            "0 1000 1\n1 100000 65536\n",
+        );
+        for (gid, overflow, map, want) in [
+            (65534, "65534\n", every, true),
+            (65534, "65534\n", some, false),
+            (65534, "65534\n", "", false),
+            (100, "65534\n", some, true),
+            (100, "65534\n", "", true),
+            (100, "100\n", some, false),
+            (100, "", every, true),
+            (100, "", some, false),
+        ] {
+            let case = format!("{gid} {overflow:?} {map:?}");
+            assert_eq!(is_one_group(gid, overflow, map), want, "{case}");
+        }
+        // An unknown group is never given, also if the new file shows the same number.
+        let new = tempfile::tempfile().unwrap();
+        let old = OldAccess {
+            mode: 0o640,
+            gid: None,
+            acl: Ok(None),
+        };
+        assert_eq!(old.give_to(&new).unwrap(), 0o600);
+    }
+
+    #[test]
     fn a_new_file_without_the_old_group_or_acl_is_open_to_no_other_group() {
         use std::os::unix::fs::MetadataExt;
         if rustix::process::geteuid().is_root() {
@@ -1354,7 +1400,11 @@ mod tests {
             if !set_acl(&new, "system.posix_acl_access", &acl_for_one_user()) {
                 return crate::test_support::skip_required("the file system has no ACLs");
             }
-            let old = OldAccess { mode, gid, acl };
+            let old = OldAccess {
+                mode,
+                gid: Some(gid),
+                acl,
+            };
             let given = old.give_to(&std::fs::File::open(&new).unwrap()).unwrap();
             assert_eq!(given, want, "{case}");
             assert_eq!(access_acl(&new), None, "{case}");

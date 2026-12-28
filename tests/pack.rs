@@ -106,11 +106,10 @@ fn scan_runs_or_fails_with_a_clear_error() {
     }
 }
 
-// In a user namespace, the process is root with one group, so the kernel refuses to give the archive
-// any other one. It shows such a group as one number, also that of the directory in the last case.
+// `unshare -r` maps only one user and one group, so the kernel refuses to give the archive any other
+// one, and shows each other group as one number. With `--map-auto`, that number is a group too.
 #[test]
 fn an_archive_that_cannot_keep_the_group_of_the_old_file_drops_its_group_bits_and_warns() {
-    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
     let Some(app) = small_fixture_str() else {
         return skip_required("no small fixture");
     };
@@ -119,29 +118,67 @@ fn an_archive_that_cannot_keep_the_group_of_the_old_file_drops_its_group_bits_an
     let Some(other) = groups.into_iter().find(|group| *group != own) else {
         return skip_required("this user is in one group only");
     };
+    if !replaces_with_fewer_bits(&["-r"], app, own.as_raw(), other.as_raw()) {
+        return skip_required("no unprivileged user namespace for `unshare -r`");
+    }
+    let all = ["--map-auto", "--map-root-user"];
+    if !replaces_with_fewer_bits(&all, app, own.as_raw(), other.as_raw()) {
+        skip_optional("no `unshare --map-auto`");
+    }
+}
+
+// `false` if this host has no `unshare` with these flags.
+fn replaces_with_fewer_bits(flags: &[&str], app: &str, own: u32, other: u32) -> bool {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    const ACL: &str = "system.posix_acl_access";
     let unshare = |program: &str| {
         let mut command = Command::new("unshare");
-        command.args(["-r", program]);
+        command.args(flags).arg(program);
         command
     };
     if !unshare("true").output().is_ok_and(|o| o.status.success()) {
-        return skip_required("no unprivileged user namespace for `unshare -r`");
+        return false;
     }
+    // Read for the entry `tag`, a user (2) or a group (8) that has no mapping, and for all others.
+    let acl = |tag: u8| {
+        let all = u32::MAX;
+        let named = (tag, 4, 3_999_999_999);
+        let mut entries = [
+            (1, 6, all),
+            (4, 4, all),
+            named,
+            (0x10, 4, all),
+            (0x20, 4, all),
+        ];
+        entries.sort_by_key(|entry| entry.0);
+        let mut acl = vec![2, 0, 0, 0];
+        for (tag, may, id) in entries {
+            acl.extend([tag, 0, may, 0]);
+            acl.extend(u32::to_le_bytes(id));
+        }
+        acl
+    };
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("app.tar");
     let bin = env!("CARGO_BIN_EXE_scratchsmith");
-    for (old, new, of_dir) in [
-        (0o640, 0o600, own),
-        (0o664, 0o644, own),
-        (0o644, 0o644, own),
-        (0o640, 0o600, other),
+    for (old, new, of_dir, of_file, acl) in [
+        (0o640, 0o600, own, other, None),
+        (0o664, 0o644, own, other, None),
+        (0o644, 0o644, own, other, None),
+        (0o640, 0o600, other, other, None),
+        (0o644, 0o604, own, own, Some(acl(2))),
+        (0o644, 0o604, own, own, Some(acl(8))),
     ] {
-        chown(tmp.path(), None, Some(of_dir.as_raw())).unwrap();
+        chown(tmp.path(), None, Some(of_dir)).unwrap();
         let setgid = PermissionsExt::from_mode(0o2700);
         std::fs::set_permissions(tmp.path(), setgid).unwrap();
         std::fs::write(&out, "the previous archive").unwrap();
-        chown(&out, None, Some(other.as_raw())).unwrap();
+        chown(&out, None, Some(of_file)).unwrap();
         std::fs::set_permissions(&out, PermissionsExt::from_mode(old)).unwrap();
+        if let Some(acl) = &acl {
+            let flags = rustix::fs::XattrFlags::empty();
+            rustix::fs::setxattr(&out, ACL, acl, flags).unwrap();
+        }
         // The second pack replaces the archive of the first, which has nothing more to lose.
         for warns in [old != new, false] {
             let packed = run(unshare(bin).args(["pack", app, "--oci-archive"]).arg(&out));
@@ -153,13 +190,17 @@ fn an_archive_that_cannot_keep_the_group_of_the_old_file_drops_its_group_bits_an
                  it a group that you are in, and then chmod\n",
                 out.display()
             );
-            assert_eq!(said.contains(&want), warns, "{old:o}: {said}");
-            assert_eq!(said.contains("refused to keep"), warns, "{old:o}: {said}");
+            let case = format!("{flags:?} {old:o} {of_dir} {of_file} {acl:?}: {said}");
+            assert_eq!(said.contains(&want), warns, "{case}");
+            assert_eq!(said.contains("refused to keep"), warns, "{case}");
             let meta = std::fs::metadata(&out).unwrap();
-            assert_eq!((meta.mode() & 0o7777, meta.gid()), (new, of_dir.as_raw()));
+            assert_eq!((meta.mode() & 0o7777, meta.gid()), (new, of_dir), "{case}");
+            let kept = rustix::fs::getxattr(&out, ACL, &mut [0; 256][..]);
+            assert_eq!(kept, Err(rustix::io::Errno::NODATA), "{case}");
         }
         std::fs::remove_file(&out).unwrap();
     }
+    true
 }
 
 #[test]
