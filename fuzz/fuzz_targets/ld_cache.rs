@@ -58,7 +58,7 @@ impl Name {
             Name::Halves(bits) => {
                 let runs = (0..8).map(|bit| ["0", "2147483648"][usize::from(bits >> bit & 1)]);
                 let runs: Vec<_> = runs.collect();
-                format!("l{}.so", runs.join("_")).into_bytes().into()
+                format!("lib{}.so", runs.join("_")).into_bytes().into()
             }
             Name::Raw(raw) => raw.into(),
         }
@@ -68,7 +68,7 @@ impl Name {
     fn file(&self) -> Option<OsString> {
         let raw = self.bytes();
         let ok = !raw.is_empty()
-            && raw.len() <= 64
+            && raw.len() <= 96
             && *raw != *b"."
             && *raw != *b".."
             && !raw.iter().any(|b| matches!(b, b'/' | 0));
