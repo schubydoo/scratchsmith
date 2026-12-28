@@ -6616,7 +6616,7 @@ fn the_timings_count_a_stage_that_was_given_up() {
     };
     let tmp = tempfile::tempdir().unwrap();
     // `$1` is the option, and the last argument is in the private directory at first.
-    let upx = r#"case "$2" in */small/*) sleep 0.5; exit 1;; esac"#;
+    let upx = r#"for last; do :; done; case "$last" in */small/*) sleep 0.5; exit 1;; esac"#;
     std::fs::create_dir(tmp.path().join("small")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "-n", "-o", "out", "--packages", "none", "--upx"])

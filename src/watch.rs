@@ -1,6 +1,7 @@
 //! `pack --watch`: pack again each time the binary changes, for the inner loop of whoever is
 //! building the thing being packed. Polls the file's metadata, so it needs no notify backend
-//! and works the same on every filesystem.
+//! and works the same on every filesystem. It also reads and hashes the program: once for each
+//! pack, and again when the metadata alone does not tell whether the program is new.
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};
@@ -44,13 +45,13 @@ struct Packed {
 }
 
 impl Packed {
-    // A new mtime or length is a new version. The inode or ctime alone is not: cargo links
-    // `target/release/app` to a file in `deps/`, and the next build removes that name first, which
-    // changes the ctime of the old program while the linker still runs. So the content decides.
-    fn differs(&self, path: &Path, now: Look) -> bool {
+    // Whether the packed file had the mtime and length of `now`. If not, `now` is a new version. A
+    // new inode or ctime alone does not say so: cargo keeps the program under a second name, and the
+    // next build removes that one first, which changes the ctime of the old program while the linker
+    // still runs. Then the content decides.
+    fn looks_like(&self, now: Look) -> bool {
         self.stamp
-            .is_none_or(|old| (old.modified, old.len) != (now.modified, now.len))
-            || self.content != content(path)
+            .is_some_and(|old| (old.modified, old.len) == (now.modified, now.len))
     }
 }
 
@@ -62,7 +63,10 @@ fn content(path: &Path) -> Option<[u8; 32]> {
     let mut file = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(path).ok()?);
     let mut hash = Sha256::new();
     loop {
-        let read = file.fill_buf().ok()?;
+        let read = match file.fill_buf() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            read => read.ok()?,
+        };
         if read.is_empty() {
             return Some(hash.finalize().into());
         }
@@ -137,11 +141,18 @@ fn wait_for_change(path: &Path, mut packed: Packed, sleep: &mut dyn FnMut()) -> 
         sleep();
         let now = stamp(path);
         if let Some(look) = now.filter(|_| now != packed.stamp && now == last) {
-            if packed.differs(path, look) {
+            if !packed.looks_like(look) {
                 return now;
             }
-            // Not read again until the next change.
-            packed.stamp = now;
+            // A failed read tells nothing, and a file that changed during the read is still being
+            // written. The next poll tries again, so no change is lost.
+            if let Some(read) = content(path).filter(|_| stamp(path) == now) {
+                if packed.content != Some(read) {
+                    return now;
+                }
+                // Not read again until the next change.
+                packed.stamp = now;
+            }
         }
         absent_polls = if now.is_none() { absent_polls + 1 } else { 0 };
         if absent_polls == ABSENT_NOTICE_POLLS {
@@ -160,6 +171,7 @@ fn wait_for_change(path: &Path, mut packed: Packed, sleep: &mut dyn FnMut()) -> 
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
     use std::fs;
 
     // The file as it is now, as if just packed.
@@ -231,6 +243,36 @@ mod tests {
             });
             assert_eq!(seen, stamp(&bin), "moved: {moved}");
         }
+    }
+
+    // A program that nobody can read for a while: the same one is no change, another one is.
+    #[test]
+    fn a_program_that_cannot_be_read_is_not_packed_until_it_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("app");
+        let mode = |mode| fs::set_permissions(&bin, fs::Permissions::from_mode(mode)).unwrap();
+        write_at(&bin, b"v1", 1_000);
+        let packed = packed_now(&bin);
+        mode(0o000);
+        let unreadable = fs::File::open(&bin).is_err().then_some(());
+        required!(unreadable, "cannot make it unreadable (running as root?)");
+        let mut polls = 0;
+        let seen = wait_for_change(&bin, packed, &mut || {
+            polls += 1;
+            // Longer than a tick of the clock that the kernel sets the ctime from.
+            std::thread::sleep(Duration::from_millis(20));
+            match polls {
+                4 | 12 => mode(0o644),
+                8 => {
+                    write_at(&bin, b"v2", 1_000);
+                    mode(0o000);
+                }
+                n => assert!(n <= 13, "poll {n}: v2 could be read by then"),
+            }
+        });
+        assert_eq!(polls, 13, "packed with no new content to read");
+        assert_eq!(seen, stamp(&bin));
     }
 
     // A relink by cargo: it removes the other name of the program, links for a while, and only

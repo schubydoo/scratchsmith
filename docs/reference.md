@@ -414,8 +414,8 @@ wrong-exit-`0` rule.
 Up to 2.9.2, `pack` could exit `0` with no message although a read of a staged library, or of its
 directory, had failed, for example because of a disk error. The check of the library's soname then
 skipped it, or it got no soname link, and with a loader for another architecture no entry in
-`ld.so.cache`. Now `pack` names the file and exits `1`. A file or directory that you have no permission
-to read is still skipped, because `ldconfig` cannot read it either. This shipped as a fix under the
+`ld.so.cache`. From 2.9.3, `pack` names the file and exits `1`. A file that you have no permission to
+read is still skipped, because `ldconfig` cannot read it either. This shipped as a fix under the
 wrong-exit-`0` rule.
 
 </details>

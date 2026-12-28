@@ -8,7 +8,7 @@
 
 use crate::display::printable;
 use crate::elf::Elf;
-use crate::resolver::{canonical_in, is_dso};
+use crate::resolver::{canonical_in, is_dso, try_canonical_in};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
@@ -329,8 +329,8 @@ fn scan_with(
             continue;
         }
         let shown = &shown[..end];
-        let Some(host) = canonical_in(root, &root.join(dir.strip_prefix("/").unwrap_or(dir)))
-        else {
+        let host = root.join(dir.strip_prefix("/").unwrap_or(dir));
+        let Some(host) = if_there(&host, try_canonical_in(root, &host))?.flatten() else {
             continue;
         };
         // A directory listed twice, by any name, is scanned once, under its first name.
@@ -376,7 +376,8 @@ fn if_allowed<T>(path: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
     }
 }
 
-// `if_allowed` for a directory of the search. An image can lack one, or hold a file at its path.
+// `if_allowed` for a directory of the search, or a link. An image can lack the directory, or hold a
+// file at its path, and a link can lead nowhere.
 fn if_there<T>(dir: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
     use std::io::ErrorKind::{NotADirectory, NotFound};
     match result {
@@ -416,7 +417,7 @@ fn search_dir(
         };
         let mut is_link = lmeta.file_type().is_symlink();
         let real = if is_link {
-            let Some(real) = canonical_in(root, &file) else {
+            let Some(real) = if_there(&file, try_canonical_in(root, &file))?.flatten() else {
                 continue;
             };
             real
@@ -2727,6 +2728,46 @@ pub(crate) mod tests {
             err.starts_with(&want) && err.contains("os error 40"),
             "{err}"
         );
+    }
+
+    // In a root that is not `/`, as a pack has it, the walk of the links meets the error first. A name
+    // that is too long gives one.
+    #[test]
+    fn an_error_on_the_way_through_the_root_fails_the_scan() {
+        let long = "x".repeat(300);
+        let conf = [PathBuf::from("/opt/lib")];
+        let fails = |root: &Path, dirs: &[PathBuf], at: &str| {
+            let err = format!("{:#}", scan(root, dirs, EM_AARCH64).unwrap_err());
+            let want = format!("reading {}: ", root.join(at).display());
+            assert!(
+                err.starts_with(&want) && err.contains("os error 36"),
+                "{err}"
+            );
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fails(root, &[Path::new("/").join(&long)], &long);
+        link(root, "/opt/lib", &long);
+        fails(root, &conf, "opt/lib");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // These links are skipped: one leads nowhere, one through a file, and two in a circle.
+        put(
+            root,
+            "/opt/lib/libgood.so.1",
+            &tiny_dso(EM_AARCH64, Some("libgood.so.1")),
+        );
+        link(root, "/opt/lib/libgone.so.1", "gone");
+        link(root, "/opt/lib/libfile.so.1", "libgood.so.1/x");
+        link(root, "/opt/lib/liba.so.1", "libb.so.1");
+        link(root, "/opt/lib/libb.so.1", "liba.so.1");
+        link(root, "/lib", "/lib");
+        let found = scan(root, &conf, EM_AARCH64).unwrap();
+        let names: Vec<_> = found.iter().map(|e| &e.soname[..]).collect();
+        assert_eq!(names, [b"libgood.so.1"]);
+        link(root, "/opt/lib/liblong.so.1", &long);
+        fails(root, &conf, "opt/lib/liblong.so.1");
     }
 
     #[test]
