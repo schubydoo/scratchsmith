@@ -360,9 +360,11 @@ fn an_answer_over_the_json_limit_is_refused_but_a_large_layer_is_not() {
     let err = registry.refusal(&digest);
     assert!(err.contains("over 4194304 bytes; refusing"), "{err}");
 
-    let digest = registry.image("amd64", &"x".repeat(limit));
+    // Also over the limit of the other sessions, `session::capped::LIMIT`.
+    let size = 17 << 20;
+    let digest = registry.image("amd64", &"x".repeat(size));
     let (root, _) = registry.pull(&digest, EM_X86_64).unwrap();
-    assert_eq!(who(&root).len(), limit);
+    assert_eq!(who(&root).len(), size);
 }
 
 #[test]

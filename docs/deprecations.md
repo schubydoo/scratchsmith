@@ -650,6 +650,7 @@ This list has one line for each group and each case of
     - <a id="a-registry-login-challenge-with-a-hidden-or-repeated-realm"></a>[A registry login challenge with a hidden or repeated realm](security-changes.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm)
     - <a id="login-after-a-second-redirect"></a><a id="a-login-at-an-address-behind-a-second-redirect"></a>[A login at an address behind a second redirect](security-changes.md#login-after-a-second-redirect)
     - <a id="an-https-registry-that-leads-to-a-plain-http-address"></a>[An `https` registry that leads to a plain `http` address](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address)
+    - <a id="a-manifest-or-image-config-over-16-mib-from-a-registry"></a>[A manifest or image config over 16 MiB from a registry](security-changes.md#a-manifest-or-image-config-over-16-mib-from-a-registry)
     - <a id="sign-with-another-digest-in-the-header"></a><a id="--sign-when-the-registrys-header-names-another-digest"></a><a id="-sign-when-the-registrys-header-names-another-digest"></a>[`--sign` when the registry's header names another digest](security-changes.md#sign-with-another-digest-in-the-header)
 - <a id="the-checks-of-verify"></a>[The checks of `verify`](security-changes.md#the-checks-of-verify)
     - <a id="an-image-with-an-attestation-and-no-signature"></a>[An image with an attestation and no signature](security-changes.md#an-image-with-an-attestation-and-no-signature)

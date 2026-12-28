@@ -9,7 +9,8 @@ pub(crate) use self::session::explicit_trust_store;
 pub use self::session::{bearer_in, extract_challenge_param, select_token, shown};
 
 use self::session::{
-    open_session, registry_error, Access, Session, NO_TOKEN, REFUSED_REDIRECT, TOO_MANY_REDIRECTS,
+    open_session, registry_error, Access, Session, NO_TOKEN, OVER_LIMIT, REFUSED_REDIRECT,
+    TOO_MANY_REDIRECTS,
 };
 use crate::image::{self, ImageConfig};
 use crate::stager::StagedTree;
@@ -161,9 +162,9 @@ fn blob_check_failure(err: OciDistributionError) -> BlobCheckFailure {
         // that one, these arms are all that blob_exists returns in oci-client 0.20.0: re-read them
         // on a bump.
         E::GenericError(Some(s)) if s == "failed to parse header value" => (s, None),
-        // The errors of `follow`, which show no query.
+        // The errors of `follow`, which show no query, and of `capped`, for a token.
         E::TransportError(e)
-            if [TOO_MANY_REDIRECTS, REFUSED_REDIRECT]
+            if [TOO_MANY_REDIRECTS, REFUSED_REDIRECT, OVER_LIMIT]
                 .iter()
                 .any(|text| e.to_string().starts_with(text)) =>
         {
@@ -581,6 +582,7 @@ async fn fetch_child(
     // instead of re-fetching the manifest. Addressing it by digest (from the manifest we
     // just verified) keeps it immutable, so a tag re-pushed mid-run can't swap the platform
     // under the size/digest recorded above. Auth was primed by the pull_manifest_raw above.
+    // `registry_transport` limits its size, as that of the manifest.
     let mut config_bytes = Vec::new();
     client
         .pull_blob(reference, config_digest.as_str(), &mut config_bytes)

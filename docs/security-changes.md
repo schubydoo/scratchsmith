@@ -17,6 +17,7 @@ an input since that version.
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
 | 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address): a redirect of an upload, a manifest push, a manifest read by its tag or `/v2/`, or a token server for an anonymous token | `1`, or a warning if the command can go on |
+| 2.9.1 | `pack`, `index`, `verify` | [A manifest or image config over 16 MiB](#a-manifest-or-image-config-over-16-mib-from-a-registry) from a registry, for `index` and `verify`. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir) that grype could not copy to `$TMPDIR`, or did not read | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a grype configuration that is added to the project during the scan](#a-project-entry-that-grype-reads-in-place-of-the-image) | `1` |
@@ -801,6 +802,28 @@ A realm is the token server that a registry names for logins.
   server. Docker Hub, GHCR and the registry of GitLab.com keep working.
 - **What to do:** make the registry, or the proxy before it, name `https` addresses. Many registries do so if
   the proxy sends the header `X-Forwarded-Proto: https`.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A manifest or image config over 16 MiB from a registry
+
+</summary>
+
+- **Changed in:** 2.9.1
+- **Before:** through 2.9.0, `index` and `verify` read a manifest of any size whole into memory, and `index`
+  an image config too. `--push`, `index` and `verify` read the answer with an anonymous token whole, if the
+  token server is Docker Hub's or at the registry's own address. A registry, or for a manifest or config
+  anyone who can push to it, could so use up the memory of the host.
+- **Now:** they read at most 16 MiB (16777216 bytes) of each, and exit `1` if there is more. The error names
+  which one and the limit. That token answer has the same limit, and all three commands exit `1` if it is
+  larger and the registry needs the token.
+- **Also hits:** an image with a larger config, such as one with very large labels, as a source of `index`,
+  and a token answer with that much extra content. None of that size is known.
+- **What to do:** make the config smaller, such as with shorter labels, or make the token server send
+  less. No option changes the limit.
 
 </details>
 

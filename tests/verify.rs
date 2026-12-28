@@ -514,6 +514,50 @@ fn verify_with_config(dir: &Path, image: &str, config: &str) -> (String, Option<
     (text(&out).1, out.status.code())
 }
 
+// TASK-1091. The limit is on what is read, so a manifest of exactly that size still passes.
+#[test]
+fn a_manifest_over_16_mib_exits_1_and_names_the_limit() {
+    use wiremock::matchers::{method, path};
+    let (rt, server) = mock_registry();
+    let limit = 16 * 1024 * 1024;
+    for (tag, size, code) in [("limit", limit, 0), ("over", limit + 1, 1)] {
+        let manifest = IMAGE_MANIFEST.to_owned() + &" ".repeat(size - IMAGE_MANIFEST.len());
+        let digest = digest_of(&manifest);
+        for at in [tag, digest.as_str()] {
+            let answer = wiremock::ResponseTemplate::new(200).set_body_raw(
+                manifest.clone(),
+                "application/vnd.oci.image.manifest.v1+json",
+            );
+            rt.block_on(
+                wiremock::Mock::given(method("GET"))
+                    .and(path(format!("/v2/app/manifests/{at}")))
+                    .respond_with(answer)
+                    .mount(&server),
+            );
+        }
+        let app = format!("{}/app", server.address());
+        for image in [format!("{app}:{tag}"), format!("{app}@{digest}")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let args = [
+                image.as_str(),
+                "--certificate-identity",
+                "x",
+                "--certificate-oidc-issuer",
+                ISSUER,
+            ];
+            let out = verify(tmp.path(), &args, &[]);
+            let (_, stderr) = text(&out);
+            assert_eq!(out.status.code(), Some(code), "{image}: {stderr}");
+            let refused = format!(
+                "error: pulling the manifest for {image}: HTTP transport error: refusing to \
+                 read more than 16777216 bytes (16 MiB) of the manifest\n"
+            );
+            assert_eq!(stderr, if code == 0 { "" } else { &refused });
+            assert_eq!(asked(tmp.path()).contains("verify "), code == 0, "{image}");
+        }
+    }
+}
+
 #[test]
 fn a_wrong_digest_is_reported_once() {
     use wiremock::matchers::{method, path};
