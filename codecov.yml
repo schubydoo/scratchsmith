@@ -1,7 +1,7 @@
 # Codecov config. Coverage is REPORTED here for visibility (PR comment, trend
 # graphs, per-module breakdown). The REAL gate is the CI line floor in
 # .github/workflows/ci.yml (the `coverage` job runs
-# `cargo llvm-cov --fail-under-lines 90`). Coverage uploads from ONE Linux cell,
+# `cargo llvm-cov nextest --fail-under-lines 90`). Coverage uploads from ONE Linux cell,
 # so flags/carryforward/report-merging are not needed. Tokenless (public repo).
 #
 # Rust note: Codecov ingests the lcov `cargo llvm-cov --lcov` emits directly.
