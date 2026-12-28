@@ -116,6 +116,8 @@ The command then prints one line on standard error for each decision, each start
   whether it is uploaded
 - for `pack --push`, `index` and `verify`: that the stored username and password are not used,
   because the registry asks for no login
+- for `pack --push`, `index` and `verify`: that the registry refused a token, and scratchsmith got a
+  new one
 - for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
   with another value
 
