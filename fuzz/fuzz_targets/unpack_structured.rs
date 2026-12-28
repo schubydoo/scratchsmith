@@ -2518,6 +2518,7 @@ fn layers_that_unpack() {
     a_whiteout_beneath_a_replaced_link_unpacks();
     a_whiteout_of_the_name_of_another_unpacks();
     a_long_path_unpacks();
+    a_whiteout_beneath_another_one_unpacks();
 }
 
 // Without this, an `unpack` that refuses every extra would pass, and a short run could miss the links
@@ -2660,10 +2661,8 @@ fn blank_modes_match() {
     assert!(err.contains("not a plain octal number"), "{err}");
 }
 
-// Over a file `a` and a directory `d`, whiteouts whose directory the image lacks, or has as a file, or
-// that an opaque one clears. `run` checks that each gets its directory.
-fn whiteouts_over_a_lower_layer_unpack() {
-    let layer = |entries: Vec<(&str, Kind)>| LayerSpec {
+fn plain_layer(entries: Vec<(&str, Kind)>) -> LayerSpec {
+    LayerSpec {
         entries: entries
             .into_iter()
             .map(|(path, kind)| EntrySpec {
@@ -2675,14 +2674,34 @@ fn whiteouts_over_a_lower_layer_unpack() {
         split: 0,
         trail: 0,
         dotdot: 0,
-    };
+    }
+}
+
+// The layer deletes the folder `n/m`, and has a whiteout in `n/m/k`, whose folder goes too. `run` compares
+// the files.
+fn a_whiteout_beneath_another_one_unpacks() {
+    let first = || plain_layer(vec![("n/m/x", Kind::File(vec![1]))]);
+    let last = || plain_layer(vec![("n/m", Kind::Whiteout), ("n/m/k/q", Kind::Whiteout)]);
+    for (layers, files) in [(vec![last()], 0), (vec![first(), last()], 1)] {
+        let mut spec = only(Vec::new());
+        spec.layers = layers;
+        let (_, expect) = build_archive(&spec, "/host");
+        let want = Tree::from([(PathBuf::from("n"), Node::Dir)]);
+        assert_eq!(expect.tree, Some(want));
+        assert_eq!(run(&spec).expect("the target's own files"), Ok(files));
+    }
+}
+
+// Over a file `a` and a directory `d`, whiteouts whose directory the image lacks, or has as a file, or
+// that an opaque one clears. `run` checks that each gets its directory.
+fn whiteouts_over_a_lower_layer_unpack() {
     let mut spec = only(Vec::new());
     spec.layers = vec![
-        layer(vec![
+        plain_layer(vec![
             ("a", Kind::File(vec![1])),
             ("d/e/f", Kind::File(vec![1])),
         ]),
-        layer(vec![
+        plain_layer(vec![
             ("n/m/q", Kind::Whiteout),
             ("a/q", Kind::Opaque),
             ("a/b/q", Kind::Whiteout),
