@@ -374,6 +374,33 @@ pub fn unread_database_in(root: &Path) -> Option<(&'static str, &'static str)> {
     unread_database(root, tool_runs)
 }
 
+/// Whether `root` holds a dpkg database too, beside the rpm one that `db` is, and this host has no
+/// `dpkg-query` to read it.
+pub(crate) fn misses_dpkg(db: &Database, root: &Path) -> bool {
+    let runs = |tool: &str| tool != "dpkg-query" || tool_runs(tool);
+    db.manager == Manager::Rpm && unread_database(root, runs).is_some_and(|(db, _)| db == "dpkg")
+}
+
+/// A path of a package database under `root` that a link leads out of the root, and what it leads to on
+/// this host. The lookup leaves such a path out, and `database_in_root` refuses only some of them. `db`
+/// is the database that the lookup reads. An rpm one counts only if there is none.
+pub(crate) fn link_to_host(db: Option<&Database>, root: &Path) -> Option<(PathBuf, PathBuf)> {
+    // The refusal says it.
+    if crate::resolver::is_host(root) || db.is_some_and(|db| db.copy.is_err()) {
+        return None;
+    }
+    let mut paths = db_copy::dpkg_paths(root, &admin_dir(root));
+    if db.is_none() {
+        let other = RPM_DB_DIRS.map(|dir| root.join(dir));
+        let dirs = crate::rpm::db_dir_in(root).into_iter().chain(other);
+        paths.extend(dirs.flat_map(|dir| db_copy::rpm_paths(&dir)));
+    }
+    paths.into_iter().find_map(|path| {
+        let host = crate::resolver::only_on_host(root, &path)?;
+        Some((path, host))
+    })
+}
+
 /// Whether `root` holds a dpkg or rpm database, and not only the directory of one.
 pub(crate) fn holds_database(root: &Path) -> bool {
     let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
@@ -1727,6 +1754,32 @@ mod tests {
         std::fs::write(lib, b"").unwrap();
         std::fs::create_dir_all(root.join("etc")).unwrap();
         std::fs::write(root.join("etc/os-release"), "ID=fakeroot\n").unwrap();
+    }
+
+    // TASK-1063: a root without its rpm database can keep a relative link to the place, where this host can
+    // have one. That link leads to nothing in the root and names nothing of the host.
+    #[test]
+    fn only_a_link_out_of_the_root_leads_to_the_host() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (root, host) = (base.join("root"), base.join("host"));
+        let place = host.strip_prefix("/").unwrap();
+        std::fs::create_dir_all(root.join("var/lib")).unwrap();
+        std::fs::create_dir(&host).unwrap();
+        let rpm = root.join("var/lib/rpm");
+        let up = Path::new("../..").join(place);
+        let out = PathBuf::from("../../../host");
+        for (target, leads) in [(up, false), (out, true), (host.clone(), true)] {
+            symlink(&target, &rpm).unwrap();
+            let expected = leads.then(|| (rpm.clone(), host.clone()));
+            assert_eq!(link_to_host(None, &root), expected, "{target:?}");
+            std::fs::remove_file(&rpm).unwrap();
+        }
+        // Now the root has it.
+        symlink(&host, &rpm).unwrap();
+        std::fs::create_dir_all(root.join(place)).unwrap();
+        assert_eq!(link_to_host(None, &root), None);
     }
 
     // A root brings its database but not its tools: the tool this host lacks is named, and a

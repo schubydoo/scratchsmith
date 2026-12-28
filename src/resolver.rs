@@ -28,7 +28,7 @@ pub use self::musl::{
 pub(crate) use self::musl::{musl_image_dirs, musl_lists, other_token, MuslOpener};
 pub use self::root::{canonical_in, locate, locate_in, named_in, open_both_ways, OpenedAt};
 pub(crate) use self::root::{
-    entry_under_root, hold_root, lstat_in, open_dir, open_in, under_root, NOT_IN_ROOT,
+    entry_under_root, hold_root, lstat_in, only_on_host, open_dir, open_in, under_root, NOT_IN_ROOT,
 };
 #[cfg(test)]
 pub(crate) use self::root::{FORCE_WALK, ROOT_OPENS};

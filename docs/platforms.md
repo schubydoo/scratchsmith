@@ -178,9 +178,11 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   packages. Fix what the error names, or pack with `--packages none`. It refuses:
     - a link in the database, or in place of the dpkg database directory, whose target exists on this
       host and not in `DIR`. Put the real file or directory in its place. An rpm database directory behind
-      such a link counts as no database. A link to a file in `DIR` is fine, also an absolute one since
-      2.8.0. If the database directory, or a directory in it, is behind such an absolute link, a link in
-      it that leads nowhere is refused too.
+      such a link counts as no database, and so does a dpkg `status` or a main rpm file that gets to such
+      a target only through another link in `DIR`. The pack then names the link in its warning or error.
+      It also warns if another part of the dpkg database is behind such a chain. A link to a file in `DIR`
+      is fine, also an absolute one since 2.8.0. If the database directory, or a directory in it, is behind
+      such an absolute link, a link in it that leads nowhere is refused too.
     - a database directory that scratchsmith cannot list, or a directory one level down in it,
       because it cannot check the links there
     - a FIFO, a socket or a device in place of a database file that the tool reads, also one that

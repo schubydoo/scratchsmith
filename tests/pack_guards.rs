@@ -592,6 +592,10 @@ fn put_database(base: &Path, admin: &str, data: &str, link: &str) {
         }
         "only on the host" => to_file(&host.join(data)),
         "directory only on the host" => to_dir(&host),
+        "chain to the host" => {
+            to_file(Path::new("/srv/one"));
+            symlink(host.join(data), root.join("srv/one")).unwrap();
+        }
         "nowhere" => to_file(&base.join("none")),
         "loop" => to_file(Path::new(data)),
         "directory, then nowhere" => {
@@ -626,6 +630,8 @@ fn a_package_database_behind_a_link_is_read_only_from_the_root() {
         ("only on the host", Refused, Refused),
         // rpm finds no directory to look in.
         ("directory only on the host", Refused, Missing),
+        // Through 2.9.2, nothing said why these two find no packages (TASK-1063).
+        ("chain to the host", Missing, Missing),
         ("nowhere", Missing, Missing),
         // rpm fails on the copy of a loop. scratchsmith finds no status for dpkg.
         ("loop", Missing, Failed),
@@ -673,6 +679,9 @@ fn a_package_database_behind_a_link_is_read_only_from_the_root() {
                 assert!(!read.contains("host"), "{read:?}: {case}");
                 let refused = said.contains("refusing the package database under");
                 assert_eq!(refused, expected == Refused, "{case}");
+                let to_host = expected == Missing && link.ends_with("the host");
+                let named = said.contains("which is on this host and not in the root");
+                assert_eq!(named, to_host, "{case}");
                 // The default lookup only warns, and with a gate it names 3.0.
                 let explicit = args == explicit;
                 let code = i32::from(explicit && expected != Read);
@@ -687,6 +696,64 @@ fn a_package_database_behind_a_link_is_read_only_from_the_root() {
             }
             if link == "unlistable" {
                 mode(0o755);
+            }
+        }
+    }
+}
+
+// A root with the program `app`, an os-release and the database files of `databases`.
+fn root_with(base: &Path, databases: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+    let root = base.join("root");
+    let app = root.join("app");
+    put(&app, plain(machines().0).bytes());
+    put(&root.join("etc/os-release"), "ID=x\n");
+    for (at, bytes) in databases {
+        put(&root.join(at), bytes);
+    }
+    (root, app)
+}
+
+// TASK-1038, 1063: a lookup that answers says which part of the root it did not read.
+#[test]
+fn a_lookup_names_the_database_that_it_leaves_out() {
+    const RPM: &str = "var/lib/rpm/rpmdb.sqlite";
+    const STATUS: &str = "var/lib/dpkg/status";
+    let no_tool = "has a dpkg database beside the rpm one";
+    let link = "which is on this host and not in the root";
+    for (tool, databases, info, expected) in [
+        (
+            "rpm",
+            &[(RPM, "x"), (STATUS, "x")][..],
+            false,
+            Some(no_tool),
+        ),
+        ("rpm", &[(RPM, "x"), (STATUS, "")], false, None),
+        ("rpm", &[(RPM, "x")], false, None),
+        ("dpkg-query", &[(STATUS, "x")], false, None),
+        // dpkg-query needs its `info` to name an owner.
+        ("dpkg-query", &[(STATUS, "x")], true, Some(link)),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (root, app) = root_with(&base, databases);
+        if info {
+            std::fs::create_dir(base.join("info")).unwrap();
+            std::fs::create_dir(root.join("srv")).unwrap();
+            symlink(base.join("info"), root.join("srv/one")).unwrap();
+            symlink("/srv/one", root.join("var/lib/dpkg/info")).unwrap();
+        }
+        database_tools(&base, tool);
+        for args in [&[][..], &["--packages", "image"]] {
+            let _ = std::fs::remove_dir_all(base.join("rootfs"));
+            let out = pack(&base, &root, &app, &[&["--format", "json"], args].concat());
+            let case = format!("{tool}, {databases:?}, {info}, {args:?}: {}", text(&out));
+            assert_eq!(out.status.code(), Some(0), "{case}");
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["packages"].is_null(), args.len() == 2, "{case}");
+            let said = report["warnings"].to_string();
+            for part in [no_tool, link] {
+                let times = usize::from(expected == Some(part));
+                assert_eq!(said.matches(part).count(), times, "{part}: {case}");
             }
         }
     }

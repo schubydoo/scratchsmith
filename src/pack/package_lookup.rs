@@ -166,6 +166,63 @@ impl Readers {
     }
 }
 
+// Why a lookup in `root` leaves out a database path that only this host has.
+fn link_to_host(db: Option<&packages::Database>, root: &Path) -> Option<String> {
+    let (path, host) = packages::link_to_host(db, root)?;
+    Some(format!(
+        "{} leads through a link to {}, which is on this host and not in the root",
+        display::printable(&path),
+        display::printable(&host)
+    ))
+}
+
+// The warning, or the error of an explicit `sbom` or `image`, when neither dpkg nor rpm has a database.
+// `link` says why, if the one database of a root is behind a link.
+fn nothing_to_read(
+    selection: PackagesSelection,
+    apk: bool,
+    whose: &str,
+    link: Option<String>,
+    readers: &mut Readers,
+) -> Result<Option<String>> {
+    let asked = selection.records_label();
+    match link.filter(|_| !apk) {
+        Some(why) if selection.requires_records() => bail!(
+            "{} {why}. Put the real file or directory in its place, or remove {asked} from \
+             --packages to pack without it",
+            needs_database(asked)
+        ),
+        Some(why) => Ok(Some(format!(
+            "--packages: {why}, so the report, the SBOM and the scan see no packages. Put the real \
+             file or directory in its place, or pack with --packages none"
+        ))),
+        None if selection.requires_records() => {
+            bail!("{}", no_records_error(asked, apk, whose))
+        }
+        None => Ok(readers.no_database(selection, apk, whose)),
+    }
+}
+
+// What a lookup in `database` does not see, each a warning: a dpkg database beside it, and what is behind
+// the link that `link` names.
+fn left_out(database: &packages::Database, root: &Path, link: Option<String>) -> Vec<String> {
+    let dpkg = packages::misses_dpkg(database, root).then(|| {
+        format!(
+            "--packages: {} has a dpkg database beside the rpm one, but no `dpkg-query` here reads \
+             it, so the report, the SBOM and the scan can miss its packages. With dpkg-query, \
+             scratchsmith reads the dpkg database in place of the rpm one",
+            database_owner(root)
+        )
+    });
+    let link = link.map(|why| {
+        format!(
+            "--packages: {why}, so the report, the SBOM and the scan can miss packages. Put the real \
+             file or directory in its place, or pack with --packages none"
+        )
+    });
+    dpkg.into_iter().chain(link).collect()
+}
+
 fn no_database_warning(apk: bool, whose: &str) -> String {
     if apk {
         format!(
@@ -187,7 +244,8 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //   missing tool, a failed lookup, failed records, a file at their path or, for some `--sysroot`
 //   roots, on the way to it, and no package from a damaged rpm database print a deprecation. An apk
 //   database gives a plain warning, because no tool here can read it, so 3.0 does not fail it
-//   (decision-243);
+//   (decision-243). So does, for each selection, a dpkg database that is not read beside an rpm one, and
+//   a database path that a link leads out of the root;
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside. A
@@ -223,7 +281,9 @@ pub(super) fn lookup_owners(
         return Ok((selection, None));
     }
     let asked = selection.records_label();
-    let Some(database) = database() else {
+    let database = database();
+    let link = link_to_host(database.as_ref(), root);
+    let Some(database) = database else {
         let apk = resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
             .is_some_and(|db| db.exists());
         let whose = database_owner(root);
@@ -246,14 +306,12 @@ pub(super) fn lookup_owners(
             }
             return Ok((selection, None));
         }
-        if selection.requires_records() {
-            bail!("{}", no_records_error(asked, apk, &whose));
-        }
-        warnings.extend(readers.no_database(selection, apk, &whose));
+        warnings.extend(nothing_to_read(selection, apk, &whose, link, readers)?);
         return Ok((selection, None));
     };
     let damaged = database.damaged.as_deref();
     warnings.extend(damaged.map(|why| format!("--packages: {why}")));
+    warnings.extend(left_out(&database, root, link));
     let owners = |records| packages::owners_in(&database, root, files, conventions, records);
     let found = owners(selection.needs_records());
     let missed = without_records(readers);
