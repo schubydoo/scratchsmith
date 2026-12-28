@@ -1531,6 +1531,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-setuid-file-that-a-later-layer-links-again" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A setuid file that a later layer links again
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2578,6 +2589,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-setuid-file-that-a-later-layer-links-again" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A setuid file that a later layer links again
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2663,6 +2685,12 @@ an input since that version.</p>
 <td><code>pack</code></td>
 <td><code>--oci-archive</code>: a replaced archive that <a href="#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file">cannot keep the group or ACL of the old file</a> can get fewer permissions</td>
 <td>warning</td>
+</tr>
+<tr>
+<td>2.9.2</td>
+<td><code>unpack</code></td>
+<td><code>privileged_paths</code> keeps the setuid and setgid bits of <a href="#a-setuid-file-that-a-later-layer-links-again">a file that a later layer links again</a></td>
+<td>none</td>
 </tr>
 <tr>
 <td>2.9.1</td>
@@ -4468,6 +4496,21 @@ such as <code>etc/hosts</code>.</p>
   something in it, takes the place of one that <code>unpack</code> just made, <code>unpack</code> can stop with exit <code>1</code>.</li>
 <li><strong>Also hits:</strong> nothing known.</li>
 <li><strong>What to do:</strong> unpack into a directory that other users cannot enter.</li>
+</ul>
+</details>
+<details>
+<summary>
+<h3 id="a-setuid-file-that-a-later-layer-links-again">A setuid file that a later layer links again<a class="headerlink" href="#a-setuid-file-that-a-later-layer-links-again" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.2</li>
+<li><strong>Before:</strong> if a link of a later layer changed the mode or owner of a file that has other names, the report
+  of <code>unpack</code> gave every name the new ones. Some container runtimes change only the two names of that link.</li>
+<li><strong>Now:</strong> <code>privileged_paths</code> lists each other name with every setuid and setgid bit that a runtime can give
+  it. An owner is <code>null</code> if runtimes can give the file those bits with different owners. <code>unpack</code> warns. The
+  unpacked files and the exit code stay the same.</li>
+<li><strong>Also hits:</strong> nothing known. We know of no tool that writes such a layer.</li>
+<li><strong>What to do:</strong> treat a <code>null</code> owner as root.</li>
 </ul>
 </details>
 <h2 id="a-scratchsmith-release">A scratchsmith release<a class="headerlink" href="#a-scratchsmith-release" title="Permanent link">&para;</a></h2>
