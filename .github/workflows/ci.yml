@@ -880,8 +880,8 @@ jobs:
           # tests/scratchsmith.usage.kdl and the by-hand re-baseline of the released spec in
           # CONTRIBUTING.md.
           # renovate: datasource=github-releases depName=jdx/usage
-          USAGE_VERSION: "7.6.1"
-          USAGE_SHA256: "815761db2bfb98551f3ab9615d91524efa3f2d7b3404717a1f2d82e5f1c0c8f5" # for 7.6.1
+          USAGE_VERSION: "7.7.0"
+          USAGE_SHA256: "22c86a27800d94914d018d8262bf31ef5a03bfd8bc23a5f8307d155a1c912de1" # for 7.7.0
         run: |
           set -euo pipefail
           file=usage-x86_64-unknown-linux-musl.tar.gz
