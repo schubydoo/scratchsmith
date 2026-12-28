@@ -615,9 +615,7 @@ This list has one line for each group and each case of
 
 - <a id="the-cases-by-version"></a>[The cases by version](security-changes.md#the-cases-by-version)
 - <a id="the-binary-its-libraries-and-the-nss-modules"></a>[The binary, its libraries and the NSS modules](security-changes.md#the-binary-its-libraries-and-the-nss-modules)
-    - <a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a>[A library or an NSS module that is not a regular file](security-changes.md#a-library-or-an-nss-module-that-is-not-a-regular-file)
-    - <a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a>[A file that is not an ELF, named by the binary, a library or an NSS module](security-changes.md#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module)
-    - <a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a>[An ELF that the loader cannot load, named by the binary, a library or an NSS module](security-changes.md#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module)
+    - <a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a><a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a><a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a>[A library, loader or NSS module that the image's loader cannot load](security-changes.md#a-library-or-an-nss-module-that-is-not-a-regular-file)
     - <a id="an-elf-whose-names-exceed-what-any-loader-opens"></a>[An ELF whose names exceed what any loader opens](security-changes.md#an-elf-whose-names-exceed-what-any-loader-opens)
     - <a id="soname-with-a-dot-dot-part"></a><a id="a-library-whose-soname-has-a--part"></a><a id="a-library-whose-soname-has-a-part"></a>[A library whose soname has a `..` part](security-changes.md#soname-with-a-dot-dot-part)
     - <a id="library-directory-with-a-line-break"></a><a id="a-library-directory-whose-name-holds-a-line-break"></a>[A library directory whose name holds a line break](security-changes.md#library-directory-with-a-line-break)

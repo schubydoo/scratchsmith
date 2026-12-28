@@ -142,58 +142,29 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
 <details markdown="1">
 <summary markdown="block">
 
-### A library or an NSS module that is not a regular file
+<a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a>
+<a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a>
+<a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a>
 
-</summary>
-
-- **Changed in:** 1.8.0 and 2.6.0
-- **Before:** through 1.7.2, a library name could lead to a FIFO or a device, whose read could wait
-  forever. Through 2.5.0, `pack` copied whatever sat at the name of an NSS module.
-- **Now:** `pack` and `graph` refuse such a library, `pack` refuses such an NSS module, and both exit `1`.
-- **Also hits:** a FIFO or device that you name with `--include`. `pack` does not stage it and exits `1`.
-  `graph --include <(cat libplugin.so)` works up to 256 MiB, and exits `1` past that. With no writer, both
-  wait until you stop them.
-- **What to do:** name a regular file. If the program needs no name lookups, leave an NSS module out with
-  `--nss`.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
-
-### A file that is not an ELF, named by the binary, a library or an NSS module
+### A library, loader or NSS module that the image's loader cannot load
 
 </summary>
 
 - **Changed in:** 1.8.0, 2.6.0 and 2.7.1
-- **Before:** through 1.7.2, a library name or the program interpreter (`PT_INTERP`) could lead to any
-  host file, such as `~/.docker/config.json`, which then shipped in the image. Through 2.5.0, so could an
-  NSS module.
-- **Now:** `pack` and `graph` refuse such a library or loader if it is not an ELF, `pack` refuses such an
-  NSS module, and both exit `1`.
-- **Also hits:** nothing known. No loader can use such a file.
-- **What to do:** name a real library in the binary, or leave the NSS module out with `--nss`. A data file
-  from `--include` still stages. If a library deeper in the tree names it too, a warning says that the
-  program can fail to start.
-
-</details>
-
-<details markdown="1">
-<summary markdown="block">
-
-### An ELF that the loader cannot load, named by the binary, a library or an NSS module
-
-</summary>
-
-- **Changed in:** 1.8.0 and 2.6.0
-- **Before:** through 1.7.2, a library name or the program interpreter could lead to an ELF that is not a
-  library, such as a core dump, which can hold secrets. Through 2.5.0, so could an NSS module.
-- **Now:** `pack` and `graph` exit `1` for a library or loader that is a core dump or an object file, and
-  for a library that is a program built without PIE. `pack` does so for an NSS module too, and for one
-  that is built for another architecture than libc.
-- **Also hits:** nothing known. No loader can load such a file.
-- **What to do:** name a real library in the binary, or leave the NSS module out with `--nss`. An ELF from
-  `--include` still stages, unless the binary itself names it too.
+- **Before:** through 1.7.2, a library name or the program interpreter (`PT_INTERP`) could lead to any host
+  file, such as `~/.docker/config.json` or a core dump, which then shipped in the image. The read of a FIFO
+  or a device could wait forever. Through 2.5.0, `pack` copied whatever sat at the name of an NSS module.
+- **Now:** `pack` and `graph` exit `1` for a library that is not a regular file, or that is a program built
+  without PIE. They also do for a library or loader that is not an ELF, or that is a core dump or an object
+  file. `pack` does so for such an NSS module too, and for one that is built for another architecture than
+  libc.
+- **Also hits:** a FIFO or device that you name with `--include`. `pack` does not stage it and exits `1`.
+  `graph --include <(cat libplugin.so)` works up to 256 MiB, and exits `1` past that. With no writer, both
+  wait until you stop them.
+- **What to do:** name a real library in the binary, and a regular file with `--include`. If the program
+  needs no name lookups, leave an NSS module out with `--nss`. A data file from `--include` still stages. If
+  a library deeper in the tree names it too, a warning says that the program can fail to start. An ELF that
+  the loader cannot load also still stages from `--include`, unless the binary itself names it too.
 
 </details>
 
