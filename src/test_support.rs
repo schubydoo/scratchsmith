@@ -11,7 +11,8 @@
 //! test then runs, and `https_front`, which puts TLS in front of a mock server.
 #![allow(dead_code)]
 
-/// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
+/// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`, and if
+/// `SCRATCHSMITH_TEST_NO_SKIP` is set.
 ///
 /// nextest records an early `return` as a **pass**, so a runner that loses Docker or `cc`
 /// reports a green suite having run nothing. Measured against CI run 35544425984, the workflow
@@ -84,6 +85,7 @@ pub fn skip_required(reason: &str) {
         "{reason} — and CI is set. The workflow guarantees this, so a missing one is a broken \
          runner, not a host to tolerate. nextest would otherwise record this test as passed."
     );
+    refuse_no_skip(reason);
     eprintln!("skipping: {reason}");
 }
 
@@ -110,11 +112,16 @@ pub fn skip_required(reason: &str) {
 #[allow(clippy::disallowed_macros)]
 #[track_caller]
 pub fn skip_optional(reason: &str) {
+    refuse_no_skip(reason);
+    eprintln!("skipping: {reason}");
+}
+
+#[track_caller]
+fn refuse_no_skip(reason: &str) {
     assert!(
         !env_truthy("SCRATCHSMITH_TEST_NO_SKIP"),
         "{reason} — and SCRATCHSMITH_TEST_NO_SKIP is set, so no test here may skip."
     );
-    eprintln!("skipping: {reason}");
 }
 
 /// A pipe of the smallest size, one page, and that size, which depends on the host: 4 KiB on

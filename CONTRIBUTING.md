@@ -330,7 +330,8 @@ also these:
 - the unit tests of the Python scripts: `python3 -m unittest discover -s scripts`
 - clippy on the fuzz targets (see `fuzz/README.md`)
 - a test of the shell completions
-- `pack real tools`: packs and runs three real third-party tools
+- `pack real tools`: packs and runs three real third-party tools, scans with the real `grype`, and runs
+  the unit tests that need it
 - `pack on Alpine (musl)`: runs the static binary in Alpine, compares its graphs with musl's loader,
   and packs and runs curl with `--ca-certs`
 - the secret scan and CodeQL

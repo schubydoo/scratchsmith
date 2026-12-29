@@ -1050,7 +1050,7 @@ jobs:
     needs: changes
     if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # the packs take under a minute; grype's database download and its tests take the rest
+    timeout-minutes: 20 # the packs take under a minute; grype's database, and the build and run of its tests, take the rest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1228,7 +1228,8 @@ jobs:
           gate 0 "" --add-file app.jar:/app/app.jar
       # The unit tests of a real scan. The suite jobs have no grype, because its database takes about a
       # minute in each of them, and here it is there already. With SCRATCHSMITH_TEST_NO_SKIP, a test
-      # that skips fails. cargo test passes when no test matches, so grep asks for one that passed.
+      # that skips fails. The names catch a test that is renamed or moves to another module, which the
+      # filter would drop with no error.
       - name: "scan: the unit tests that need grype"
         shell: bash # with pipefail
         env:
@@ -1236,8 +1237,14 @@ jobs:
           GRYPE_DB_AUTO_UPDATE: "false" # a new database between two scans can change a count
         run: |
           grype db status
-          for tests in pack::readable:: pack::view::; do
-            cargo test --lib "$tests" | tee /dev/stderr | grep '^test result: ok\. [1-9]'
+          cargo test --lib -- pack::readable:: pack::view:: | tee "$RUNNER_TEMP/grype-tests.log"
+          for t in \
+            pack::readable::tests::a_file_without_owner_read_counts_for_the_scan_gate \
+            pack::view::tests::a_link_too_long_for_a_view_in_place_warns_and_the_gate_follows_the_findings \
+            pack::view::tests::the_scan_counts_the_same_with_and_without_kept_links \
+            pack::view::tests::with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_and_else_warns; do
+            grep -qxF "test $t ... ok" "$RUNNER_TEMP/grype-tests.log" \
+              || { echo "::error::$t did not run here; if it was renamed or moved, change this step"; exit 1; }
           done
 
   ci-required-checks:
