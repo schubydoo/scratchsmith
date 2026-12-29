@@ -2182,7 +2182,7 @@ one:</p>
 <p>Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
 shared libraries added with <code>--add-binary</code> are all in scope. <code>--deny</code> also covers the files that come
 with <a href="../configure-image/#add-an-init">a dynamic tini</a>, and <code>--require</code> does not. A library matches by
-every name it has in the image:</p>
+each of these names, also if no file in the image has that name:</p>
 <ul>
 <li>each soname it was asked for</li>
 <li>the last part of a soname that is a path</li>

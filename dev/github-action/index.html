@@ -1527,6 +1527,9 @@ the <code>packages</code> input to <code>none</code>.</p>
 <p>Only if you use your own Sigstore mirror: do not set <code>TUF_MIRROR</code> or <code>TUF_ROOT</code> for the step of the action. If
 the variable does not work or serves another Sigstore, the check of a good scratchsmith release fails. The
 error names the variable. Set it only on other steps.</p>
+<p>A mirror from <code>cosign initialize --mirror</code> on a self-hosted runner has the same effect. This is the one
+exception to that rule: set <code>TUF_ROOT</code> to an empty folder for the step of the action, so that cosign uses the
+public Sigstore there. Sign with your own mirror in a later step.</p>
 <h2 id="outputs">Outputs<a class="headerlink" href="#outputs" title="Permanent link">&para;</a></h2>
 <table>
 <thead>

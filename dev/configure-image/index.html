@@ -1555,7 +1555,8 @@ the container runs with <code>--read-only</code>.</p>
 so tini runs as pid 1. It takes the first static tini it finds, and looks for <code>tini-static</code>
 first. For a dynamic <code>tini</code>, <code>pack</code> also stages its loader and libraries if the image lacks them,
 and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. No file that the image already
-has changes. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason.
+has changes. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason. The warning
+also comes if the image has another file with the name of one of the libraries, and gives its path.
 That tini may not start. With <code>--sysroot</code>, tini comes from the root,
 as <a href="../platforms/#pack-against-a-sysroot">Pack against a sysroot</a> explains.</p>
 <h2 id="add-a-host-file">Add a host file<a class="headerlink" href="#add-a-host-file" title="Permanent link">&para;</a></h2>
@@ -1650,8 +1651,8 @@ order, as when each of the two needs the other one first. A file that <code>dlop
 program or a library linked with <code>-z nodlopen</code>, does not count. In a musl image the pack always fails,
 because musl does not look at the soname.</p>
 <p>A <code>DST</code> through a linked directory, such as <code>/lib</code> on a host where that leads to <code>/usr/lib</code>, can give the
-image a second copy of a library that it already has. <code>pack</code> warns if a program can load both. Set <code>DST</code> to
-the path that the warning gives for it, and open the library there.</p>
+image a second copy of a library that it already has. So can a hard link to that library. <code>pack</code> warns if a
+program can load both. Set the paths that the warning gives, and open the library there.</p>
 <p>In a glibc image, an <code>--add-binary</code> program can open the library too. There, <code>pack</code> takes the libraries that
 the added library needs from the first of these that works:</p>
 <ol>
