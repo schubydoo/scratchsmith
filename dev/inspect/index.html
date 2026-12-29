@@ -1421,6 +1421,8 @@ or after the subcommand:</p>
 <li>with <code>--sysroot</code>: that a file outside the root is not taken</li>
 <li>that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the <code>--include</code> libraries together with the program</li>
+<li>for a glibc program: that a library is missing or refused, so that the search starts again with
+  <a href="../architecture/#resolve">the copies that an older release took</a></li>
 <li>for <code>pack</code>: the binary, interpreter, libraries and name-service files it stages</li>
 <li>for <code>pack</code> with <code>--add-binary</code>: that a search for a library as one program opens it starts. The
   image does not always get what such a search finds.</li>

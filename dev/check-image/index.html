@@ -1414,7 +1414,9 @@ or on the size:</p>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app<span class="w">    </span><span class="c1"># grype vuln scan; fail the build on a high+ CVE</span>
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--max-size<span class="w"> </span>8MB<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail the build if the staged image exceeds 8 MB</span>
 </code></pre></div>
-<p>To set up all gates for a CI job, see <a href="#security-gates-in-ci">Security gates in CI</a>.
+<p>To set up all gates for a CI job, see <a href="#security-gates-in-ci">Security gates in CI</a>. For a scan gate, add
+<code>--packages sbom</code>, or it can pass <a href="#what-the-scan-gate-can-miss">without a check of the libc</a>. That needs a
+dpkg or rpm database, on the host or in the <code>--sysroot</code> root.
 <a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a> has the units of <code>--max-size</code>.</p>
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
 <p>Other sections hold the related rules:</p>
@@ -1447,18 +1449,22 @@ dpkg or rpm database, or with <code>--packages report</code> or <code>none</code
 <p>The default format is CycloneDX. For SPDX, pass <code>--sbom-format spdx-json</code>. If <code>--symlinks</code> keeps a link of an
 added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and the scan</a>.</p>
 <h2 id="security-gates-in-ci">Security gates in CI<a class="headerlink" href="#security-gates-in-ci" title="Permanent link">&para;</a></h2>
-<p>Install <code>syft</code>, <code>grype</code> and, for <code>--sign</code>, <code>cosign</code>, and log in to the registry. Then run two commands:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>--fail-on<span class="w"> </span>no-nx<span class="w"> </span>./app<span class="w"> </span><span class="o">&amp;&amp;</span>
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span>--sbom<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--packages<span class="w"> </span>sbom<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span>--deny<span class="w"> </span>libssl.so.1.1<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--max-size<span class="w"> </span>50M<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>--sign<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">  </span>./app
+<p>Install <code>syft</code>, <code>grype</code> and, for <code>--sign</code>, <code>cosign</code>, and log in to the registry. Then run this script:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nb">set</span><span class="w"> </span>-e<span class="w">    </span><span class="c1"># stop at the first command that fails</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>--fail-on<span class="w"> </span>no-nx<span class="w"> </span>./app
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--sbom<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>--packages<span class="w"> </span>sbom<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--deny<span class="w"> </span>libssl.so.1.1<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span>--max-size<span class="w"> </span>50M<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">  </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>--sign<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="w">  </span>./app
 </code></pre></div>
-<p>To try the gates with no registry, replace the whole <code>--push ... --sign \</code> line with
+<p>Do not join the two commands with <code>&amp;&amp;</code>. <code>set -e</code> ignores a failure before <code>&amp;&amp;</code>, so if another command follows,
+the job can pass with a failed <code>lint</code>.</p>
+<p>On your own machine, save the script in a file and run it with <code>bash</code>, because <code>set -e</code> can close your shell. To
+try the gates with no registry, replace the whole <code>--push ... --sign \</code> line with
 <code>--oci-archive app.oci.tar \</code>. Keep the backslash at its end.</p>
 <table>
 <thead>
@@ -1988,7 +1994,7 @@ happens without one depends on what you asked for:</p>
 <tbody>
 <tr>
 <td>Nothing (the default)</td>
-<td><code>packages</code> is <code>null</code>, and the SBOM and the scan see no packages. No warning, except with a scan gate and an apk database, which 3.0 does not fail, or if a link in a <code>--sysroot</code> root leads to <a href="../platforms/#packages-from-the-database-of-the-root">a database that only this host has</a></td>
+<td><code>packages</code> is <code>null</code>, and the SBOM and the scan see no packages. No warning, with two exceptions: a scan gate and an apk database on the host or in the root, which 3.0 does not fail, and a link in a <code>--sysroot</code> root that leads to <a href="../platforms/#packages-from-the-database-of-the-root">a database that only this host has</a></td>
 </tr>
 <tr>
 <td><code>--packages report</code></td>
