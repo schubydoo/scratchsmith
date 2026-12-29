@@ -59,7 +59,8 @@
 ///   `/etc/localtime`.
 /// - Both suite jobs and `msrv` run on the `ubuntu-latest` runner itself, not in a container, with
 ///   a kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
-///   and the resolver tests that compare `walk_in_root` with it). No `AppArmor` profile, such as a
+///   the resolver tests that compare `walk_in_root` with it, and the test of a deep tree in
+///   `src/pack/output.rs`). No `AppArmor` profile, such as a
 ///   Docker container has, refuses a directory whose full path is past 8192 bytes (the deep-path
 ///   tests of `unpack`). That kernel (7.0 in CI run 51131136514) has Landlock with TCP rules, for
 ///   the `--cgo-confine` and `--packages-confine` tests.
