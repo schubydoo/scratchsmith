@@ -30,7 +30,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `workdir` | `--workdir` | Image `WORKDIR`. |
-| `user` | `--user` | Image user `UID[:GID]`. Default: the non-root `65532:65532`. A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
+| `user` | `--user` | Image user `UID[:GID]`. Default: the non-root `65532:65532`. With `1000` alone, the group is `0` (root). A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). A program from a source also gets [two labels](pack-go.md#fetch-and-pack-a-go-module) that name it. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `strip` | `--strip` | Strip symbols from the binary and libraries. A file from `add-binary` keeps its symbols, unless `pack` also stages it at the same path as a library of the image. A non-ELF `--include` file ships unchanged. |
@@ -71,8 +71,8 @@ A key that is not in this table, a value of the wrong type, or a `[fetch]` table
 ecosystem, such as `cgo = true` with `github`, fails it with exit code 2.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file. The exception is `include`: a relative path there starts at the directory of
-the binary's real file. For a program from `[fetch]`, `pack go` or `pack github`, see the closed
-section under [Add what you found](configure-image.md#add-what-you-found).
+the binary's real file. [The rules for `include`](configure-image.md#include-paths) also
+name the directory for a program from `[fetch]`, `pack go` or `pack github`.
 
 A config file with every top-level key, and how to run it (`[fetch]` and `[hooks]` follow below):
 
@@ -179,11 +179,15 @@ docker run --rm -p 8080:8080 scratchsmith/app:packed
 - **Image name:** the image is `scratchsmith/<binary name>:packed`. No key changes that name. To give the
   image another one, run `docker tag scratchsmith/app:packed you/app:1.0`.
 - **Port:** there is no key for a port. Publish it with `-p`, as above. The image needs no `EXPOSE` for
-  that. The server must listen on all interfaces (`0.0.0.0`), not only on `127.0.0.1`.
+  that. The server must listen on all interfaces (`0.0.0.0`), not only on `127.0.0.1`. Use a port from 1024 up,
+  because not every engine lets a non-root user listen on a lower one. For port 80 of the host, use
+  `-p 80:8080`.
 - **Stop:** if Ctrl-C does not stop the server, it does not handle that signal as process 1. Run it with
   `docker run --init`, or set `init = true` to put [an init](configure-image.md#add-an-init) in the image.
 - **Added file:** in the image, it belongs to root and has mode `0644`, or `0755` if the source is
   executable. So your program can read it but not write it. Do not add a secret this way.
+- **SBOM:** it can leave out your own program, if no package owns it. See
+  [Write an SBOM](check-image.md#write-an-sbom).
 - **Smoke run:** `smoke` runs the image once with the arguments in `cmd`. A server that still runs after
   15 seconds passes, so the pack takes that much longer. A server that starts and then stops with its own
   error, such as a bad config file, [usually passes too](check-image.md#smoke-run-the-image). So also run

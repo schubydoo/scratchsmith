@@ -8,7 +8,7 @@ Docker for the default image load. GitHub-hosted Ubuntu runners have all of them
 ```yaml
 - uses: schubydoo/scratchsmith@v<ver>   # pin to a release tag
   with:
-    binary: ./dist/app         # your prebuilt dynamic glibc or musl binary
+    binary: ./dist/app         # the program that your job built
     strip: true
     smoke: true                # fail the job if the packed image can't start
 ```
@@ -67,12 +67,27 @@ jobs:
 ```
 
 - Use `args` for the push, as above. The `push` input cannot sign.
+- To also move `latest`, add this step after the one that signs, with the same other inputs:
+
+    ```yaml
+    - uses: schubydoo/scratchsmith@v<ver>
+      if: ${{ !contains(github.ref_name, '-') }}    # not for a pre-release tag, such as v1.0.0-rc.1
+      with:
+        binary: ./dist/app
+        args: --push ghcr.io/you/app:latest
+    ```
+
+    The digest is the same, so the signature counts for `latest` too. Leave the step out for a fix of
+    an older release line, or `latest` moves back.
+
 - The program keeps its path on the runner, such as `/home/runner/work/app/app/dist/app`, and that path is
   the entrypoint of the image. A healthcheck or an `entrypoint` must name it. In the workflow, write it as
-  `${{ github.workspace }}/dist/app`.
+  `${{ github.workspace }}/dist/app`. For a short path, first run
+  `sudo install -m 0755 dist/app /usr/local/bin/app` and set `binary: /usr/local/bin/app`, but not if the
+  program finds its libraries through `$ORIGIN`.
 - The action installs cosign for you.
-- You can pin each action to a commit SHA. The scratchsmith action then also needs `version`, as the start
-  of this page says.
+- The examples name tags, but a commit SHA is the safer pin, because a tag can move. With a SHA,
+  each step with the scratchsmith action also needs `version`, as the start of this page says.
 - To get the image reference with its digest, read the field `signed` of the output `report`, as the last step
   above does. The output `image` is empty with `--push`.
 - `smoke` does not work with `--push`. To test the image first, add this step before the one that pushes:
@@ -85,8 +100,7 @@ jobs:
     ```
 
     Give this step the same inputs as the step that pushes, except the push and the signature in `args`.
-    Otherwise it tests another image. If you pin the action to a commit SHA, set `version` here too.
-
+    Otherwise it tests another image.
 - To check the signature, see [With `scratchsmith verify`](verifying.md#with-scratchsmith-verify). The
   identity there holds the name of your workflow file, here `release.yml`.
 
@@ -258,14 +272,14 @@ the `packages` input to `none`.
 
 | Input | Default | Description |
 |---|---|---|
-| `binary` | *(required)* | Path to the dynamically linked ELF binary to pack (glibc, or musl on x86_64). |
+| `binary` | *(required)* | Path to the compiled program (ELF) to pack: static, or dynamic with glibc or, on x86_64, musl. |
 | `version` | *(the pinned tag, else `latest`)* | Which scratchsmith release to download: a tag like `v1.0.0`, or `latest`. |
 | `output` | | Stage the rootfs into this directory instead of building an image (`--no-build`). The directory must be new or empty. |
 | `entrypoint` | *(the binary's real path, after symlinks)* | Image `ENTRYPOINT`. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `cmd` | | Default arguments appended to the entrypoint, one per line. |
 | `env` | | Image environment entries, one `KEY=VALUE` per line. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `workdir` | | Image `WORKDIR`. |
-| `user` | *(empty: the non-root `65532:65532`)* | Image user `UID[:GID]`. A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
+| `user` | *(empty: the non-root `65532:65532`)* | Image user `UID[:GID]`. With `1000` alone, the group is `0` (root). A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `label` | | OCI image labels, one `KEY=VALUE` per line. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `strip` | `false` | Strip symbols from the binary and libraries. A file from `add-binary` keeps its symbols, unless `pack` also stages it at the same path as a library of the image. |
@@ -295,13 +309,14 @@ the `packages` input to `none`.
 | `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not with `output`. See [the rules](#push). |
 | `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended. See [the rules](#args). A `--config` file passed here runs its `[hooks]` commands on the runner. |
 
-Only if you use your own Sigstore mirror: do not set `TUF_MIRROR` or `TUF_ROOT` for the step of the action. If
-the variable does not work or serves another Sigstore, the check of a good scratchsmith release fails. The
-error names the variable. Set it only on other steps.
+Only if you use your own Sigstore mirror:
 
-A mirror from `cosign initialize --mirror` on a self-hosted runner has the same effect. This is the one
-exception to that rule: set `TUF_ROOT` to an empty folder for the step of the action, so that cosign uses the
-public Sigstore there. Sign with your own mirror in a later step.
+- Do not set `TUF_MIRROR` or `TUF_ROOT` for the step of the action. If the variable does not work or serves
+  another Sigstore, the check of a good scratchsmith release fails. The error names the variable. Set it only
+  on other steps.
+- A mirror from `cosign initialize --mirror` on a self-hosted runner has the same effect. Only then, set `TUF_ROOT`
+  to an empty folder for the step of the action, so that cosign uses the public Sigstore there. Sign with your
+  own mirror in a later step.
 
 ## Outputs
 
