@@ -975,9 +975,9 @@
 </p>
 
 <h1 id="scratchsmith">Scratchsmith<a class="headerlink" href="#scratchsmith" title="Permanent link">&para;</a></h1>
-<p><strong>The daemonless supply-chain packager for prebuilt dynamic Linux binaries.</strong></p>
 <p>Scratchsmith takes a compiled Linux program and makes a small container image with that program, the
-libraries that it needs and a few small system files. You need no Dockerfile.</p>
+libraries that it needs and a few small system files. You need no Dockerfile. You need a container engine, such
+as Docker, only to load and run the image.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>scratchsmith/app:packed
 </code></pre></div>

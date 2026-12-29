@@ -1905,7 +1905,7 @@ without Docker, <a href="#write-an-oci-archive">write an OCI archive</a> or
 <p><strong><code>not a valid ELF binary</code></strong></p>
 <p>The file is not a compiled Linux program. It is often a script. Run <code>file -L ./app</code>: a compiled program shows
 <code>ELF</code> right after the file name, and a script shows the word <code>script</code>. Pack the compiled program.</p>
-<p><strong><code>cannot pack: unresolved dependencies:</code></strong></p>
+<p><a id="unresolved-dependencies"></a><strong><code>cannot pack: unresolved dependencies:</code></strong></p>
 <p>A library is not found: the program needs it, and <code>pack</code> does not see it. The program can still run on your
 host, because <code>pack</code> does not read <code>LD_LIBRARY_PATH</code> or the host's <code>/etc/ld.so.cache</code>. <code>--include</code> does not
 help here. It is for a library that the program opens later.</p>
@@ -1938,7 +1938,9 @@ taken from there. Use that directory if the program needs its own copy.</p>
 <li>
 <p><strong>A plugin that you added with <code>--include</code> needs the library.</strong> A second <code>--include</code> for that library gives
   the same error. For a glibc program, write the directory of that library into a copy of the program, as
-  above. This works unless the plugin has a <code>RUNPATH</code> of its own.</p>
+  above. This does not help if the plugin has a <code>RUNPATH</code> of its own: <code>graph</code> on the changed copy, with the same
+  <code>--include</code>, then prints a note with <code>has RUNPATH</code>. In that case, copy the library into a default directory, as
+  for a program that checks its own file.</p>
 </li>
 <li>
 <p><strong>You have a root directory with the library.</strong> Pack a glibc program against it, with
@@ -1972,18 +1974,18 @@ the file that needs the library, with links followed, and not at the current dir
   root sees it, and names the root.</li>
 </ul>
 </details>
-<p><strong>A push fails with <code>401</code> or <code>403</code></strong></p>
+<p><a id="push-401"></a><strong>A push fails with <code>401</code> or <code>403</code></strong></p>
 <ol>
 <li>Run <code>docker login</code> for the exact registry host in the reference, with its port if it has one.</li>
 <li>Check that the token may write. GHCR needs <code>write:packages</code>.</li>
-<li>
-<p>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
-   valid JSON. A file that <code>pack</code> cannot read or parse counts as no login, with a warning.</p>
-<p>Then do the steps that fit your job:</p>
-</li>
+<li>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
+   valid JSON. A file that <code>pack</code> cannot read or parse counts as no login, with a warning.</li>
+</ol>
+<p>If the push still fails, read the case that fits your job:</p>
+<ul>
 <li>
 <p><strong>No Docker in the job.</strong> List the hosts in the login file. This needs <code>jq</code>, which the GitLab example
-   does not install.</p>
+  does not install.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>jq<span class="w"> </span><span class="s1">'{auths: (.auths // {} | keys), credsStore, credHelpers}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">DOCKER_CONFIG</span><span class="k">:-</span><span class="nv">$HOME</span><span class="p">/.docker</span><span class="si">}</span><span class="s2">/config.json"</span>
 </code></pre></div>
 <p>If the job wrote the login into this file, as in the examples for
@@ -1993,23 +1995,23 @@ the file that needs the library, with links followed, and not at the current dir
 </li>
 <li>
 <p><strong>Docker on the host.</strong> Test the stored login. Run <code>docker login &lt;host&gt;</code> again, with the same
-   <code>DOCKER_CONFIG</code> as the pack:</p>
+  <code>DOCKER_CONFIG</code> as the pack:</p>
 <ul>
-<li>It prints <code>Login Succeeded</code> and asks for nothing. Then the login is good. That does not prove that you
-  may push.</li>
+<li>It prints <code>Login Succeeded</code> and asks for nothing. Then the login is good, but it may have no right to
+  push (step 2).</li>
 <li>It asks for a user or a password, or it prints <code>cannot perform an interactive login from a non-TTY
-  device</code>. Then the host has no stored login, or the registry refused it.</li>
+  device</code>. Then the host has no stored login, or the registry refused it. Log in again.</li>
 </ul>
 </li>
 <li><strong>Your own registry.</strong> Run the push with <code>--verbose</code>. Look for a line that says <code>asks for no login at /v2/,
-   so the stored login for it is not used</code>:<ul>
+  so the stored login for it is not used</code>:<ul>
 <li>The line is there: configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code> header.</li>
-<li>The line is not there: check the login with step 4 or 5. If it is good, or if the error names a realm,
-  check that the registry follows the rules in
+<li>The line is not there: check the login as in the first or second case. If it is good, or if the error
+  names a realm, check that the registry follows the rules in
   <a href="../reference/#logins-and-token-servers">Logins and token servers</a>.</li>
 </ul>
 </li>
-</ol>
+</ul>
 <p><strong>The scan fails, or finds nothing</strong></p>
 <p>See <a href="../check-image/#security-gates-in-ci">Security gates in CI</a>, which shows how to list the findings, and
 for an empty result <a href="../check-image/#hosts-with-no-package-database">Hosts with no package database</a>.</p>
@@ -2041,14 +2043,17 @@ succeeded</strong></p>
 <p>Read the warnings of the pack. If one names a fix, such as a <code>--workdir</code> to set, do what it says.</p>
 <p>Otherwise the program probably opens the library while it runs. See
 <a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</p>
-<p><strong><code>Name or service not known</code>, or <code>Temporary failure in name resolution</code></strong></p>
-<p>The image may have no module for DNS, or the container cannot reach a DNS server.</p>
+<p><strong>A host name is not found: <code>Name or service not known</code>, <code>Temporary failure in name resolution</code>,
+<code>Name does not resolve</code>, <code>Could not resolve host</code> or <code>no such host</code></strong></p>
+<p>The image may have no module for DNS, or the container cannot reach a DNS server. A musl program uses no such
+module, so for it only the second point counts. A Go program built without cgo needs no module either, but it
+reads the file that <code>--nss</code> writes, so check both points.</p>
 <ul>
 <li>Check <code>--nss</code>, and the key <code>nss</code> in <code>scratchsmith.toml</code>. They choose the
   <a href="../configure-image/#trim-the-nss-modules">modules for name lookups</a>. The value <code>files</code> leaves DNS
   out. Remove it, or write <code>--nss files,dns</code>, or <code>nss = ["files", "dns"]</code> in the file. If the program looks up
   users or groups, keep <code>files</code>.</li>
-<li>If you did not set <code>--nss</code>, check the host name, and the network and the DNS server of the container. To
+<li>If <code>--nss</code> is not the cause, check the host name, and the network and the DNS server of the container. To
   test them without your image, run <code>docker run --rm busybox nslookup example.com</code>, with the same
   <code>--network</code> and <code>--dns</code> options.</li>
 </ul>
@@ -2059,6 +2064,12 @@ signed by unknown authority</code></strong></p>
 <p><strong><code>exec: "sh": executable file not found in $PATH</code></strong></p>
 <p>The image has no shell, so <code>docker exec … sh</code> and <code>--entrypoint sh</code> cannot work. Start the program
 directly, with no <code>sh -c</code>.</p>
+<p><strong><code>Error opening terminal: xterm</code></strong></p>
+<p>A full-screen program needs a file that describes the terminal. On the host, it is normally
+<code>/usr/share/terminfo/x/xterm</code> or <code>/lib/terminfo/x/xterm</code>. Add the one that exists, and run the image with <code>-it</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--add-file<span class="w"> </span>/usr/share/terminfo/x/xterm<span class="w"> </span>/usr/bin/htop
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-it<span class="w"> </span>scratchsmith/htop:packed
+</code></pre></div>
 <p><strong>The program starts, then stops with its own error</strong></p>
 <p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
 it does not, list the files that the program opens on the host, as in
@@ -2070,12 +2081,14 @@ it does not, list the files that the program opens on the host, as in
 </ul>
 <p>If <code>pack</code> warned that a program, or a library that it opens, loads another library than the one it found,
 follow the fix in that warning.</p>
-<p>If the program uses glibc, the loader can also show which library it looks for in the image:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
+<p>If the program uses glibc and opens the library by its name, the loader can also show which library it looks
+for in the image:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
 </code></pre></div>
 <p>Look for the last <code>find library=</code> before the error. If no <code>calling init:</code> line names that library, the
 loader could not load it. It is missing, unless the error gives another reason, such as <code>undefined symbol</code>.
-A library that the program opens by a path has no <code>find library=</code> line. musl has no <code>LD_DEBUG</code>.</p>
+For a library that the program opens by a path, look for the path in its error or in the list from the host.
+musl has no <code>LD_DEBUG</code>.</p>
 <p><strong><code>--smoke</code> passed, but the image does not work</strong></p>
 <p>A pass normally means that the program started. A program that starts and then stops with its own
 error usually still passes. Run the image and test what you need.</p>
@@ -2083,7 +2096,7 @@ error usually still passes. Run the image and test what you need.</p>
 not have run. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
 <p><strong>You want to know at pack time whether the image starts</strong></p>
 <p>Add <code>--smoke</code>. It runs the image once, and the pack fails if the program cannot start:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <h2 id="moved-sections">Moved sections<a class="headerlink" href="#moved-sections" title="Permanent link">&para;</a></h2>
 <p>These sections were on this page before.</p>

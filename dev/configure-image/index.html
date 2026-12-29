@@ -1703,23 +1703,30 @@ not a library or an <code>--add-binary</code> program.</p>
    <code>strace</code> and <code>graph</code> can show the same library under two paths. Leave out <code>libnss_files</code> and
    <code>libnss_dns</code>, which <code>pack</code> adds by default.</p>
 </li>
-<li>Note each configuration file and data file that the program needs.</li>
+<li>
+<p>Note each configuration file and data file that the program needs, mostly below <code>/etc</code> and <code>/usr/share</code>. This
+   lists what it opened, except libraries, <code>/proc</code>, <code>/sys</code>, <code>/dev</code> and paths relative to an open directory. A
+   few of the paths can be directories, or files that do not exist:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>grep<span class="w"> </span>-v<span class="w"> </span>ENOENT<span class="w"> </span>trace.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'open(at2?)?\((AT_FDCWD, )?"'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">'"'</span><span class="w"> </span>-f2<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="w"> </span>-u<span class="w"> </span><span class="p">|</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^/(proc|sys|dev)/|\.so(\.|$)'</span>
+</code></pre></div>
+</li>
 </ol>
 <h3 id="add-what-you-found">Add what you found<a class="headerlink" href="#add-what-you-found" title="Permanent link">&para;</a></h3>
 <p>Name each library by its path with <code>--include</code>, and each other file with <code>--add-file</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span>./app<span class="w">   </span><span class="c1"># check the libraries first</span>
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">  </span>--include<span class="w"> </span>/opt/app/plugins/libb.so<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">  </span>--add-file<span class="w"> </span>/etc/app.conf<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="w">  </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span>./app<span class="w">   </span><span class="c1"># check the libraries first</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span>--include<span class="w"> </span>/opt/app/plugins/libb.so<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span>--add-file<span class="w"> </span>/etc/app.conf<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span>./app
 </code></pre></div>
 <ul>
 <li>Name each plugin on its own. <code>--include</code> does not take a directory. In <code>scratchsmith.toml</code>, the key
   <code>include</code> holds the list.</li>
 <li>The image has the library at the same path as the host. The libraries that it needs come too, so do not name
   a library that <code>graph</code> now shows. If <code>graph</code> marks one <code>(missing)</code>, see
-  <a href="../usage/#the-pack-fails">unresolved dependencies</a>.</li>
+  <a href="../usage/#unresolved-dependencies">unresolved dependencies</a>.</li>
 <li>Write absolute paths. A relative path does not start at your current directory, and a value with no <code>/</code> is a
   library name. See <a href="#include-paths">the rules</a>.</li>
 <li>If the program opens the library by a relative path, also set <code>--workdir</code> to the directory where that
@@ -1798,7 +1805,7 @@ not the link. That loses the path itself. If you pack <code>/usr/bin/python3</co
 <code>python3.13</code>, the image holds the real file and nothing at <code>/usr/bin/python3</code>. A container
 that runs the name rather than the target then fails to start. <code>--symlinks</code> chooses what
 happens instead.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--symlinks<span class="w"> </span>preserve<span class="w"> </span>/usr/bin/python3
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--symlinks<span class="w"> </span>preserve<span class="w"> </span>/usr/bin/python3
 </code></pre></div>
 <table>
 <thead>
@@ -1848,7 +1855,7 @@ that path.</p>
 fails for any other. <code>--locale</code> stages one compiled locale at <code>/usr/lib/locale/&lt;name&gt;</code>. With no
 <code>LOCPATH</code> set, glibc reads exactly that path. <code>C.UTF-8</code> needs its data too: with only <code>--env LANG=C.UTF-8</code>,
 <code>setlocale</code> fails, so add <code>--locale C.UTF-8</code>. A musl program needs neither.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--locale<span class="w"> </span>en_US.UTF-8<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>en_US.UTF-8<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--locale<span class="w"> </span>en_US.UTF-8<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>en_US.UTF-8<span class="w"> </span>./app
 </code></pre></div>
 <p>Name the locale the way glibc names it, such as <code>en_US.UTF-8</code> or <code>de_DE.UTF-8@euro</code>.
 Scratchsmith takes the data from a matching directory under <code>/usr/lib/locale</code> on the host (or
@@ -1873,9 +1880,9 @@ name, a name that holds <code>/</code>, the names <code>.</code> and <code>..</c
 loads while the program runs. By default, the image gets the modules for local files and for DNS. If
 your program needs fewer lookups, <code>--nss</code> leaves modules out. The image is then a little smaller and
 holds less code that can carry a CVE.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app<span class="w">                 </span><span class="c1"># default: local files + DNS</span>
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--nss<span class="w"> </span>files<span class="w"> </span>./app<span class="w">     </span><span class="c1"># local-file lookups only, no DNS</span>
-<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--nss<span class="w"> </span>none<span class="w"> </span>./app<span class="w">      </span><span class="c1"># no NSS modules, for a program that resolves no names</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app<span class="w">                 </span><span class="c1"># default: local files + DNS</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--nss<span class="w"> </span>files<span class="w"> </span>./app<span class="w">     </span><span class="c1"># local-file lookups only, no DNS</span>
+<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--nss<span class="w"> </span>none<span class="w"> </span>./app<span class="w">      </span><span class="c1"># no NSS modules, for a program that resolves no names</span>
 </code></pre></div>
 <p>The table shows which lookups work in the image:</p>
 <table>
@@ -1971,7 +1978,7 @@ that module out with <code>--nss</code>. For the reason, see
 </li>
 </ol>
 <p>For a dynamic program that looks up host names, all steps together are:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--upx<span class="w"> </span>--smoke<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--upx<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <p>If it looks up no host names, add <code>--nss files</code>. If it looks up no users either, add <code>--nss none</code> in place of
 that. If you do not know, keep the default. For a static program, leave out <code>--nss</code>.</p>
@@ -2042,7 +2049,7 @@ below.</p>
 </ul>
 <h2 id="limit-the-size-of-the-image">Limit the size of the image<a class="headerlink" href="#limit-the-size-of-the-image" title="Permanent link">&para;</a></h2>
 <p>With <code>--max-size</code>, the pack fails if the image is too large, before it delivers the image:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--max-size<span class="w"> </span>5M<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--max-size<span class="w"> </span>5M<span class="w"> </span>./app
 </code></pre></div>
 <p>The error is like <code>packed image is 22.9 MB, over the --max-size limit of 5.0 MB</code>.</p>
 <ul>
