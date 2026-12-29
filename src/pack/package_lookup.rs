@@ -761,6 +761,20 @@ esac"#;
         assert_eq!((found, warnings), (Ok(true), vec![]));
     }
 
+    #[test]
+    fn an_apk_database_that_cannot_be_read_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let installed = root.join("lib/apk/db/installed");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "x").unwrap();
+        assert_eq!(resolver::note_unread(|| unsupported(&root).0), (true, None));
+        resolver::META_FAILS_AT.set(Some(installed));
+        let (_, unread) = resolver::note_unread(|| unsupported(&root));
+        resolver::META_FAILS_AT.set(None);
+        assert!(unread.is_some_and(|why| why.contains("installed cannot be read (")));
+    }
+
     // decision-285
     #[test]
     fn a_package_database_that_an_io_error_hides_fails_what_asked_for_records() {

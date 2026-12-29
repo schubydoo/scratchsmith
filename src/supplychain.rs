@@ -2052,6 +2052,12 @@ mod tests {
             );
             assert_eq!(databases.all().len(), 1, "{at}");
         }
+        // The file itself, after the walk to it.
+        let databases = NixDatabases::of(&root);
+        crate::resolver::META_FAILS_AT.set(Some(root.join(deep)));
+        let unread = databases.unread().map(str::to_owned);
+        crate::resolver::META_FAILS_AT.set(None);
+        assert!(unread.is_some_and(|why| why.contains(deep)));
         // The walk of the tree itself: the kernel lists no `net` of a process that ended.
         let mut ended = std::process::Command::new("true").spawn().unwrap();
         let proc = PathBuf::from(format!("/proc/{}", ended.id()));

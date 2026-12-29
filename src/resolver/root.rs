@@ -280,6 +280,11 @@ thread_local!(pub(super) static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io
 thread_local!(pub(crate) static WALK_FAILS_AT: std::cell::RefCell<Option<PathBuf>> =
     const { std::cell::RefCell::new(None) });
 
+// The same for `meta_of` and `own_meta_of` only, so the walk before one of them works.
+#[cfg(test)]
+thread_local!(pub(crate) static META_FAILS_AT: std::cell::RefCell<Option<PathBuf>> =
+    const { std::cell::RefCell::new(None) });
+
 fn openat2_fails() -> Option<rustix::io::Errno> {
     #[cfg(test)]
     return if FORCE_WALK.with(std::cell::Cell::get) {
@@ -456,7 +461,7 @@ pub(crate) fn own_meta_of(path: &Path) -> Option<std::fs::Metadata> {
 
 fn told(path: &Path, meta: std::io::Result<std::fs::Metadata>) -> Option<std::fs::Metadata> {
     #[cfg(test)]
-    let meta = if fails_at(path) {
+    let meta = if fails_at(path) || META_FAILS_AT.with_borrow(|at| at.as_deref() == Some(path)) {
         Err(rustix::io::Errno::IO.into())
     } else {
         meta

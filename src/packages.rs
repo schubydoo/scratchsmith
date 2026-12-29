@@ -2377,6 +2377,38 @@ mod tests {
         assert!(!err.contains("stray.list"), "{err}");
     }
 
+    // decision-285. Each check of a database file, where the walk to the file works.
+    #[test]
+    fn each_check_of_a_database_tells_of_an_io_error() {
+        use crate::resolver::{note_unread, META_FAILS_AT};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &std::fs::canonicalize(tmp.path()).unwrap();
+        let (status, rpm) = (root.join("var/lib/dpkg/status"), root.join("var/lib/rpm"));
+        let main = rpm.join("rpmdb.sqlite");
+        for file in [&status, &main] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        let checks: [(&str, &Path, &dyn Fn()); 6] = [
+            ("available", &status, &|| _ = dpkg_available_in(root)),
+            ("holds", &status, &|| _ = holds_database(root)),
+            ("unread", &status, &|| _ = unread_database(root, |_| true)),
+            ("unread", &rpm, &|| _ = unread_database(root, |_| true)),
+            ("main files", &main, &|| _ = db_copy::rpm_main_files(&rpm)),
+            ("copy", &main, &|| {
+                _ = db_copy::DbCopy::new(Manager::Rpm, root, &rpm, &[]);
+            }),
+        ];
+        for (name, at, check) in checks {
+            assert_eq!(note_unread(check).1, None, "{name}");
+            META_FAILS_AT.set(Some(at.to_path_buf()));
+            let unread = note_unread(check).1;
+            META_FAILS_AT.set(None);
+            let why = format!("{} cannot be read (", at.display());
+            assert!(unread.is_some_and(|u| u.starts_with(&why)), "{name}");
+        }
+    }
+
     #[test]
     fn a_root_without_a_database_has_no_manager_and_no_os_release() {
         let tmp = tempfile::tempdir().unwrap();
