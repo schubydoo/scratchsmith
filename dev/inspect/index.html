@@ -1358,8 +1358,9 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 <li>For a glibc program with <code>--sysroot</code>: a search path entry
   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">through a file</a> that a library is found by.</li>
 <li>For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
-  type, all in one line. This comes only if a library of the program is missing or refused with the copies that
-  the loader takes.</li>
+  type, all in one line that names at most 16 of them and what is missing or refused. This comes only if a library
+  of the program is missing or refused with the copies that the loader takes. A line of the same kind says that
+  Scratchsmith keeps an older value for <code>$LIB</code>.</li>
 <li>With <code>--sysroot</code>: a needed name, or the loader path of a glibc program, that ends in <code>/</code> or <code>/.</code> after a file.
   No loader opens such a path.</li>
 <li>For a musl program: a library that its loader can miss. The loader reads <code>$ORIGIN</code> as another directory, cannot
@@ -1368,8 +1369,11 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 <p>A line that names 3.0 is a <a href="../deprecations/#deprecated-input-shapes">deprecation</a>, and <code>graph</code> prints it on
 standard error too.</p>
 <p>Some lines are only on standard error, and in no field: the <code>note:</code> lines that are only about a
-missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
-a <code>DT_AUDIT</code>, <code>DT_DEPAUDIT</code>, <code>DT_FILTER</code> or <code>DT_AUXILIARY</code> entry.</p>
+missing library, the warning about a relative loader path, the warning about a path that cannot be read, and the
+warnings about libraries that a file names in a <code>DT_AUDIT</code>, <code>DT_DEPAUDIT</code>, <code>DT_FILTER</code> or <code>DT_AUXILIARY</code> entry.</p>
+<p>Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
+more line says how many are left out. Many lines about one thing hide no line about another. The fields
+<code>warnings</code> and <code>notes</code> still hold all of their own lines.</p>
 <p>Each node has these fields:</p>
 <table>
 <thead>

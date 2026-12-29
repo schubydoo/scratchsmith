@@ -892,6 +892,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#up-to-293-a-package-database-that-could-not-be-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.9.3: a package database that could not be read
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1497,6 +1508,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#up-to-293-a-package-database-that-could-not-be-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.9.3: a package database that could not be read
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1756,7 +1778,9 @@ the same between releases. Four of its rules matter for a script:</p>
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
   such as those of a <code>--smoke</code> run, those about the <code>--output</code> directory, the one about too little
-  room for syft and grype, and some deprecations.</li>
+  room for syft and grype, and some deprecations. As for
+  <a href="../inspect/#the-graph-json-report"><code>graph</code></a>, standard error gets about 256 KiB of the warnings
+  about one thing, and then a line with the number of the others.</li>
 <li><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, also when a warning says that the program may not have
   run, otherwise null.</li>
 <li><code>sbom</code>: the SBOM path with <code>--sbom</code>, otherwise null.</li>
@@ -2100,6 +2124,18 @@ skipped it, or it got no soname link, and with a loader for another architecture
 <code>ld.so.cache</code>. From 2.9.3, <code>pack</code> names the file and exits <code>1</code>. A file that you have no permission to
 read is still skipped, because <code>ldconfig</code> cannot read it either. This shipped as a fix under the
 wrong-exit-<code>0</code> rule.</p>
+</details>
+<details>
+<summary>
+<h3 id="up-to-293-a-package-database-that-could-not-be-read">Up to 2.9.3: a package database that could not be read<a class="headerlink" href="#up-to-293-a-package-database-that-could-not-be-read" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Up to 2.9.3, <code>pack</code> with <code>--packages image</code>, or with <code>--packages sbom</code> and <code>--sbom</code> or <code>--scan</code>, could
+exit <code>0</code> with no message although an error, for example of the disk, hid a package database. One example is a
+dpkg database beside an rpm one that <code>rpm</code> could read. The packages of the hidden one were then missing. From
+2.9.4, <code>pack</code> names the path and the error, and exits <code>1</code>. The default selection and <code>--packages report</code> still
+exit <code>0</code>, now with a warning. Each error counts, also "too many open files", except for a missing path, no
+permission, a name that is too long and links that form a loop.
+This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
 <p>scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a

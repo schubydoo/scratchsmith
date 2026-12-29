@@ -1639,6 +1639,8 @@ database is larger than the room in <code>$TMPDIR</code>, or if nothing can be w
 If a tool finds no Nix package, <code>pack</code> lets it read the databases once more. For grype, the gate also
 fails if <code>pack</code> cannot copy a database for that run, or if the run finds packages, fails or loses a file.
 Else the report only warns.</p>
+<p>If an I/O error, such as one of the disk, can hide such a database from <code>pack</code>, the gate
+<a href="../security-changes/#nix-database-that-an-io-error-can-hide">fails too</a>. Without the gate, the report warns.</p>
 <p>grype writes the update of its vulnerability database to <code>$TMPDIR</code> too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
 that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
@@ -2002,6 +2004,9 @@ happens without one depends on what you asked for:</p>
 <p>A host or a root can have both databases. If this host has no <code>dpkg-query</code>, scratchsmith reads only the rpm
 one. The pack then warns, with the same exit code, because the report, the SBOM and the scan can miss the
 dpkg packages. With <code>dpkg-query</code>, it reads the dpkg database in place of the rpm one.</p>
+<p>An I/O error, such as one of the disk, can hide a database. The default and <code>report</code> then warn, and an
+explicit <code>sbom</code> or <code>image</code> fails as above. This also holds for a hidden dpkg database if scratchsmith reads
+the rpm one. If it reads the dpkg one, a hidden rpm database changes nothing.</p>
 <p>A dpkg lookup can fail too. The default and <code>report</code> then warn, and <code>packages</code> is <code>null</code>. With a scan
 gate, the default also prints a <a href="../deprecations/#gate-without-package-records">deprecation</a>. An explicit
 <code>sbom</code> or <code>image</code> fails as above. <code>dpkg-query</code> exits with code 1 if no package owns one of the files, and

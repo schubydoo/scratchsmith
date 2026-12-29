@@ -980,6 +980,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-nix-database-that-an-io-error-can-hide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A Nix database that an I/O error can hide
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2049,6 +2060,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-nix-database-that-an-io-error-can-hide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A Nix database that an I/O error can hide
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2696,6 +2718,12 @@ an input since that version.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2.9.4</td>
+<td><code>pack</code></td>
+<td><code>--scan-fail-on</code>: <a href="#nix-database-that-an-io-error-can-hide">a Nix database that an I/O error can hide</a></td>
+<td><code>1</code></td>
+</tr>
 <tr>
 <td>2.9.3</td>
 <td><code>graph</code></td>
@@ -3742,6 +3770,22 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
   or loses a file.</li>
 <li><strong>Also hits:</strong> an image with nothing to find there.</li>
 <li><strong>What to do:</strong> set <code>TMPDIR</code> to a writable directory with more room.</li>
+</ul>
+</details>
+<details id="nix-database-that-an-io-error-can-hide">
+<summary>
+<h3 id="a-nix-database-that-an-io-error-can-hide">A Nix database that an I/O error can hide<a class="headerlink" href="#a-nix-database-that-an-io-error-can-hide" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.4</li>
+<li><strong>Before:</strong> <code>pack</code> looks for Nix databases in the packed files, to check that grype can read them. Through
+  2.9.3, it took a path that gave an I/O error for a missing one, and <code>--scan-fail-on</code> could pass.</li>
+<li><strong>Now:</strong> the pack exits <code>1</code> with the path and the error. This also counts for a <code>fail-on-severity</code> in the
+  project's grype configuration. Without a gate, the report has a warning. Each error counts, also "too many
+  open files", except for a missing path, no permission, a name that is too long and links that form a loop.</li>
+<li><strong>Also hits:</strong> an image with no Nix database, if the error is in a directory that could hold one.</li>
+<li><strong>What to do:</strong> fix the disk or the network share that <code>$TMPDIR</code> or the output directory is on, or use
+  another one.</li>
 </ul>
 </details>
 <details id="scan-file-without-owner-read">

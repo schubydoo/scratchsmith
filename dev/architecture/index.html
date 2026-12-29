@@ -1374,9 +1374,15 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
   warn that the loader will not load it. <a href="../deprecations/#library-of-another-architecture">3.0 refuses the file</a>.
   The search also skips a library of the other byte order or, for a 32-bit ARM binary, of the other float
   type (hard or soft), as the <code>ld.so</code> of Debian does. If there is no better copy, that file stages with
-  no warning. If a library of the binary is missing or refused with the better copies, and all are found
-  with the first files, the first file of every such library stages, with a warning. An ARM library that
-  names no float type fits both.</li>
+  no warning. If a library of the binary is missing or refused with the better copies, Scratchsmith goes back
+  to the first files, first only for <code>--include</code> libraries in a directory with <code>:</code> in its name and for
+  <a href="#the-value-of-lib"><code>$LIB</code></a>, then for every such library. It keeps them if all libraries are then found, with
+  a warning that names what is missing or refused. It also keeps the files of the first step if the better
+  copies include one that it refuses and those files do not. The report then names the missing libraries.
+  An ARM library that names no float type fits both.</li>
+<li><strong>A file that cannot be read.</strong> The search takes a path that it cannot read for a missing one. If the
+  cause is an error such as one of the disk, <code>pack</code> and <code>graph</code> warn on stderr, once for each kind of
+  error, because the image can then lack a file.</li>
 <li><strong>A sysroot.</strong> Platforms says
   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">how paths under the root are read</a>.</li>
 </ul>
@@ -1458,8 +1464,11 @@ it.</p>
 </summary>
 <p><code>$LIB</code> is a token for the library directory of glibc. It takes the value that the glibc in the host
 root (or the <code>--sysroot</code> root) uses. Scratchsmith reads it from the directory where the first
-<code>libc.so.6</code> of the binary's architecture sits, without a leading <code>usr/</code>. That is
+<code>libc.so.6</code> that fits the binary sits, without a leading <code>usr/</code>. That is
 <code>lib/x86_64-linux-gnu</code> on Debian and Ubuntu, <code>lib64</code> on Fedora, and <code>lib</code> on Arch.</p>
+<p>A <code>libc.so.6</code> fits if it has the binary's architecture, byte order and, for a 32-bit ARM binary, float type.
+If none does, the first one of the architecture counts. It also counts, with a warning, if a library is
+missing or refused with the value of the one that fits, and all are found with this one.</p>
 <p>If the old fixed value, <code>lib64</code> (<code>lib</code> for a 32-bit binary), differs, it is searched next. So a
 library found there before still resolves. A string that holds <code>:</code>, tried whole, uses the glibc value
 only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
@@ -1507,7 +1516,9 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   another number. So it can miss such a library in the cache of <code>ldconfig</code>, or a library with an
   ordinary name beside it. If the cache holds such a name, Scratchsmith puts the entries in an order
   for the search of the loader, with some entries more than once if needed. If the loader still misses
-  a library or takes another one in its place, which takes unusual names, <code>pack</code> warns and names it.</li>
+  a library or takes another one in its place, which takes unusual names, <code>pack</code> warns and names it.
+  The loader also takes two names that differ only in zeros before a number, such as <code>lib1.so</code> and
+  <code>lib01.so</code>, for one name. If the cache holds both and they lead to different files, <code>pack</code> warns.</li>
 <li><strong>A line break in a directory name.</strong> <code>/etc/ld.so.conf</code> lists the library directories for
   <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
