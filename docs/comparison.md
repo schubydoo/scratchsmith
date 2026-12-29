@@ -34,8 +34,9 @@ updates it. Its `base` image has glibc, libssl, CA certificates and time zone da
   SBOM by default.
 - **Your own Go code with cgo:** run `go build`, and [pack the file](pack-go.md#pack-your-own-go-code) with
   `pack`. It adds the libc of the build host and the other libraries that the program needs. The alternative is
-  distroless `base`. It has glibc and libssl, but they must be as new as your build needs, and you add each
-  library that it lacks. Distroless `static` has no libc, so it cannot run such a program.
+  distroless `base`. It has glibc and libssl. Both must be as new as your program needs, which is sure only
+  if they are at least as new as on your build host. You also add each library that `base` lacks.
+  Distroless `static` has no libc, so it cannot run such a program.
 - **A published Go module:** `pack go` builds it at an exact version. The image is non-root and can have an
   SBOM and a scan, as with any other pack. With `--cgo`, `pack go` links the program against the host's
   libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.

@@ -9,10 +9,10 @@ For the changes that are most likely to stop a job, read
 
 ## The cases by version
 
-**Read the rows whose version is newer than the one you use now.** If there is none, an upgrade brings you no
-change from this page. The cases still say why the version that you use refuses an input. Each row links to
-its case, which says what else the change can hit and what to do. The last column is the exit code for such
-an input since that version.
+**Read the rows whose version is newer than the one you use now, and skip the commands and flags that you do
+not use.** Read the rows for `--scan-fail-on` also if you use `--scan` with a `fail-on-severity` in the
+project's grype configuration. Each row links to its case, which says what else the change can hit and what to
+do. The last column is the exit code for such an input since that version. `none` means that nothing fails.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
@@ -21,8 +21,9 @@ an input since that version.
 | 2.9.2 | `verify` | [An empty identity or issuer](#an-empty-identity-or-issuer), whatever version of cosign you have | `1` |
 | 2.9.2 | `pack` | `--oci-archive`: a replaced archive that [cannot keep the group or ACL of the old file](#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file) can get fewer permissions | warning |
 | 2.9.2 | `unpack` | `privileged_paths` keeps the setuid and setgid bits of [a file that a later layer links again](#a-setuid-file-that-a-later-layer-links-again) | warning |
-| 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address): a redirect of an upload, a manifest push, a manifest read by its tag or `/v2/`, or a token server for an anonymous token | `1`, or a warning if the command can go on |
-| 2.9.1 | `pack`, `index`, `verify` | [A manifest or image config over 16 MiB](#a-manifest-or-image-config-over-16-mib-from-a-registry) from a registry: a manifest for `index` and `verify`, an image config for `index`. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address | `1` |
+| 2.9.2 | `unpack` | [Another directory in place of a new one](#a-target-directory-that-another-user-changes-while-unpack-runs) can stop `unpack` also if no layer lists the new one | `1` |
+| 2.9.1 | `pack`, `index`, `verify` | [A registry with `https` that leads to a plain `http` address](#an-https-registry-that-leads-to-a-plain-http-address), by some redirects or as its token server | `1`, or a warning if the command can go on |
+| 2.9.1 | `pack`, `index`, `verify` | [A manifest or image config over 16 MiB](#a-manifest-or-image-config-over-16-mib-from-a-registry) from a registry, or some token answers over 16 MiB if the registry needs the token. For `pack`, only the second | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir) that grype could not copy to `$TMPDIR`, or did not read | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a grype configuration that is added to the project during the scan](#a-project-entry-that-grype-reads-in-place-of-the-image) | `1` |
@@ -329,16 +330,15 @@ image.
 </summary>
 
 - **Changed in:** 2.7.2, 2.7.4 and 2.7.5
-- **Before:** through 2.7.4 (another layout: through 2.7.1 for `lint`, and through 2.7.3 for `pack` and `graph`),
-  the kernel or the loader could read a crafted ELF in another way than scratchsmith. So the image and the report could miss what the program loads. `lint` could report hardening
-  that the running program does not have, and `--fail-on` passed.
-- **Now:** `pack`, `graph` and `lint` exit `1` for such a file. Examples are a second, different loader path
-  (`PT_INTERP`), or another layout (32-bit or 64-bit, and the byte order) than the one that a kernel loads it
-  by. `lint` prints no report for it, with or without `--fail-on`. `pack` and `graph` check the libraries
-  and the loader too.
+- **Before:** through 2.7.4, the kernel or the loader could read a crafted ELF in another way than
+  scratchsmith. So the image and the report could miss what the program loads. `lint --fail-on` could pass
+  for hardening that the running program does not have.
+- **Now:** `pack`, `graph` and `lint` exit `1` for such a file, and `lint` prints no report for it. Examples are
+  a second, different loader path (`PT_INTERP`), or another layout (32-bit or 64-bit, and the byte order)
+  than the one that a kernel loads it by. `pack` and `graph` check the libraries and the loader too.
 - **Also hits:** a program with a loader path that is not UTF-8, and rarely a genuine 64-bit file of about
   12 GiB or more. An x32 program is not refused.
-- **What to do:** link the first with another loader path. If the second has debug info or symbols to remove,
+- **What to do:** link the program with a loader path in UTF-8. If the large file has debug info or symbols,
   strip it, or run `lint` on a stripped copy.
 
 </details>
@@ -545,11 +545,12 @@ image.
 </summary>
 
 - **Changed in:** 2.9.4
-- **Before:** `pack` looks for Nix databases in the packed files, to check that grype can read them. Through
-  2.9.3, it took a path that gave an I/O error for a missing one, and `--scan-fail-on` could pass.
-- **Now:** the pack exits `1` with the path and the error. This also counts for a `fail-on-severity` in the
-  project's grype configuration. With `--scan` and no gate, the report has a warning. Each error counts, also "too many
-  open files", except for a missing path, no permission, a name that is too long and links that form a loop.
+- **Before:** through 2.9.3, an I/O error could hide a Nix database of the image from `pack`. The scan could
+  then miss its packages, and `--scan-fail-on` could pass.
+- **Now:** the pack exits `1` with the path and the error, also if the gate is a `fail-on-severity` in the
+  project's grype configuration. With `--scan` and no gate, the report has a warning. Each error counts, also
+  "too many open files". The only exceptions are a missing path, no permission, a name that is too long and
+  links that form a loop.
 - **Also hits:** an image with no Nix database, if the error is in a directory that could hold one.
 - **What to do:** fix the disk or the network share that `$TMPDIR` or the output directory is on, or use
   another one.
@@ -713,13 +714,13 @@ image.
 - **Changed in:** 2.9.2
 - **Before:** through 2.9.1, `pack --oci-archive` over an existing file kept its permission bits, but
   the archive had the group of a new file and lost the ACL of the old one.
-- **Now:** the archive keeps the group and the access ACL too. If `pack` cannot keep one of them, the
-  archive has no ACL. Its group and all other users then both get only the permissions that all of these
-  had in the old file: its group, all other users, and each user and group that its ACL names. So `0644`
-  stays, and `0640` becomes `0600`. If `pack` cannot read the ACL, they get none. If this
-  changes the bits, a warning names the archive. The exit code is the same.
+- **Now:** the archive keeps the group and the access ACL too. If `pack` cannot keep one of them, the archive
+  has no ACL, and everyone but its owner gets only the permissions that
+  [all of them had in the old file](usage.md#write-an-oci-archive). So `0644` stays, and `0640` becomes
+  `0600`. If `pack` cannot read the ACL, they get none. If this changes the bits, a warning names the
+  archive. The exit code is the same.
 - **Also hits:** a shared directory where you replace the archive of another user, whose group you are not
-  in. A group, or all other users, that could read the new archive before can then no longer read it.
+  in. Users who could read such a new archive through 2.9.1 can then lose access.
 - **What to do:** set the bits with `chmod`. For one group only, first use `chgrp` to give the archive a
   group that you are in. Later packs normally keep both.
 
@@ -788,17 +789,16 @@ A realm is the token server that a registry names for logins.
   from it. A registry, or anyone on the network path, could then read it. An identity token did so through
   2.0.2, and a username and password through 2.5.0. Through 2.7.0, some answers, such as a redirect of
   `/v2/`, could still send a password that way.
-- **Now:** the realm must be `https`, and a redirect from it is refused. Else the command exits `1`. An
-  `http` realm on a loopback address still works for a registry at `localhost`, `127.0.0.1` or `::1`. The
-  command also exits `1` if `/v2/` redirects through `http` to a login challenge for a token, even if the
-  realm is `https`. Since 2.9.1, a registry with `https` cannot redirect `/v2/`
-  [to `http` at all](#an-https-registry-that-leads-to-a-plain-http-address).
+- **Now:** the command exits `1` if the realm is not `https` or answers with a redirect, or if `/v2/` redirects
+  through `http` to a login challenge for a token. Since 2.9.1, a registry with `https` cannot redirect `/v2/`
+  [to `http` at all](#an-https-registry-that-leads-to-a-plain-http-address). A registry at `localhost`,
+  `127.0.0.1` or `::1` can still use an `http` realm on a loopback address.
   [Logins and token servers](reference.md#logins-and-token-servers) has all rules.
 - **Also hits:** a private registry whose token service or `/v2/` uses such an `http` address, or whose
   realm redirects. Docker Hub and GHCR keep working.
-- **What to do:** configure the token service to advertise an `https` realm that answers with no redirect.
-  Make the registry, or the proxy before it, redirect to `https`. For a local test registry, use
-  `localhost`, `127.0.0.1` or `::1`.
+- **What to do:** give the token service an `https` realm that answers with no redirect. Make the registry,
+  or the proxy before it, redirect to `https`. For a local test registry, use `localhost`, `127.0.0.1` or
+  `::1`.
 
 </details>
 
@@ -850,19 +850,19 @@ A realm is the token server that a registry names for logins.
 - **Changed in:** 2.9.1
 - **Before:** through 2.9.0, `--push`, `index` and `verify` followed a redirect from a registry with `https`
   to a plain `http` address, and asked a token server with `http` for an anonymous token. Anyone on the
-  network path could read what was sent there, or change the answer. A warning could show the error page
-  of that address, and a token from it went to the registry.
-- **Now:** in these cases, scratchsmith checks the address first and sends no request to it:
+  network path could read what was sent there, or change the answer.
+- **Now:** in these cases, scratchsmith sends no request to such an address, also not to one on your own host:
     - A redirect of an upload, of the push of a manifest or an index, or of the read of a manifest by its
       tag: the command exits `1`.
     - A redirect of `/v2/`: with a stored login, the command exits `1`. Without one, it warns and goes on.
-    - A token server for an anonymous token, or a redirect from it: the command warns and goes on without a
-      token. It exits `1` if the registry needs the token. At Docker Hub, or a token server at the registry's
-      own address, there is no warning, and the command exits `1` if the registry needs the token.
+    - A token server for an anonymous token, or a redirect from it: the command goes on without a token, and
+      exits `1` if the registry needs one. It warns, except at Docker Hub or a token server at the registry's
+      own address.
     - A redirect of the check if the registry has a blob: `--push` uploads the blob.
 
-    In these cases, an `http` address on your own host is refused too. Nothing changes for a registry at
-    `localhost`, `127.0.0.1` or `::1`, or for a redirect to another `https` address.
+    Nothing changes for a registry at `localhost`, `127.0.0.1` or `::1`, or for a redirect to another
+    `https` address.
+
 - **Also hits:** a registry behind a TLS proxy that still advertises `http` in its redirects or as its token
   server. Docker Hub, GHCR and the registry of GitLab.com keep working.
 - **What to do:** make the registry, or the proxy before it, name `https` addresses. Many registries do so if
@@ -878,17 +878,17 @@ A realm is the token server that a registry names for logins.
 </summary>
 
 - **Changed in:** 2.9.1
-- **Before:** through 2.9.0, `index` and `verify` read a manifest of any size whole into memory, and `index`
-  an image config too. `--push`, `index` and `verify` read the answer with an anonymous token whole, if the
-  token server is Docker Hub's or at the registry's own address. A registry, or for a manifest or config
-  anyone who can push to it, could so use up the memory of the host.
-- **Now:** they read at most 16 MiB (16777216 bytes) of each, and exit `1` if there is more. The error names
-  which one and the limit. That token answer has the same limit, and all three commands exit `1` if it is
-  larger and the registry needs the token.
-- **Also hits:** an image with a larger config, such as one with very large labels, as a source of `index`,
-  and a token answer with that much extra content. None of that size is known.
-- **What to do:** make the config smaller, such as with shorter labels, or make the token server send
-  less. No option changes the limit.
+- **Before:** through 2.9.0, `index` and `verify` read a manifest of any size into memory, and `index` an image
+  config too. `--push`, `index` and `verify` did the same with the answer that holds an anonymous token, from
+  Docker Hub's token server or one at the registry's own address. So a registry, or for a manifest or config
+  anyone who can push to it, could use up the memory of the host.
+- **Now:** each has a limit of 16 MiB (16777216 bytes). For a larger manifest or config, the command exits `1`,
+  and the error names which one and the limit. For a larger token answer, it exits `1` if the registry needs
+  the token.
+- **Also hits:** a source image of `index` with a larger config, such as one with very large labels, and a
+  token answer with that much extra content. None of that size is known.
+- **What to do:** make the config smaller, such as with shorter labels, or make the token server send less.
+  No option changes the limit.
 
 </details>
 
@@ -1474,7 +1474,7 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 
 </summary>
 
-- **Changed in:** 2.7.5 and 2.7.6
+- **Changed in:** 2.7.5, 2.7.6 and 2.9.2
 - **Before:** through 2.7.5, if another user changed the target directory while `unpack` ran, `unpack`
   could set the mode of an entry on a file or directory that is not from the image.
 - **Now:** the mode of a hard link goes to the file that it was made from. If another directory, with

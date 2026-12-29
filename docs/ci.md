@@ -57,8 +57,8 @@ a GitLab runner.
 - `--sbom` needs `syft` in the job image, and `--scan` needs `grype`.
 - If the login file is missing, `pack` goes on with no login and no warning. If the file cannot be read or is
   not valid JSON, it warns and goes on. A registry that needs a login then refuses the push with the code `401`.
-- For a registry whose certificate comes from a private CA, see
-  [Registry connections](reference.md#registry-connections).
+- For a registry whose certificate comes from a private CA, set `SSL_CERT_FILE` to a file with that CA and
+  the public ones. `cosign` and `crane` read it too. See [Registry connections](reference.md#registry-connections).
 
 #### Sign the image on gitlab.com
 
@@ -77,6 +77,10 @@ to the job:
 
 3. Add `--sign` to the `pack` command. The field `signed` in `report.json` then holds the image with
    its digest.
+
+If the signing fails, the tag is already in the registry. To add it only after the signature, use the last
+two commands of [Sign with your own key](#sign-with-your-own-key), without `COSIGN_KEY=cosign.key`. They need `jq`
+and `crane`, which [the Jenkins section](#jenkins-and-others) installs.
 
 To check the signature, name the project, the CI file and the tag. This needs cosign on the machine that
 checks, in [2.6.3 or newer](verifying.md#with-scratchsmith-verify):
@@ -100,7 +104,22 @@ from another repository or a child pipeline. On your own GitLab server, push wit
 This script does all steps in a shell on Linux. It signs with [your own key](#sign-with-your-own-key), because
 many systems do not give a job the identity token that signing without a key needs. It pushes the image with
 no tag, signs it, and adds the tag last. So a failed signature leaves no tag. The script calls `cosign`
-itself. `--sign` with `COSIGN_KEY` works too, as the next section shows:
+itself. `--sign` with `COSIGN_KEY` works too, as the next section shows.
+
+First install the tools. Debian has no package for `crane`, which adds the tag. As root in `debian:trixie`:
+
+```sh
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make jq cosign
+CRANE_VERSION=vX.Y.Z    # the newest tag on github.com/google/go-containerregistry/releases
+base="https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION"
+file=go-containerregistry_Linux_x86_64.tar.gz    # on arm64: go-containerregistry_Linux_arm64.tar.gz
+curl -fsSLO "$base/$file"
+curl -fsSLO "$base/checksums.txt"
+sha256sum --ignore-missing --strict -c checksums.txt && tar -xzf "$file" -C /usr/local/bin crane
+```
+
+Another job image also needs the tools that the [GitLab section](#gitlab-ci) lists. Then run the script:
 
 ```sh
 set -eu
@@ -132,10 +151,6 @@ cosign sign --yes --key "$SIGNING_KEY" "$image"
 crane tag "$image" "$TAG"
 ```
 
-- Besides the tools of the GitLab job, the job needs `jq`, `cosign` and `crane`. In `debian:trixie`, install the
-  first two with `apt-get install -y jq cosign`. `crane` adds the tag in the registry. Debian has no package
-  for the program, so take it from the
-  [releases of go-containerregistry](https://github.com/google/go-containerregistry/releases).
 - In Jenkins, save the script as a file, such as `ci/pack.sh`. Set the first four variables in the job, and
   give the script the four secrets with `withCredentials`:
 
@@ -158,8 +173,8 @@ crane tag "$image" "$TAG"
 - To push with no signature, replace the last four lines with
   `scratchsmith pack --push "$IMAGE:$TAG" ./app`.
 
-The script was tested in a `debian:trixie` container with a test registry, and with no entry in
-Sigstore's public log. The values for Docker Hub were tested with a local registry in its place. No
+The install commands were tested on amd64. The script was tested in a `debian:trixie` container with a test
+registry, and with no entry in Sigstore's public log. The values for Docker Hub were tested with a local registry in its place. No
 Jenkins job and no push to Docker Hub was tested.
 
 ### Sign with your own key
@@ -180,15 +195,18 @@ Install `cosign` in the job. Name the key file in `COSIGN_KEY`, put its password
 COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app:v1.0.0 --sign ./app
 ```
 
-In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`:
+In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. GitLab
+sets both in the job, so add only `--sign` to the command, with no `COSIGN_KEY=`:
 
 - Protect both variables, so that only protected branches and tags get them. Protect the release tags too. On a
-  tag that is not protected, the job does not get the key. It then pushes the image, and the signing can fail.
+  tag that is not protected, the job does not get the key. It then pushes the image, and the signing
+  can fail, after a wait of up to 10 minutes.
 - Every command of the job sees both variables. So do not build code that you do not trust in it.
 - Use scratchsmith v2.7.4 or later. An older `install.sh` also reads `COSIGN_KEY` and can refuse a good release.
 
 With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To
-add it only after the signature, use `jq` and [`crane`](#jenkins-and-others):
+add it only after the signature, use `jq` and [`crane`](#jenkins-and-others). In GitLab, leave out
+`COSIGN_KEY=cosign.key`:
 
 ```sh
 COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app --push-untagged --sign --format json ./app > report.json
@@ -306,9 +324,10 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 - **In GitHub Actions.** A workflow command in hook output does nothing, except a line that starts with
   `::add-mask::` (see [Workflow commands](#in-ci)). Scratchsmith writes out its own earlier lines before it
   starts a hook, and the whole output of the hook before it goes on, however slow the reader is.
-  `timeout-secs` does not count the first wait. A process that the hook leaves running can keep that output
-  open. It then delays the pack by 5 to 10 seconds after the hook and, if it writes later, once more at the end
-  or before an archive on the same stream. To avoid this, send the output of that process to a file.
+  `timeout-secs` does not count the first wait. If a hook leaves a process running, send the output of that
+  process to a file. Otherwise it can delay the pack by 5 to 10 seconds after the hook and, if it writes later,
+  [once more at the end](#the-wait-at-the-end-of-a-run-and-a-lost-last-line) or before an archive on the same
+  stream.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past its
   limit is killed with every process in its process group. A process that left the group, as with
   `setsid`, runs on. A signal to scratchsmith, such as Ctrl-C, acts on a hook as on

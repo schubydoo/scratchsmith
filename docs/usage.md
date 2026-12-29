@@ -386,7 +386,7 @@ without Docker, [write an OCI archive](#write-an-oci-archive) or
 The file is not a compiled Linux program. It is often a script. Run `file -L ./app`: a compiled program shows
 `ELF` right after the file name, and a script shows the word `script`. Pack the compiled program.
 
-**`cannot pack: unresolved dependencies:`**
+<a id="unresolved-dependencies"></a>**`cannot pack: unresolved dependencies:`**
 
 A library is not found: the program needs it, and `pack` does not see it. The program can still run on your
 host, because `pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`. `--include` does not
@@ -426,7 +426,9 @@ If you did not build the program:
 
 - **A plugin that you added with `--include` needs the library.** A second `--include` for that library gives
   the same error. For a glibc program, write the directory of that library into a copy of the program, as
-  above. This works unless the plugin has a `RUNPATH` of its own.
+  above. This does not help if the plugin has a `RUNPATH` of its own: `graph` on the changed copy, with the same
+  `--include`, then prints a note with `has RUNPATH`. In that case, copy the library into a default directory, as
+  for a program that checks its own file.
 
 - **You have a root directory with the library.** Pack a glibc program against it, with
   [`--sysroot`](platforms.md#pack-against-a-sysroot).
@@ -467,17 +469,17 @@ the file that needs the library, with links followed, and not at the current dir
 
 </details>
 
-**A push fails with `401` or `403`**
+<a id="push-401"></a>**A push fails with `401` or `403`**
 
 1. Run `docker login` for the exact registry host in the reference, with its port if it has one.
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
    valid JSON. A file that `pack` cannot read or parse counts as no login, with a warning.
 
-    Then do the steps that fit your job:
+If the push still fails, read the case that fits your job:
 
-4. **No Docker in the job.** List the hosts in the login file. This needs `jq`, which the GitLab example
-   does not install.
+- **No Docker in the job.** List the hosts in the login file. This needs `jq`, which the GitLab example
+  does not install.
 
     ```sh
     jq '{auths: (.auths // {} | keys), credsStore, credHelpers}' "${DOCKER_CONFIG:-$HOME/.docker}/config.json"
@@ -488,17 +490,17 @@ the file that needs the library, with links followed, and not at the current dir
     `auths`, with its port if it has one. For Docker Hub, the entry is `https://index.docker.io/v1/`. If
     `credsStore` or `credHelpers` is not null, the login can be in that helper and need not be in `auths`.
 
-5. **Docker on the host.** Test the stored login. Run `docker login <host>` again, with the same
-   `DOCKER_CONFIG` as the pack:
-    - It prints `Login Succeeded` and asks for nothing. Then the login is good. That does not prove that you
-      may push.
+- **Docker on the host.** Test the stored login. Run `docker login <host>` again, with the same
+  `DOCKER_CONFIG` as the pack:
+    - It prints `Login Succeeded` and asks for nothing. Then the login is good, but it may have no right to
+      push (step 2).
     - It asks for a user or a password, or it prints `cannot perform an interactive login from a non-TTY
-      device`. Then the host has no stored login, or the registry refused it.
-6. **Your own registry.** Run the push with `--verbose`. Look for a line that says `asks for no login at /v2/,
-   so the stored login for it is not used`:
+      device`. Then the host has no stored login, or the registry refused it. Log in again.
+- **Your own registry.** Run the push with `--verbose`. Look for a line that says `asks for no login at /v2/,
+  so the stored login for it is not used`:
     - The line is there: configure the registry to answer `/v2/` with a `WWW-Authenticate` header.
-    - The line is not there: check the login with step 4 or 5. If it is good, or if the error names a realm,
-      check that the registry follows the rules in
+    - The line is not there: check the login as in the first or second case. If it is good, or if the error
+      names a realm, check that the registry follows the rules in
       [Logins and token servers](reference.md#logins-and-token-servers).
 
 **The scan fails, or finds nothing**
@@ -548,15 +550,18 @@ Read the warnings of the pack. If one names a fix, such as a `--workdir` to set,
 Otherwise the program probably opens the library while it runs. See
 [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
 
-**`Name or service not known`, or `Temporary failure in name resolution`**
+**A host name is not found: `Name or service not known`, `Temporary failure in name resolution`,
+`Name does not resolve`, `Could not resolve host` or `no such host`**
 
-The image may have no module for DNS, or the container cannot reach a DNS server.
+The image may have no module for DNS, or the container cannot reach a DNS server. A musl program uses no such
+module, so for it only the second point counts. A Go program built without cgo needs no module either, but it
+reads the file that `--nss` writes, so check both points.
 
 - Check `--nss`, and the key `nss` in `scratchsmith.toml`. They choose the
   [modules for name lookups](configure-image.md#trim-the-nss-modules). The value `files` leaves DNS
   out. Remove it, or write `--nss files,dns`, or `nss = ["files", "dns"]` in the file. If the program looks up
   users or groups, keep `files`.
-- If you did not set `--nss`, check the host name, and the network and the DNS server of the container. To
+- If `--nss` is not the cause, check the host name, and the network and the DNS server of the container. To
   test them without your image, run `docker run --rm busybox nslookup example.com`, with the same
   `--network` and `--dns` options.
 
@@ -571,6 +576,16 @@ The image has no CA certificates by default. Add
 The image has no shell, so `docker exec … sh` and `--entrypoint sh` cannot work. Start the program
 directly, with no `sh -c`.
 
+**`Error opening terminal: xterm`**
+
+A full-screen program needs a file that describes the terminal. On the host, it is normally
+`/usr/share/terminfo/x/xterm` or `/lib/terminfo/x/xterm`. Add the one that exists, and run the image with `-it`:
+
+```sh
+scratchsmith pack --add-file /usr/share/terminfo/x/xterm /usr/bin/htop
+docker run --rm -it scratchsmith/htop:packed
+```
+
 **The program starts, then stops with its own error**
 
 A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
@@ -584,7 +599,8 @@ it does not, list the files that the program opens on the host, as in
 If `pack` warned that a program, or a library that it opens, loads another library than the one it found,
 follow the fix in that warning.
 
-If the program uses glibc, the loader can also show which library it looks for in the image:
+If the program uses glibc and opens the library by its name, the loader can also show which library it looks
+for in the image:
 
 ```sh
 docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
@@ -592,7 +608,8 @@ docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
 
 Look for the last `find library=` before the error. If no `calling init:` line names that library, the
 loader could not load it. It is missing, unless the error gives another reason, such as `undefined symbol`.
-A library that the program opens by a path has no `find library=` line. musl has no `LD_DEBUG`.
+For a library that the program opens by a path, look for the path in its error or in the list from the host.
+musl has no `LD_DEBUG`.
 
 **`--smoke` passed, but the image does not work**
 
