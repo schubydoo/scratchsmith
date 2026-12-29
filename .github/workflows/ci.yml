@@ -527,6 +527,7 @@ jobs:
             | grep -qvE '^COSIGN_(TRUSTED_ROOT=|NEW_BUNDLE_FORMAT=true$)' || exit 1
           # As the real one does with a mirror or a cache folder that does not work.
           [ -z "$TUF_MIRROR$TUF_ROOT" ] || exit 1
+          ! grep -qs mirror.example "$HOME/.sigstore/root/remote.json" || exit 1
           shift 2
           while [ "$#" -gt 0 ]; do
             case "$1" in
@@ -581,11 +582,19 @@ jobs:
           for var in TUF_MIRROR TUF_ROOT; do
             check "a good bundle and a broken $var" stops "$var is set" "$var=x"
           done
+          # The mirror of `cosign initialize --mirror`, and the file with the public one.
+          remote="$work/home/.sigstore/root/remote.json"
+          mkdir -p "${remote%/*}"
+          echo '{"mirror":"https://mirror.example"}' > "$remote"
+          check "a good bundle and another mirror" stops "$remote names a Sigstore mirror" HOME="$work/home"
           script="$work/action.sh"
           check "a good bundle" installs "scratchsmith-v9.9.9-linux-amd64.tar.gz: OK"
           for var in TUF_MIRROR TUF_ROOT; do
             check "a good bundle and a broken $var" stops "::error::$var is set" "$var=x"
           done
+          check "a good bundle and another mirror" stops "::error::$remote names a Sigstore mirror" HOME="$work/home"
+          echo '{"mirror":"https://tuf-repo-cdn.sigstore.dev"}' > "$remote"
+          check "a good bundle and the public mirror" installs "OK" HOME="$work/home"
           echo bad > "$bundle"
           check "a bad bundle" stops "Downloading scratchsmith-v9.9.9-linux-amd64.tar.gz"
           rm "$bundle"

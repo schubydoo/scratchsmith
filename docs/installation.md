@@ -47,6 +47,7 @@ The signature check works as follows:
   `INSECURE_ALLOW_MISSING_SIGNATURE=1` env var installs anyway and verifies only the SHA-256.
 - A signature that fails to verify still stops the install. If `TUF_MIRROR` or `TUF_ROOT` is set, and
   does not work or serves another Sigstore, a good release fails too, and the script names the variable.
+  The same holds for a mirror from `cosign initialize --mirror`: the script names the file that has it.
 
 If a download stalls for 30 seconds, the script stops with an error. It does not retry. That limit
 needs curl, or a wget that takes `-T`. A BusyBox wget that was built with no timeout feature can
