@@ -1295,7 +1295,8 @@ search, such as one for an entry that the loader does not search, are on standar
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules
-under its payload sizes (<code>size.entries</code> in <code>--format json</code>).</p>
+under its payload sizes (<code>size.entries</code> in <code>--format json</code>). With glibc before 2.34, the entry of
+<code>libresolv</code> is its versioned file, such as <code>libresolv-2.27.so</code>, if the program needs that library.</p>
 <details>
 <summary>
 <h3 id="the-graph-json-report">The <code>graph</code> JSON report<a class="headerlink" href="#the-graph-json-report" title="Permanent link">&para;</a></h3>

@@ -1679,6 +1679,11 @@ security, they are in <a href="../reference/#history-of-the-exit-codes">History 
 </thead>
 <tbody>
 <tr>
+<td>2.9.4</td>
+<td>On a host with glibc before 2.34, or with a <code>--sysroot</code> root that has one, such as Amazon Linux 2 or Ubuntu 18.04, the image of a program that needs <code>libresolv</code> holds that library once. Before, it held a second copy. So the image has a new digest and is about 100 KB smaller, and <code>--max-size</code> can now pass</td>
+<td>If you compare the image with a pinned digest, update the digest</td>
+</tr>
+<tr>
 <td>2.9.3</td>
 <td>With <code>--symlinks skip-unsafe</code>, an <code>--add-file</code> link that <code>pack</code> leaves out no longer <a href="../check-image/#when-the-package-records-cannot-be-written">blocks the package records</a>. One example is <code>/etc/os-release</code> on Debian, Ubuntu and Fedora. So <code>--scan-fail-on</code> also checks the packages of these images</td>
 <td>Update the packages, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
