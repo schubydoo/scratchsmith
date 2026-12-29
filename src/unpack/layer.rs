@@ -777,8 +777,10 @@ fn make_marker_dirs(
             continue;
         }
         let next = marker_dirs.get(at + 1).filter(|_| made.is_ok());
-        unsure.clean_up(root, new.dir, next.map_or(Path::new(""), |next| next.dir))?;
+        let cleaned = unsure.clean_up(root, new.dir, next.map_or(Path::new(""), |next| next.dir));
+        // The first error is the cause.
         made?;
+        cleaned?;
         applied
             .marker_dir_refused
             .get_or_insert_with(|| shown(new.dir.display(), SHOWN_MAX));
@@ -808,6 +810,8 @@ fn make_one_marker_dir<'a>(
                 forget_under(applied, &image, false);
             } else if let Some(aside) = set_aside(dir, name, &dest.given.join(parent))? {
                 unsure.aside = Some((aside, image, file.as_os_str().len()));
+                #[cfg(test)]
+                tests::step();
             }
         }
     }

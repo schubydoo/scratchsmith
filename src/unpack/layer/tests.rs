@@ -424,6 +424,28 @@ fn a_marker_directory_that_holds_something_is_not_removed() {
     assert!(dest.join("k").exists() && !dest.join("k/a").exists());
 }
 
+// If the cleanup fails too, the first error is the one that unpack shows.
+#[test]
+fn a_failed_cleanup_does_not_hide_why_a_marker_directory_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(dest.join("f"), b"lower").unwrap();
+    // While `f` is aside, another process makes a directory there. In it, a file is in the way of `f/g`.
+    let there = dest.join("f");
+    let swap = move |_| {
+        std::fs::create_dir(&there).unwrap();
+        std::fs::write(there.join("g"), b"theirs").unwrap();
+    };
+    STEP.set(Some((0, Box::new(swap))));
+    let layer = tar_entries(&[("f/g/.wh.x", tar::EntryType::Regular, 0o644, "")]);
+    let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
+    STEP.set(None);
+    assert!(dest.join("f/g").is_file(), "the swap did not run");
+    let err = format!("{:#}", result.unwrap_err());
+    assert!(err.starts_with(r#"making "f/g": "#), "{err}");
+}
+
 // TASK-1099. Docker and podman give 0755 to each directory that a layer needs but does not list, also to one
 // that only a whiteout makes. The target, and a directory that is there already, keep their mode.
 #[test]
