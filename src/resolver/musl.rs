@@ -147,7 +147,7 @@ const PATH_FILE_MAX: usize = 1 << 20;
 
 // The system search path, as image dirs.
 fn musl_system_dirs(root: &Path, path_file: &Path) -> Result<Vec<PathBuf>> {
-    // The host's own file is the user's.
+    // The host's own file is the user's, so it has no limit. 16 MiB of different entries took 481 MB.
     let max = if is_host(root) {
         usize::MAX
     } else {
@@ -201,7 +201,8 @@ fn listed_dirs(root: &Path, path_file: &Path, max: usize) -> Result<Option<Vec<P
 pub(crate) fn musl_image_dirs(dest: &Path, info: &ElfInfo) -> Vec<PathBuf> {
     let arch = info.interpreter.as_deref().and_then(musl_arch);
     let file = arch.and_then(|arch| Some(musl_path_file(info.loader_calls_itself()?, arch)));
-    // With no limit, so it never fails.
+    // With no limit, so it never fails. The file is the one that `pack` wrote, or the user's own from
+    // `--add-file`.
     or_defaults(file.and_then(|file| listed_dirs(dest, &file, usize::MAX).ok().flatten()))
 }
 

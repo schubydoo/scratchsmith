@@ -62,7 +62,8 @@ impl Passed {
     }
 }
 
-// The most warnings of one walk for a refused file (`GlibcWalk::passed`), as `OTHER_LOADS_MAX`.
+// The most warnings of one walk for a refused file (`GlibcWalk::passed`), as `OTHER_LOADS_MAX`, and the
+// most names or copies in `kept_warning`.
 pub(super) const PASSED_SHOWN: usize = 16;
 
 #[derive(Clone)]
@@ -176,12 +177,13 @@ pub(super) fn walk_glibc(
     start: &LoadedAtStart,
     source: &dyn LinkInfoSource,
 ) -> Result<(Resolution, LoadedAtStart)> {
-    let walk = |rules| {
+    let walk = |rules, why: &str| {
         let how = How {
             keeps_host_dir,
             quiet,
             order,
             rules,
+            why,
             round: WhichRound::First,
         };
         walk_rounds(root, how, sysroot, build_includes, start.clone(), source)
@@ -190,25 +192,23 @@ pub(super) fn walk_glibc(
         let walked = round.walked.as_ref();
         walked.is_ok_and(|(resolution, _)| resolution.missing.is_empty())
     };
-    let mut round = walk(Rules::Loader)?;
+    let mut round = walk(Rules::Loader, "")?;
     // A program that one of these releases could pack must pack within 2.x (COMPATIBILITY.md).
-    let (mut passed_file, passed_misfit) = (round.passed_file, round.passed_misfit);
-    for rules in [Rules::Of292, Rules::Of276] {
-        let differs = match rules {
-            Rules::Of276 => passed_file,
-            _ => passed_misfit,
-        };
-        if !differs || found_all(&round) {
+    let mut differs = round.differs;
+    let mut why = None;
+    for rules in [Rules::Of293, Rules::Of292, Rules::Of276] {
+        if !differs.from(rules) || found_all(&round) {
             continue;
         }
+        let why = why.get_or_insert_with(|| not_all_found(&round.walked, root.0));
         if !quiet {
             crate::verbose::line(|| {
                 "a library is missing or refused, so walk again by the rules of an older release"
                     .to_owned()
             });
         }
-        let again = walk(rules)?;
-        passed_file |= again.passed_file;
+        let again = walk(rules, why)?;
+        differs = differs.or(again.differs);
         if found_all(&again) {
             round = again;
         }
@@ -217,6 +217,33 @@ pub(super) fn walk_glibc(
         crate::verbose::line(|| line);
     }
     round.walked
+}
+
+// Why a walk of `program` does not count, for `kept_warning`.
+fn not_all_found(walked: &Result<(Resolution, LoadedAtStart)>, program: &Path) -> String {
+    let program = printable(program);
+    match walked {
+        Ok((resolution, _)) => {
+            let missing = resolution.missing.iter();
+            let names = missing.map(|name| format!("`{}`", escape_for_display(name)));
+            let names = first_few(names.take(PASSED_SHOWN), resolution.missing.len());
+            format!("{program} misses {names}")
+        }
+        Err(error) => {
+            let error = format!("{error:#}");
+            let error = error.trim_end_matches('.');
+            format!("Scratchsmith refuses a file for {program} ({error})")
+        }
+    }
+}
+
+// The `shown` ones of `count` items, with how many more there are.
+fn first_few(shown: impl IntoIterator<Item = String>, count: usize) -> String {
+    let shown: Vec<_> = shown.into_iter().collect();
+    match count.saturating_sub(shown.len()) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
 }
 
 // The rounds of `walk_glibc`, until one trusts from its start each folder that it finds. A crafted chain
@@ -232,15 +259,13 @@ fn walk_rounds(
     source: &dyn LinkInfoSource,
 ) -> Result<Round> {
     let memo = RefCell::default();
-    let (mut how, mut passed_file, mut passed_misfit) = (how, false, false);
+    let (mut how, mut differs) = (how, Differs::default());
     loop {
         let includes = build_includes.to_vec();
         let mut round = walk_glibc_once(root, how, sysroot, includes, start.clone(), source)?;
         // A search that the memo answers does not tell it.
-        passed_file |= round.passed_file;
-        round.passed_file = passed_file;
-        passed_misfit |= round.passed_misfit;
-        round.passed_misfit = passed_misfit;
+        differs = differs.or(round.differs);
+        round.differs = differs;
         // The walk went on from each file that it had refused too early, so it knows the folders, and a
         // second round in the loader's order is normally the last. Each round adds a folder that exists,
         // so this ends. Only the last one counts, so those after the second only look for folders.
@@ -266,6 +291,8 @@ struct How<'a> {
     quiet: bool,
     order: Order,
     rules: Rules,
+    // Why the walk by the rules of the loader does not count, if `rules` are others.
+    why: &'a str,
     round: WhichRound<'a>,
 }
 
@@ -273,10 +300,47 @@ struct How<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rules {
     Loader,
+    // An `--include` library of another CPU, byte order or ARM float type in a directory that only the
+    // cache finds, and the `$LIB` of a libc of another byte order or ARM float type.
+    Of293,
     // A copy of another byte order or ARM float type, or one of another CPU that only the cache finds.
     Of292,
     // A `GapKind::ThroughFile` entry.
     Of276,
+}
+
+// Whether a walk by older rules can take something else, because a search passed over what they take.
+#[derive(Clone, Copy, Default)]
+struct Differs {
+    of_293: bool,
+    of_292: bool,
+    of_276: bool,
+}
+
+impl Differs {
+    fn start(of_293: bool) -> Self {
+        Self {
+            of_293,
+            ..Self::default()
+        }
+    }
+
+    fn from(self, rules: Rules) -> bool {
+        match rules {
+            Rules::Loader => false,
+            Rules::Of293 => self.of_293,
+            Rules::Of292 => self.of_292,
+            Rules::Of276 => self.of_276,
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self {
+            of_293: self.of_293 || other.of_293,
+            of_292: self.of_292 || other.of_292,
+            of_276: self.of_276 || other.of_276,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -326,12 +390,24 @@ struct Round {
     // The inner error is of the walk itself: a round that refused a file can meet another one that fails.
     walked: Result<(Resolution, LoadedAtStart)>,
     outside: Outside,
-    // Whether a search passed over a `GapKind::ThroughFile` entry.
-    passed_file: bool,
-    // Whether a search passed over a copy that 2.9.2 took.
-    passed_misfit: bool,
+    differs: Differs,
     // The `--verbose` lines under a `--sysroot` root, where only one round prints.
     lines: Vec<String>,
+}
+
+// The `$LIB` values by `rules`. If 2.9.3 read `$LIB` in another way, also a text for `kept_warning`.
+fn libs_by(
+    rules: Rules,
+    sysroot: &Sysroot,
+    root_info: &ElfInfo,
+    source: &dyn LinkInfoSource,
+) -> (Vec<String>, Option<String>) {
+    let [new, old] = [false, true].map(|old| lib_values(sysroot, root_info, source, old));
+    let other = (new != old).then(|| {
+        let [old, new] = [&old, &new].map(|libs| escape_for_display(&libs[0]));
+        format!("`$LIB` read as {old} (the loader reads it as {new})")
+    });
+    (if rules >= Rules::Of293 { old } else { new }, other)
 }
 
 fn walk_glibc_once(
@@ -350,7 +426,7 @@ fn walk_glibc_once(
 ) -> Result<Round> {
     #[cfg(test)]
     tests::ROUNDS.set(tests::ROUNDS.get() + 1);
-    let libs = lib_values(sysroot, root_info, source);
+    let (libs, other_lib) = libs_by(how.rules, sysroot, root_info, source);
     // The first round prints these lines.
     let loader_told = how.quiet || how.memo().is_some() || how.rules != Rules::Loader;
 
@@ -408,6 +484,9 @@ fn walk_glibc_once(
         hwcaps_notes: Vec::new(),
         misfits: Vec::new(),
         kept: Vec::new(),
+        kept_all: HashSet::new(),
+        differs: Cell::new(Differs::start(other_lib.is_some())),
+        other_lib,
         outside: Outside {
             folders,
             refused: Vec::new(),
@@ -416,8 +495,6 @@ fn walk_glibc_once(
         waiting: Vec::new(),
         passed: Vec::new(),
         held: None,
-        passed_file: Cell::new(false),
-        passed_misfit: Cell::new(false),
         lines: RefCell::default(),
         named: RefCell::default(),
         default_dirs: OnceCell::new(),
@@ -437,8 +514,7 @@ fn walk_glibc_once(
         loaded: true,
     });
     let outside = std::mem::take(&mut walk.outside);
-    let (passed_file, lines) = (walk.passed_file.get(), walk.lines.take());
-    let passed_misfit = walk.passed_misfit.get();
+    let (differs, lines) = (walk.differs.get(), walk.lines.take());
     let walked = walk.held.take().map_or(walked, Err);
     let walked = walked.map(|inherited| {
         let at_start = LoadedAtStart {
@@ -453,8 +529,7 @@ fn walk_glibc_once(
     Ok(Round {
         walked,
         outside,
-        passed_file,
-        passed_misfit,
+        differs,
         lines,
     })
 }
@@ -492,8 +567,12 @@ struct GlibcWalk<'a> {
     hwcaps_notes: Vec<String>,
     // In the order the walk found them.
     misfits: Vec<GlibcMisfit>,
-    // Each copy that `Rules::Of292` keeps, for `kept_warning`.
+    // The first copies that the rules of an older release keep, for `kept_warning`, and the name and path
+    // of each.
     kept: Vec<String>,
+    kept_all: HashSet<(String, PathBuf)>,
+    // For `kept_warning`, if 2.9.3 read `$LIB` in another way.
+    other_lib: Option<String>,
     outside: Outside,
     // The refused files that a `--verbose` line named.
     told: HashSet<PathBuf>,
@@ -505,8 +584,7 @@ struct GlibcWalk<'a> {
     // The first error after a refused file (see `hold`).
     held: Option<anyhow::Error>,
     // As in `Round`.
-    passed_file: Cell<bool>,
-    passed_misfit: Cell<bool>,
+    differs: Cell<Differs>,
     lines: RefCell<Vec<String>>,
     // The folders of the needed names with a slash.
     named: RefCell<Folders>,
@@ -680,7 +758,7 @@ struct Pick {
     // The file picked: the object already loaded under the name, else the first copy that
     // fits the binary, else the one that 2.9.2 took (`NotTaken::of_292`).
     found: Option<PathBuf>,
-    // With `Rules::Of292`: the copy that fits, if `found` is another one.
+    // With the rules of an older release: the copy that fits, if `found` is another one.
     fitting: Option<PathBuf>,
     // Whether an object already loaded answers to the name, so ld.so does not search.
     matched: bool,
@@ -1214,10 +1292,10 @@ impl<'a> GlibcWalk<'a> {
 
     // The file ld.so takes for the bare `soname`, or none.
     fn find(&self, object: &GlibcObject, declared: bool, soname: &str) -> Pick {
-        let old = self.how.rules >= Rules::Of292;
-        let mut pick = self.search(object, declared, soname, old);
-        if old && !pick.matched {
-            let new = self.search(object, declared, soname, false);
+        let rules = self.how.rules;
+        let mut pick = self.search(object, declared, soname, rules);
+        if rules != Rules::Loader && !pick.matched {
+            let new = self.search(object, declared, soname, Rules::Loader);
             // So that `walk_pick` releases them.
             pick.skipped.extend(new.skipped);
             pick.skipped.extend(new.found.clone());
@@ -1226,8 +1304,8 @@ impl<'a> GlibcWalk<'a> {
         pick
     }
 
-    // `find` by the rules of the loader, or by those of 2.9.2.
-    fn search(&self, object: &GlibcObject, declared: bool, soname: &str, old: bool) -> Pick {
+    // `find` by `rules`. A `GapKind::ThroughFile` entry goes by those of the walk.
+    fn search(&self, object: &GlibcObject, declared: bool, soname: &str, rules: Rules) -> Pick {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let mut not_taken = NotTaken::default();
         let refused = std::cell::RefCell::new(Vec::new());
@@ -1243,13 +1321,14 @@ impl<'a> GlibcWalk<'a> {
         // `Rules::Of292` keeps it.
         let has_arch = |path: &Path| arch_fits(source, root, path, root_info);
         let fits = |path: &Path| {
-            if old {
+            if rules >= Rules::Of292 {
                 has_arch(path)
             } else {
                 loader_takes(source, root, path, root_info)
             }
         };
-        let fits_cached = |path: &Path| old || fits(path);
+        let any_cached = if declared { Rules::Of292 } else { Rules::Of293 };
+        let fits_cached = |path: &Path| rules >= any_cached || fits(path);
         let names = [soname];
         let by = self.expand(Which::Once(&names));
         let may = |owner: &Path, origin_dir: &Path, at: PathBuf| {
@@ -1271,7 +1350,10 @@ impl<'a> GlibcWalk<'a> {
         let through_file = |dir: &SearchDir| dir.gap == Some(GapKind::ThroughFile);
         let in_place = |dir: &SearchDir| {
             let passes = self.how.rules < Rules::Of276 && through_file(dir);
-            self.passed_file.set(self.passed_file.get() || passes);
+            self.note_differs(Differs {
+                of_276: passes,
+                ..Differs::default()
+            });
             !passes
         };
         // ldconfig caches no such name, so no copy outside the root is refused for it.
@@ -1325,7 +1407,7 @@ impl<'a> GlibcWalk<'a> {
         self.choose(
             (declared, soname),
             found,
-            old,
+            rules,
             not_taken,
             refused.into_inner(),
         )
@@ -1336,11 +1418,14 @@ impl<'a> GlibcWalk<'a> {
         &self,
         (declared, soname): (bool, &str),
         (found, matched): (Option<PathBuf>, bool),
-        old: bool,
+        rules: Rules,
         mut not_taken: NotTaken,
         refused: Vec<Refused>,
     ) -> Pick {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
+        let of_293 = not_taken.include.is_some();
+        // With no better copy, it stays.
+        let found = found.or(not_taken.include.take());
         let of_292 = not_taken.of_292(root, |at| arch_fits(source, root, at, root_info));
         let passed = if found.is_some() {
             of_292.is_some()
@@ -1348,7 +1433,11 @@ impl<'a> GlibcWalk<'a> {
             let others = !not_taken.skipped.is_empty() || not_taken.late_misfit.is_some();
             not_taken.late.is_some() && others
         };
-        self.passed_misfit.set(self.passed_misfit.get() || passed);
+        self.note_differs(Differs {
+            of_293,
+            of_292: passed,
+            of_276: false,
+        });
         let misfit = of_292.or_else(|| not_taken.skipped.first().cloned());
         let first = found.as_deref().or(misfit.as_deref());
         if declared && !matched && self.is_own_name(soname, first) {
@@ -1361,7 +1450,7 @@ impl<'a> GlibcWalk<'a> {
         }
         Pick {
             found: found
-                .or(not_taken.late.take_if(|_| !old))
+                .or(not_taken.late.take_if(|_| rules < Rules::Of292))
                 .or(misfit)
                 .or(not_taken.late)
                 .or(not_taken.late_misfit),
@@ -1373,9 +1462,13 @@ impl<'a> GlibcWalk<'a> {
         }
     }
 
+    fn note_differs(&self, differs: Differs) {
+        self.differs.set(self.differs.get().or(differs));
+    }
+
     // A DT_NEEDED name in a whole-string dir loads only through the cache. An
     // --include is the operator's file, which the program may open by path or by its
-    // SONAME, so it stages from there as in 1.x.
+    // SONAME, so it stages from there as in 1.x, if it fits the binary.
     fn in_whole_dirs(
         &self,
         declared: bool,
@@ -1387,8 +1480,13 @@ impl<'a> GlibcWalk<'a> {
         if declared {
             find_cached(soname, dirs, self.source, fits, not_taken, self.root())
         } else {
-            let any = |_: &Path| true;
-            find_fitting(soname, dirs, self.root(), &any, &mut Vec::new())
+            let skipped = &mut not_taken.skipped;
+            let before = skipped.len();
+            let found = find_fitting(soname, dirs, self.root(), fits, skipped);
+            if let Some(first) = skipped.get(before) {
+                not_taken.include.get_or_insert_with(|| first.clone());
+            }
+            found
         }
     }
 
@@ -1452,30 +1550,40 @@ impl<'a> GlibcWalk<'a> {
         walked
     }
 
-    // A library for which the walk keeps the copy of 2.9.2 (`Rules::Of292`), for the warning.
+    // A library for which the walk keeps the copy of an older release, for the warning.
     fn note_kept(&mut self, soname: &str, fitting: Option<&Path>, hit: Option<&Hit>) {
         let (Some(fitting), Some(hit)) = (fitting, hit) else {
             return;
         };
-        let copy = format!(
-            "`{}` resolved to {} (the loader goes on to {})",
-            escape_for_display(soname),
-            printable(&hit.found),
-            printable(fitting),
-        );
-        push_unique(&mut self.kept, copy);
+        let copy = (soname.to_owned(), hit.found.clone());
+        if self.kept_all.insert(copy) && self.kept.len() < PASSED_SHOWN {
+            self.kept.push(format!(
+                "`{}` resolved to {} (the loader goes on to {})",
+                escape_for_display(soname),
+                printable(&hit.found),
+                printable(fitting),
+            ));
+        }
     }
 
-    // One warning for all of them: `Rules::Of292` holds for the whole walk, so a copy named here can have
+    // One warning for all of them: the rules hold for the whole walk, so a copy named here can have
     // a sound one that the loader takes.
     fn kept_warning(&self) -> Option<String> {
-        (!self.kept.is_empty()).then(|| {
+        let why = self.how.why;
+        if !self.kept.is_empty() {
+            let kept = first_few(self.kept.iter().cloned(), self.kept_all.len());
+            return Some(format!(
+                "with the copies that the loader takes, {why}. So Scratchsmith keeps these copies, which \
+                 the loader skips because they are for another CPU, byte order or ARM float type, and the \
+                 program can fail: {kept}"
+            ));
+        }
+        let lib = self.other_lib.as_ref();
+        let lib = lib.filter(|_| self.how.rules >= Rules::Of293);
+        lib.map(|lib| {
             format!(
-                "with the copies that the loader takes, a library of {} is missing or refused. So \
-                 Scratchsmith keeps these copies, which the loader skips because they are for another CPU, \
-                 byte order or ARM float type, and the program can fail: {}",
-                printable(self.root_path),
-                self.kept.join(", "),
+                "with the value that the loader has for `$LIB`, {why}. So Scratchsmith keeps the old \
+                 value, and the program can fail: {lib}"
             )
         })
     }
@@ -1914,6 +2022,9 @@ pub(super) struct NotTaken {
     skipped: Vec<PathBuf>,
     // Those of `skipped` that `find_cached` took up to 2.9.2.
     cached: Vec<PathBuf>,
+    // The first copy for an `--include` in a whole-string directory that does not fit the binary. Up to
+    // 2.9.3 the walk took it.
+    include: Option<PathBuf>,
     // The first copy that is `Cached::ByOtherName` and fits the binary, and the first that does not fit.
     late: Option<PathBuf>,
     late_misfit: Option<PathBuf>,

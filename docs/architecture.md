@@ -99,8 +99,8 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   The search also skips a library of the other byte order or, for a 32-bit ARM binary, of the other float
   type (hard or soft), as the `ld.so` of Debian does. If there is no better copy, that file stages with
   no warning. If a library of the binary is missing or refused with the better copies, and all are found
-  with the first files, the first file of every such library stages, with a warning. An ARM library that
-  names no float type fits both.
+  with the first files, the first file of every such library stages, with a warning that names what is
+  missing or refused. An ARM library that names no float type fits both.
 - **A file that cannot be read.** The search takes a path that it cannot read for a missing one. If the
   cause is an error such as one of the disk, `pack` and `graph` warn on stderr, once for each kind of
   error, because the image can then lack a file.

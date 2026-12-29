@@ -2470,8 +2470,77 @@ fn the_lib_value_reads_libc_through_the_root() {
         &root,
         &[(wrong, elf_32()), (right, elf(&[], &[], &[], None))],
     );
-    let values = lib_values(&Sysroot::new(&root), &elf(&[], &[], &[], None), &spy);
+    let values = lib_values(&Sysroot::new(&root), &elf(&[], &[], &[], None), &spy, false);
     assert_eq!(values, ["lib/x86_64-linux-gnu", "lib64"]);
+}
+
+// TASK-1155. A libc of the other ARM float type gives the value only if there is no better one.
+#[test]
+fn the_lib_value_comes_from_a_libc_of_the_float_type() {
+    const DIRS: [&str; 2] = ["lib/arm-linux-gnueabi", "lib/arm-linux-gnueabihf"];
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let libcs = DIRS.map(|dir| root.join(dir).join("libc.so.6"));
+    for libc in &libcs {
+        touch(libc);
+    }
+    let mut sysroot = Sysroot::new(&root);
+    sysroot.default_dirs = DIRS.map(|dir| root.join(dir)).to_vec();
+    for (second, new) in [(arm(0x400), DIRS[1]), (arm(0x200), DIRS[0])] {
+        let infos = [(libcs[0].clone(), arm(0x200)), (libcs[1].clone(), second)];
+        let source = MapSource {
+            infos: infos.into(),
+        };
+        let values = |old| lib_values(&sysroot, &arm(0x400), &source, old);
+        assert_eq!(values(false), [new, "lib"]);
+        assert_eq!(values(true), [DIRS[0], "lib"]);
+    }
+}
+
+// TASK-1155. `$LIB` leads to another copy than in 2.9.3. If that one lacks a library, the old one stays.
+#[test]
+fn the_old_lib_value_stays_if_the_new_one_leads_to_no_whole_program() {
+    const DIRS: [&str; 2] = ["lib/arm-linux-gnueabi", "lib/arm-linux-gnueabihf"];
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let exe = root.join("exe");
+    let mut sysroot = Sysroot::new(&root);
+    sysroot.default_dirs = DIRS.map(|dir| root.join(dir)).to_vec();
+    let at = |i: usize, name: &str| root.join("opt").join(DIRS[i]).join(name);
+    for (needs, taken) in [(&[][..], 1), (&["libgone.so"][..], 0)] {
+        let program = ElfInfo {
+            needed: vec!["libx.so".into()],
+            runpaths: vec!["/opt/$LIB".into()],
+            ..arm(0x400)
+        };
+        let second = ElfInfo {
+            needed: needs.iter().map(|&name| name.to_owned()).collect(),
+            ..arm(0)
+        };
+        let infos: HashMap<_, _> = [
+            (exe.clone(), program),
+            (root.join(DIRS[0]).join("libc.so.6"), arm(0x200)),
+            (root.join(DIRS[1]).join("libc.so.6"), arm(0x400)),
+            (at(0, "libx.so"), arm(0)),
+            (at(1, "libx.so"), second),
+        ]
+        .into();
+        for file in infos.keys() {
+            touch(file);
+        }
+        let res = resolve_with(&exe, &sysroot, &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.libs[0].path, at(taken, "libx.so"), "{res:?}");
+        assert!(res.missing.is_empty(), "{res:?}");
+        let kept = res.arch_warnings.iter();
+        let kept = kept.filter(|w| {
+            w.contains(" misses `libgone.so`. So Scratchsmith keeps the old value")
+                && w.contains("read as lib/arm-linux-gnueabi (the loader reads it as lib/arm-linux-gnueabihf)")
+        });
+        assert_eq!(
+            (kept.count(), res.arch_warnings.len()),
+            (1 - taken, 1 - taken)
+        );
+    }
 }
 
 // TASK-563. A glibc-hwcaps copy is judged by its arch read through the root.
@@ -2492,6 +2561,57 @@ fn a_hwcaps_copy_is_judged_through_the_root() {
         hwcaps_copies(&root.join("lib"), "libfoo.so.1", &at, None),
         []
     );
+}
+
+// TASK-1155. The loader takes no library of the other byte order from the cache either.
+#[test]
+fn a_library_of_another_byte_order_is_in_no_cache_for_the_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let lib = root.join("opt/libfoo.so.1");
+    touch(&lib);
+    let binary = elf(&[], &[], &[], None);
+    let walk = Resolution {
+        sysroot: Sysroot::new(&root).root().clone(),
+        libs: vec![ResolvedLib {
+            soname: "libfoo.so.1".into(),
+            path: lib.clone(),
+        }],
+        ..Resolution::default()
+    };
+    for big_endian in [false, true] {
+        let info = ElfInfo {
+            big_endian,
+            ..binary.clone()
+        };
+        let infos = [(lib.clone(), info)].into();
+        let cached = caches(&walk, "libfoo.so.1", &binary, &MapSource { infos });
+        assert_eq!(cached, !big_endian);
+    }
+}
+
+// TASK-1155. The loader takes no copy of the other byte order, so there is no note for one.
+#[test]
+fn a_hwcaps_copy_of_another_byte_order_does_not_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let copy = root.join("lib/glibc-hwcaps/power10/libfoo.so.1");
+    touch(&copy);
+    let binary = elf(&[], &[], &[], None);
+    for big_endian in [false, true] {
+        let info = ElfInfo {
+            big_endian,
+            ..binary.clone()
+        };
+        let infos = [(copy.clone(), info)].into();
+        let at = HwcapsAt {
+            source: &MapSource { infos },
+            root_info: &binary,
+            root: &root,
+        };
+        let copies = hwcaps_copies(&root.join("lib"), "libfoo.so.1", &at, None);
+        assert_eq!(copies.is_empty(), big_endian);
+    }
 }
 
 // TASK-563. The glibc walk's arch warning and gap note read the library through the root.
@@ -6893,13 +7013,135 @@ fn one_warning_names_each_copy_of_292_that_stays() {
         format!("`{name}` resolved to {kept} (the loader goes on to {fitting})")
     });
     let expected = format!(
-        "with the copies that the loader takes, a library of {} is missing or refused. So Scratchsmith \
-         keeps these copies, which the loader skips because they are for another CPU, byte order or ARM \
-         float type, and the program can fail: {}",
+        "with the copies that the loader takes, {} misses `libgone.so`. So Scratchsmith keeps these \
+         copies, which the loader skips because they are for another CPU, byte order or ARM float type, \
+         and the program can fail: {}",
         exe.display(),
         copies.join(", "),
     );
     assert_eq!(res.arch_warnings, [expected]);
+}
+
+// TASK-1153. A crafted program can have any number of both.
+#[test]
+fn the_warning_about_kept_copies_names_a_few() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = root.join("exe");
+    for (count, more) in [(PASSED_SHOWN, ""), (PASSED_SHOWN + 3, " and 3 more")] {
+        let names = |kind: &str| -> Vec<String> {
+            (0..count).map(|i| format!("lib{kind}{i:02}.so")).collect()
+        };
+        let (needed, gone) = (names("x"), names("gone"));
+        let [needs, lacks] =
+            [&needed, &gone].map(|names| Vec::from_iter(names.iter().map(|n| &**n)));
+        let big = ElfInfo {
+            big_endian: true,
+            ..elf(&[], &[], &[], None)
+        };
+        let mut infos = HashMap::from([(exe.clone(), elf(&needs, &[], &["/a:/b"], None))]);
+        for name in &needed {
+            infos.insert(root.join("a").join(name), big.clone());
+            infos.insert(root.join("b").join(name), elf(&lacks, &[], &[], None));
+        }
+        for file in infos.keys() {
+            touch(file);
+        }
+        let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
+        let [warning] = &res.arch_warnings[..] else {
+            panic!("{:?}", res.arch_warnings);
+        };
+        assert_eq!(
+            warning.matches("the loader goes on to").count(),
+            PASSED_SHOWN
+        );
+        assert_eq!(warning.matches("libgone").count(), PASSED_SHOWN);
+        assert!(
+            warning.contains(&format!("`libgone15.so`{more}. So ")),
+            "{warning}"
+        );
+        assert!(
+            warning.ends_with(&format!("b/libx15.so){more}")),
+            "{warning}"
+        );
+    }
+}
+
+// TASK-1155. The include that the walk takes, and the warnings, for a program with these RUNPATHs.
+fn include_taken(
+    runpath: &str,
+    needed: &[&str],
+    files: &[(&str, ElfInfo)],
+) -> (Vec<String>, Vec<String>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = root.join("exe");
+    let files = files.iter().map(|(at, info)| (root.join(at), info.clone()));
+    let mut infos: HashMap<_, _> = files.collect();
+    infos.insert(exe.clone(), elf(needed, &[], &[runpath], None));
+    for file in infos.keys() {
+        touch(file);
+    }
+    let include = ["libx.so".to_owned()];
+    let res = resolve_with(&exe, &Sysroot::new(root), &include, &MapSource { infos }).unwrap();
+    assert!(res.missing.is_empty(), "{res:?}");
+    let libs = res.libs.iter();
+    let mut libs: Vec<_> = libs
+        .map(|lib| lib.path.strip_prefix(root).unwrap().display().to_string())
+        .collect();
+    libs.sort();
+    (libs, res.arch_warnings)
+}
+
+// TASK-1155. An --include library that does not fit the program is the last choice in such a directory too.
+#[test]
+fn an_include_of_another_cpu_in_a_colon_dir_is_the_last_choice() {
+    let x86 = elf(&[], &[], &[], None);
+    let big = ElfInfo {
+        big_endian: true,
+        ..x86.clone()
+    };
+    for other in [elf_aarch64(), elf_32(), big.clone()] {
+        let both = [
+            ("x:y/libx.so", other.clone()),
+            ("usr/lib/libx.so", x86.clone()),
+        ];
+        let got = include_taken("/x:y", &[], &both);
+        assert_eq!(got, (vec!["usr/lib/libx.so".into()], vec![]));
+        // The only copy stays, and so does the first of two that do not fit.
+        let (taken, _) = include_taken("/x:y", &[], &both[..1]);
+        assert_eq!(taken, ["x:y/libx.so"]);
+        let bad = [("x:y/libx.so", other), ("usr/lib/libx.so", big.clone())];
+        let (taken, _) = include_taken("/x:y", &[], &bad);
+        assert_eq!(taken, ["x:y/libx.so"]);
+    }
+}
+
+// TASK-1155. 2.9.3 packed this, so 2.x must, and each other library stays the one of 2.9.3 and not of 2.9.2.
+#[test]
+fn the_include_of_293_stays_if_the_fitting_one_lacks_a_library() {
+    let x86 = elf(&[], &[], &[], None);
+    let big = ElfInfo {
+        big_endian: true,
+        ..x86.clone()
+    };
+    let files = [
+        ("x:y/libx.so", elf_aarch64()),
+        ("usr/lib/libx.so", elf(&["libgone.so"], &[], &[], None)),
+        ("x/libother.so", big),
+        ("usr/lib/libother.so", x86),
+    ];
+    let (taken, warnings) = include_taken("/x:y", &["libother.so"], &files);
+    assert_eq!(taken, ["usr/lib/libother.so", "x:y/libx.so"]);
+    let kept = warnings
+        .iter()
+        .filter(|w| w.contains("misses `libgone.so`. So Scratchsmith keeps"));
+    let kept: Vec<_> = kept.collect();
+    assert!(
+        kept.len() == 1 && kept[0].contains("x:y/libx.so (the loader goes on to "),
+        "{warnings:?}"
+    );
+    assert!(!kept[0].contains("libother"), "{warnings:?}");
 }
 
 // TASK-1106. As above, with real files: the later copy is no ELF, or damaged.
@@ -6932,6 +7174,13 @@ fn the_copy_of_292_stays_if_the_fitting_one_is_refused() {
         assert_eq!(res.libs[0].path, skipped);
         assert_eq!(res.arch_warnings.len(), 2, "{:?}", res.arch_warnings);
         assert_eq!(res.deprecated.len(), 1, "{:?}", res.deprecated);
+        let why = format!("Scratchsmith refuses a file for {} (", exe.display());
+        let named = |w: &String| w.contains(&why) && w.contains("usr/lib/libx.so");
+        assert!(
+            res.arch_warnings.iter().any(named),
+            "{:?}",
+            res.arch_warnings
+        );
     }
     let good = put("usr/lib/libx.so", &x86);
     assert_eq!(run().unwrap().libs[0].path, good);
@@ -7867,7 +8116,7 @@ fn default_dir_case(libc_dir: &str, copies: &[&str], merged: bool) -> (PathBuf, 
     let res = resolve_with(&exe, &sysroot, &[], &source).unwrap();
     assert_eq!(res.libs.len(), 1, "{:?}", res.missing);
     let found = res.libs[0].path.parent().unwrap().strip_prefix(root);
-    let lib = lib_values(&sysroot, &elf(&[], &[], &[], None), &source).swap_remove(0);
+    let lib = lib_values(&sysroot, &elf(&[], &[], &[], None), &source, false).swap_remove(0);
     (found.unwrap().to_path_buf(), lib)
 }
 

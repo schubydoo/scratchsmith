@@ -328,8 +328,8 @@ pub struct Resolution {
     /// refuses while another copy of the name ships, each search path entry through a file
     /// (`GapKind::ThroughFile`) that leads to a library, and one line for all copies that ld.so skips but
     /// the walk keeps, because a library is missing or refused with those that ld.so takes
-    /// (`Rules::Of292`). With a `--sysroot` root, also each needed name or loader path that ends in `/`
-    /// or `/.` after a file.
+    /// (`Rules::Of293`, `Rules::Of292`). With a `--sysroot` root, also each needed name or loader path
+    /// that ends in `/` or `/.` after a file.
     pub arch_warnings: Vec<String>,
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
     /// standard error too.
@@ -1858,7 +1858,8 @@ fn caches(walk: &Resolution, name: &str, root_info: &ElfInfo, source: &dyn LinkI
             return false;
         }
         let file = at.file_name().unwrap_or_default().as_bytes();
-        if cached_name(file, None, false).is_none() || !arch_fits(source, root, real, root_info) {
+        let is_cached = cached_name(file, None, false).is_some();
+        if !is_cached || !loader_takes(source, root, real, root_info) {
             return false;
         }
         let Ok(Some(info)) = source.read_regular_in(root, real) else {
@@ -3245,7 +3246,7 @@ fn hwcaps_copies(
         .map(|level| hwcaps.join(level.file_name()).join(soname))
         .filter_map(|copy| Some((canonical_in(at.root, &copy)?, copy)))
         .filter(|(real, _)| {
-            let fits = real.is_file() && arch_fits(at.source, at.root, real, at.root_info);
+            let fits = real.is_file() && loader_takes(at.source, at.root, real, at.root_info);
             // Read for a note or a hint only: the walk stages the baseline copy, not this one.
             if Some(real.as_path()) != picked {
                 at.source.release(at.root, real);
@@ -3413,20 +3414,33 @@ fn expand_twice(
 // on Arch. The libc must match the binary, or a foreign one earlier in the default dirs would
 // set the value. The old fixed value follows when it differs, so a library found only there
 // still resolves, and it is the only value when the sysroot holds no fitting libc.so.6
-// (decision-036, option B).
-fn lib_values(sysroot: &Sysroot, root_info: &ElfInfo, source: &dyn LinkInfoSource) -> Vec<String> {
+// (decision-036, option B). `old` takes a libc of another byte order or ARM float type as a match, as
+// 2.9.3 did, and so does a search that finds no better one.
+fn lib_values(
+    sysroot: &Sysroot,
+    root_info: &ElfInfo,
+    source: &dyn LinkInfoSource,
+    old: bool,
+) -> Vec<String> {
     let fallback = if root_info.is_64 { "lib64" } else { "lib" };
     let root = canonical(sysroot.root.path());
-    let glibc = sysroot
+    let mut fitting = sysroot
         .default_dirs
         .iter()
         .filter_map(|dir| canonical_in(&root, &dir.join("libc.so.6")))
-        .find(|libc| libc.is_file() && arch_fits(source, &root, libc, root_info))
-        .and_then(|libc| {
-            let dir = libc.parent()?.strip_prefix(&root).ok()?.to_path_buf();
-            let dir = dir.strip_prefix("usr").unwrap_or(&dir);
-            (!dir.as_os_str().is_empty()).then(|| dir.to_string_lossy().into_owned())
-        });
+        .filter(|libc| libc.is_file() && arch_fits(source, &root, libc, root_info));
+    let takes = |libc: &PathBuf| old || loader_takes(source, &root, libc, root_info);
+    let first = fitting.next();
+    let better = if first.as_ref().is_some_and(takes) {
+        None
+    } else {
+        fitting.find(takes)
+    };
+    let glibc = better.or(first).and_then(|libc| {
+        let dir = libc.parent()?.strip_prefix(&root).ok()?.to_path_buf();
+        let dir = dir.strip_prefix("usr").unwrap_or(&dir);
+        (!dir.as_os_str().is_empty()).then(|| dir.to_string_lossy().into_owned())
+    });
     match glibc {
         Some(value) if value != fallback => vec![value, fallback.to_owned()],
         _ => vec![fallback.to_owned()],
@@ -3651,7 +3665,7 @@ pub(crate) fn hwcaps_baseline(copy: &Path) -> Option<PathBuf> {
 
 /// The value of `$LIB` in the image (see `lib_values`).
 pub(crate) fn lib_value(sysroot: &Sysroot, info: &ElfInfo) -> String {
-    lib_values(sysroot, info, &GoblinSource).swap_remove(0)
+    lib_values(sysroot, info, &GoblinSource, false).swap_remove(0)
 }
 
 /// Whether each needed name of `info` that holds `$ORIGIN` starts with `$ORIGIN/` and has no other
@@ -3820,7 +3834,8 @@ fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &Elf
 }
 
 // `arch_fits`, and glibc's loader takes the byte order and the ARM float type too. Only for the choice
-// between copies: a misfit in these two gets no warning, unless `Rules::Of292` keeps it.
+// between copies: a misfit in these two gets no warning, unless `Rules::Of293` or `Rules::Of292` keeps
+// it.
 fn loader_takes(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
     has_arch(source, root, path, |info| {
         info.has_arch_of(binary) && info.has_abi_of(binary)
