@@ -54,8 +54,9 @@ mod elf;
 const SHARED_CACHE: &str = "share one loader cache";
 // After the path of a library that the image does not have, in the same warning.
 const HERE: &str = " on this machine";
-// In the warning on a dynamic tini that will not start.
+// In the warning on a dynamic tini that may not start: the image lacks a file of it, or has them all.
 const NOT_ADDED: &str = "`pack` did not add them";
+const NOTHING_TO_ADD: &str = "`pack` had nothing to add";
 // How an error ends if the host refused a write (EPERM, EACCES, EROFS). Nothing in the target's own folder
 // is closed to it. As text, because a warning has no error to look at.
 const HOST_REFUSED: [&str; 3] = ["(os error 1)", "(os error 13)", "(os error 30)"];
@@ -1045,7 +1046,12 @@ fn run_in(
         packed.expect("the case packs without tini too");
         check_tini(&without, &image, &report.warnings)?;
     }
-    let refused = report.warnings.iter().any(|w| w.contains(NOT_ADDED));
+    let mut warnings = report.warnings.iter();
+    let refused = warnings.any(|w| {
+        [NOT_ADDED, NOTHING_TO_ADD]
+            .iter()
+            .any(|said| w.contains(said))
+    });
     let mut alone: Vec<_> = opts.add_files.iter().map(|add| &*add.dst).collect();
     alone.extend(refused.then_some(Path::new("/tini")));
     let alone: Vec<_> = alone.iter().filter_map(|at| opened(&image, at)).collect();

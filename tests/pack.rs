@@ -1142,6 +1142,21 @@ fn an_added_library_named_through_a_directory_link_is_the_one_that_another_needs
     assert_eq!(warned(&args_of(&hard)), twice_hard.trim_end());
     let one = format!("{lib}:{lib}");
     assert_eq!(warned(&args_of(&one)), "");
+    // Two hard links that the program needs under their own names: no `SRC` and `DST` give one copy.
+    tree.build("two/libone.so", "int one(void) { return 0; }", &shared);
+    std::fs::hard_link(tree.at("two/libone.so"), tree.at("two/libtwo.so")).unwrap();
+    let main = "void *dlopen(const char *, int); int main(void) { return !dlopen(0, 1); }";
+    let (dir, two) = (format!("-L{}", tree.at("two")), tree.rpath("two"));
+    let needs = ["-Wl,--no-as-needed", &dir, "-lone", "-ltwo", "-ldl", &two];
+    tree.build("app", main, &needs);
+    for name in ["two/libone.so", "two/libtwo.so"] {
+        let (_, _, said) = tree.pack_with(&[], &["--add-binary", &tree.at(name)]);
+        assert!(!said.contains("a second time at"), "{name}: {said}");
+        let both = ["two/libone.so", "two/libtwo.so"]
+            .map(|lib| format!("{}{}", tree.at("rootfs"), tree.at(lib)));
+        assert!(both.iter().all(|lib| Path::new(lib).exists()), "{both:?}");
+    }
+    tree.build_opener("plugin.so", &[]);
     // A copy is another file on the host too.
     std::fs::remove_file(&hard).unwrap();
     std::fs::copy(&lib, &hard).unwrap();

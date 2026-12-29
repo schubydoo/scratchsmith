@@ -778,7 +778,10 @@ fn make_marker_dirs(
         }
         let next = marker_dirs.get(at + 1).filter(|_| made.is_ok());
         let cleaned = unsure.clean_up(root, new.dir, next.map_or(Path::new(""), |next| next.dir));
-        // The first error is the cause.
+        // The first error is the cause. The other one can name a file of the user that has another name now.
+        if let (Err(first), Err(then)) = (&made, &cleaned) {
+            bail!("{first:#}. The cleanup failed too: {then:#}");
+        }
         made?;
         cleaned?;
         applied
@@ -845,9 +848,13 @@ impl Unsure<'_> {
         remove_empty_dirs(root, bytes, &ends)?;
         self.made.first = first.filter(|first| stays(*first));
         if let Some((aside, image, _)) = self.aside.take_if(|(.., end)| !stays(*end)) {
-            aside
-                .put_back()
-                .with_context(|| format!("keeping {}", shown(image.display(), SHOWN_MAX)))?;
+            aside.put_back().with_context(|| {
+                let kept = aside.kept.display();
+                format!(
+                    "keeping {}, which is now {kept}",
+                    shown(image.display(), SHOWN_MAX)
+                )
+            })?;
         }
         Ok(())
     }

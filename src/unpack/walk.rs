@@ -588,9 +588,9 @@ pub(super) fn walk_in_root_at(
                     pending.push_front(part.to_os_string());
                 }
             }
-            // The path itself is no directory, whatever the mode. An entry, a whiteout or the target of
-            // a hard link is right beneath it: the layer is broken, so say so. `settle_links` takes
-            // this error for a name that is gone.
+            // The path itself is no directory, whatever the mode. If an entry, a whiteout or the target
+            // of a hard link is right beneath it, the layer is broken, so say so. `remove_empty_dirs`
+            // passes this error on too, and `settle_links` takes it for a name that is gone.
             _ if last => return Err(Errno::NOTDIR).with_context(opening),
             _ => return Ok(None),
         }

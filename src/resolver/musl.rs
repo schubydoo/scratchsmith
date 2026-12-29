@@ -780,7 +780,7 @@ fn program_origin(root: &Path, path: &Path) -> PathBuf {
     }
 }
 
-// The end of the warnings that advise an absolute directory: that must fit too.
+// The end of a warning on a path that is too long. The absolute directory that it advises must fit.
 fn entry_limit(max: usize) -> String {
     format!(
         " For this library, musl reads an entry of at most {max} bytes, also one with no `$ORIGIN`."

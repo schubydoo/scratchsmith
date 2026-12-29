@@ -583,14 +583,16 @@ impl<'a> Search<'a> {
             return;
         }
         let loads = self.loads;
+        let file = |at: &Path| stager::opened_file(self.image.dest, at);
+        // If the `DST` is the place of a library that a file needs, the image needs both copies.
         let files = loads.files[1..].iter().zip(&loads.twins);
+        let files = files.filter(|((_, dst), twins)| {
+            let added = file(dst);
+            added.is_none() || twins.iter().all(|(twin, _)| file(twin) != added)
+        });
         let pairs = files.flat_map(|((_, dst), twins)| twins.iter().map(move |twin| (dst, twin)));
         for (dst, (twin, source)) in pairs {
-            let file = |at| stager::opened_file(self.image.dest, at);
-            let (Some(added), Some(lib)) = (file(dst), file(twin)) else {
-                continue;
-            };
-            if added == lib || !process.files.contains(&lib) {
+            if file(dst).is_none() || !file(twin).is_some_and(|lib| process.files.contains(&lib)) {
                 continue;
             }
             let (dst, twin) = (printable(dst), printable(twin));

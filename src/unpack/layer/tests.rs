@@ -424,7 +424,7 @@ fn a_marker_directory_that_holds_something_is_not_removed() {
     assert!(dest.join("k").exists() && !dest.join("k/a").exists());
 }
 
-// If the cleanup fails too, the first error is the one that unpack shows.
+// If the cleanup fails too, unpack shows the first error, and then where the lower file is.
 #[test]
 fn a_failed_cleanup_does_not_hide_why_a_marker_directory_failed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -444,6 +444,10 @@ fn a_failed_cleanup_does_not_hide_why_a_marker_directory_failed() {
     assert!(dest.join("f/g").is_file(), "the swap did not run");
     let err = format!("{:#}", result.unwrap_err());
     assert!(err.starts_with(r#"making "f/g": "#), "{err}");
+    let kept = err.split_once(r#". The cleanup failed too: keeping "/f", which is now "#);
+    let kept = kept.unwrap_or_else(|| panic!("{err}")).1;
+    let kept = dest.join(kept.split_once(": ").unwrap().0);
+    assert_eq!(std::fs::read(kept).unwrap(), b"lower");
 }
 
 // TASK-1099. Docker and podman give 0755 to each directory that a layer needs but does not list, also to one
