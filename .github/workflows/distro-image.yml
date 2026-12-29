@@ -3,7 +3,7 @@
 # a_root_from_a_distro_image* test copies debian:bookworm-slim with skopeo and unpacks it. One
 # packs the image's own `id` against that root, one packs an outside arm64 program against the
 # arm64 image, and one picks the arm64 image out of an archive of every architecture. They are
-# #[ignore]d in ci.yml because they need the network and skopeo, so this is the only place they
+# #[ignore]d in ci.yml because they need the network, so this is the only place they
 # run. NOT a required check, but Renovate merges a digest update itself and waits for every check
 # of the PR.
 name: Distro image recipe

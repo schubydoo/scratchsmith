@@ -109,8 +109,8 @@ runner.
 
 - a `cosign` with `sign --signing-config`
 - `cc` with a static libc (`libc.a`), `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
-- `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `openssl`, `setsid`, `sleep`, `syft`,
-  `timeout`, `unshare -r`, `unshare -Urpf --mount-proc` and a `ramfs` mount under `unshare -rm`
+- `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `openssl`, `setsid`, `skopeo`, `sleep`,
+  `syft`, `timeout`, `unshare -r`, `unshare -Urpf --mount-proc` and a `ramfs` mount under `unshare -rm`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
 - the arm64 cross compiler `aarch64-linux-gnu-gcc` (`gcc-aarch64-linux-gnu`) and `qemu-aarch64`
@@ -129,11 +129,14 @@ runner.
 
 </details>
 
-Some things stay optional everywhere, such as `tini`, `grype`, `busybox`, the `registry:2` pull,
+Some things stay optional everywhere, such as `tini`, `busybox`, the `registry:2` pull,
 Docker's containerd image store, the host locale sources and the host's `os-release`. So do the other
 host libraries that some tests borrow, such as `libz.so.1` and `libm.so.6`. The x86_64-only
-`$PLATFORM` CPU-name test skips on other architectures. `skopeo` is optional in the PR suite, but the ignored distro-image
-tests (below) fail without it when the strict gate is on.
+`$PLATFORM` CPU-name test skips on other architectures.
+
+`grype` is optional in the suite jobs, because its database is a large download. The required job
+`pack real tools` has both, and runs the tests in `src/pack/view.rs` and `src/pack/readable.rs` with
+`SCRATCHSMITH_TEST_NO_SKIP=1`. With that variable, each test that skips fails, for an optional tool too.
 
 The strict gate is on if `CI` is set to anything except `0`, `false`, `no`, `off` or an empty value,
 in upper or lower case. If `CI` is set on your machine for another reason, set
@@ -328,7 +331,8 @@ also these:
 - the unit tests of the Python scripts: `python3 -m unittest discover -s scripts`
 - clippy on the fuzz targets (see `fuzz/README.md`)
 - a test of the shell completions
-- `pack real tools`: packs and runs three real third-party tools
+- `pack real tools`: packs and runs three real third-party tools, scans with the real `grype`, and runs
+  the unit tests that need it
 - `pack on Alpine (musl)`: runs the static binary in Alpine, compares its graphs with musl's loader,
   and packs and runs curl with `--ca-certs`
 - the secret scan and CodeQL
