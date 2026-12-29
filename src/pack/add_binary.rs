@@ -745,12 +745,14 @@ impl<'a> Openers<'a> {
             let names = names.map(|name| format!("`{}`", display::escape_for_display(name)));
             let others = after.others.iter();
             let others = others.map(|other| display::printable(&self.added[*other].src));
-            walk.arch_warnings.push(format!(
+            let warning = format!(
                 "{shown} needs {}, which no search finds. A program can open it only after {}, which \
                  brings that",
                 names.collect::<Vec<_>>().join(", "),
                 others.collect::<Vec<_>>().join(" and "),
-            ));
+            );
+            let about = "an added file that needs another one first";
+            walk.arch_warnings.push(resolver::Line::new(about, warning));
             Some(walk)
         });
         let first = walks.next()?;
@@ -1037,11 +1039,14 @@ fn opened_libs(
 }
 
 fn not_opened(mut alone: resolver::Resolution, shown: &str, why: &str) -> resolver::Resolution {
-    alone.arch_warnings.push(format!(
+    let warning = format!(
         "when a program in the image opens {shown}, the loader can fail to load a library that it \
          needs: {why}. The image holds the libraries that a search for this file alone finds. Put a \
          usable copy in a directory that the loader searches first"
-    ));
+    );
+    let about = "an added file whose libraries can fail to load";
+    let warning = resolver::Line::new(about, warning);
+    alone.arch_warnings.push(warning);
     alone
 }
 

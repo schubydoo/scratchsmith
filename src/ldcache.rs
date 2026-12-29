@@ -1318,19 +1318,23 @@ fn make_room(cache: &mut Vec<u8>, end: usize, added: usize) -> Result<()> {
 }
 
 /// The names in `cache` that ld.so for `machine` does not find, although they are there, with `None`,
-/// and those for which it takes the library of another name, with the path of that one. Either can only
-/// be if a name holds a number past a C `int`. A file that is no cache has none.
+/// and those for which it takes the library of another name, with the path of that one. The first can only
+/// be if a name holds a number past a C `int`, and the second also if two names differ only in zeros
+/// before a number, as `lib1.so` and `lib01.so` do. `one_file` says whether two paths of the cache lead
+/// to the same file, which is no wrong library. A file that is no cache has none.
 #[doc(hidden)]
 #[must_use]
-pub fn missed(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
+pub fn missed(
+    cache: &[u8],
+    machine: u16,
+    one_file: impl Fn(&[u8], &[u8]) -> bool,
+) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
     let signed = signed_char(machine);
     // The new format can follow an old one, as in `index`.
     let start = cache.windows(MAGIC.len()).position(|at| at == MAGIC);
     let cache = &cache[start.unwrap_or(cache.len())..];
     let entries = parse(cache).unwrap_or_default();
-    if !entries.iter().any(|e| number_wraps(&e.soname)) {
-        return BTreeMap::new();
-    }
+    let wraps = entries.iter().any(|e| number_wraps(&e.soname));
     let same = |name: &[u8], at: usize| libcmp(name, &entries[at].soname, signed).is_eq();
     // `search_cache` in glibc's dl-cache.c: the first of the entries whose names compare as equal.
     let find = |name: &[u8]| {
@@ -1351,12 +1355,12 @@ pub fn missed(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> 
         None
     };
     // Of those entries, it takes one with hwcaps that the processor has, or else the first without.
-    let other = |name: &[u8], first: usize| {
+    let other = |of: &Entry, first: usize| {
+        let name = &of.soname[..];
         let equal = (first..entries.len()).take_while(|&at| same(name, at));
         for at in equal.filter(|&at| entries[at].fits(machine)) {
             let e = &entries[at];
-            // Two names such as `lib1.so` and `lib01.so` are equal without a long number.
-            if e.soname != name && (number_wraps(name) || number_wraps(&e.soname)) {
+            if e.soname != name && !one_file(&e.path, &of.path) {
                 return Some(e.path.clone());
             }
             let row = HEADER + at * ENTRY;
@@ -1367,14 +1371,29 @@ pub fn missed(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> 
         None
     };
     let mut missed = BTreeMap::new();
-    for e in entries.iter().filter(|e| e.fits(machine)) {
-        let first = find(&e.soname);
-        let other = first.and_then(|first| other(&e.soname, first));
+    // The first entry of each name is the one that the loader takes.
+    let mut seen = HashSet::new();
+    let mut start = 0;
+    for (at, e) in entries.iter().enumerate() {
+        // Without a long number, equal names are neighbors, and the search finds the first one.
+        if !same(&e.soname, start) {
+            start = at;
+        }
+        if !e.fits(machine) || !seen.insert(&e.soname) {
+            continue;
+        }
+        let first = if wraps { find(&e.soname) } else { Some(start) };
+        let other = first.and_then(|first| other(e, first));
         if first.is_none() || other.is_some() {
             missed.insert(e.soname.clone(), other);
         }
     }
     missed
+}
+
+/// Whether the loader reads a number in `name` as another one, because it does not fit a C `int`.
+pub(crate) fn has_long_number(name: &[u8]) -> bool {
+    number_wraps(name)
 }
 
 /// What [`host_cache`] made.
@@ -2022,7 +2041,7 @@ pub(crate) mod tests {
             }
             let made = host_cache(tmp.path(), &["/a".into()], machine, &[], &[3], |c| c).unwrap();
             assert_eq!(parse(&made.cache).unwrap(), made.entries);
-            assert_eq!(missed(&made.cache, machine), BTreeMap::new());
+            assert_eq!(missed(&made.cache, machine, |_, _| false), BTreeMap::new());
         }
     }
 
@@ -3352,7 +3371,7 @@ pub(crate) mod tests {
                 let mut cache = encode(&all).unwrap();
                 rewrite(&mut cache, &all, EM_X86_64, true).unwrap();
                 assert_eq!(cache, encode(&rows).unwrap());
-                assert_eq!(missed(&cache, EM_X86_64), BTreeMap::new());
+                assert_eq!(missed(&cache, EM_X86_64, |_, _| false), BTreeMap::new());
                 let mut cache = with_extension(encode(&all).unwrap());
                 rewrite(&mut cache, &all, EM_X86_64, true).unwrap();
                 assert_eq!(parse(&cache).unwrap(), rows);
@@ -3426,7 +3445,7 @@ pub(crate) mod tests {
         let written = parse(&cache).unwrap();
         assert!(written.len() > all.len(), "{written:?}");
         assert!(all_found(&written), "{written:?}");
-        assert_eq!(missed(&cache, EM_X86_64), BTreeMap::new());
+        assert_eq!(missed(&cache, EM_X86_64, |_, _| false), BTreeMap::new());
         assert_eq!(extension_strings(&cache), EXTENSION);
         for (e, row) in written.iter().zip(cache[HEADER..].as_chunks::<ENTRY>().0) {
             assert!(all.contains(e), "{e:?}");
@@ -3445,7 +3464,7 @@ pub(crate) mod tests {
         let cache = encode(&entries).unwrap();
         let old = [b"ld.so-1.7.0\0\0\0\0\0", &cache[..]].concat();
         for bytes in [&cache, &old] {
-            let missed = missed(bytes, EM_X86_64);
+            let missed = missed(bytes, EM_X86_64, |_, _| false);
             assert!(!missed.is_empty());
             for name in names.map(str::as_bytes) {
                 let found = loader_opens(&entries, name).is_some();
@@ -3454,8 +3473,14 @@ pub(crate) mod tests {
         }
         // No name with such a number, so no search, whatever the order is.
         let plain = ["liba.so", "libb.so", "libc.so"].map(|name| entry(name, "/a", 0x0303));
-        assert_eq!(missed(&encode(&plain).unwrap(), EM_X86_64), BTreeMap::new());
-        assert_eq!(missed(b"no cache", EM_X86_64), BTreeMap::new());
+        assert_eq!(
+            missed(&encode(&plain).unwrap(), EM_X86_64, |_, _| false),
+            BTreeMap::new()
+        );
+        assert_eq!(
+            missed(b"no cache", EM_X86_64, |_, _| false),
+            BTreeMap::new()
+        );
     }
 
     // The two numbers are equal modulo 2^32, so the loader takes the first library for both names.
@@ -3463,7 +3488,7 @@ pub(crate) mod tests {
     fn missed_lists_a_name_for_which_the_loader_takes_another_library() {
         let names = ["libk1.so", "libk4294967297.so"];
         let [one, long] = names.map(|name| entry(name, "/a", 0x0303));
-        let missed = |entries: &[Entry]| missed(&encode(entries).unwrap(), EM_X86_64);
+        let missed = |entries: &[Entry]| missed(&encode(entries).unwrap(), EM_X86_64, |_, _| false);
         for [first, second] in [[&one, &long], [&long, &one]] {
             let entries = [first, second].map(Entry::clone);
             assert_eq!(
@@ -3479,16 +3504,34 @@ pub(crate) mod tests {
         // Two copies of one library, in two directories.
         let twice = [long.clone(), entry(names[1], "/b", 0x0303)];
         assert_eq!(missed(&twice), BTreeMap::new());
-        // These two are equal without a long number, as in any cache.
+        // These two are equal in any cache, with a long number beside them or not.
         let zero = ["libk1.so", "libk01.so", "libz4294967297.so"].map(|n| entry(n, "/a", 0x0303));
-        let mut zero = zero.to_vec();
-        sort(&mut zero, true);
-        assert_eq!(missed(&zero), BTreeMap::new());
+        for count in [2, 3] {
+            let mut zero = zero[..count].to_vec();
+            sort(&mut zero, true);
+            let at = zero
+                .iter()
+                .position(|e| e.soname.starts_with(b"libk"))
+                .unwrap();
+            let (first, second) = (&zero[at], &zero[at + 1]);
+            assert_eq!(loader_opens(&zero, &second.soname), Some(&first.path[..]));
+            let want = BTreeMap::from([(second.soname.clone(), Some(first.path.clone()))]);
+            assert_eq!(missed(&zero), want);
+            // Unless both are one file.
+            let cache = encode(&zero).unwrap();
+            assert_eq!(
+                super::missed(&cache, EM_X86_64, |_, _| true),
+                BTreeMap::new()
+            );
+        }
         // An entry with hwcaps is taken only by a processor that has them, so both can be.
         let mut cache = encode(&[long.clone(), one.clone()]).unwrap();
         cache[HEADER + 16] = 1;
         let want = [(one.soname, Some(long.path)), (long.soname, Some(one.path))];
-        assert_eq!(super::missed(&cache, EM_X86_64), BTreeMap::from(want));
+        assert_eq!(
+            super::missed(&cache, EM_X86_64, |_, _| false),
+            BTreeMap::from(want)
+        );
     }
 
     // Each number is 0 or 2^31, so for each of these names ld.so looks after each other one.

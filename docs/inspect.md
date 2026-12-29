@@ -65,8 +65,9 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
 - For a glibc program with `--sysroot`: a search path entry
   [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by.
 - For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
-  type, all in one line. This comes only if a library of the program is missing or refused with the copies that
-  the loader takes.
+  type, all in one line that names at most 16 of them and what is missing or refused. This comes only if a library
+  of the program is missing or refused with the copies that the loader takes. A line of the same kind says that
+  Scratchsmith keeps an older value for `$LIB`.
 - With `--sysroot`: a needed name, or the loader path of a glibc program, that ends in `/` or `/.` after a file.
   No loader opens such a path.
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
@@ -76,8 +77,12 @@ A line that names 3.0 is a [deprecation](deprecations.md#deprecated-input-shapes
 standard error too.
 
 Some lines are only on standard error, and in no field: the `note:` lines that are only about a
-missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
-a `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
+missing library, the warning about a relative loader path, the warning about a path that cannot be read, and the
+warnings about libraries that a file names in a `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
+
+Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
+more line says how many are left out. Many lines about one thing hide no line about another. The fields
+`warnings` and `notes` still hold all of their own lines.
 
 Each node has these fields:
 

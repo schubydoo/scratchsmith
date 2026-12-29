@@ -744,7 +744,8 @@ fn check(scn: Scenario) -> Vec<String> {
             );
         }
     }
-    resolution.arch_warnings
+    let warnings = resolution.arch_warnings.into_iter();
+    warnings.map(String::from).collect()
 }
 
 // The binary needs a library from the second folder of its search path, and then one that both folders

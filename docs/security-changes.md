@@ -16,6 +16,7 @@ an input since that version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
+| 2.9.4 | `pack` | `--scan-fail-on`: [a Nix database that an I/O error can hide](#nix-database-that-an-io-error-can-hide) | `1` |
 | 2.9.3 | `graph` | With `--sysroot`, a [search path file of musl's loader over 1 MiB](#sysroot-musl-path-file-past-its-limit) | `1` |
 | 2.9.2 | `verify` | [An empty identity or issuer](#an-empty-identity-or-issuer), whatever version of cosign you have | `1` |
 | 2.9.2 | `pack` | `--oci-archive`: a replaced archive that [cannot keep the group or ACL of the old file](#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file) can get fewer permissions | warning |
@@ -533,6 +534,25 @@ image.
   or loses a file.
 - **Also hits:** an image with nothing to find there.
 - **What to do:** set `TMPDIR` to a writable directory with more room.
+
+</details>
+
+<details markdown="1" id="nix-database-that-an-io-error-can-hide">
+<summary markdown="block">
+
+### A Nix database that an I/O error can hide
+
+</summary>
+
+- **Changed in:** 2.9.4
+- **Before:** `pack` looks for Nix databases in the packed files, to check that grype can read them. Through
+  2.9.3, it took a path that gave an I/O error for a missing one, and `--scan-fail-on` could pass.
+- **Now:** the pack exits `1` with the path and the error. This also counts for a `fail-on-severity` in the
+  project's grype configuration. Without a gate, the report has a warning. Each error counts, also "too many
+  open files", except for a missing path, no permission, a name that is too long and links that form a loop.
+- **Also hits:** an image with no Nix database, if the error is in a directory that could hold one.
+- **What to do:** fix the disk or the network share that `$TMPDIR` or the output directory is on, or use
+  another one.
 
 </details>
 

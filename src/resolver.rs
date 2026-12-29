@@ -30,11 +30,11 @@ pub use self::root::{
     canonical_in, locate, locate_in, named_in, only_on_host, open_both_ways, OpenedAt,
 };
 pub(crate) use self::root::{
-    entry_under_root, hold_root, lstat_in, open_dir, open_in, try_canonical_in, under_root,
-    NOT_IN_ROOT,
+    entry_under_root, hold_root, lstat_in, meta_of, note_unread, open_dir, open_in, own_meta_of,
+    tell_unread, try_canonical_in, under_root, Unread, NOT_IN_ROOT,
 };
 #[cfg(test)]
-pub(crate) use self::root::{FORCE_WALK, ROOT_OPENS, WALK_FAILS_AT};
+pub(crate) use self::root::{FORCE_WALK, META_FAILS_AT, ROOT_OPENS, WALK_FAILS_AT};
 
 use self::elf_info::{
     damaged_binary, is_audit, over_copy_limit, parse_elf, starts_elf, two_readings, user_elf_of,
@@ -49,17 +49,16 @@ use self::musl::{resolve_musl, MuslStart};
 #[cfg(test)]
 use self::root::{both_ways, read_bounded, OPENAT2_ERRNO};
 use self::root::{
-    canonical, canonical_by, goes_through_file, open_flags_in, read_bounded_open, walk_links, Way,
-    DEVICE_READ_CAP,
+    canonical, canonical_by, goes_through_file, is_there, open_flags_in, read_bounded_open,
+    walk_links, Way, DEVICE_READ_CAP,
 };
 use crate::display::{escape_for_display, printable, quoted};
 use crate::ldcache::cached_name;
 use anyhow::{bail, Context, Result};
-#[cfg(test)]
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 use std::hash::{BuildHasher, RandomState};
@@ -313,12 +312,12 @@ pub struct Resolution {
     /// Why a soname in `missing` is missing, when the resolver can tell, one line each.
     /// Diagnosis only: nothing here is resolved or staged. Callers print them with
     /// `print_hints`.
-    pub hints: Vec<String>,
+    pub hints: Vec<Line>,
     /// A search-path entry that a library resolved through but ld.so does not search, one
     /// line each. The image still loads the library through its ld.so.cache, so nothing here
     /// changes what resolves or stages. Callers print them with `print_notes`. An entry through a file
     /// (`GapKind::ThroughFile`) is in `arch_warnings`.
-    pub notes: Vec<String>,
+    pub notes: Vec<Line>,
     /// A staged library of another ELF class or machine than the binary, one line each. ld.so will
     /// not load it: it is the only copy found, or the binary names it by path. musl takes the first
     /// file of the name, and refuses it or can crash on it. `pack` prints them with
@@ -328,13 +327,13 @@ pub struct Resolution {
     /// of `MuslWalk::opened_in`. For glibc, also each file outside the `--sysroot` root that `Outside`
     /// refuses while another copy of the name ships, each search path entry through a file
     /// (`GapKind::ThroughFile`) that leads to a library, and one line for all copies that ld.so skips but
-    /// the walk keeps, because a library is missing or refused with those that ld.so takes
-    /// (`Rules::Of292`). With a `--sysroot` root, also each needed name or loader path that ends in `/`
-    /// or `/.` after a file.
-    pub arch_warnings: Vec<String>,
+    /// the walk keeps, or for the old value of `$LIB`, because a library is missing or refused with those
+    /// that ld.so takes (`Rules::Of293`, `Rules::Of292`). With a `--sysroot` root, also each needed name
+    /// or loader path that ends in `/` or `/.` after a file.
+    pub arch_warnings: Vec<Line>,
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
     /// standard error too.
-    pub deprecated: Vec<String>,
+    pub deprecated: Vec<Line>,
     /// Whether one of `deprecated` is of `walk_in_order`: 3.0 refuses the pack if the program cannot
     /// start.
     pub start_refused: bool,
@@ -750,7 +749,7 @@ impl Resolution {
     /// Print each hint as one stderr line, never stdout: stdout carries the `--format json`
     /// report (`COMPATIBILITY.md`).
     pub fn print_hints(&self) {
-        for h in &self.hints {
+        for h in capped(&self.hints, "notes about") {
             crate::stderr::line(format_args!("note: {h}"));
         }
     }
@@ -796,7 +795,7 @@ impl Resolution {
 
     /// Print each note as one stderr line, the way `print_hints` does.
     pub fn print_notes(&self) {
-        for n in &self.notes {
+        for n in capped(&self.notes, "notes about") {
             crate::stderr::line(format_args!("note: {n}"));
         }
     }
@@ -804,8 +803,15 @@ impl Resolution {
     /// Print each of `arch_warnings` as one stderr line. `graph` has them in its report instead, and
     /// prints only `deprecated`.
     pub fn print_arch_warnings(&self) {
-        for w in &self.arch_warnings {
+        for w in capped(&self.arch_warnings, "warnings about") {
             crate::stderr::once(format_args!("warning: {w}"));
+        }
+    }
+
+    /// Print each of `deprecated` as one stderr line, for `graph`.
+    pub fn print_deprecated(&self) {
+        for w in capped(&self.deprecated, "warnings about") {
+            crate::stderr::line(format_args!("warning: {w}"));
         }
     }
 
@@ -818,15 +824,23 @@ impl Resolution {
         }
     }
 
+    // Up to `PRINTED_MAX`. The others are only counted, so they cost no memory.
     fn other_load_warnings(&self) -> Vec<String> {
-        let mut warnings = Vec::new();
+        let (mut warnings, mut limits) = (Vec::new(), Limits::default());
+        let mut add = |types: &str, warning: &dyn Fn() -> String| {
+            if limits.has_room(types) {
+                let warning = warning();
+                limits.took(types, warning.len());
+                warnings.push(warning);
+            }
+        };
         if self.musl.is_some() {
-            return warnings;
+            return Vec::new();
         }
         let held = HeldNames::new(self);
         for (from, object) in &self.objects {
             let loads = &object.other_loads;
-            let mut own = Vec::new();
+            let mut own = HashSet::new();
             for (kind, name) in &loads.entries {
                 let holds = |name: &str| held.hold(from, &object.info, name);
                 let is_held = if is_audit(kind) {
@@ -837,19 +851,23 @@ impl Resolution {
                     // A program is worse off with the library.
                     !loads.program && holds(name)
                 };
-                if !is_held {
-                    push_unique(&mut own, loads.warning(from, kind, name));
+                if !is_held && own.insert((kind, name)) {
+                    let of = if loads.program { " of a program" } else { "" };
+                    add(&format!("{kind}{of}"), &|| loads.warning(from, kind, name));
                 }
             }
-            warnings.append(&mut own);
             if loads.more {
-                warnings.push(format!(
-                    "{} has more than {OTHER_LOADS_MAX} entries of the types DT_AUDIT, DT_DEPAUDIT, \
-                     DT_FILTER and DT_AUXILIARY. Scratchsmith shows no warning for the others",
-                    printable(from)
-                ));
+                add("DT_AUDIT, DT_DEPAUDIT, DT_FILTER or DT_AUXILIARY", &|| {
+                    format!(
+                        "{} has more than {OTHER_LOADS_MAX} entries of the types DT_AUDIT, \
+                         DT_DEPAUDIT, DT_FILTER and DT_AUXILIARY. Scratchsmith shows no warning for the \
+                         others",
+                        printable(from)
+                    )
+                });
             }
         }
+        warnings.extend(limits.left_out("warnings about an entry of the type"));
         warnings
     }
 
@@ -941,6 +959,98 @@ impl Resolution {
             }
         }
     }
+}
+
+/// A warning, note or hint, with what it is about. The lines about one thing have a limit of their own on
+/// stderr, so many of them hide no other line.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Line {
+    // The end of "3 more warnings about". It is never from a file.
+    about: &'static str,
+    text: String,
+}
+
+impl Line {
+    pub(crate) fn new(about: &'static str, text: String) -> Self {
+        Self { about, text }
+    }
+}
+
+impl std::ops::Deref for Line {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl From<Line> for String {
+    fn from(line: Line) -> Self {
+        line.text
+    }
+}
+
+impl<T: AsRef<str>> PartialEq<T> for Line {
+    fn eq(&self, other: &T) -> bool {
+        self.text == other.as_ref()
+    }
+}
+
+// The most text about one thing that goes to stderr, but for the end of the last line. A crafted tree can
+// make any number of long lines. A normal tree gets nowhere near it.
+const PRINTED_MAX: usize = 256 << 10;
+
+// The bytes shown about each thing, and how many lines are left out.
+#[derive(Default)]
+struct Limits(BTreeMap<String, (usize, usize)>);
+
+impl Limits {
+    // Whether one more line about it can be shown. If not, the line counts as left out.
+    fn has_room(&mut self, about: &str) -> bool {
+        let Some((bytes, more)) = self.0.get_mut(about) else {
+            return true;
+        };
+        let has_room = *bytes < PRINTED_MAX;
+        *more += usize::from(!has_room);
+        has_room
+    }
+
+    fn took(&mut self, about: &str, len: usize) {
+        match self.0.get_mut(about) {
+            Some((bytes, _)) => *bytes += len,
+            None => _ = self.0.insert(about.to_owned(), (len, 0)),
+        }
+    }
+
+    fn left_out(self, what: &str) -> impl Iterator<Item = String> + '_ {
+        let lines = self.0.into_iter().filter(|(_, (_, more))| *more > 0);
+        lines.map(move |(about, (_, more))| {
+            format!(
+                "{more} more {what} {about} are left out, because there are too many or they are too \
+                 long"
+            )
+        })
+    }
+}
+
+// The `lines` up to `PRINTED_MAX` for each thing that they are about, and then how many more there are.
+fn capped<'l>(lines: &'l [Line], what: &str) -> Vec<Cow<'l, str>> {
+    let mut limits = Limits::default();
+    let mut shown = Vec::new();
+    for line in lines {
+        if limits.has_room(line.about) {
+            limits.took(line.about, line.len());
+            shown.push(Cow::Borrowed(&*line.text));
+        }
+    }
+    shown.extend(limits.left_out(what).map(Cow::Owned));
+    shown
 }
 
 // The names by which glibc's loader finds a library in the image. It can lack one that the image holds.
@@ -1684,6 +1794,12 @@ fn walk_in_order(
         }
     };
     for (warning, deprecated) in warnings {
+        let about = if deprecated {
+            "a library that only an --include leads to, which 3.0 can refuse,"
+        } else {
+            "a library that only an --include leads to"
+        };
+        let warning = Line::new(about, warning);
         if deprecated {
             merged.start_refused = true;
             merged.deprecated.push(warning.clone());
@@ -1815,7 +1931,8 @@ fn caches(walk: &Resolution, name: &str, root_info: &ElfInfo, source: &dyn LinkI
             return false;
         }
         let file = at.file_name().unwrap_or_default().as_bytes();
-        if cached_name(file, None, false).is_none() || !arch_fits(source, root, real, root_info) {
+        let is_cached = cached_name(file, None, false).is_some();
+        if !is_cached || !loader_takes(source, root, real, root_info) {
             return false;
         }
         let Ok(Some(info)) = source.read_regular_in(root, real) else {
@@ -2714,17 +2831,18 @@ fn from_build(build_includes: &[(String, PathBuf)], name: &str, declared: bool) 
 }
 
 // The hint for one of `build_includes` that names no file.
-fn build_include_hint(name: &str, root: &Path) -> String {
+fn build_include_hint(name: &str, root: &Path) -> Line {
     let place = if is_host(root) {
         ""
     } else {
         " in the --sysroot root"
     };
-    format!(
+    let hint = format!(
         "the --include (or `include` key) path {} is relative, so it is read from the temporary \
          directory of the Go build, and it names no file there. Write an absolute path{place} instead",
         quoted(name)
-    )
+    );
+    Line::new("a relative --include path", hint)
 }
 
 // `walk` from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`,
@@ -3056,12 +3174,7 @@ impl CpuEntry {
 }
 
 // One hint for each CPU-specific copy of a missing bare `soname`.
-fn cpu_copy_hints(
-    soname: &str,
-    object: &GlibcObject,
-    by: Expand,
-    outside: &Outside,
-) -> Vec<String> {
+fn cpu_copy_hints(soname: &str, object: &GlibcObject, by: Expand, outside: &Outside) -> Vec<Line> {
     if !is_bare(soname) || !object.names_cpu() {
         return Vec::new();
     }
@@ -3077,7 +3190,7 @@ fn cpu_copy_hints(
             });
             copies
                 .map(|(name, alt)| {
-                    format!(
+                    let hint = format!(
                         "`{s}` is in {}, which {} names only on an Intel CPU that glibc names \
                          `{name}`. Scratchsmith reads `$PLATFORM` as `x86_64`, as glibc does on \
                          every other x86_64 CPU, so it does not use that copy. Put an `x86_64` \
@@ -3085,7 +3198,8 @@ fn cpu_copy_hints(
                         printable(alt),
                         entry.describe(),
                         printable(&dir)
-                    )
+                    );
+                    Line::new("a copy for some CPUs", hint)
                 })
                 .collect::<Vec<_>>()
         })
@@ -3202,7 +3316,7 @@ fn hwcaps_copies(
         .map(|level| hwcaps.join(level.file_name()).join(soname))
         .filter_map(|copy| Some((canonical_in(at.root, &copy)?, copy)))
         .filter(|(real, _)| {
-            let fits = real.is_file() && arch_fits(at.source, at.root, real, at.root_info);
+            let fits = real.is_file() && loader_takes(at.source, at.root, real, at.root_info);
             // Read for a note or a hint only: the walk stages the baseline copy, not this one.
             if Some(real.as_path()) != picked {
                 at.source.release(at.root, real);
@@ -3270,7 +3384,7 @@ fn hwcaps_hints(
     source: &dyn LinkInfoSource,
     root_info: &ElfInfo,
     root: &Path,
-) -> Vec<String> {
+) -> Vec<Line> {
     if !is_bare(soname) {
         return Vec::new();
     }
@@ -3286,17 +3400,15 @@ fn hwcaps_hints(
         if copies.is_empty() {
             continue;
         }
-        push_unique(
-            &mut hints,
-            format!(
-                "`{s}` is in {} only as a copy built for {}, which ld.so loads only on a CPU \
-                 that supports it. Scratchsmith stages only a baseline build, so the image runs \
-                 on every CPU of its arch. Put a baseline build of `{s}` in {}.",
-                printable(&dir.join(GLIBC_HWCAPS)),
-                hwcaps_levels(&copies),
-                printable(&dir)
-            ),
+        let hint = format!(
+            "`{s}` is in {} only as a copy built for {}, which ld.so loads only on a CPU \
+             that supports it. Scratchsmith stages only a baseline build, so the image runs \
+             on every CPU of its arch. Put a baseline build of `{s}` in {}.",
+            printable(&dir.join(GLIBC_HWCAPS)),
+            hwcaps_levels(&copies),
+            printable(&dir)
         );
+        push_unique(&mut hints, Line::new("a glibc-hwcaps copy", hint));
     }
     hints
 }
@@ -3370,20 +3482,33 @@ fn expand_twice(
 // on Arch. The libc must match the binary, or a foreign one earlier in the default dirs would
 // set the value. The old fixed value follows when it differs, so a library found only there
 // still resolves, and it is the only value when the sysroot holds no fitting libc.so.6
-// (decision-036, option B).
-fn lib_values(sysroot: &Sysroot, root_info: &ElfInfo, source: &dyn LinkInfoSource) -> Vec<String> {
+// (decision-036, option B). `old` takes a libc of another byte order or ARM float type as a match, as
+// 2.9.3 did, and so does a search that finds no better one.
+fn lib_values(
+    sysroot: &Sysroot,
+    root_info: &ElfInfo,
+    source: &dyn LinkInfoSource,
+    old: bool,
+) -> Vec<String> {
     let fallback = if root_info.is_64 { "lib64" } else { "lib" };
     let root = canonical(sysroot.root.path());
-    let glibc = sysroot
+    let mut fitting = sysroot
         .default_dirs
         .iter()
         .filter_map(|dir| canonical_in(&root, &dir.join("libc.so.6")))
-        .find(|libc| libc.is_file() && arch_fits(source, &root, libc, root_info))
-        .and_then(|libc| {
-            let dir = libc.parent()?.strip_prefix(&root).ok()?.to_path_buf();
-            let dir = dir.strip_prefix("usr").unwrap_or(&dir);
-            (!dir.as_os_str().is_empty()).then(|| dir.to_string_lossy().into_owned())
-        });
+        .filter(|libc| libc.is_file() && arch_fits(source, &root, libc, root_info));
+    let takes = |libc: &PathBuf| old || loader_takes(source, &root, libc, root_info);
+    let first = fitting.next();
+    let better = if first.as_ref().is_some_and(takes) {
+        None
+    } else {
+        fitting.find(takes)
+    };
+    let glibc = better.or(first).and_then(|libc| {
+        let dir = libc.parent()?.strip_prefix(&root).ok()?.to_path_buf();
+        let dir = dir.strip_prefix("usr").unwrap_or(&dir);
+        (!dir.as_os_str().is_empty()).then(|| dir.to_string_lossy().into_owned())
+    });
     match glibc {
         Some(value) if value != fallback => vec![value, fallback.to_owned()],
         _ => vec![fallback.to_owned()],
@@ -3608,7 +3733,7 @@ pub(crate) fn hwcaps_baseline(copy: &Path) -> Option<PathBuf> {
 
 /// The value of `$LIB` in the image (see `lib_values`).
 pub(crate) fn lib_value(sysroot: &Sysroot, info: &ElfInfo) -> String {
-    lib_values(sysroot, info, &GoblinSource).swap_remove(0)
+    lib_values(sysroot, info, &GoblinSource, false).swap_remove(0)
 }
 
 /// Whether each needed name of `info` that holds `$ORIGIN` starts with `$ORIGIN/` and has no other
@@ -3723,12 +3848,12 @@ fn real_by(root: &Path, path: &Path, way: &mut Way) -> Option<PathBuf> {
     #[cfg(test)]
     tests::LOOKUPS.set(tests::LOOKUPS.get() + 1);
     if is_host(root) {
-        return path.exists().then(|| path.to_path_buf());
+        return is_there(path).then(|| path.to_path_buf());
     }
     if surely_missing(root, path) {
         return None;
     }
-    canonical_by(root, path, way).filter(|real| real.exists())
+    canonical_by(root, path, way).filter(|real| is_there(real))
 }
 
 // Whether the kernel, asked for the whole `path` in `root` at once, finds that a part of it is missing.
@@ -3777,7 +3902,8 @@ fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &Elf
 }
 
 // `arch_fits`, and glibc's loader takes the byte order and the ARM float type too. Only for the choice
-// between copies: a misfit in these two gets no warning, unless `Rules::Of292` keeps it.
+// between copies: a misfit in these two gets no warning, unless `Rules::Of293` or `Rules::Of292` keeps
+// it.
 fn loader_takes(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
     has_arch(source, root, path, |info| {
         info.has_arch_of(binary) && info.has_abi_of(binary)
@@ -3821,7 +3947,7 @@ fn arch_label(is_64: bool, machine: u16) -> String {
 
 // A warning for each name in `resolution` that ends in `/` or `/.` after a file. No loader opens such a
 // path, nor does the kernel, but the walks find the file in a `--sysroot` root. On the host they do not.
-fn slash_warnings(resolution: &Resolution) -> Vec<String> {
+fn slash_warnings(resolution: &Resolution) -> Vec<Line> {
     let mut warnings = Vec::new();
     if resolution.sysroot.is_host() {
         return warnings;
@@ -3830,11 +3956,12 @@ fn slash_warnings(resolution: &Resolution) -> Vec<String> {
     let interp = resolution.interpreter.as_ref();
     let interp = interp.map(|interp| interp.image_path.to_string_lossy());
     if let Some((interp, end)) = interp.and_then(|interp| Some((interp.clone(), end(&interp)?))) {
-        warnings.push(format!(
+        let warning = format!(
             "the loader path `{}` ends in `{end}` after a file, so the kernel cannot open it and the \
              program cannot start. Link the program with a loader path without that end",
             escape_for_display(&interp)
-        ));
+        );
+        warnings.push(Line::new("a loader path that no loader opens", warning));
     }
     for edge in &resolution.edges {
         let Some(end) = end(&edge.soname).filter(|_| edge.declared && edge.to.is_some()) else {
@@ -3846,7 +3973,10 @@ fn slash_warnings(resolution: &Resolution) -> Vec<String> {
             printable(&edge.from),
             escape_for_display(&edge.soname)
         );
-        push_unique(&mut warnings, warning);
+        push_unique(
+            &mut warnings,
+            Line::new("a needed name that no loader opens", warning),
+        );
     }
     warnings
 }
@@ -4159,9 +4289,11 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
 
 // In the warning for a library of another arch than the binary (TASK-247).
 const REFUSED_LIBRARY: &str = "This is deprecated, and 3.0 will refuse the library.";
+// Of a warning with that text.
+const OTHER_ARCH: &str = "a library of another architecture, which 3.0 will refuse,";
 
 /// Append `item` to `v` unless already present.
-pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
+pub(crate) fn push_unique<T: PartialEq>(v: &mut Vec<T>, item: T) {
     if !v.contains(&item) {
         v.push(item);
     }

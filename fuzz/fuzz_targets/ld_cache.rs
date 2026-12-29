@@ -271,26 +271,22 @@ fn opened<'a>(cache: &'a [Entry], name: &[u8], machine: u16) -> Option<&'a Entry
 
 // Not that nothing is missed: some sets of names have no order in which the loader finds each one.
 fn check_missed(cache: &[u8], entries: &[Entry], machine: u16) {
-    let is_long = |name: &[u8]| {
-        let mut runs = name.split(|b| !b.is_ascii_digit());
-        runs.any(|run| {
-            let run = std::str::from_utf8(run).expect("only digits");
-            !run.is_empty() && run.parse::<i32>().is_err()
-        })
-    };
     let mut want = BTreeMap::new();
     for entry in entries.iter().filter(|e| e.flags == own_type(machine)) {
         let name = &entry.soname;
         match opened(entries, name, machine) {
             None => _ = want.insert(name.clone(), None),
-            // `lib1.so` and `lib01.so` are equal in any cache.
-            Some(other) if other.soname != *name && (is_long(name) || is_long(&other.soname)) => {
+            Some(other) if other.soname != *name => {
                 want.insert(name.clone(), Some(other.path.clone()));
             }
             Some(_) => {}
         }
     }
-    assert_eq!(ldcache::missed(cache, machine), want, "{entries:?}");
+    assert_eq!(
+        ldcache::missed(cache, machine, |_, _| false),
+        want,
+        "{entries:?}"
+    );
 }
 
 // `cache` with the extension that ldconfig writes from glibc 2.33 on.
@@ -601,7 +597,11 @@ fn cache_of(names: Vec<Name>, host: bool, aarch64: bool, before: &[u8]) -> Vec<u
 // Names for which the cache repeats entries, some that the loader misses, and two that it takes for one.
 fn check_long_numbers(host: bool, aarch64: bool, before: &[u8]) {
     let machine = if aarch64 { AARCH64 } else { X86_64 };
-    let missed = |names| ldcache::missed(&cache_of(names, host, aarch64, before), machine);
+    let missed = |names| {
+        ldcache::missed(&cache_of(names, host, aarch64, before), machine, |_, _| {
+            false
+        })
+    };
     let circle = || {
         let numbers = [0, 1_500_000_000, 3_000_000_000].map(Name::Number);
         let plain = [b"liba.so", b"libb.so"].map(|name| Name::Raw(name.to_vec()));

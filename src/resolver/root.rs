@@ -8,8 +8,8 @@
 
 #[cfg(test)]
 use super::tests;
-use super::{is_host, starts_elf, Held, ReadStamp};
-use crate::display::printable;
+use super::{cut_for_display, is_host, starts_elf, Held, ReadStamp};
+use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Context, Result};
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
@@ -275,9 +275,15 @@ thread_local!(pub(crate) static FORCE_WALK: std::cell::Cell<bool> = const { std:
 thread_local!(pub(super) static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
     const { std::cell::Cell::new(None) });
 
-// Set by a test to have the walk of `canonical_in` fail with EIO at this path.
+// Set by a test to have the walk of `canonical_in`, or `is_there`, `meta_of` or `own_meta_of`, fail with
+// EIO at this path.
 #[cfg(test)]
 thread_local!(pub(crate) static WALK_FAILS_AT: std::cell::RefCell<Option<PathBuf>> =
+    const { std::cell::RefCell::new(None) });
+
+// The same for `meta_of` and `own_meta_of` only, so the walk before one of them works.
+#[cfg(test)]
+thread_local!(pub(crate) static META_FAILS_AT: std::cell::RefCell<Option<PathBuf>> =
     const { std::cell::RefCell::new(None) });
 
 fn openat2_fails() -> Option<rustix::io::Errno> {
@@ -435,7 +441,99 @@ pub(super) fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
 // Best-effort real path; falls back to the input if canonicalization fails so a
 // transient error never silently drops a dependency.
 pub(super) fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    let real = std::fs::canonicalize(path).inspect_err(|e| tell_unread(path, e));
+    real.unwrap_or_else(|_| path.to_path_buf())
+}
+
+// `Path::exists`, with `tell_unread`.
+pub(super) fn is_there(path: &Path) -> bool {
+    meta_of(path).is_some()
+}
+
+/// What `path` leads to, or `None` if that is missing or cannot be read, with `tell_unread`.
+pub(crate) fn meta_of(path: &Path) -> Option<std::fs::Metadata> {
+    told(path, std::fs::metadata(path))
+}
+
+/// [`meta_of`] for `path` itself, also if it is a link.
+pub(crate) fn own_meta_of(path: &Path) -> Option<std::fs::Metadata> {
+    told(path, std::fs::symlink_metadata(path))
+}
+
+fn told(path: &Path, meta: std::io::Result<std::fs::Metadata>) -> Option<std::fs::Metadata> {
+    #[cfg(test)]
+    let meta = if fails_at(path) || META_FAILS_AT.with_borrow(|at| at.as_deref() == Some(path)) {
+        Err(rustix::io::Errno::IO.into())
+    } else {
+        meta
+    };
+    meta.inspect_err(|e| tell_unread(path, e)).ok()
+}
+
+/// A path that could not be read, with the error.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unread {
+    pub(crate) path: PathBuf,
+    pub(crate) error: String,
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let shown = escape_for_display(&cut_for_display(&self.path));
+        write!(f, "{shown} cannot be read ({})", self.error)
+    }
+}
+
+// The first path of `tell_unread` since `note_unread` began.
+thread_local!(static UNREAD: std::cell::RefCell<Option<Unread>> =
+    const { std::cell::RefCell::new(None) });
+
+/// What `read` returns, and the first path that it could not read.
+/// Only an error that gets a warning of `tell_unread` counts.
+pub(crate) fn note_unread<T>(read: impl FnOnce() -> T) -> (T, Option<Unread>) {
+    UNREAD.take();
+    let found = read();
+    (found, UNREAD.take())
+}
+
+// The walks take each error for a missing path, but `canonical` keeps the path as given. Some errors do
+// not say that it is missing, such as one of the disk, so the first one of a kind gets a warning. A path
+// that is closed to this user, too long or a loop is an ordinary find in a search.
+pub(crate) fn tell_unread(path: &Path, error: &std::io::Error) {
+    use rustix::io::Errno;
+    let Some(errno) = Errno::from_io_error(error) else {
+        return;
+    };
+    if matches!(
+        errno,
+        Errno::NOENT
+            | Errno::NOTDIR
+            | Errno::ACCESS
+            | Errno::PERM
+            | Errno::NAMETOOLONG
+            | Errno::LOOP
+    ) {
+        return;
+    }
+    let shown = escape_for_display(&cut_for_display(path));
+    UNREAD.with_borrow_mut(|unread| {
+        unread.get_or_insert_with(|| Unread {
+            path: path.to_path_buf(),
+            error: error.to_string(),
+        });
+    });
+    crate::stderr::first_of(
+        &format!("unread {}", errno.raw_os_error()),
+        format_args!(
+            "warning: cannot read {shown} ({error}), so the result can lack a file or hold another copy. \
+             Scratchsmith gives no warning for other paths with this error"
+        ),
+    );
+}
+
+#[cfg(test)]
+fn fails_at(path: &Path) -> bool {
+    WALK_FAILS_AT.with_borrow(|at| at.as_deref() == Some(path))
 }
 
 /// The real path of `path` with `root` taken as `/`, the way a `chroot` into `root` sees it:
@@ -530,7 +628,9 @@ pub(super) fn walk_links(
     stop_in: Option<&Path>,
     way: &mut Way,
 ) -> Option<PathBuf> {
-    try_walk_links(root, rel, stop_in, way).ok().flatten()
+    let walked = try_walk_links(root, rel, stop_in, way);
+    let walked = walked.inspect_err(|e| tell_unread(&root.join(rel), e));
+    walked.ok().flatten()
 }
 
 // The walk of `canonical_in`. With `stop_in`, it returns the first link that it meets inside that
@@ -563,7 +663,7 @@ fn try_walk_links(
         #[cfg(test)]
         tests::PARTS.set(tests::PARTS.get() + 1);
         #[cfg(test)]
-        if WALK_FAILS_AT.with_borrow(|path| path.as_ref() == Some(&at)) {
+        if fails_at(&at) {
             return Err(rustix::io::Errno::IO.into());
         }
         let meta = match std::fs::symlink_metadata(&at) {

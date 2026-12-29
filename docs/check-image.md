@@ -247,6 +247,9 @@ If a tool finds no Nix package, `pack` lets it read the databases once more. For
 fails if `pack` cannot copy a database for that run, or if the run finds packages, fails or loses a file.
 Else the report only warns.
 
+If an I/O error, such as one of the disk, can hide such a database from `pack`, the gate
+[fails too](security-changes.md#nix-database-that-an-io-error-can-hide). Without the gate, the report warns.
+
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
 that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
@@ -571,6 +574,10 @@ happens without one depends on what you asked for:
 A host or a root can have both databases. If this host has no `dpkg-query`, scratchsmith reads only the rpm
 one. The pack then warns, with the same exit code, because the report, the SBOM and the scan can miss the
 dpkg packages. With `dpkg-query`, it reads the dpkg database in place of the rpm one.
+
+An I/O error, such as one of the disk, can hide a database. The default and `report` then warn, and an
+explicit `sbom` or `image` fails as above. This also holds for a hidden dpkg database if scratchsmith reads
+the rpm one. If it reads the dpkg one, a hidden rpm database changes nothing.
 
 A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. With a scan
 gate, the default also prints a [deprecation](deprecations.md#gate-without-package-records). An explicit

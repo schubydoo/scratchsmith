@@ -111,6 +111,18 @@ fn maybe_scan(
              {path} in {dir} ({reason}), so the scan would miss its packages{hint}"
         );
     }
+    if let Some((path, error)) = databases.unread() {
+        let (path, place) = (display::printable(&path), output::shown_place(rootfs));
+        let why = format!(
+            "{path} in the image cannot be read ({error}), so the scan can miss the packages of a Nix \
+             database. The files of the image are in {place}: check the disk or the network share \
+             there, or use another directory"
+        );
+        if req.gate().is_some() {
+            bail!("--scan-fail-on cannot pass this pack: {why}");
+        }
+        warnings.push(why);
+    }
     let (summary, own_limit, loss) = supplychain::run_grype(rootfs)?;
     if let Some(why) = readers
         .blocked
@@ -2755,6 +2767,10 @@ mod tests {
         object_of(&res, &lib);
     }
 
+    fn line(text: &str) -> resolver::Line {
+        resolver::Line::new("a test", text.to_string())
+    }
+
     #[test]
     fn an_added_binarys_libraries_join_the_resolution_once() {
         let lib = |soname: &str, path: &str| resolver::ResolvedLib {
@@ -2772,7 +2788,7 @@ mod tests {
                 lib("libtinfo.so.6", "/lib/libtinfo.so.6"),
             ],
             missing: vec!["libgone.so.1".to_string(), "libnew.so.2".to_string()],
-            notes: vec!["a note".to_string()],
+            notes: vec![line("a note")],
             ..Default::default()
         };
         into.merge(theirs);
@@ -2796,15 +2812,15 @@ mod tests {
         };
         let mut into = resolver::Resolution {
             edges: vec![edge("/bin/main", "libc.so.6")],
-            hints: vec!["our hint".to_string()],
-            arch_warnings: vec!["our warning".to_string()],
+            hints: vec![line("our hint")],
+            arch_warnings: vec![line("our warning")],
             elf_types: [(PathBuf::from("/lib/libshared.so.1"), 3)].into(),
             ..Default::default()
         };
         let theirs = resolver::Resolution {
             edges: vec![edge("/bin/added", "libz.so.1")],
-            hints: vec!["their hint".to_string()],
-            arch_warnings: vec!["their warning".to_string()],
+            hints: vec![line("their hint")],
+            arch_warnings: vec![line("their warning")],
             elf_types: [
                 (PathBuf::from("/lib/libshared.so.1"), 2),
                 (PathBuf::from("/lib/libz.so.1"), 3),
@@ -3041,6 +3057,60 @@ mod tests {
         assert!(upx_supplychain_deprecation(&project).is_some());
         let err = refuse_upx_scan_gate_on_go(&go, &both).unwrap_err();
         assert!(err.to_string().contains("for a Go program"), "{err}");
+    }
+
+    // decision-285. The child runs with a grype that finds nothing.
+    #[test]
+    fn a_gate_does_not_pass_a_tree_where_an_io_error_can_hide_a_nix_database() {
+        use crate::supplychain::Severity::{High, Low};
+        const CHILD: &str = "SCRATCHSMITH_TEST_NIX_UNREAD";
+        if let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) {
+            for (fail_on, project_fail_on) in [(Some(High), None), (None, Some(Low)), (None, None)]
+            {
+                let scan = Some(ScanRequest {
+                    fail_on,
+                    project_fail_on,
+                });
+                let opts = PackOptions {
+                    scan,
+                    ..PackOptions::default()
+                };
+                let databases = NixDatabases::of(&dir);
+                let mut warnings = Vec::new();
+                resolver::WALK_FAILS_AT.set(Some(dir.join("nix")));
+                let readers = Readers::of(&opts);
+                let found = maybe_scan(&dir, &databases, scan.as_ref(), readers, &mut warnings);
+                resolver::WALK_FAILS_AT.set(None);
+                let why = "/nix/var/nix/db/db.sqlite in the image cannot be read (Input/output error (os error \
+                           5)), so the scan can miss the packages of a Nix database. The files of the image \
+                           are in ";
+                // Not the private directory of the tree.
+                let place = dir.parent().and_then(Path::parent).unwrap();
+                let place = format!("{}: check the disk", place.display());
+                let why = format!("{why}{place}");
+                if fail_on.or(project_fail_on).is_some() {
+                    let err = found.unwrap_err().to_string();
+                    let gate = format!("--scan-fail-on cannot pass this pack: {why}");
+                    assert!(err.starts_with(&gate), "{err}");
+                } else {
+                    assert!(found.unwrap().is_some());
+                    assert_eq!(warnings.len(), 1, "{warnings:?}");
+                    assert!(warnings[0].starts_with(&why), "{warnings:?}");
+                }
+            }
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(tree.join("nix/var/nix/db")).unwrap();
+        std::fs::write(tree.join("nix/var/nix/db/db.sqlite"), "x").unwrap();
+        let script = "#!/bin/sh\necho '{\"matches\":[]}'\n";
+        crate::test_support::write_program(&dir.join("grype"), script);
+        let test =
+            "pack::tests::a_gate_does_not_pass_a_tree_where_an_io_error_can_hide_a_nix_database";
+        crate::test_support::rerun(test, [(CHILD, tree), ("PATH", dir)])
+            .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     }
 
     #[test]
@@ -4168,7 +4238,12 @@ mod tests {
             let (start, _) = read_binary(&program, &program, &opts).unwrap();
             let there = ["../../lib/libthere.so".to_owned()];
             let walked = resolver::resolve_start(&start, &opts.sysroot(), &there).unwrap();
-            let hint = walked.hints.join(" ");
+            let hint = walked
+                .hints
+                .iter()
+                .map(|hint| &**hint)
+                .collect::<Vec<_>>()
+                .join(" ");
             assert!(hint.contains("Write an absolute path"), "{n}: {hint}");
             assert_eq!(hint.contains("in the --sysroot root"), n == 1, "{hint}");
             if n == 1 {

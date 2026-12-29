@@ -31,9 +31,7 @@ pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraph
     resolution.print_hints();
     // Not `print_arch_warnings`: the report has those. A deprecation goes to standard error too.
     // The notes are in both.
-    for warning in &resolution.deprecated {
-        crate::stderr::line(format_args!("warning: {warning}"));
-    }
+    resolution.print_deprecated();
     resolution.print_notes();
     resolution.print_other_loads();
     Ok(report(&real, resolution))
@@ -110,14 +108,15 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         warnings: warnings(&resolution),
         missing_shown: resolution.missing_for_display(),
         missing: resolution.missing,
-        notes: resolution.notes,
+        notes: resolution.notes.into_iter().map(String::from).collect(),
     }
 }
 
 // The arch warnings, in the words of `pack`. Then a warning for each needed name found as written
 // whose `$` token the loader expands: it does not open the file that the graph shows.
 fn warnings(resolution: &Resolution) -> Vec<String> {
-    let mut warnings = resolution.arch_warnings.clone();
+    let warnings = resolution.arch_warnings.iter();
+    let mut warnings: Vec<String> = warnings.map(ToString::to_string).collect();
     for (edge, paths, named) in resolution.opened_elsewhere() {
         let paths: Vec<_> = paths[..named].iter().map(|p| p.to_string_lossy()).collect();
         let verb = if resolver::is_bare(&paths[0]) {

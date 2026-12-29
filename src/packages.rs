@@ -404,7 +404,7 @@ pub(crate) fn link_to_host(db: Option<&Database>, root: &Path) -> Option<(PathBu
 /// Whether `root` holds a dpkg or rpm database, and not only the directory of one.
 pub(crate) fn holds_database(root: &Path) -> bool {
     let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
-    let dpkg = under("var/lib/dpkg/status").and_then(|status| std::fs::metadata(status).ok());
+    let dpkg = under("var/lib/dpkg/status").and_then(|status| crate::resolver::meta_of(&status));
     let mut rpm = RPM_DB_DIRS.iter().filter_map(|dir| under(dir));
     dpkg.is_some_and(|m| m.len() > 0) || rpm.any(|dir| !db_copy::rpm_main_files(&dir).is_empty())
 }
@@ -458,14 +458,15 @@ fn unread_database(
 ) -> Option<(&'static str, &'static str)> {
     let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
     let dpkg = under("var/lib/dpkg/status")
-        .and_then(|status| std::fs::metadata(status).ok())
+        .and_then(|status| crate::resolver::meta_of(&status))
         .is_some_and(|m| m.len() > 0);
     if dpkg && !runs("dpkg-query") {
         return Some(("dpkg", "dpkg-query"));
     }
     let rpm = RPM_DB_DIRS
         .iter()
-        .any(|dir| under(dir).is_some_and(|d| d.is_dir()));
+        .filter_map(|dir| crate::resolver::meta_of(&under(dir)?))
+        .any(|dir| dir.is_dir());
     if rpm && !runs("rpm") {
         return Some(("rpm", "rpm"));
     }
@@ -483,7 +484,7 @@ fn dpkg_available_in(root: &Path) -> bool {
     // carry the `dpkg` tool, and its files are rpm's.
     let admin = admin_dir(root);
     let known = crate::resolver::canonical_in(root, &admin.join("status"))
-        .and_then(|status| std::fs::metadata(status).ok())
+        .and_then(|status| crate::resolver::meta_of(&status))
         .is_some_and(|m| m.len() > 0);
     // A database that `database_in_root` refuses still counts, as `database_in` says.
     (known || database_in_root(root, &admin, "dpkg-query").is_err()) && tool_runs("dpkg-query")
@@ -2374,6 +2375,39 @@ mod tests {
         let err = format!("{err:#}");
         assert!(err.contains("format"), "{err}");
         assert!(!err.contains("stray.list"), "{err}");
+    }
+
+    // decision-285. Each check of a database file, where the walk to the file works.
+    #[test]
+    fn each_check_of_a_database_tells_of_an_io_error() {
+        use crate::resolver::{note_unread, META_FAILS_AT};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &std::fs::canonicalize(tmp.path()).unwrap();
+        let (status, rpm) = (root.join("var/lib/dpkg/status"), root.join("var/lib/rpm"));
+        let main = rpm.join("rpmdb.sqlite");
+        for file in [&status, &main] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        let checks: [(&str, &Path, &dyn Fn()); 6] = [
+            ("available", &status, &|| _ = dpkg_available_in(root)),
+            ("holds", &status, &|| _ = holds_database(root)),
+            ("unread", &status, &|| _ = unread_database(root, |_| true)),
+            ("unread", &rpm, &|| _ = unread_database(root, |_| true)),
+            ("main files", &main, &|| _ = db_copy::rpm_main_files(&rpm)),
+            ("copy", &main, &|| {
+                _ = db_copy::DbCopy::new(Manager::Rpm, root, &rpm, &[]);
+            }),
+        ];
+        for (name, at, check) in checks {
+            assert_eq!(note_unread(check).1, None, "{name}");
+            META_FAILS_AT.set(Some(at.to_path_buf()));
+            let unread = note_unread(check).1;
+            META_FAILS_AT.set(None);
+            let why = format!("{} cannot be read (", at.display());
+            let told = unread.map(|unread| unread.to_string());
+            assert!(told.is_some_and(|u| u.starts_with(&why)), "{name}");
+        }
     }
 
     #[test]

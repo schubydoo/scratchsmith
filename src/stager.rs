@@ -2850,7 +2850,13 @@ fn generate_ld_cache_for(
     }
     if let Ok(body) = std::fs::read(&cache) {
         let machine = foreign.unwrap_or_else(crate::resolver::host_machine);
-        warnings.extend(missed_warnings(&crate::ldcache::missed(&body, machine)));
+        let real = |path: &[u8]| {
+            let path = Path::new(std::ffi::OsStr::from_bytes(path));
+            crate::resolver::canonical_in(dest, &under(dest, path))
+        };
+        let one_file = |a: &[u8], b: &[u8]| real(a).is_some_and(|a| Some(a) == real(b));
+        let missed = crate::ldcache::missed(&body, machine, one_file);
+        warnings.extend(missed_warnings(&missed));
     }
     crate::verbose::line(|| {
         let shown: Vec<_> = cached.iter().map(|d| d.display().to_string()).collect();
@@ -2859,8 +2865,8 @@ fn generate_ld_cache_for(
     Ok(warnings)
 }
 
-// One warning for the names that the loader does not find, and one for those of which it opens another
-// library.
+// One warning for the names that the loader does not find, and two for those of which it opens another
+// library: with a long number, and with zeros before a number.
 fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
     const SHOWN: usize = 10;
     let quoted = |bytes: &[u8]| crate::display::quoted(&String::from_utf8_lossy(bytes));
@@ -2871,11 +2877,18 @@ fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
         };
         format!("{}{more}", names[..names.len().min(SHOWN)].join(", "))
     };
-    let (mut absent, mut taken) = (Vec::new(), Vec::new());
+    let (mut absent, mut taken, mut zeros) = (Vec::new(), Vec::new(), Vec::new());
     for (name, other) in missed {
         match other {
             None => absent.push(quoted(name)),
-            Some(path) => taken.push(format!("{} for {}", quoted(path), quoted(name))),
+            Some(path) => {
+                let file = path.rsplit(|b| *b == b'/').next().unwrap_or_default();
+                let is_long = [name, file]
+                    .into_iter()
+                    .any(crate::ldcache::has_long_number);
+                let list = if is_long { &mut taken } else { &mut zeros };
+                list.push(format!("{} for {}", quoted(path), quoted(name)));
+            }
         }
     }
     let why = "It reads a number above 2147483647 in a library name as another number.";
@@ -2894,6 +2907,15 @@ fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
              /etc/ld.so.cache: {}. {why} A program that finds one of these names only there can get \
              the wrong library. {then}",
             list(taken)
+        ));
+    }
+    if !zeros.is_empty() {
+        warnings.push(format!(
+            "the loader can take another library than the one with the name from the image's \
+             /etc/ld.so.cache: {}. Two names that differ only in zeros before a number, such as \
+             lib1.so and lib01.so, are one name for it. A program that finds one of these names only \
+             there can get the wrong library. Give one of the two libraries another name",
+            list(zeros)
         ));
     }
     warnings

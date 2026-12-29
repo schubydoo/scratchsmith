@@ -209,6 +209,45 @@ fn nothing_to_read(
     }
 }
 
+// Whether `root` has an apk database, and else the database that this host has no tool for, with the tool.
+fn unsupported(root: &Path) -> (bool, Option<(&'static str, &'static str)>) {
+    let apk = resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
+        .is_some_and(|db| resolver::meta_of(&db).is_some());
+    let no_tool = (!apk).then(|| packages::unread_database_in(root));
+    (apk, no_tool.flatten())
+}
+
+// The warning, or the error of an explicit `sbom` or `image`, when there is no database to read: `apk`,
+// the database that this host has no tool for, and `link` say why. `unread` got its own warning.
+fn no_database(
+    selection: PackagesSelection,
+    root: &Path,
+    (apk, no_tool, link): (bool, Option<(&str, &str)>, Option<String>),
+    unread: bool,
+    readers: &mut Readers,
+) -> Result<Option<String>> {
+    let whose = database_owner(root);
+    let Some((db, tool)) = no_tool else {
+        // With one that cannot be read, "no database" can be wrong.
+        if unread && !apk && link.is_none() {
+            return Ok(None);
+        }
+        return nothing_to_read(selection, apk, &whose, link, readers);
+    };
+    let why = format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
+    if selection.requires_records() {
+        let asked = selection.records_label();
+        bail!("{}", missing_tool_error(asked, &why, tool));
+    }
+    // The empty directory of an rpm database hides no package.
+    if !selection.explicit && selection.sbom && packages::holds_database(root) {
+        readers.warn_of_no_tool(db, tool, root);
+    }
+    Ok(selection.explicit.then(|| {
+        format!("--packages: {why}, so the report names no packages. Install {tool} on this host")
+    }))
+}
+
 // What a lookup in `database` does not see, each a warning: a dpkg database beside it, and what is behind
 // the link that `link` names.
 fn left_out(database: &packages::Database, root: &Path, link: Option<String>) -> Vec<String> {
@@ -256,8 +295,10 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //   the link;
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
-//   carries the package data, and shipping one without it would look the same from outside. A
-//   damaged rpm database that names no package only warns, with the same deprecation under a gate;
+//   carries the package data, and shipping one without it would look the same from outside. That
+//   includes a database that an I/O error hides, also a dpkg one beside an rpm one that is read
+//   (decision-285). Beside a dpkg one that is read, a hidden rpm one changes nothing. A damaged rpm
+//   database that names no package only warns, with the same deprecation under a gate;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
 //   rpm 4.11 goes quietly, if there is no scan gate and no limit of grype's own; any other cause
@@ -289,32 +330,32 @@ pub(super) fn lookup_owners(
         return Ok((selection, None));
     }
     let asked = selection.records_label();
-    let database = database();
+    let ((database, other), unread) = resolver::note_unread(|| {
+        let database = database();
+        let other = database.is_none().then(|| unsupported(root));
+        (database, other)
+    });
+    if let Some(unread) = &unread {
+        let why = format!("{unread}, so the package lookup can miss packages");
+        if selection.requires_records() {
+            bail!(
+                "--packages {asked}: {why}. Fix the cause, or remove {asked} from --packages to pack \
+                 without it"
+            );
+        }
+        warnings.push(format!("--packages: {why}"));
+    }
     let link = link_to_host(database.as_ref(), root);
     let Some(database) = database else {
-        let apk = resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
-            .is_some_and(|db| db.exists());
-        let whose = database_owner(root);
-        let unread = (!apk).then(|| packages::unread_database_in(root)).flatten();
-        if let Some((db, tool)) = unread {
-            let why =
-                format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
-            if selection.requires_records() {
-                bail!("{}", missing_tool_error(asked, &why, tool));
-            }
-            // The empty directory of an rpm database hides no package.
-            if !selection.explicit && selection.sbom && packages::holds_database(root) {
-                readers.warn_of_no_tool(db, tool, root);
-            }
-            if selection.explicit {
-                warnings.push(format!(
-                    "--packages: {why}, so the report names no packages. Install {tool} on this \
-                     host"
-                ));
-            }
-            return Ok((selection, None));
-        }
-        warnings.extend(nothing_to_read(selection, apk, &whose, link, readers)?);
+        let (apk, no_tool) = other.unwrap_or_default();
+        let why_none = (apk, no_tool, link);
+        warnings.extend(no_database(
+            selection,
+            root,
+            why_none,
+            unread.is_some(),
+            readers,
+        )?);
         return Ok((selection, None));
     };
     let damaged = database.damaged.as_deref();
@@ -641,6 +682,119 @@ esac"#;
                 panic!("{tools:?}: {}", String::from_utf8_lossy(&out.stderr))
             });
         }
+    }
+
+    const UNREAD: &str = "SCRATCHSMITH_TEST_UNREAD_DATABASE";
+
+    // The child half of the test below, which sets PATH.
+    #[test]
+    fn looks_where_a_database_cannot_be_read() {
+        use crate::packages::PackagesOutput::{Image, Report, Sbom};
+        use crate::resolver::WALK_FAILS_AT;
+        let Some(dir) = std::env::var_os(UNREAD).map(PathBuf::from) else {
+            return;
+        };
+        let (root, host) = (dir.join("root"), Path::new("/"));
+        let rpm = dir.join("rpm");
+        let in_root = root.join(rpm.strip_prefix("/").unwrap());
+        let tools = dir.join("tools");
+        for db in [&rpm, &in_root] {
+            std::fs::create_dir_all(db).unwrap();
+            std::fs::write(db.join("rpmdb.sqlite"), "x").unwrap();
+        }
+        let status = "var/lib/dpkg/status";
+        for in_root in ["var/lib/dpkg", "lib/apk/db"] {
+            std::fs::create_dir_all(root.join(in_root)).unwrap();
+        }
+        let ask = |root: &Path, at: Option<PathBuf>, outputs: Option<&[_]>| {
+            let selection = outputs.map_or_else(PackagesSelection::default, |outputs| {
+                PackagesSelection::from_outputs(outputs).unwrap()
+            });
+            let mut warnings = Vec::new();
+            WALK_FAILS_AT.set(at);
+            let database = || packages::database_in(root, &[], false);
+            let readers = &mut readers(true, true);
+            let found = lookup_owners(&[], &[], selection, root, database, readers, &mut warnings);
+            WALK_FAILS_AT.set(None);
+            let found = found.map(|(_, owners)| owners.is_some());
+            (found.map_err(|e| e.to_string()), warnings)
+        };
+        let told = |root: &Path, at: PathBuf, finds: bool| {
+            let why = format!("{} cannot be read (", at.display());
+            for (outputs, asked) in [(Sbom, "sbom"), (Image, "image")] {
+                let (found, _) = ask(root, Some(at.clone()), Some(&[Report, outputs]));
+                let err = found.unwrap_err();
+                assert!(
+                    err.starts_with(&format!("--packages {asked}: {why}")),
+                    "{err}"
+                );
+                assert!(
+                    err.contains(&format!("remove {asked} from --packages")),
+                    "{err}"
+                );
+            }
+            for outputs in [None, Some(&[Report][..])] {
+                let (found, warnings) = ask(root, Some(at.clone()), outputs);
+                assert_eq!(found, Ok(finds), "{at:?}");
+                // This host can have a dpkg database too, which nothing reads here.
+                let why = format!("--packages: {why}");
+                assert!(warnings.iter().any(|w| w.starts_with(&why)), "{warnings:?}");
+            }
+        };
+        // No tool, so no database.
+        told(&root, root.join(status), false);
+        told(&root, root.join("lib/apk/db/installed"), false);
+        // A database of rpm, beside a dpkg one that cannot be read.
+        std::fs::rename(dir.join("rpm.sh"), tools.join("rpm")).unwrap();
+        for root in [&*root, host] {
+            assert_eq!(ask(root, None, Some(&[Sbom])).0, Ok(true), "{root:?}");
+            told(root, root.join(status), true);
+        }
+        // The one of rpm.
+        told(host, rpm.clone(), false);
+        told(&root, in_root.clone(), false);
+        // This rpm finds a package in each database.
+        told(&root, in_root.join("rpmdb.sqlite"), true);
+        // dpkg's comes first, so nothing is missing beside it.
+        std::fs::rename(dir.join("dpkg.sh"), tools.join("dpkg-query")).unwrap();
+        std::fs::write(root.join(status), "x").unwrap();
+        let (found, warnings) = ask(&root, Some(in_root), Some(&[Sbom]));
+        assert_eq!((found, warnings), (Ok(true), vec![]));
+    }
+
+    #[test]
+    fn an_apk_database_that_cannot_be_read_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let installed = root.join("lib/apk/db/installed");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "x").unwrap();
+        assert_eq!(resolver::note_unread(|| unsupported(&root).0), (true, None));
+        resolver::META_FAILS_AT.set(Some(installed));
+        let (_, unread) = resolver::note_unread(|| unsupported(&root));
+        resolver::META_FAILS_AT.set(None);
+        let told = unread.unwrap().to_string();
+        assert!(told.contains("installed cannot be read ("), "{told}");
+    }
+
+    // decision-285
+    #[test]
+    fn a_package_database_that_an_io_error_hides_fails_what_asked_for_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(dir.join("tools")).unwrap();
+        // The child has no `cat`, which `write_program` needs.
+        let rpm = format!(
+            "#!/bin/sh\ncase \"$1\" in --eval) echo '{}/rpm' ;; *) echo rpm ;; esac\n",
+            dir.display()
+        );
+        for (tool, script) in [("rpm.sh", &*rpm), ("dpkg.sh", "#!/bin/sh\n")] {
+            crate::test_support::write_program(&dir.join(tool), script);
+        }
+        let envs = [(UNREAD, dir.clone()), ("PATH", dir.join("tools"))];
+        let test = "pack::package_lookup::tests::looks_where_a_database_cannot_be_read";
+        crate::test_support::rerun(test, envs)
+            .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     }
 
     // Under `--sysroot` the database is the root's: a root with none is named as the one

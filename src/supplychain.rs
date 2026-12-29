@@ -568,7 +568,8 @@ pub struct NixDatabase {
 /// The Nix databases of a tree. The tree is walked once, when they are first asked for.
 pub struct NixDatabases {
     tree: PathBuf,
-    all: OnceCell<Vec<NixFile>>,
+    // With what `note_unread` gave for the walk.
+    all: OnceCell<(Vec<NixFile>, Option<crate::resolver::Unread>)>,
 }
 
 struct NixFile {
@@ -589,22 +590,49 @@ impl NixDatabases {
     }
 
     fn all(&self) -> &[NixFile] {
-        self.all.get_or_init(|| {
+        &self.walked().0
+    }
+
+    /// The first path in the image that an I/O error hides, with the error. A Nix database can be there.
+    #[must_use]
+    pub fn unread(&self) -> Option<(PathBuf, &str)> {
+        let crate::resolver::Unread { path, error } = self.walked().1.as_ref()?;
+        let path = path.strip_prefix(&self.tree).unwrap_or(path);
+        Some((Path::new("/").join(path), error))
+    }
+
+    fn walked(&self) -> &(Vec<NixFile>, Option<crate::resolver::Unread>) {
+        let walk = || {
+            // An error in the middle of a directory names no path.
+            let tell = |at: Option<&Path>, error: Option<&std::io::Error>| {
+                if let Some(error) = error {
+                    crate::resolver::tell_unread(at.unwrap_or(&self.tree), error);
+                }
+            };
             // grype finds one at any depth, and the first also behind a link to a directory.
-            let below = crate::walk(&self.tree).into_iter().filter_map(Result::ok);
+            let below = crate::walk(&self.tree).into_iter();
+            let below = below.filter_map(|entry| {
+                let entry = entry.inspect_err(|e| tell(e.path(), e.io_error()));
+                #[cfg(test)]
+                if tests::list_fails(entry.as_ref().ok()?.path(), tell) {
+                    return None;
+                }
+                entry.ok()
+            });
             let below = below.map(walkdir::DirEntry::into_path);
             let first = self.tree.join(NIX_DATABASE);
             let found = below.filter(|path| path.ends_with(NIX_DATABASE) && *path != first);
             let all = std::iter::once(first.clone()).chain(found);
             let files = all.filter_map(|path| {
                 let file = crate::resolver::canonical_in(&self.tree, &path)?;
-                let meta = std::fs::symlink_metadata(&file).ok()?;
+                let meta = crate::resolver::own_meta_of(&file)?;
                 let path = path.strip_prefix(&self.tree).ok()?.to_path_buf();
                 let size = meta.len();
                 meta.is_file().then_some(NixFile { path, file, size })
             });
             files.collect()
-        })
+        };
+        self.all.get_or_init(|| crate::resolver::note_unread(walk))
     }
 
     /// One that does not fit in `$TMPDIR`, or any if nothing can be written there. grype reads a copy
@@ -1708,6 +1736,22 @@ mod tests {
     use super::*;
     use std::fmt::Write as _;
 
+    // Has the walk of a tree fail with EIO at this path. The error names the path if the flag is set.
+    thread_local!(static LIST_FAILS_AT: std::cell::RefCell<Option<(PathBuf, bool)>> =
+        const { std::cell::RefCell::new(None) });
+
+    pub(super) fn list_fails(
+        path: &Path,
+        tell: impl Fn(Option<&Path>, Option<&std::io::Error>),
+    ) -> bool {
+        let named =
+            LIST_FAILS_AT.with_borrow(|at| at.as_ref().filter(|at| at.0 == path).map(|at| at.1));
+        if let Some(named) = named {
+            tell(named.then_some(path), Some(&rustix::io::Errno::IO.into()));
+        }
+        named.is_some()
+    }
+
     #[test]
     fn syft_args_encode_source_and_format() {
         let args = syft_args(
@@ -2002,6 +2046,47 @@ mod tests {
         for (name, dir, size) in [("fits", "nix/var/nix/db", 4096), ("other", "var/db", huge)] {
             let root = tree(name, dir, size);
             assert_eq!(NixDatabases::of(&root).without_copy(), None, "{name}");
+        }
+    }
+
+    // decision-285
+    #[test]
+    fn a_path_that_can_hide_a_nix_database_is_named() {
+        use crate::resolver::WALK_FAILS_AT;
+        const EIO: &str = "Input/output error (os error 5)";
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        for dir in ["nix/var/nix/db", "a/nix/var/nix/db"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("db.sqlite"), "x").unwrap();
+        }
+        // No I/O error.
+        std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+        let databases = NixDatabases::of(&root);
+        assert_eq!((databases.all().len(), databases.unread()), (2, None));
+        let first = "nix/var/nix/db/db.sqlite";
+        let deep = "a/nix/var/nix/db/db.sqlite";
+        for (at, named) in [("nix", first), (first, first), (deep, deep)] {
+            let databases = NixDatabases::of(&root);
+            WALK_FAILS_AT.set(Some(root.join(at)));
+            let unread = databases.unread();
+            WALK_FAILS_AT.set(None);
+            assert_eq!(unread, Some((Path::new("/").join(named), EIO)));
+            assert_eq!(databases.all().len(), 1, "{at}");
+        }
+        // The file itself, after the walk to it.
+        let databases = NixDatabases::of(&root);
+        crate::resolver::META_FAILS_AT.set(Some(root.join(deep)));
+        let unread = databases.unread();
+        crate::resolver::META_FAILS_AT.set(None);
+        assert_eq!(unread, Some((Path::new("/").join(deep), EIO)));
+        // The walk of the tree itself. An error in the middle of a directory names no path.
+        for (named, shown) in [(true, "/a/nix"), (false, "/")] {
+            let databases = NixDatabases::of(&root);
+            LIST_FAILS_AT.set(Some((root.join("a/nix"), named)));
+            let unread = databases.unread();
+            LIST_FAILS_AT.set(None);
+            assert_eq!(unread, Some((shown.into(), EIO)));
         }
     }
 

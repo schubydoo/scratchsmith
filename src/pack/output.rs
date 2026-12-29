@@ -974,12 +974,32 @@ fn enough_room(tools: bool, source: Option<&PackedSource>) -> String {
 
 /// `$TMPDIR` for a message.
 pub(super) fn shown_temp_dir() -> String {
-    let mut temp = std::env::temp_dir();
+    printable(&temp_dir())
+}
+
+fn temp_dir() -> PathBuf {
+    let temp = std::env::temp_dir();
     // An empty `$TMPDIR` is the current directory.
     if temp.as_os_str().is_empty() {
-        temp = std::env::current_dir().unwrap_or_else(|_| ".".into());
+        return std::env::current_dir().unwrap_or_else(|_| ".".into());
     }
-    printable(&temp)
+    temp
+}
+
+/// The directory to name for the staged `tree`: the one that holds its private directory, which is gone
+/// after the pack, or the tree itself without one.
+pub(super) fn shown_place(tree: &Path) -> String {
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let (tree, temp) = (absolute(tree), absolute(&temp_dir()));
+    let holds_private = |dir: &&Path| {
+        let mut below = tree.strip_prefix(dir).into_iter().flatten();
+        below
+            .next()
+            .is_some_and(|name| name.as_bytes().starts_with(b".tmp"))
+    };
+    let above = tree.ancestors().filter(holds_private).last();
+    let place = Some(&*temp).filter(holds_private).or(above);
+    printable(place.unwrap_or(&tree))
 }
 
 /// Whether `why`, from a stage that was given up, says that `$TMPDIR` is unusable or too small. The
@@ -2198,6 +2218,21 @@ mod tests {
             assert!(out.join(staged_at(id)).is_file(), "the rest is not there");
         }
         NO_OPENAT2.with(|no| no.set(false));
+    }
+
+    #[test]
+    fn the_place_of_a_tree_is_no_private_directory() {
+        let temp = std::path::absolute(temp_dir()).unwrap();
+        let in_temp = |at: &str| temp.join(at).display().to_string();
+        for (tree, place) in [
+            (in_temp(".tmpAb/rootfs"), in_temp("")),
+            (in_temp(".tmpAb/.tmpCd/rootfs"), in_temp("")),
+            ("/srv/out/.tmpAb/.tmpCd/rootfs".into(), "/srv/out".into()),
+            ("/srv/out".into(), "/srv/out".into()),
+        ] {
+            let shown = shown_place(Path::new(&tree));
+            assert_eq!(Path::new(&shown), Path::new(&place), "{tree}");
+        }
     }
 
     // TASK-1119: the calls grow with the depth of a tree, not with its square.

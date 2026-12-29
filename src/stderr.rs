@@ -17,7 +17,7 @@ thread_local! {
     static SAID: RefCell<HashSet<String>> = RefCell::default();
 }
 
-/// Forget what [`once`] wrote. Each pack starts with this, so each round of `--watch` warns again.
+/// Forget what [`once`] and [`first_of`] wrote. Each pack starts with this, so each round of `--watch` warns again.
 pub fn new_run() {
     SAID.take();
 }
@@ -27,5 +27,12 @@ pub fn once(text: std::fmt::Arguments) {
     let text = text.to_string();
     if SAID.with_borrow_mut(|said| said.insert(text.clone())) {
         line(format_args!("{text}"));
+    }
+}
+
+/// [`line()`], but only the first one with this `kind` in a run.
+pub fn first_of(kind: &str, text: std::fmt::Arguments) {
+    if SAID.with_borrow_mut(|said| said.insert(kind.to_owned())) {
+        line(text);
     }
 }

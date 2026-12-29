@@ -30,7 +30,9 @@ pub fn available() -> bool {
 
 /// The directory of the rpm database under `root`, found as the root sees it, if there is one.
 pub(crate) fn database_dir(root: &Path) -> Option<PathBuf> {
-    db_dir_in(root).filter(|db| crate::resolver::canonical_in(root, db).is_some_and(|d| d.is_dir()))
+    use crate::resolver::{canonical_in, meta_of};
+    let is_dir = |db: &Path| meta_of(&canonical_in(root, db)?).map(|meta| meta.is_dir());
+    db_dir_in(root).filter(|db| is_dir(db) == Some(true))
 }
 
 /// What rpm finds in a database that it can open.
