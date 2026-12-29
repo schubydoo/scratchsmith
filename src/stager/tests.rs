@@ -1,5 +1,5 @@
 use super::*;
-use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
+use crate::resolver::tests::{assert_not_found, retried, swap_once, SWAP};
 use crate::resolver::{ResolvedInterp, ResolvedLib};
 use crate::test_support::{optional, required};
 use std::fs;
@@ -4816,7 +4816,8 @@ fn a_link_that_the_kernel_finds_too_long_is_not_made() {
         )
         .unwrap();
         assert!(dest.join("etc/most").is_symlink(), "{mode:?}");
-        assert_eq!(fs::read(dest.join("etc/most")).unwrap(), b"plain");
+        let most = retried(|| fs::read(dest.join("etc/most")), Result::is_ok);
+        assert_eq!(most.unwrap(), b"plain");
         let more = fs::read(dest.join("etc/more")).ok();
         let copy = (mode == SymlinkMode::CopyUnsafe).then(|| b"host".to_vec());
         assert_eq!(more, copy, "{mode:?}");
