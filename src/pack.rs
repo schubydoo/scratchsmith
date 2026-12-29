@@ -111,8 +111,13 @@ fn maybe_scan(
              {path} in {dir} ({reason}), so the scan would miss its packages{hint}"
         );
     }
-    if let Some(unread) = databases.unread() {
-        let why = format!("{unread}, so the scan can miss the packages of a Nix database");
+    if let Some((path, error)) = databases.unread() {
+        let (path, place) = (display::printable(&path), output::shown_place(rootfs));
+        let why = format!(
+            "{path} in the image cannot be read ({error}), so the scan can miss the packages of a Nix \
+             database. The files of the image are in {place}: check the disk or the network share \
+             there, or use another directory"
+        );
         if req.gate().is_some() {
             bail!("--scan-fail-on cannot pass this pack: {why}");
         }
@@ -3076,20 +3081,21 @@ mod tests {
                 let readers = Readers::of(&opts);
                 let found = maybe_scan(&dir, &databases, scan.as_ref(), readers, &mut warnings);
                 resolver::WALK_FAILS_AT.set(None);
-                let database = dir.join("nix/var/nix/db/db.sqlite");
-                let why = format!("{} cannot be read (", database.display());
-                let miss = "so the scan can miss the packages of a Nix database";
+                let why = "/nix/var/nix/db/db.sqlite in the image cannot be read (Input/output error (os error \
+                           5)), so the scan can miss the packages of a Nix database. The files of the image \
+                           are in ";
+                // Not the private directory of the tree.
+                let place = dir.parent().and_then(Path::parent).unwrap();
+                let place = format!("{}: check the disk", place.display());
+                let why = format!("{why}{place}");
                 if fail_on.or(project_fail_on).is_some() {
                     let err = found.unwrap_err().to_string();
                     let gate = format!("--scan-fail-on cannot pass this pack: {why}");
-                    assert!(err.starts_with(&gate) && err.ends_with(miss), "{err}");
+                    assert!(err.starts_with(&gate), "{err}");
                 } else {
                     assert!(found.unwrap().is_some());
                     assert_eq!(warnings.len(), 1, "{warnings:?}");
-                    assert!(
-                        warnings[0].starts_with(&why) && warnings[0].ends_with(miss),
-                        "{warnings:?}"
-                    );
+                    assert!(warnings[0].starts_with(&why), "{warnings:?}");
                 }
             }
             return;

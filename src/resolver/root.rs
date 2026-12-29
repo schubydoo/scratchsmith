@@ -275,7 +275,8 @@ thread_local!(pub(crate) static FORCE_WALK: std::cell::Cell<bool> = const { std:
 thread_local!(pub(super) static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
     const { std::cell::Cell::new(None) });
 
-// Set by a test to have the walk of `canonical_in`, or `is_there`, fail with EIO at this path.
+// Set by a test to have the walk of `canonical_in`, or `is_there`, `meta_of` or `own_meta_of`, fail with
+// EIO at this path.
 #[cfg(test)]
 thread_local!(pub(crate) static WALK_FAILS_AT: std::cell::RefCell<Option<PathBuf>> =
     const { std::cell::RefCell::new(None) });
@@ -469,21 +470,35 @@ fn told(path: &Path, meta: std::io::Result<std::fs::Metadata>) -> Option<std::fs
     meta.inspect_err(|e| tell_unread(path, e)).ok()
 }
 
-// The first path of `tell_unread` since `note_unread` began, with its error.
-thread_local!(static UNREAD: std::cell::RefCell<Option<String>> =
+/// A path that could not be read, with the error.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unread {
+    pub(crate) path: PathBuf,
+    pub(crate) error: String,
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let shown = escape_for_display(&cut_for_display(&self.path));
+        write!(f, "{shown} cannot be read ({})", self.error)
+    }
+}
+
+// The first path of `tell_unread` since `note_unread` began.
+thread_local!(static UNREAD: std::cell::RefCell<Option<Unread>> =
     const { std::cell::RefCell::new(None) });
 
-/// What `read` returns, and the first path that it could not read, as "PATH cannot be read (ERROR)".
+/// What `read` returns, and the first path that it could not read.
 /// Only an error that gets a warning of `tell_unread` counts.
-pub(crate) fn note_unread<T>(read: impl FnOnce() -> T) -> (T, Option<String>) {
+pub(crate) fn note_unread<T>(read: impl FnOnce() -> T) -> (T, Option<Unread>) {
     UNREAD.take();
     let found = read();
     (found, UNREAD.take())
 }
 
-// The walks take each error for a missing path. Some errors do not say that, such as one of the disk, so
-// the first one of a kind gets a warning. A path that is closed to this user, too long or a loop is an
-// ordinary find in a search.
+// The walks take each error for a missing path, but `canonical` keeps the path as given. Some errors do
+// not say that it is missing, such as one of the disk, so the first one of a kind gets a warning. A path
+// that is closed to this user, too long or a loop is an ordinary find in a search.
 pub(crate) fn tell_unread(path: &Path, error: &std::io::Error) {
     use rustix::io::Errno;
     let Some(errno) = Errno::from_io_error(error) else {
@@ -502,7 +517,10 @@ pub(crate) fn tell_unread(path: &Path, error: &std::io::Error) {
     }
     let shown = escape_for_display(&cut_for_display(path));
     UNREAD.with_borrow_mut(|unread| {
-        unread.get_or_insert_with(|| format!("{shown} cannot be read ({error})"));
+        unread.get_or_insert_with(|| Unread {
+            path: path.to_path_buf(),
+            error: error.to_string(),
+        });
     });
     crate::stderr::first_of(
         &format!("unread {}", errno.raw_os_error()),

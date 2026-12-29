@@ -434,7 +434,8 @@ Up to 2.9.3, `pack` with `--packages image`, or with `--packages sbom` and `--sb
 exit `0` with no message although an error, for example of the disk, hid a package database. One example is a
 dpkg database beside an rpm one that `rpm` could read. The packages of the hidden one were then missing. From
 2.9.4, `pack` names the path and the error, and exits `1`. The default selection and `--packages report` still
-exit `0`, now with a warning. A path that is missing, or that you have no permission to read, counts as before.
+exit `0`, now with a warning. Each error counts, also "too many open files", except for a missing path, no
+permission, a name that is too long and links that form a loop.
 This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>

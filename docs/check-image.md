@@ -575,8 +575,9 @@ A host or a root can have both databases. If this host has no `dpkg-query`, scra
 one. The pack then warns, with the same exit code, because the report, the SBOM and the scan can miss the
 dpkg packages. With `dpkg-query`, it reads the dpkg database in place of the rpm one.
 
-An I/O error, such as one of the disk, can hide a database. The default and `report` then warn, also if
-the other database can be read. An explicit `sbom` or `image` fails as above.
+An I/O error, such as one of the disk, can hide a database. The default and `report` then warn, and an
+explicit `sbom` or `image` fails as above. This also holds for a hidden dpkg database if scratchsmith reads
+the rpm one. If it reads the dpkg one, a hidden rpm database changes nothing.
 
 A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. With a scan
 gate, the default also prints a [deprecation](deprecations.md#gate-without-package-records). An explicit

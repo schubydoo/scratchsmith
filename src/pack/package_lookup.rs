@@ -296,8 +296,9 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside. That
-//   includes a database that an I/O error hides, also beside one that can be read (decision-285). A
-//   damaged rpm database that names no package only warns, with the same deprecation under a gate;
+//   includes a database that an I/O error hides, also a dpkg one beside an rpm one that is read
+//   (decision-285). Beside a dpkg one that is read, a hidden rpm one changes nothing. A damaged rpm
+//   database that names no package only warns, with the same deprecation under a gate;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
 //   rpm 4.11 goes quietly, if there is no scan gate and no limit of grype's own; any other cause
@@ -772,7 +773,8 @@ esac"#;
         resolver::META_FAILS_AT.set(Some(installed));
         let (_, unread) = resolver::note_unread(|| unsupported(&root));
         resolver::META_FAILS_AT.set(None);
-        assert!(unread.is_some_and(|why| why.contains("installed cannot be read (")));
+        let told = unread.unwrap().to_string();
+        assert!(told.contains("installed cannot be read ("), "{told}");
     }
 
     // decision-285

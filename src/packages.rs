@@ -2405,7 +2405,8 @@ mod tests {
             let unread = note_unread(check).1;
             META_FAILS_AT.set(None);
             let why = format!("{} cannot be read (", at.display());
-            assert!(unread.is_some_and(|u| u.starts_with(&why)), "{name}");
+            let told = unread.map(|unread| unread.to_string());
+            assert!(told.is_some_and(|u| u.starts_with(&why)), "{name}");
         }
     }
 

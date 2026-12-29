@@ -548,8 +548,8 @@ image.
 - **Before:** `pack` looks for Nix databases in the packed files, to check that grype can read them. Through
   2.9.3, it took a path that gave an I/O error for a missing one, and `--scan-fail-on` could pass.
 - **Now:** the pack exits `1` with the path and the error. This also counts for a `fail-on-severity` in the
-  project's grype configuration. Without a gate, the report has a warning. A path that is missing, or that you
-  have no permission to read, counts as before.
+  project's grype configuration. Without a gate, the report has a warning. Each error counts, also "too many
+  open files", except for a missing path, no permission, a name that is too long and links that form a loop.
 - **Also hits:** an image with no Nix database, if the error is in a directory that could hold one.
 - **What to do:** fix the disk or the network share that `$TMPDIR` or the output directory is on, or use
   another one.

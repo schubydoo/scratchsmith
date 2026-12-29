@@ -101,7 +101,9 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   no warning. If a library of the binary is missing or refused with the better copies, Scratchsmith goes back
   to the first files, first only for `--include` libraries in a directory with `:` in its name and for
   [`$LIB`](#the-value-of-lib), then for every such library. It keeps them if all libraries are then found, with
-  a warning that names what is missing or refused. An ARM library that names no float type fits both.
+  a warning that names what is missing or refused. It also keeps the files of the first step if the better
+  copies include one that it refuses and those files do not. The report then names the missing libraries.
+  An ARM library that names no float type fits both.
 - **A file that cannot be read.** The search takes a path that it cannot read for a missing one. If the
   cause is an error such as one of the disk, `pack` and `graph` warn on stderr, once for each kind of
   error, because the image can then lack a file.
