@@ -167,10 +167,11 @@ the container runs with `--read-only`.
 ## Add an init
 
 `--init` copies tini to `/tini` in the image and sets the ENTRYPOINT to `/tini -- <entrypoint>`,
-so tini runs as pid 1. It takes the first static tini it finds, and looks for `tini-static`
-first. For a dynamic `tini`, `pack` also stages its loader and libraries if the image lacks them,
-and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. No file that the image already
-has changes. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason. The warning
+so tini runs as pid 1. `pack` looks only at `/usr/bin/tini-static`, `/sbin/tini-static`, `/usr/bin/tini`,
+`/sbin/tini` and `/bin/tini`, in this order, and not on your `PATH`. It takes the first static one, or
+else the first one that it finds. For a dynamic `tini`, `pack` also stages its loader and libraries if
+the image lacks them, and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. No file that
+the image already has changes. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason. The warning
 also comes if the image has another file with the name of one of the libraries, and gives its path.
 That tini may not start. With `--sysroot`, tini comes from the root,
 as [Pack against a sysroot](platforms.md#pack-against-a-sysroot) explains.
@@ -266,6 +267,10 @@ that the file needs belong at paths without the prefix. If the loader there find
 
 </summary>
 
+**Check the library first:** run the image on a path that loads it. `--smoke` starts only the entrypoint, so it
+does not load an added library. If the pack warned that the library will not or cannot start, the smoke run
+passes with a deprecation warning, and 3.0 fails it.
+
 Most shared libraries name no loader, so an added one follows the packed binary's libc. `pack` finds
 the libraries of an added library as the loader does when the packed program `dlopen`s it, in this
 order:
@@ -305,19 +310,17 @@ If none of them finds every library, and no other added library brings what is m
 file with `--add-file` or `--add-binary`, or one that it refuses for another reason, such as a soname with a
 `..` part.
 
-In a musl image, `pack` takes the libraries that the packed program leads the added library to, and also
-those that an `--add-binary` program leads it to. It leaves out copies of an `--add-binary` program that are not
-complete, that bring a warning, or that `pack` does not accept. If the packed program does not lead the library
-to all that it needs, and all complete copies bring a warning or are not accepted, `pack` takes those of one
-program, and fails if it does not accept them. If no copies are complete, the pack fails too.
+In a musl image, `pack` takes the libraries that the packed program leads the added library to. It also takes
+those that an `--add-binary` program leads it to, if they are complete, bring no warning, and `pack` accepts
+them. If the packed program does not lead the library to all that it needs:
+
+- If every complete set of an `--add-binary` program brings a warning or is not accepted, `pack` takes the set
+  of one program, and fails if it does not accept that set.
+- If no set is complete, the pack fails.
 
 A library that also names a loader, such as `libcap.so.2`, can start as a program. So the image also has what
 it needs to start, and the pack fails if a search for the library alone does not find all of that. A
 position-independent program without the flag `DF_1_PIE` counts as such a library too.
-
-`--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
-that the library will not or cannot start, the smoke run passes with a deprecation warning, and 3.0
-fails it. To check the library, run the image on a path that loads it.
 
 </details>
 
@@ -427,10 +430,21 @@ runs the program once, with its default arguments. If a library is missing, the 
 
 </summary>
 
-An example: you add `liba.so` with `--include`. It needs `libb.so`. The program needs `libb.so` too, but
-through a longer chain: it needs `libk.so`, which needs `libl.so`, which needs `libb.so`. `libb.so` needs
-`libx.so`, and only the `RPATH` of `liba.so` leads to `libx.so`. `pack` then still stages `libx.so`, and
-`pack` and `graph` warn.
+`pack` and `graph` warn that a file needs a library `which only an --include library leads to`. To fix it, put
+a copy of that library in a directory that the loader searches for that file.
+
+An example: you add `liba.so` with `--include`, and only its `RPATH` leads to `libx.so`, which
+`pack` still stages:
+
+```text
+app
+└── libk.so
+    └── libl.so
+        └── libb.so
+            └── libx.so
+liba.so (--include)
+└── libb.so
+```
 
 A program loads all that it needs before it opens an `--include` library, so the loader does not search
 the `RPATH` of `liba.so` for the program. If the program needs `libb.so` at its start, and nothing else,
@@ -579,7 +593,8 @@ that module out with `--nss`. For the reason, see
 Try these in order, and test the image after each step:
 
 1. **Build a static program**, if you can. The image then has no libraries.
-    - Go: `CGO_ENABLED=0 go build`. [Test whether your program needs cgo](pack-go.md#pack-your-own-go-code).
+    - Go: `CGO_ENABLED=0 go build`. [Test whether your program needs cgo](pack-go.md#pack-your-own-go-code). If
+      it does, keep your normal build and go on with step 2.
     - Rust: `cargo build --release --target x86_64-unknown-linux-musl`, after
       `rustup target add x86_64-unknown-linux-musl`. The program is then in
       `target/x86_64-unknown-linux-musl/release/`. If the build fails with
@@ -600,10 +615,11 @@ Try these in order, and test the image after each step:
       looks up no users either.
 
 4. **`--upx`** compresses the program, but not its libraries. It needs `upx` on the host. The program
-   starts more slowly and can break. `--smoke` shows only that it starts, so test its features too. A scan
+   starts more slowly and can break. [`--smoke`](check-image.md#smoke-run-the-image) shows only that it starts,
+   and a server that goes on running passes, so test its features too. A scan
    cannot see all that is in the compressed program, so [some flags do not go with it](#compress-with-upx).
 
-For a dynamic program that looks up host names, all steps together are:
+For a dynamic program that looks up host names, use steps 2 and 4, and keep the default of `--nss`:
 
 ```sh
 scratchsmith pack --strip --upx --smoke ./app

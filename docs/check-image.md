@@ -12,7 +12,9 @@ scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail th
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
-To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci).
+To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci). For a scan gate, add
+`--packages sbom`, or it can pass [without a check of the libc](#what-the-scan-gate-can-miss). That needs a
+dpkg or rpm database, on the host or in the `--sysroot` root.
 [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
 
 Some sections are closed at first. Select the title of a section to open it.
@@ -54,10 +56,11 @@ added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan
 
 ## Security gates in CI
 
-Install `syft`, `grype` and, for `--sign`, `cosign`, and log in to the registry. Then run two commands:
+Install `syft`, `grype` and, for `--sign`, `cosign`, and log in to the registry. Then run this script:
 
 ```sh
-scratchsmith lint --fail-on no-pie --fail-on no-relro --fail-on no-nx ./app &&
+set -e    # stop at the first command that fails
+scratchsmith lint --fail-on no-pie --fail-on no-relro --fail-on no-nx ./app
 scratchsmith pack \
   --sbom \
   --packages sbom \
@@ -68,7 +71,11 @@ scratchsmith pack \
   ./app
 ```
 
-To try the gates with no registry, replace the whole `--push ... --sign \` line with
+Do not join the two commands with `&&`. `set -e` ignores a failure before `&&`, so if another command follows,
+the job can pass with a failed `lint`.
+
+On your own machine, save the script in a file and run it with `bash`, because `set -e` can close your shell. To
+try the gates with no registry, replace the whole `--push ... --sign \` line with
 `--oci-archive app.oci.tar \`. Keep the backslash at its end.
 
 | Gate | It fails if |
@@ -572,7 +579,7 @@ happens without one depends on what you asked for:
 
 | You set | Result on a host with neither database |
 |---|---|
-| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, except with a scan gate and an apk database, which 3.0 does not fail, or if a link in a `--sysroot` root leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root) |
+| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, with two exceptions: a scan gate and an apk database on the host or in the root, which 3.0 does not fail, and a link in a `--sysroot` root that leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root) |
 | `--packages report` | `packages` is `null`, with a warning |
 | `--packages` with `image` | The pack fails. Scratchsmith does not ship an image without the data that you asked for |
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |

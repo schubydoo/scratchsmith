@@ -188,13 +188,13 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 - **The start of a pattern:** it must be `^`. Without it, a longer identity that contains the pattern would
   pass too. To match text further in on purpose, write what can come before it, as in
   `^.*@example\.com$`.
-- **A pattern with `|`:** each alternative matches only
-  [at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored).
-  The `$` closes only the alternative where it stands. So write `^(a|b)$`. If cosign was built with Go before
-  1.26, an alternative such as `[Bb]c` can make another one match the other case of its first letter, as in
-  `^([Bb]c|B)`, or, as in `^(B|[Bb]c)`, miss an identity that it should match. The official builds are good
-  from 2.6.4 for cosign 2 and from 3.1.1 for cosign 3, and `cosign version` shows `GoVersion`. With an older
-  one, use `--certificate-identity`, or `^(?i)` to ignore case in the whole pattern.
+- **A pattern with `|`:** write `^(a|b)$`. Each alternative matches only
+  [at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored),
+  and a `$` closes only the alternative where it stands. Use an official build of cosign: for cosign 2, 2.6.4 or
+  newer, and for cosign 3, 3.1.1 or newer. One built with Go before 1.26 (`cosign version` shows `GoVersion`)
+  can get the case of a first letter wrong. `^([Bb]c|B)` can then accept another identity, and `^(B|[Bb]c)`
+  can miss the right one. With such a build, use `--certificate-identity`, or `^(?i)` to ignore case in the
+  whole pattern.
 - **`--sbom`:** add it if you signed with `--sbom --sign`, with the same `--sbom-format` if you set one
   (`cyclonedx-json` is the default). It also checks the SBOM attestation, so it fails for an image
   signed with no SBOM. It is refused for an index.

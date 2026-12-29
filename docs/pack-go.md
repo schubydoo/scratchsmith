@@ -28,7 +28,8 @@ scratchsmith pack ./app
 ```
 
 If the program connects over TLS, add
-[`--ca-certs`](configure-image.md#add-ca-certificates-or-the-time-zone).
+[`--ca-certs`](configure-image.md#add-ca-certificates-or-the-time-zone). For a smaller image, see
+[Make the image smaller](configure-image.md#make-the-image-smaller).
 
 ## Fetch and pack a Go module
 
@@ -152,6 +153,8 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
 </details>
 
 ### Build with cgo
+
+For your own code, see [Pack your own Go code](#pack-your-own-go-code).
 
 A Go program that uses cgo links against the host's libc, glibc on most hosts. It uses cgo for
 the libc's DNS resolver (and NSS on glibc), for user lookups, or for other C code. That is the
