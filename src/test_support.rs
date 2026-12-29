@@ -21,7 +21,7 @@
 /// - `getent` ships in `libc-bin`, which is `Essential: yes` — the same package as `ldconfig`,
 ///   which `CONTRIBUTING.md` names as a tool that the suite fails without.
 /// - `docker info` answers on the runner.
-/// - `ci.yml` installs `upx-ucl` and `syft` for the test and coverage jobs, the two
+/// - `ci.yml` installs `upx-ucl`, `syft` and `skopeo` for the test and coverage jobs, the two
 ///   jobs that run the suite on a PR.
 /// - `ci.yml` allows unprivileged user namespaces in those two jobs, so `unshare -r` works for
 ///   `tests/differential.rs` and `tests/differential_musl.rs`, and a pid namespace inside one
@@ -87,10 +87,13 @@ pub fn skip_required(reason: &str) {
     eprintln!("skipping: {reason}");
 }
 
-/// Report that a test cannot run, for a thing CI does not guarantee. Skips everywhere.
+/// Report that a test cannot run, for a thing CI does not guarantee. Panics only if
+/// `SCRATCHSMITH_TEST_NO_SKIP` is set, as in a CI step that has the tool.
 ///
-/// Four shapes:
+/// Five shapes:
 ///
+/// - **In one CI job only.** `grype` needs a database of over 4 GB, so the suite jobs do not
+///   install it. The `pack real tools` job of `ci.yml` has both and runs its tests.
 /// - **Absent on the runner.** `tini` is absent on `ubuntu-latest`, proven by CI run
 ///   35544425984: its gated test returned in 0.05s or less while its neighbors took seconds.
 ///   The host locale sources are the same, at 0.029s. Since then the coverage job installs
@@ -105,7 +108,12 @@ pub fn skip_required(reason: &str) {
 ///   that allows it and a file system that can be a lower layer.
 // libtest captures the print macros only, not a write to std::io::stderr().
 #[allow(clippy::disallowed_macros)]
+#[track_caller]
 pub fn skip_optional(reason: &str) {
+    assert!(
+        !env_truthy("SCRATCHSMITH_TEST_NO_SKIP"),
+        "{reason} — and SCRATCHSMITH_TEST_NO_SKIP is set, so no test here may skip."
+    );
     eprintln!("skipping: {reason}");
 }
 

@@ -2405,14 +2405,16 @@ fn smoke_run_passes_for_a_plain_binary() {
         .tag
         .unwrap();
 
-    // `id` with no args prints `uid=…` — proves the smoke-run mechanism starts the binary.
+    // `id` with no args prints `uid=…` — proves the smoke-run mechanism starts the binary, as the
+    // image's non-root user.
     let outcome = smoke_run(Runtime::Docker, &tag, None, &[], 15).expect("smoke run");
     assert!(
         !outcome.loader_failed(),
         "loader failed: {}",
         outcome.stderr
     );
-    assert!(outcome.stdout.contains("uid="), "got: {}", outcome.stdout);
+    let stdout = outcome.stdout;
+    assert!(stdout.starts_with("uid=65532"), "got: {stdout}");
 }
 
 #[test]
@@ -2755,7 +2757,7 @@ fn oci_archive_sink_writes_daemonless() {
 #[test]
 fn skopeo_reads_an_oci_archive_as_a_normal_user() {
     if Command::new("skopeo").arg("--version").output().is_err() {
-        return skip_optional("no skopeo");
+        return skip_required("no skopeo");
     }
     let Some(fixture) = small_fixture() else {
         return skip_required("no /usr/bin/id to pack");
