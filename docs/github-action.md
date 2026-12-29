@@ -297,8 +297,11 @@ the `packages` input to `none`.
 
 Only if you use your own Sigstore mirror: do not set `TUF_MIRROR` or `TUF_ROOT` for the step of the action. If
 the variable does not work or serves another Sigstore, the check of a good scratchsmith release fails. The
-error names the variable. Set it only on other steps. A mirror from `cosign initialize --mirror` on a
-self-hosted runner has the same effect. Then set `TUF_ROOT` to an empty folder for the step of the action.
+error names the variable. Set it only on other steps.
+
+A mirror from `cosign initialize --mirror` on a self-hosted runner has the same effect. This is the one
+exception to that rule: set `TUF_ROOT` to an empty folder for the step of the action, so that cosign uses the
+public Sigstore there. Sign with your own mirror in a later step.
 
 ## Outputs
 

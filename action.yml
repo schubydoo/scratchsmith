@@ -316,7 +316,7 @@ runs:
           done
           remote="${HOME:-}/.sigstore/root/remote.json"
           if [ -z "${TUF_MIRROR:-}${TUF_ROOT:-}" ] && [ -f "$remote" ] && ! grep -qF tuf-repo-cdn.sigstore.dev "$remote"; then
-            echo "::error::${remote} names a Sigstore mirror, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good scratchsmith release fails the signature check too. Then set TUF_ROOT to an empty folder for this step."
+            echo "::error::${remote} names a Sigstore mirror, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good scratchsmith release fails the signature check too. Then set TUF_ROOT to an empty folder for this step, and sign with that mirror in a later one."
           fi
           exit 1
         }
