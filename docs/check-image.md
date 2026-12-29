@@ -726,7 +726,7 @@ scratchsmith pack --require libseccomp.so.2 ./app  # fail if seccomp is missing
 Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
 shared libraries added with `--add-binary` are all in scope. `--deny` also covers the files that come
 with [a dynamic tini](configure-image.md#add-an-init), and `--require` does not. A library matches by
-every name it has in the image:
+each of these names, also if no file in the image has that name:
 
 - each soname it was asked for
 - the last part of a soname that is a path

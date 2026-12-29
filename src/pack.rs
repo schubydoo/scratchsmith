@@ -232,7 +232,7 @@ impl<'a> LibPolicy<'a> {
 // actually ships as a shared object: the resolved libraries, the loader, the staged NSS
 // modules (which are copied in outside the dependency graph), and the shared libraries added
 // with `--add-binary`. A second call, in `init_libs`, checks only `--deny`, on the files that come
-// with a dynamic tini. A library counts by every name it has in the image (TASK-336): each
+// with a dynamic tini. A library counts by each of these names (TASK-336): each
 // DT_NEEDED name that reached it, and the last part of one that holds a slash, its own
 // DT_SONAME, and its real file name. The image can lack a link by one of them. A denied library
 // present, or a required one absent, fails the pack.
