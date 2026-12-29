@@ -29,3 +29,10 @@ pub fn once(text: std::fmt::Arguments) {
         line(format_args!("{text}"));
     }
 }
+
+/// [`line()`], but only the first one with this `kind` in a run.
+pub fn first_of(kind: &str, text: std::fmt::Arguments) {
+    if SAID.with_borrow_mut(|said| said.insert(kind.to_owned())) {
+        line(text);
+    }
+}

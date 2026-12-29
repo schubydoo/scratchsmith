@@ -49,8 +49,8 @@ use self::musl::{resolve_musl, MuslStart};
 #[cfg(test)]
 use self::root::{both_ways, read_bounded, OPENAT2_ERRNO};
 use self::root::{
-    canonical, canonical_by, goes_through_file, open_flags_in, read_bounded_open, walk_links, Way,
-    DEVICE_READ_CAP,
+    canonical, canonical_by, goes_through_file, is_there, open_flags_in, read_bounded_open,
+    walk_links, Way, DEVICE_READ_CAP,
 };
 use crate::display::{escape_for_display, printable, quoted};
 use crate::ldcache::cached_name;
@@ -3766,12 +3766,12 @@ fn real_by(root: &Path, path: &Path, way: &mut Way) -> Option<PathBuf> {
     #[cfg(test)]
     tests::LOOKUPS.set(tests::LOOKUPS.get() + 1);
     if is_host(root) {
-        return path.exists().then(|| path.to_path_buf());
+        return is_there(path).then(|| path.to_path_buf());
     }
     if surely_missing(root, path) {
         return None;
     }
-    canonical_by(root, path, way).filter(|real| real.exists())
+    canonical_by(root, path, way).filter(|real| is_there(real))
 }
 
 // Whether the kernel, asked for the whole `path` in `root` at once, finds that a part of it is missing.

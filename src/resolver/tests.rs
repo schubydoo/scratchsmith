@@ -8827,6 +8827,47 @@ fn a_kind_of_note_or_warning_has_a_limit() {
     assert_eq!(capped(&["x".repeat(2 * PRINTED_MAX)], "notes").count(), 1);
 }
 
+// TASK-1150. The search takes a path that it cannot read for a missing one. The child prints to stderr.
+#[test]
+fn an_error_of_the_disk_on_a_search_path_gives_one_warning() {
+    const AT: &str = "SCRATCHSMITH_TEST_UNREAD";
+    if let Ok(at) = std::env::var(AT) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let exe = root.join("exe");
+        let names = ["liba.so", "libb.so"];
+        let mut infos = HashMap::from([(exe.clone(), elf(&names, &[], &["/opt/lib"], None))]);
+        for name in names {
+            for dir in ["opt/lib", "usr/lib"] {
+                infos.insert(root.join(dir).join(name), elf(&[], &[], &[], None));
+            }
+        }
+        for file in infos.keys() {
+            touch(file);
+        }
+        WALK_FAILS_AT.set((!at.is_empty()).then(|| root.join(&at)));
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        let dir = if at.is_empty() { "opt/lib" } else { "usr/lib" };
+        assert_eq!(res.libs[1].path, root.join(dir).join("libb.so"));
+        return;
+    }
+    let test = "resolver::tests::an_error_of_the_disk_on_a_search_path_gives_one_warning";
+    for (at, warnings) in [("", 0), ("opt/lib", 1)] {
+        let out = crate::test_support::rerun(test, [(AT, at)]).unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let told = stderr
+            .lines()
+            .filter(|l| l.starts_with("warning: cannot read "));
+        let told: Vec<_> = told.collect();
+        assert_eq!(told.len(), warnings, "{stderr}");
+        assert!(
+            told.iter()
+                .all(|l| l.contains("/opt/lib") && l.contains("os error 5")),
+            "{stderr}"
+        );
+    }
+}
+
 // TASK-806. The host's own ldconfig caches a library under a needed name exactly when the three checks
 // of the walk say so. In the image, the real file has a link by the needed name beside it, or a link in
 // the listed directory of another library, as the second walk of an --include library can leave it.
