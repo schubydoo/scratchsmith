@@ -2864,11 +2864,11 @@ mod tests {
             let dir = tmp.path().join(at);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-            if std::fs::write(dir.join("probe"), b"").is_ok() {
-                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-                crate::test_support::skip_required("root writes into a read-only directory");
-                return;
-            }
+            let refused = std::fs::write(dir.join("probe"), b"").is_err();
+            required!(
+                refused.then_some(()),
+                "root writes into a read-only directory"
+            );
             let err = stage_records_in(tmp.path(), &owners, &[], root.path()).unwrap_err();
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(err.downcast_ref::<RecordsSkipped>().is_none(), "{err:#}");

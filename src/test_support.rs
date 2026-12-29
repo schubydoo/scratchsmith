@@ -124,6 +124,38 @@ fn refuse_no_skip(reason: &str) {
     );
 }
 
+// Each skip runs in a child, since the variables belong to the whole process. The test crates that
+// include this file have the test too, so its name comes from the module path.
+#[test]
+fn no_skip_refuses_each_skip() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_SKIP_CHILD";
+    match std::env::var(CHILD).as_deref() {
+        Ok("required") => return skip_required("no such tool"),
+        Ok(_) => return skip_optional("no such tool"),
+        Err(_) => {}
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::no_skip_refuses_each_skip");
+    for skip in ["required", "optional"] {
+        // Empty counts as unset.
+        let child = |no_skip| {
+            let envs = [
+                (CHILD, skip),
+                ("CI", ""),
+                ("SCRATCHSMITH_TEST_NO_SKIP", no_skip),
+            ];
+            rerun(&name, envs)
+        };
+        child("").unwrap();
+        let refused = child("1").unwrap_err();
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("SCRATCHSMITH_TEST_NO_SKIP is set"),
+            "{stderr}"
+        );
+    }
+}
+
 /// A pipe of the smallest size, one page, and that size, which depends on the host: 4 KiB on
 /// `x86_64`, up to 64 KiB on arm64. A test that needs a full pipe writes 8 times as much. That fits
 /// in a pipe of the default size, 16 pages. Start the reader before that write: a user over
