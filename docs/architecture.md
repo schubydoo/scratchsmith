@@ -98,15 +98,15 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   warn that the loader will not load it. [3.0 refuses the file](deprecations.md#library-of-another-architecture).
   The search also skips a library of the other byte order or, for a 32-bit ARM binary, of the other float
   type (hard or soft), as the `ld.so` of Debian does. An ARM library that names no float type fits both. If
-  there is no better copy, that file stages with no warning.
+  there is no better copy, the skipped file stages with no warning.
 
-    A program that an older release could pack must still pack in 2.x. So if a library of the binary is missing
-    or refused with the better copies, the search starts again with the files that older releases took. The files
-    of 2.9.3 come first, and differ only for `--include` libraries in a directory with `:` in its name and for
-    [`$LIB`](#the-value-of-lib). If all libraries are then found, Scratchsmith keeps those files, with a warning
-    that names what was missing or refused. It also keeps the files
-    of 2.9.3 if the better copies include one that it refuses and those files do not. The report then names the
-    missing libraries.
+    This choice must not fail a program that an older release packed. So if a library of the binary is missing or
+    refused with the better copies, the search starts again with the files that older releases took. The files of
+    2.9.3 come first, and differ only for `--include` libraries in a directory with `:` in its name and for
+    [`$LIB`](#the-value-of-lib). Then come the files of the releases before it, for every such library. If all
+    libraries are then found, Scratchsmith keeps those files, with a warning that names what was missing or
+    refused. It also keeps the files of 2.9.3 if the better copies include one that it refuses and those files do
+    not. The report then names the missing libraries.
 
 - **A file that cannot be read.** The search takes a path that it cannot read for a missing one. If the
   cause is an error such as one of the disk, `pack` and `graph` warn on stderr, once for each kind of

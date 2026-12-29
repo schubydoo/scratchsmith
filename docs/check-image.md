@@ -13,8 +13,8 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 ```
 
 To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci). For a scan gate, add
-`--packages sbom`, or it can pass [without a check of the libc](#what-the-scan-gate-can-miss). That needs a host
-with a dpkg or rpm database.
+`--packages sbom`, or it can pass [without a check of the libc](#what-the-scan-gate-can-miss). That needs a
+dpkg or rpm database, on the host or in the `--sysroot` root.
 [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
 
 Some sections are closed at first. Select the title of a section to open it.
@@ -74,8 +74,9 @@ scratchsmith pack \
 Do not join the two commands with `&&`. `set -e` ignores a failure before `&&`, so if another command follows,
 the job can pass with a failed `lint`.
 
-In your own shell, leave out `set -e`, because it can close the shell. To try the gates with no registry, replace the whole `--push ... --sign \` line with `--oci-archive app.oci.tar \`. Keep the backslash
-at its end.
+On your own machine, save the script in a file and run it with `bash`, because `set -e` can close your shell. To
+try the gates with no registry, replace the whole `--push ... --sign \` line with
+`--oci-archive app.oci.tar \`. Keep the backslash at its end.
 
 | Gate | It fails if |
 |---|---|

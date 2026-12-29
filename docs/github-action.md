@@ -67,7 +67,8 @@ jobs:
 ```
 
 - Use `args` for the push, as above. The `push` input cannot sign.
-- To also move `latest`, add this step after the one that signs, with the same other inputs:
+- To also move `latest`, add this step after the one that signs, with the same inputs and the
+  same `args`, except for the tag and `--sign`:
 
     ```yaml
     - uses: schubydoo/scratchsmith@v<ver>
@@ -86,7 +87,7 @@ jobs:
   `sudo install -m 0755 dist/app /usr/local/bin/app` and set `binary: /usr/local/bin/app`, but not if the
   program finds its libraries through `$ORIGIN`.
 - The action installs cosign for you.
-- The examples name tags, but a commit SHA is the safer pin, because a tag can move. With a SHA,
+- The workflow above names tags, but a commit SHA is the safer pin, because a tag can move. With a SHA,
   each step with the scratchsmith action also needs `version`, as the start of this page says.
 - To get the image reference with its digest, read the field `signed` of the output `report`, as the last step
   above does. The output `image` is empty with `--push`.

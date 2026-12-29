@@ -170,8 +170,8 @@ the container runs with `--read-only`.
 so tini runs as pid 1. `pack` looks only at `/usr/bin/tini-static`, `/sbin/tini-static`, `/usr/bin/tini`,
 `/sbin/tini` and `/bin/tini`, in this order, and not on your `PATH`. It takes the first static one, or
 else the first one that it finds. For a dynamic `tini`, `pack` also stages its loader and libraries if
-the image lacks them, and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. No file that the image already
-has changes. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason. The warning
+the image lacks them, and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. No file that
+the image already has changes. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason. The warning
 also comes if the image has another file with the name of one of the libraries, and gives its path.
 That tini may not start. With `--sysroot`, tini comes from the root,
 as [Pack against a sysroot](platforms.md#pack-against-a-sysroot) explains.
