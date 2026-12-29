@@ -14,9 +14,12 @@
 //! it one through links of the host tree. The host's own walk decides if it ends in the root. If that
 //! walk meets a link in the root and ends outside, the answer is the file that openat2 opens from that
 //! link on.
+//!
+//! `only_on_host` says what a path of the root leads to on this host alone. A second walk, by the same
+//! rules, must give the same answer.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use scratchsmith::resolver::{canonical_in, open_both_ways};
+use scratchsmith::resolver::{canonical_in, only_on_host, open_both_ways};
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -32,7 +35,8 @@ const MAX_PARTS: usize = 8;
 enum Kind {
     Dir,
     File,
-    // `absolute` starts the value with `/`; `host` with the host tree's real path.
+    // `absolute` starts the value with `/`; `host` with the host tree's real path, from `/` or, without
+    // `absolute`, from the folder above. The root lacks that path, and only the first form leads to it.
     Link {
         absolute: bool,
         host: bool,
@@ -91,14 +95,16 @@ fn parent_in_root(root: &Path, names: &[&str]) -> Option<PathBuf> {
     Some(dir)
 }
 
+// The parts of `path`, the first one last.
+fn parts_of(path: &Path) -> Vec<OsString> {
+    let parts = path.components().rev();
+    parts.map(|part| part.as_os_str().to_owned()).collect()
+}
+
 // The first link in `root` that the host's walk of `path` meets, from `root` and with the rest of
 // the path. As `canonical_in`, it goes on after `file/..`, which the kernel refuses.
 fn first_link(root: &Path, path: &Path) -> Option<PathBuf> {
-    let parts = |path: &Path| -> Vec<OsString> {
-        let parts = path.components().rev();
-        parts.map(|part| part.as_os_str().to_owned()).collect()
-    };
-    let (mut todo, mut at) = (parts(path), PathBuf::new());
+    let (mut todo, mut at) = (parts_of(path), PathBuf::new());
     while let Some(part) = todo.pop() {
         if part == ".." {
             at.pop();
@@ -112,10 +118,61 @@ fn first_link(root: &Path, path: &Path) -> Option<PathBuf> {
             return Some(link.join(todo.iter().collect::<PathBuf>()));
         } else {
             // The first part of an absolute value is `/`, which replaces `at`.
-            todo.extend(parts(&std::fs::read_link(&next).ok()?));
+            todo.extend(parts_of(&std::fs::read_link(&next).ok()?));
         }
     }
     None
+}
+
+// The path at which the walk of `path` in `root` finds nothing, read from `/`, if an absolute link came
+// before it.
+fn dead_end(root: &Path, path: &Path) -> Option<PathBuf> {
+    let in_root = |at: &Path| root.join(at.strip_prefix("/").expect("an absolute path"));
+    let mut todo = parts_of(path.strip_prefix(root).expect("a path in the root"));
+    let (mut at, mut links, mut absolute) = (PathBuf::from("/"), 0, false);
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(part);
+        match in_root(&next).symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => {
+                links += 1;
+                if links > 40 {
+                    return None;
+                }
+                let value = std::fs::read_link(in_root(&next)).ok()?;
+                absolute |= value.is_absolute();
+                todo.extend(parts_of(&value));
+            }
+            Ok(_) => at = next,
+            Err(e) if absolute && e.kind() == std::io::ErrorKind::NotFound => {
+                return Some(next.join(todo.iter().rev().collect::<PathBuf>()));
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+// `only_on_host` for a `path` in `root`.
+fn check_only_on_host(root: &Path, path: &Path) {
+    let mut parts = parts_of(path.strip_prefix(root).expect("a path in the root"));
+    let mut at = root.to_path_buf();
+    let mut want = None;
+    while let Some(part) = parts.pop() {
+        at.push(part);
+        if let Some(real) = canonical_in(root, &at) {
+            at = real;
+            continue;
+        }
+        at.extend(parts.iter().rev());
+        let host = at.canonicalize().ok();
+        want = host.or_else(|| dead_end(root, &at).filter(|end| end.exists()));
+        break;
+    }
+    assert_eq!(only_on_host(root, path), want, "{}", path.display());
 }
 
 // `canonical_in` for a `path` that does not start with `root`.
@@ -203,7 +260,8 @@ fuzz_target!(|case: Case| {
             } => {
                 let mut value = joined(parts, &PARTS);
                 if *to_host {
-                    value = format!("{}/{value}", host.display());
+                    let up = if *absolute { "" } else { ".." };
+                    value = format!("{up}{}/{value}", host.display());
                 } else if *absolute {
                     value.insert(0, '/');
                 }
@@ -220,6 +278,7 @@ fuzz_target!(|case: Case| {
     if let Ok(Some([walked, kernel])) = both {
         assert_eq!(walked, kernel, "query {rel:?} in {case:?}");
     }
+    check_only_on_host(&root, &root.join(rel.trim_start_matches('/')));
     if let Some((start, steps)) = case.outside.split_first() {
         let start = STARTS[usize::from(*start) % STARTS.len()];
         check_outside(

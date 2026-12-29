@@ -91,8 +91,9 @@ const DIRS: [&str; 7] = [
 ];
 // A folder that no entry of a list can spell, except where the resolver reads a whole string as one.
 const COLON_DIR: &str = "opt/x:y";
-// The last three cannot be pasted, or only in quotes.
-const NAMES: [&str; 7] = [
+// Three of them cannot be pasted, or only in quotes. The last two cannot either, and the loader reads both
+// numbers as 1.
+const NAMES: [&str; 9] = [
     "liba.so.1",
     "libb.so.1",
     "libc.so.6",
@@ -100,6 +101,8 @@ const NAMES: [&str; 7] = [
     "e f.so",
     "g`.so",
     "libh\n.so",
+    "libh\n1.so",
+    "libh\n4294967297.so",
 ];
 
 #[derive(Arbitrary, Debug, Clone, Copy)]
@@ -1473,6 +1476,25 @@ fn check_linked_folder() {
     assert_eq!(run_plain(Case::default(), links), Some(Vec::new()));
 }
 
+// The loader takes one of these libraries for both names.
+fn check_long_numbers() {
+    let library = |name| Library {
+        at: Place { dir: 0, name },
+        soname: None,
+        object: Object::default(),
+    };
+    let case = Case {
+        program: Object {
+            needed: vec![Need::Name(7), Need::Name(8)],
+            ..Object::default()
+        },
+        libraries: vec![library(7), library(8)],
+        ..Case::default()
+    };
+    let ran = run_plain(case, Vec::new()).expect("a plain case packs");
+    assert!(ran.iter().any(|w| w.contains("2147483647")), "{ran:?}");
+}
+
 fn before_the_first_run() {
     // An odd `$TMPDIR` is part of the paths, and gives other warnings.
     let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
@@ -1505,6 +1527,7 @@ fn before_the_first_run() {
     check_tini_cases(0);
     check_tini_cases(6);
     check_linked_folder();
+    check_long_numbers();
 }
 
 fuzz_target!(init: before_the_first_run(), |input: Input| {

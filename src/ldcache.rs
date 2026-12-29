@@ -1320,7 +1320,9 @@ fn make_room(cache: &mut Vec<u8>, end: usize, added: usize) -> Result<()> {
 /// The names in `cache` that ld.so for `machine` does not find, although they are there, with `None`,
 /// and those for which it takes the library of another name, with the path of that one. Either can only
 /// be if a name holds a number past a C `int`. A file that is no cache has none.
-pub(crate) fn missed(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
+#[doc(hidden)]
+#[must_use]
+pub fn missed(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
     let signed = signed_char(machine);
     // The new format can follow an old one, as in `index`.
     let start = cache.windows(MAGIC.len()).position(|at| at == MAGIC);
@@ -1387,7 +1389,8 @@ pub struct HostCache {
 
 /// For the `ld_cache` fuzz target, not a stable API: the cache steps of a pack for a loader of the
 /// host's architecture, with `machine` as that one. There the host's `ldconfig` writes the cache. Here
-/// `encode` does, and it records `types` in turn as the types of the entries.
+/// `encode` does, in the order of the scan, and it records `types` in turn as the types of the entries.
+/// `extend` can add an extension, as a newer `ldconfig` does.
 /// It always runs `rewrite` with the types, where a pack does so only for a tree with libraries of
 /// mixed types.
 ///
@@ -1401,15 +1404,17 @@ pub fn host_cache(
     machine: u16,
     wishes: &[(&str, &Path)],
     types: &[i32],
+    extend: impl FnOnce(Vec<u8>) -> Vec<u8>,
 ) -> Result<HostCache> {
     let mut entries = link_sonames(root, dirs, machine)?.entries;
     let order = search_order(dirs, &entries, machine, wishes.iter().copied());
-    reorder(&mut entries, &order, machine);
+    // Before `reorder` adds copies of its own.
     let mut written = entries.clone();
+    reorder(&mut entries, &order, machine);
     for (e, recorded) in written.iter_mut().zip(types.iter().cycle()) {
         e.flags = *recorded;
     }
-    let mut cache = encode(&written)?;
+    let mut cache = extend(encode(&written)?);
     rewrite(&mut cache, &entries, machine, true)?;
     Ok(HostCache {
         order,
@@ -1981,7 +1986,15 @@ pub(crate) mod tests {
         }
         let dirs = ["/a", "/b"].map(PathBuf::from);
         let wishes = [("libz.so.1", Path::new("/b"))];
-        let made = host_cache(tmp.path(), &dirs, EM_X86_64, &wishes, &[0x0003, 0x0803]).unwrap();
+        let made = host_cache(
+            tmp.path(),
+            &dirs,
+            EM_X86_64,
+            &wishes,
+            &[0x0003, 0x0803],
+            |c| c,
+        )
+        .unwrap();
         assert_eq!(made.order, ["/b", "/a"].map(PathBuf::from));
         let want = ["/b", "/a"].map(|dir| entry("libz.so.1", dir, 0x0303));
         assert_eq!(made.entries, want);
@@ -2007,7 +2020,7 @@ pub(crate) mod tests {
                 let file = dir.join(std::ffi::OsStr::from_bytes(name));
                 fs::write(file, tiny_dso(machine, None)).unwrap();
             }
-            let made = host_cache(tmp.path(), &["/a".into()], machine, &[], &[3]).unwrap();
+            let made = host_cache(tmp.path(), &["/a".into()], machine, &[], &[3], |c| c).unwrap();
             assert_eq!(parse(&made.cache).unwrap(), made.entries);
             assert_eq!(missed(&made.cache, machine), BTreeMap::new());
         }
@@ -2176,7 +2189,8 @@ pub(crate) mod tests {
             assert!(link_sonames(tmp.path(), &dirs, EM_AARCH64).unwrap().mixed);
             for types in [[0x0003, 0x0a03], [0x0a03, 0x0003], [0x0a03, 0x0a03]] {
                 let wishes = [("libz.so.1", Path::new("/b"))];
-                let made = host_cache(tmp.path(), &dirs, EM_AARCH64, &wishes, &types).unwrap();
+                let made =
+                    host_cache(tmp.path(), &dirs, EM_AARCH64, &wishes, &types, |c| c).unwrap();
                 let (a, b) = (
                     entry("libz.so.1", "/a", flags),
                     entry("libz.so.1", "/b", 0x0a03),
