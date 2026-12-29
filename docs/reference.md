@@ -92,6 +92,7 @@ the same between releases. Four of its rules matter for a script:
 
     [Paths in the lines are escaped](#how-scratchsmith-escapes-a-path-in-its-messages), so a file or link name
     cannot forge a line or change the terminal.
+
 - `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
   run, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.

@@ -79,7 +79,8 @@ to the job:
    its digest.
 
 If the signing fails, the tag is already in the registry. To add it only after the signature, use the last
-command of [Sign with your own key](#sign-with-your-own-key), without `COSIGN_KEY=cosign.key`.
+two commands of [Sign with your own key](#sign-with-your-own-key), without `COSIGN_KEY=cosign.key`. They need `jq`
+and `crane`, which [the Jenkins section](#jenkins-and-others) installs.
 
 To check the signature, name the project, the CI file and the tag. This needs cosign on the machine that
 checks, in [2.6.3 or newer](verifying.md#with-scratchsmith-verify):

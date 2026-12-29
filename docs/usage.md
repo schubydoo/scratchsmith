@@ -553,14 +553,14 @@ Otherwise the program probably opens the library while it runs. See
 **A host name is not found: `Name or service not known`, `Temporary failure in name resolution`,
 `Name does not resolve`, `Could not resolve host` or `no such host`**
 
-The image may have no module for DNS, or the container cannot reach a DNS server. A musl program uses no such
-module, so for it read only the second point.
+The image may have no module for DNS, or the container cannot reach a DNS server. A musl program, or
+a Go program built without cgo, uses no such module, so for it only the second point counts.
 
 - Check `--nss`, and the key `nss` in `scratchsmith.toml`. They choose the
   [modules for name lookups](configure-image.md#trim-the-nss-modules). The value `files` leaves DNS
   out. Remove it, or write `--nss files,dns`, or `nss = ["files", "dns"]` in the file. If the program looks up
   users or groups, keep `files`.
-- If you did not set `--nss`, check the host name, and the network and the DNS server of the container. To
+- If `--nss` is not the cause, check the host name, and the network and the DNS server of the container. To
   test them without your image, run `docker run --rm busybox nslookup example.com`, with the same
   `--network` and `--dns` options.
 

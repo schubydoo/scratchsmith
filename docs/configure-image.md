@@ -352,8 +352,8 @@ not a library or an `--add-binary` program.
    `strace` and `graph` can show the same library under two paths. Leave out `libnss_files` and
    `libnss_dns`, which `pack` adds by default.
 3. Note each configuration file and data file that the program needs, mostly below `/etc` and `/usr/share`. This
-   lists the files that it opened, except libraries, `/proc`, `/sys`, `/dev` and paths relative to an open
-   directory:
+   lists what it opened, except libraries, `/proc`, `/sys`, `/dev` and paths relative to an open directory. A
+   few of the paths can be directories, or files that do not exist:
 
     ```sh
     grep -v ENOENT trace.txt | grep -E 'open(at2?)?\((AT_FDCWD, )?"' | cut -d'"' -f2 | sort -u |
