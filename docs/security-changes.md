@@ -469,8 +469,8 @@ image.
 - **Changed in:** 2.6.0
 - **Before:** through 2.5.0, a library on `--deny` could ship with exit `0` if the binary named it by a
   path or another link, or if `--add-binary` added it.
-- **Now:** `--deny` and `--require` match [every name that a library has in the
-  image](check-image.md#gate-on-libraries). A denied library fails the pack with exit `1`. `--require`
+- **Now:** `--deny` and `--require` match the file name of a library, [each soname that a file asks for and
+  the one that the library records](check-image.md#gate-on-libraries). A denied library fails the pack with exit `1`. `--require`
   can now pass where it failed before.
 - **Also hits:** nothing known.
 - **What to do:** build the program without the library, or take it off `--deny`, or the `deny` key or
@@ -548,7 +548,7 @@ image.
 - **Before:** `pack` looks for Nix databases in the packed files, to check that grype can read them. Through
   2.9.3, it took a path that gave an I/O error for a missing one, and `--scan-fail-on` could pass.
 - **Now:** the pack exits `1` with the path and the error. This also counts for a `fail-on-severity` in the
-  project's grype configuration. Without a gate, the report has a warning. Each error counts, also "too many
+  project's grype configuration. With `--scan` and no gate, the report has a warning. Each error counts, also "too many
   open files", except for a missing path, no permission, a name that is too long and links that form a loop.
 - **Also hits:** an image with no Nix database, if the error is in a directory that could hold one.
 - **What to do:** fix the disk or the network share that `$TMPDIR` or the output directory is on, or use

@@ -170,6 +170,8 @@ enum LibDir {
     OptSys,
     // Beside the binary, if it is at the top.
     Top,
+    // Below a default dir, where glibc looks for a copy built for a newer CPU.
+    HwcapsV3,
 }
 
 impl LibDir {
@@ -187,6 +189,7 @@ impl LibDir {
             LibDir::Lib => "/lib",
             LibDir::OptSys => "/opt/sys",
             LibDir::Top => "/",
+            LibDir::HwcapsV3 => "/usr/lib/glibc-hwcaps/x86-64-v3",
         }
     }
 }
@@ -215,8 +218,9 @@ struct Scenario {
     links: Vec<Link>,
     // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`.
     origin_names: Vec<OriginName>,
-    // Bare names of placed libraries for the binary's DT_NEEDED. An arbitrary string rarely is one,
-    // and without a library that is found, no warning about its architecture or its directory comes.
+    // Bare names of placed libraries for the binary's DT_NEEDED or for `--include`. An arbitrary string
+    // rarely is one, and without a library that is found, no warning about its architecture or its
+    // directory comes.
     bare_names: Vec<BareName>,
     // Put the binary at the top of the root, where musl's loader reads `$ORIGIN` as empty.
     at_top: bool,
@@ -324,6 +328,7 @@ impl LoaderName {
 // The file name of a placed library, and an entry for the binary's RUNPATH.
 #[derive(Arbitrary, Debug)]
 struct BareName {
+    // From 128 on, for `--include`. No field of its own, so that an older input still decodes.
     lib: u8,
     entry: Option<Entry>,
 }
@@ -612,8 +617,12 @@ fn check(scn: Scenario) -> Vec<String> {
     if let Some(info) = infos.get_mut(&canonical(&exe)) {
         for name in scn.bare_names.iter().take(8).filter(|_| !placed.is_empty()) {
             let file = placed[usize::from(name.lib) % placed.len()].file_name();
-            info.needed
-                .extend(file.and_then(|f| f.to_str()).map(String::from));
+            let list = if name.lib < 128 {
+                &mut info.needed
+            } else {
+                &mut includes
+            };
+            list.extend(file.and_then(|f| f.to_str()).map(String::from));
             info.runpaths
                 .extend(name.entry.as_ref().map(|entry| entry.text().to_owned()));
         }
@@ -787,10 +796,79 @@ fn check_two_folders(musl: bool) {
     assert_eq!(warnings, Vec::<String>::new());
 }
 
+// By the rules of the loader, each program misses `libgone.so`, and by those of 2.9.3 none does. The rules
+// of 2.9.2 also take the `libb.so` of another byte order, and the warning then names it.
+fn check_rules_of_293() {
+    let lib = |name: &str, dir, needed: &[&str], machine, big_endian| Lib {
+        name: name.into(),
+        dir,
+        facts: Facts {
+            needed: needed.iter().map(ToString::to_string).collect(),
+            is_64: true,
+            machine,
+            big_endian,
+            ..Facts::default()
+        },
+        unreadable: false,
+        non_elf: false,
+        no_facts: false,
+    };
+    let kept = |needed: &[&str], entry, include, libs: [Lib; 2]| {
+        let mut all = vec![
+            lib("libb.so", LibDir::LibGnu, &[], 62, true),
+            lib("libb.so", LibDir::UsrLib, &[], 62, false),
+            lib("libc.so.6", LibDir::LibGnu, &[], 62, true),
+            lib("libc.so.6", LibDir::UsrLib, &[], 62, false),
+        ];
+        all.extend(libs);
+        let warnings = check(Scenario {
+            root: Facts {
+                needed: needed.iter().map(ToString::to_string).collect(),
+                runpath_lists: vec![vec![entry]],
+                is_64: true,
+                machine: 62,
+                ..Facts::default()
+            },
+            libs: all,
+            place_interp: true,
+            interp_core: Some(false),
+            // The first of `libs`.
+            bare_names: Vec::from_iter(include),
+            ..Scenario::default()
+        });
+        let kept = warnings
+            .iter()
+            .find(|w| w.contains("So Scratchsmith keeps"));
+        let kept = kept.unwrap_or_else(|| panic!("no warning on the older rules: {warnings:?}"));
+        assert!(!kept.contains("libb.so"), "{kept}");
+        kept.clone()
+    };
+    // An `--include` library of another CPU, in a directory that only the cache finds.
+    let include = BareName {
+        lib: 130, // 130 % 6 == 4
+        entry: None,
+    };
+    let libs = [
+        lib("liba.so", LibDir::AppColon, &[], 183, false),
+        lib("liba.so", LibDir::UsrLib, &["libgone.so"], 62, false),
+    ];
+    let entry = Entry::Dir(LibDir::AppColon);
+    let misfit = kept(&["libb.so"], entry, Some(include), libs);
+    assert!(misfit.contains("/app/x:y/liba.so"), "{misfit}");
+    // The `$LIB` of the first `libc.so.6`, which the loader skips.
+    let libs = [
+        lib("liba.so", LibDir::Lib, &["libgone.so"], 62, false),
+        lib("liba.so", LibDir::LibGnu, &[], 62, false),
+    ];
+    let value = kept(&["liba.so", "libb.so"], Entry::Lib, None, libs);
+    assert!(value.contains("`$LIB` read as"), "{value}");
+}
+
 // Random input rarely gets to these warnings, so check that a plain case does.
 fn before_the_first_run() {
     check_two_folders(false);
     check_two_folders(true);
+    check_rules_of_293();
     let case = |musl, dir, entry, machine| Scenario {
         musl,
         place_interp: true,

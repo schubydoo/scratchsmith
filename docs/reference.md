@@ -84,9 +84,11 @@ the same between releases. Four of its rules matter for a script:
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
   such as those of a `--smoke` run, those about the `--output` directory, the one about too little
-  room for syft and grype, and some deprecations. As for
+  room for syft and grype, and some deprecations. So do the warnings of the library search, such as
+  those about a library of another architecture or a path that cannot be read. As for
   [`graph`](inspect.md#the-graph-json-report), standard error gets about 256 KiB of the warnings
-  about one thing, and then a line with the number of the others.
+  about one thing, and then a line with the number of the others. No field of this report holds the
+  others.
 - `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
   run, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
@@ -435,7 +437,8 @@ exit `0` with no message although an error, for example of the disk, hid a packa
 dpkg database beside an rpm one that `rpm` could read. The packages of the hidden one were then missing. From
 2.9.4, `pack` names the path and the error, and exits `1`. The default selection and `--packages report` still
 exit `0`, now with a warning. Each error counts, also "too many open files", except for a missing path, no
-permission, a name that is too long and links that form a loop.
+permission, a name that is too long and links that form a loop. A hidden rpm database beside a dpkg one that
+`pack` reads changes nothing, because `pack` then reads only the dpkg one.
 This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
