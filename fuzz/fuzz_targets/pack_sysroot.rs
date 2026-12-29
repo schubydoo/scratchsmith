@@ -54,8 +54,9 @@ mod elf;
 const SHARED_CACHE: &str = "share one loader cache";
 // After the path of a library that the image does not have, in the same warning.
 const HERE: &str = " on this machine";
-// In the warning on a dynamic tini that will not start.
+// In the warning on a dynamic tini that may not start: the image lacks a file of it, or has them all.
 const NOT_ADDED: &str = "`pack` did not add them";
+const NOTHING_TO_ADD: &str = "`pack` had nothing to add";
 // How an error ends if the host refused a write (EPERM, EACCES, EROFS). Nothing in the target's own folder
 // is closed to it. As text, because a warning has no error to look at.
 const HOST_REFUSED: [&str; 3] = ["(os error 1)", "(os error 13)", "(os error 30)"];
@@ -882,6 +883,11 @@ fn tree_of(image: &Path) -> std::io::Result<BTreeMap<PathBuf, (u32, Vec<u8>)>> {
     Ok(tree)
 }
 
+// Whether the warning says that the image got nothing for tini.
+fn adds_nothing(warning: &str) -> bool {
+    warning.contains(NOT_ADDED) || warning.contains(NOTHING_TO_ADD)
+}
+
 // What tini adds changes nothing of the image `without` it, and a refusal leaves only `/tini`.
 fn check_tini(without: &Path, image: &Path, warnings: &[String]) -> std::io::Result<()> {
     let (before, mut after) = (tree_of(without)?, tree_of(image)?);
@@ -890,7 +896,7 @@ fn check_tini(without: &Path, image: &Path, warnings: &[String]) -> std::io::Res
         assert!(now.as_ref() == Some(held), "tini changes {}", at.display());
     }
     assert!(after.remove(Path::new("tini")).is_some(), "no /tini");
-    if let Some(why) = warnings.iter().find(|w| w.contains(NOT_ADDED)) {
+    if let Some(why) = warnings.iter().find(|w| adds_nothing(w)) {
         let left: Vec<_> = after.keys().collect();
         assert!(left.is_empty(), "{left:?} stays: {why}");
     }
@@ -1045,7 +1051,7 @@ fn run_in(
         packed.expect("the case packs without tini too");
         check_tini(&without, &image, &report.warnings)?;
     }
-    let refused = report.warnings.iter().any(|w| w.contains(NOT_ADDED));
+    let refused = report.warnings.iter().any(|w| adds_nothing(w));
     let mut alone: Vec<_> = opts.add_files.iter().map(|add| &*add.dst).collect();
     alone.extend(refused.then_some(Path::new("/tini")));
     let alone: Vec<_> = alone.iter().filter_map(|at| opened(&image, at)).collect();

@@ -779,6 +779,13 @@ fn program_origin(root: &Path, path: &Path) -> PathBuf {
     }
 }
 
+// The end of a warning on a path that is too long. The absolute directory that it advises must fit.
+fn entry_limit(max: usize) -> String {
+    format!(
+        " For this library, musl reads an entry of at most {max} bytes, also one with no `$ORIGIN`."
+    )
+}
+
 // The own search path of the program at `path`. musl reads `$ORIGIN` for it from `/proc/self/exe`, into a
 // buffer that holds OPENED_MAX bytes (`fixup_rpath`, measured with musl 1.2.6).
 fn of_program(own: OwnPath, root: &Path, path: &Path) -> OwnPath {
@@ -1541,7 +1548,7 @@ impl<'a> MuslWalk<'a> {
             Via::Own(path, _) => path.dropped,
             _ => false,
         };
-        let (how, reads, fix) = if dropped && long.is_none() {
+        let (how, reads, fix, limit) = if dropped && long.is_none() {
             (
                 "",
                 format!(
@@ -1550,6 +1557,7 @@ impl<'a> MuslWalk<'a> {
                 ),
                 "Use a shorter path for the program, or an absolute directory in place of each \
                  `$ORIGIN`",
+                entry_limit(max),
             )
         } else if long.is_some() {
             (
@@ -1559,6 +1567,7 @@ impl<'a> MuslWalk<'a> {
                      bytes with the name of the library"
                 ),
                 "Use a shorter directory",
+                String::new(),
             )
         } else {
             // A program outside the root is in no chroot of it.
@@ -1572,20 +1581,23 @@ impl<'a> MuslWalk<'a> {
             let Some((path, place)) = own.filter(through) else {
                 return in_chroot(root, dir);
             };
-            let reads = if let Some(text) = path.read_as(place) {
-                format!("reads that entry as {}", printable(Path::new(&text)))
+            let (reads, limit) = if let Some(text) = path.read_as(place) {
+                let text = printable(Path::new(&text));
+                (format!("reads that entry as {text}"), String::new())
             } else if path.opened.text.is_empty() {
-                "skips that entry, because `$ORIGIN` is empty there".to_owned()
+                let reads = "skips that entry, because `$ORIGIN` is empty there";
+                (reads.to_owned(), String::new())
             } else {
-                "skips that entry, because it is too long there".to_owned()
+                let reads = "skips that entry, because it is too long there";
+                (reads.to_owned(), entry_limit(max))
             };
             let fix = "Write an absolute directory in place of `$ORIGIN`";
-            (" through `$ORIGIN`", reads, fix)
+            (" through `$ORIGIN`", reads, fix, limit)
         };
         let warning = format!(
             "{} needs `{}`, found in {}{how}, but musl's loader {reads}. So the program can fail to \
              load it. This is deprecated, and 3.0 will fail if musl's own search finds no copy. \
-             {fix} in the search path that has it.",
+             {fix} in the search path that has it.{limit}",
             printable(&object.obj_path),
             escape_for_display(name),
             printable(dir),

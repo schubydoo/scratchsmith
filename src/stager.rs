@@ -6,7 +6,7 @@ use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{DepEdge, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
 use anyhow::{bail, Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -682,6 +682,10 @@ fn stage_added_files_with(
         }
 
         let copied = copy_added(dest, file, flag, root, hooks);
+        // The file has the path now, not the skipped link of an earlier entry.
+        if mode == SymlinkMode::SkipUnsafe && copied.is_ok() {
+            later.remove(&resolved(dest, &file.dst)?);
+        }
         match to_link {
             Some(value) if copied.is_ok() => misjudged.push((file.clone(), value)),
             // The link needs no source that can be copied. 2.7.7 failed here.
@@ -898,14 +902,21 @@ fn would_lead(dest: &Path, image: &Path, value: &Path, later: &mut Links) -> boo
     let (Some(dir), Some(name)) = (image.parent(), image.file_name()) else {
         return false;
     };
-    let Ok(dir) = image_dir_with(dest, dir, false, later, &mut 0) else {
+    let Ok(dir) = image_dir_with(dest, dir, None, later, &mut 0) else {
         return false;
     };
     let at = dir.join(name);
-    later.insert(at.clone(), value.to_path_buf());
+    let first = later.insert(at.clone(), value.to_path_buf());
     let leads = leads_somewhere(dest, &at, later);
-    if !leads {
-        later.remove(&at);
+    match first {
+        // The first entry of a path takes it.
+        Some(first) => {
+            later.insert(at, first);
+        }
+        None if !leads => {
+            later.remove(&at);
+        }
+        None => {}
     }
     leads
 }
@@ -1459,8 +1470,9 @@ pub fn stage_with_includes(
     dest: &Path,
     opts: StageOptions,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let tree = stage_files_at(binary, resolution, dest, opts.place)?;
+    let (tree, replaced) = stage_files_at(binary, resolution, dest, opts.place)?;
     let mut includes = stage_default_includes(resolution, dest, opts.nss)?;
+    includes.warnings.splice(0..0, replaced);
     let unlisted = configure_loader(dest, resolution)?;
     includes.warnings.extend(unlisted);
     Ok((tree, includes))
@@ -1605,13 +1617,21 @@ fn stage_nss_module(
     };
     let checked = check_nss_module(name, &real, &file, libc_info)?;
     (hooks.after_check)(&real);
+    let image = resolution.image_path(src);
+    // Before glibc 2.34, `libresolv.so.2` is a link to `libresolv-2.27.so`. If that is a library of the
+    // binary, it is staged at its own path, and the module is a link to it (TASK-1103).
+    if let Some(staged) = link_to_library(resolution, dest, &image, &real)? {
+        check_staged_nss(name, &real, &staged, libc_info)?;
+        crate::verbose::line(|| format!("the NSS module {} is staged", src.display()));
+        report.staged.push(src.to_path_buf());
+        return Ok(());
+    }
     // A module that is also a library of the binary (libresolv, or a libnss_*
-    // in its DT_NEEDED) lands on the same image path as that library, so it
+    // in its DT_NEEDED) can land on the same image path as that library, so it
     // copies from the same pin, or this copy would replace the pinned one
     // (TASK-405). Any other copies from the file just checked, never opened
     // again by name.
     let pin = resolution.pins.get(&real);
-    let image = resolution.image_path(src);
     let staged = match pin {
         Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image)?,
         None => copy_from_handle(&real, &file, None, dest, &image)?,
@@ -1629,6 +1649,26 @@ fn stage_nss_module(
     crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
     report.staged.push(src.to_path_buf());
     Ok(())
+}
+
+// Make `image` lead to the library `real` of the binary, staged at another path. Returns the staged file,
+// or `None` if there is no such library, another one replaced it (see `stage_libs`), or something else is
+// at `image`.
+fn link_to_library(
+    resolution: &Resolution,
+    dest: &Path,
+    image: &Path,
+    real: &Path,
+) -> Result<Option<PathBuf>> {
+    let library = resolution.image_path(real);
+    let mut libs = resolution.libs.iter().rev();
+    let last = libs.find(|lib| resolution.image_path(&lib.path) == library);
+    if library == image || last.is_none_or(|lib| lib.path != real) {
+        return Ok(None);
+    }
+    link_found_path(dest, image, &library)?;
+    let staged = opened_file(dest, image);
+    Ok(staged.filter(|staged| opened_file(dest, &library).as_ref() == Some(staged)))
 }
 
 // Walk a module's links and open what they reach, with its real path. `None` when it is
@@ -1838,7 +1878,10 @@ fn size_targets(
         if is_shared_object_name(module) && !is_lib(module) {
             let image = resolution.image_path(module);
             let staged = staged_path(dest, &image, false)?;
-            targets.push((staged, display_image_path(dest, &under(dest, &image))));
+            // A link leads to a library counted above.
+            if !staged.is_symlink() {
+                targets.push((staged, display_image_path(dest, &under(dest, &image))));
+            }
         }
     }
     Ok(targets)
@@ -2124,15 +2167,16 @@ fn stage_files(
         at: None,
         named: None,
     };
-    stage_files_at(binary, resolution, dest, place)
+    stage_files_at(binary, resolution, dest, place).map(|(tree, _)| tree)
 }
 
+// With the warnings of `stage_libs`.
 fn stage_files_at(
     binary: &Path,
     resolution: &Resolution,
     dest: &Path,
     place: Placement,
-) -> Result<StagedTree> {
+) -> Result<(StagedTree, Vec<String>)> {
     let Placement {
         symlinks,
         at,
@@ -2168,23 +2212,30 @@ fn stage_files_at(
         stage_name_link(dest, named, &binary_real)?;
     }
 
-    let loader = stage_loader_and_libs(resolution, dest)?;
+    let (loader, replaced) = stage_loader_and_libs(resolution, dest)?;
 
-    Ok(StagedTree {
-        root: dest.to_path_buf(),
-        entrypoint: binary_real,
-        loader,
-        // `pack` sets it from the ELF read it already did, so a read error there fails loud.
-        machine: None,
-        named,
-        named_linked,
-    })
+    Ok((
+        StagedTree {
+            root: dest.to_path_buf(),
+            entrypoint: binary_real,
+            loader,
+            // `pack` sets it from the ELF read it already did, so a read error there fails loud.
+            machine: None,
+            named,
+            named_linked,
+        },
+        replaced,
+    ))
 }
 
-// The loader, the libraries and the paths that the loader opens them by. Returns where the loader is.
-fn stage_loader_and_libs(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>> {
+// The loader, the libraries and the paths that the loader opens them by. Returns where the loader is, and
+// the warnings of `stage_libs`.
+fn stage_loader_and_libs(
+    resolution: &Resolution,
+    dest: &Path,
+) -> Result<(Option<PathBuf>, Vec<String>)> {
     let loader = stage_loader(resolution, dest)?;
-    stage_libs(resolution, dest, loader.as_deref())?;
+    let replaced = stage_libs(resolution, dest, loader.as_deref())?;
     for (edge, at, real) in resolution.opened_paths() {
         let at = resolution.image_path(&at);
         link_found_path(dest, &at, &resolution.image_path(real))
@@ -2196,7 +2247,7 @@ fn stage_loader_and_libs(resolution: &Resolution, dest: &Path) -> Result<Option<
             link_found_path(dest, &at, &resolution.image_path(real))?;
         }
     }
-    Ok(loader)
+    Ok((loader, replaced))
 }
 
 /// Stage what `resolution`, for `machine`, loads and the loader's configuration under `dest`, an empty
@@ -2209,7 +2260,8 @@ pub(crate) fn stage_without_program(
     image: &Path,
     strip: Option<&str>,
 ) -> Result<Vec<SizeEntry>> {
-    let loader = stage_loader_and_libs(resolution, dest)?;
+    // No library of tini replaces another: all come from the root, where `resolve_tini` places it.
+    let (loader, _) = stage_loader_and_libs(resolution, dest)?;
     if resolution.musl.is_some() {
         configure_loader(dest, resolution)?;
     } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
@@ -2222,22 +2274,68 @@ pub(crate) fn stage_without_program(
     size_entries(targets, sizes_before)
 }
 
-/// The host path of everything in the tree `dest`.
-pub(crate) fn entries_of(dest: &Path) -> Result<HashSet<PathBuf>> {
-    let entries = crate::walk(dest).into_iter();
-    let paths = entries.map(|entry| Ok(entry.map_err(crate::walk_error)?.into_path()));
-    paths.collect()
+/// What [`stage_absent`] made, in that order: each host path with its device and inode.
+#[derive(Default)]
+pub(crate) struct Made(Vec<(PathBuf, (u64, u64))>);
+
+impl Made {
+    fn note(&mut self, at: PathBuf) {
+        if let Ok(meta) = at.symlink_metadata() {
+            self.0.push((at, (meta.dev(), meta.ino())));
+        }
+    }
+
+    /// Remove it again. What another process put there stays, and so do the directories above that.
+    pub(crate) fn undo(self) -> Result<()> {
+        use std::io::ErrorKind::{AlreadyExists, DirectoryNotEmpty, NotADirectory, NotFound};
+        for (at, id) in self.0.into_iter().rev() {
+            note_cleared(&at, 0);
+            let removed = at.symlink_metadata().and_then(|meta| {
+                if (meta.dev(), meta.ino()) != id {
+                    Ok(())
+                } else if meta.is_dir() {
+                    std::fs::remove_dir(&at)
+                } else {
+                    std::fs::remove_file(&at)
+                }
+            });
+            match removed {
+                // Some file systems say that a full directory exists.
+                Err(e)
+                    if [AlreadyExists, DirectoryNotEmpty, NotADirectory, NotFound]
+                        .contains(&e.kind()) => {}
+                removed => removed.with_context(|| format!("removing {}", printable(&at)))?,
+            }
+        }
+        Ok(())
+    }
+}
+
+// `staged_path` with `create`, which notes the directories that it makes, also before an error.
+fn make_way(dest: &Path, image: &Path, made: &mut Made) -> Result<PathBuf> {
+    let name = image
+        .file_name()
+        .context("a staged path has no file name")?;
+    let dir = image.parent().unwrap_or(Path::new("/"));
+    let mut new = Vec::new();
+    let dir = image_dir_with(dest, dir, Some(&mut new), &Links::new(), &mut 0);
+    for dir in new {
+        made.note(dir);
+    }
+    Ok(under(dest, &dir?.join(name)))
 }
 
 /// Put each file and link of the tree `from` in the tree `dest`, and replace nothing. This makes the
 /// missing directories on the way, which can change where a link of the user leads. So it checks the
 /// result. Each path but those of `config` must then lead to the file that this put there. A file of
 /// `config` that is there stays. The kernel opens the loader at `interp`, which can have a `..`.
+/// `made` gets what this makes, also before an error.
 pub(crate) fn stage_absent(
     from: &Path,
     dest: &Path,
     interp: Option<&Path>,
     config: &[&Path],
+    made: &mut Made,
 ) -> Result<()> {
     let (mut added, mut links) = (BTreeMap::new(), Vec::new());
     // Sorted, so an error names the same path each time.
@@ -2252,10 +2350,10 @@ pub(crate) fn stage_absent(
             links.push(image);
             continue;
         }
-        let at = staged_path(dest, &image, true)?;
+        let at = make_way(dest, &image, made)?;
         let is_free = at.symlink_metadata().is_err();
         if is_free {
-            copy_into(entry.path(), from, dest, &image)?;
+            made.note(copy_into(entry.path(), from, dest, &image)?);
             // This copy has the cleared mode. The first one, in `from`, read the source.
             let cleared = CLEARED.with_borrow(|modes| modes.get(entry.path()).copied());
             note_cleared(&at, cleared.unwrap_or(0));
@@ -2270,8 +2368,10 @@ pub(crate) fn stage_absent(
         let real = end_of_links(from, &image).context("a staged link leads nowhere")?;
         let real = Path::new("/").join(real.strip_prefix(from)?);
         // With its directories there, a `..` shows what the image has at it.
-        staged_path(dest, &image, true)?;
-        link_found_path(dest, &image, &real)?;
+        let link = make_way(dest, &image, made)?;
+        if link_found_path(dest, &image, &real)? {
+            made.note(link);
+        }
         let at = added.get(&real).cloned().flatten();
         added.insert(image, at);
     }
@@ -2280,29 +2380,6 @@ pub(crate) fn stage_absent(
             let image = printable(&image);
             bail!("the image has something else at {image}, the path of one of its files");
         }
-    }
-    Ok(())
-}
-
-/// Remove from the tree `dest` what is not in `before`.
-pub(crate) fn remove_added(dest: &Path, before: &HashSet<PathBuf>) -> Result<()> {
-    let mut added = Vec::new();
-    for entry in crate::walk(dest) {
-        let entry = entry.map_err(crate::walk_error)?;
-        if !before.contains(entry.path()) {
-            added.push(entry);
-        }
-    }
-    // The entries of a directory come after it.
-    for entry in added.iter().rev() {
-        let at = entry.path();
-        if entry.file_type().is_dir() {
-            std::fs::remove_dir(at)
-        } else {
-            std::fs::remove_file(at)
-        }
-        .with_context(|| format!("removing {}", printable(at)))?;
-        note_cleared(at, 0);
     }
     Ok(())
 }
@@ -2388,12 +2465,40 @@ fn stage_loader(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>>
 
 // Each library: place the real file, then recreate the soname symlink the loader
 // looks up when the real file name differs (the versioned-soname case). `libs` keeps one name
-// per file, so `stage_files_at` links the paths that every other name opens.
-fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Result<()> {
+// per file, so `stage_files_at` links the paths that every other name opens. Under `--sysroot`, a
+// library of the root and one outside it can have one path in the image. The last one stays, and a
+// warning names both if they differ.
+fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Result<Vec<String>> {
+    let (mut placed, mut warnings) = (BTreeMap::new(), Vec::new());
     for lib in &resolution.libs {
+        let image = resolution.image_path(&lib.path);
+        let first = placed.insert(image.clone(), &lib.path);
+        let first = first.map(|first| (first, staged_digest(dest, &image)));
         stage_lib(resolution, dest, lib, loader)?;
+        if let Some((first, digest)) = first {
+            // On purpose, this warns too if it cannot compare the two.
+            if digest.is_none() || digest != staged_digest(dest, &image) {
+                warnings.push(replaced_library(first, &lib.path, &image));
+            }
+        }
     }
-    Ok(())
+    Ok(warnings)
+}
+
+// `None` if the staged copy cannot be read, which its mode can cause.
+fn staged_digest(dest: &Path, image: &Path) -> Option<[u8; 32]> {
+    let bytes = std::fs::read(staged_path(dest, image, false).ok()?).ok()?;
+    Some(crate::resolver::sha256(&bytes))
+}
+
+fn replaced_library(first: &Path, last: &Path, image: &Path) -> String {
+    format!(
+        "the image does not have {}: {} has the same path there, {}, and replaced it. A program that \
+         needs the first one gets the other one",
+        printable(first),
+        printable(last),
+        printable(image)
+    )
 }
 
 fn stage_lib(
@@ -2472,12 +2577,18 @@ fn interp_target(dest: &Path, pt_interp: &Path) -> Result<PathBuf> {
 // path. The result holds no link, so a host call under it stays inside `dest`. `create` makes
 // each missing directory; without it, `..` out of a missing one fails, as the host's walk did.
 fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
-    image_dir_with(dest, dir, create, &Links::new(), &mut 0)
+    let mut made = Vec::new();
+    image_dir_with(
+        dest,
+        dir,
+        create.then_some(&mut made),
+        &Links::new(),
+        &mut 0,
+    )
 }
 
 // The value in `later` of the link at `place`, unless a later entry put a directory or a link there. A
-// regular file there is the link's own copy. With `SkipUnsafe` it is a later entry's, and the walk still
-// takes the link: a third link through that path can stay skipped, as in 2.7.7.
+// regular file there is the link's own copy.
 fn later_value(dest: &Path, later: &Links, place: &Path) -> Option<PathBuf> {
     let value = later.get(place)?;
     let meta = under(dest, place).symlink_metadata();
@@ -2486,10 +2597,11 @@ fn later_value(dest: &Path, later: &Links, place: &Path) -> Option<PathBuf> {
 }
 
 // `image_dir`, with `later` and their directories in the tree too. `links` counts the links on the way.
+// `create` gets the host path of each directory that this makes.
 fn image_dir_with(
     dest: &Path,
     dir: &Path,
-    create: bool,
+    mut create: Option<&mut Vec<PathBuf>>,
     later: &Links,
     links: &mut usize,
 ) -> Result<PathBuf> {
@@ -2512,7 +2624,7 @@ fn image_dir_with(
     };
     let shown = |p: &Path| crate::display::escape_for_display(&p.to_string_lossy());
     // The walk creates one directory at a time under the root, so the root comes first.
-    if create {
+    if create.is_some() {
         std::fs::create_dir_all(dest).with_context(|| format!("creating {}", printable(dest)))?;
     }
     let mut todo = Vec::new();
@@ -2551,9 +2663,10 @@ fn image_dir_with(
                     Ok(m) if m.is_dir() => at = next,
                     Ok(_) => bail!("{} is not a directory in the image", shown(&next)),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        if create {
+                        if let Some(made) = &mut create {
                             std::fs::create_dir(&host)
                                 .with_context(|| format!("creating {}", printable(&host)))?;
+                            made.push(host);
                         } else {
                             missing = !later.keys().any(|at| at.starts_with(&next));
                         }
@@ -2878,12 +2991,12 @@ pub(crate) fn opened_file(dest: &Path, image: &Path) -> Option<PathBuf> {
 /// The host path of what `image` leads to, each staged link read inside the image. It is no link, and
 /// there can be nothing at it. `None` for a loop, or if a directory on the way is not there.
 pub(crate) fn end_of_links(dest: &Path, image: &Path) -> Option<PathBuf> {
-    walk_links(dest, image, &Links::new()).map(|(end, _)| end)
+    walk_links(dest, image, &Links::new(), false).map(|(end, _)| end)
 }
 
 // Whether the image finds something at `image`, with `later` in the tree too.
 fn leads_somewhere(dest: &Path, image: &Path, later: &Links) -> bool {
-    walk_links(dest, image, later).is_some_and(|(end, needs_dir)| {
+    walk_links(dest, image, later, true).is_some_and(|(end, needs_dir)| {
         end.symlink_metadata()
             .is_ok_and(|meta| meta.is_dir() || !needs_dir)
             // A directory that only the link itself makes is nothing.
@@ -2892,20 +3005,25 @@ fn leads_somewhere(dest: &Path, image: &Path, later: &Links) -> bool {
 }
 
 // `end_of_links`, and whether the kernel needs a directory there: the value of a link on the way ends in
-// a `/` or `/.`, which `Path` drops.
-fn walk_links(dest: &Path, image: &Path, later: &Links) -> Option<(PathBuf, bool)> {
+// a `/` or `/.`, which `Path` drops. The kernel has one count for all links of a lookup. Without
+// `one_count`, each directory on the way has its own, as in 2.7.7.
+fn walk_links(
+    dest: &Path,
+    image: &Path,
+    later: &Links,
+    one_count: bool,
+) -> Option<(PathBuf, bool)> {
     let (mut at, mut needs_dir, mut links) = (image.to_path_buf(), false, 0);
-    // The kernel's own limit before ELOOP.
-    for _ in 0..40 {
-        // The kernel has one count for all. Without `later`, each directory has its own, as in 2.7.7.
-        if later.is_empty() {
+    // The kernel follows 40 links and fails at the next one (ELOOP).
+    for _ in 0..=40 {
+        if !one_count {
             links = 0;
         }
         let place = match at.file_name() {
-            Some(name) => image_dir_with(dest, at.parent()?, false, later, &mut links)
+            Some(name) => image_dir_with(dest, at.parent()?, None, later, &mut links)
                 .ok()?
                 .join(name),
-            None => image_dir_with(dest, &at, false, later, &mut links).ok()?,
+            None => image_dir_with(dest, &at, None, later, &mut links).ok()?,
         };
         let host = under(dest, &place);
         let value = later_value(dest, later, &place);
@@ -3187,11 +3305,11 @@ fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<(
 // so it stays valid once the tree becomes the image root. `at` can come from a raw DT_NEEDED
 // string, so `image_dir` walks it inside the image and a `..` cannot leave the staging root. A
 // path already staged is left alone, and so is a file that was never staged (a musl libc copy,
-// which the loader replaces).
-fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<()> {
+// which the loader replaces). Returns whether it made a link.
+fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<bool> {
     let name = at.file_name().context("a found library has no file name")?;
     if is_staged(root, at) || !is_staged(root, real_abs) {
-        return Ok(());
+        return Ok(false);
     }
     let shown = |p: &Path| crate::display::escape_for_display(&p.to_string_lossy());
     let dir = image_dir(root, at.parent().unwrap_or(Path::new("/")), true)?;
@@ -3203,14 +3321,14 @@ fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<()> {
     // staging made for a versioned file (`libx.so.1 -> libx.so.1.0`).
     let here = under(root, &dir.join(name));
     if dir.join(name) == real_image || same_file(&here, &under(root, &real_image)) {
-        return Ok(());
+        return Ok(false);
     }
     let target = relative_link_value(&dir, &real_image);
     let link = under(root, &dir.join(name));
     std::os::unix::fs::symlink(&target, &link)
         .with_context(|| format!("linking {} -> {}", shown(at), shown(&target)))?;
     crate::verbose::line(|| format!("linked {} to {}", at.display(), real_abs.display()));
-    Ok(())
+    Ok(true)
 }
 
 // Whether two staged paths end at one file. Both resolve on the host, which is safe here:

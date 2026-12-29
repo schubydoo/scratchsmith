@@ -15,8 +15,8 @@ use crate::display::{escape_if_line_breaking, printable};
 use crate::resolver::{self, ElfInfo, Resolution, ResolvedLib, StartFile};
 use crate::stager::{self, SizeEntry};
 use anyhow::{bail, Context, Result};
-use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 const TINI: &str = "/tini";
@@ -42,8 +42,8 @@ pub(super) fn add_init_libs(
     let Some(warning) = &extras.dynamic_tini else {
         return Ok(Vec::new());
     };
-    let mut before = None;
-    match add(dest, opts, packed, bundled, &mut before) {
+    let mut tried = Tried::default();
+    match add(dest, opts, packed, bundled, &mut tried) {
         Ok((absent, loader_names, sizes)) => {
             // `--deny` judges what ships. The files that were there passed it or are the user's.
             let deny = LibPolicy {
@@ -55,30 +55,46 @@ pub(super) fn add_init_libs(
             Ok(sizes)
         }
         Err(why) => {
-            if let Some(before) = before {
-                stager::remove_added(dest, &before)?;
-            }
+            tried.made.undo()?;
             let why = format!("{why:#}");
             let why = escape_if_line_breaking(&why);
-            warnings.push(format!("{warning}. `pack` did not add them: {why}"));
+            let did = if tried.has_all {
+                "had nothing to add, but"
+            } else {
+                "did not add them:"
+            };
+            warnings.push(format!("{warning}. `pack` {did} {why}"));
             Ok(Vec::new())
         }
     }
 }
 
-// `before` gets the paths in `dest` before the first change. Returns what it added, with the names of
-// an added loader. An error is the reason why tini does not start.
+// What `add` did and found up to an error.
+#[derive(Default)]
+struct Tried {
+    made: stager::Made,
+    // Whether the image has the loader and each library already.
+    has_all: bool,
+}
+
+// Returns what it added, with the names of an added loader. An error is the reason why tini does not
+// start.
 fn add(
     dest: &Path,
     opts: &PackOptions,
     packed: &Packed,
     bundled: &[(PathBuf, PathBuf)],
-    before: &mut Option<HashSet<PathBuf>>,
+    tried: &mut Tried,
 ) -> Result<(Resolution, Vec<String>, Vec<SizeEntry>)> {
     let (tini, walk) = resolve_tini(dest, opts, packed)?;
-    let absent = absent_from(dest, &walk, bundled)?;
+    let (absent, other) = absent_from(dest, &walk, bundled)?;
+    tried.has_all = absent.interpreter.is_none() && absent.libs.is_empty();
+    if let Some((name, at)) = other {
+        let (name, at) = (printable(Path::new(&name)), printable(&at));
+        bail!("the image has another file or folder named {name}, at {at}");
+    }
     let mut sizes = Vec::new();
-    if absent.interpreter.is_some() || !absent.libs.is_empty() {
+    if !tried.has_all {
         // In a tree of its own, so ldconfig and strip see no file of the image.
         let work = crate::tempdir::private_tempdir(".tmp").with_context(|| {
             let temp = shown_temp_dir();
@@ -90,10 +106,9 @@ fn add(
         if let Some(search) = &absent.musl {
             config.extend(search.path_files().map(|(file, _)| file));
         }
-        *before = Some(stager::entries_of(dest)?);
         let interp = absent.interpreter.as_ref();
         let interp = interp.map(|loader| loader.image_path.as_path());
-        stager::stage_absent(work.path(), dest, interp, &config)?;
+        stager::stage_absent(work.path(), dest, interp, &config, &mut tried.made)?;
     }
     check_starts(dest, opts, &tini, &walk)?;
     crate::verbose::line(|| {
@@ -140,13 +155,13 @@ fn resolve_tini(
     Ok((tini, walk))
 }
 
-// The part of `walk` that the image lacks. An error if the image has something else with the name of a
-// library: that stays, and tini or a program could load it in place of the right one.
+// The part of `walk` that the image lacks. Then the name and the path of something else in the image with
+// the name of a library: that stays, and tini or a program could load it in place of the right one.
 fn absent_from(
     dest: &Path,
     walk: &Resolution,
     bundled: &[(PathBuf, PathBuf)],
-) -> Result<Resolution> {
+) -> Result<(Resolution, Option<(OsString, PathBuf)>)> {
     let mut absent = walk.clone();
     // Whether the image opens a copy of `real` at `at`.
     let is_copy = |at: &Path, real: &Path| {
@@ -159,13 +174,14 @@ fn absent_from(
         absent.interpreter = None;
     }
     let mut entries: HashMap<_, Vec<_>> = HashMap::new();
-    for entry in crate::walk(dest) {
+    // Sorted, so the warning names the same path each time.
+    for entry in crate::walk(dest).sort_by_file_name() {
         let entry = entry.map_err(crate::walk_error)?;
         let at = Path::new("/").join(entry.path().strip_prefix(dest)?);
         let name = entry.file_name().to_os_string();
         entries.entry(name).or_default().push(at);
     }
-    let mut libs = Vec::new();
+    let (mut libs, mut other) = (Vec::new(), None);
     for lib in std::mem::take(&mut absent.libs) {
         if is_loader(walk, &lib) {
             continue;
@@ -176,16 +192,18 @@ fn absent_from(
         let edges = walk.edges.iter();
         let edges = edges.filter(|edge| edge.to.as_ref() == Some(&lib.path));
         let asked = edges.filter_map(|edge| Path::new(&edge.soname).file_name());
-        let is_other = |name: &&OsStr| {
-            let mut found = entries.get(*name).into_iter().flatten();
-            found.any(|at| !is_copy(at, &lib.path))
+        let find_other = |name: &OsStr| {
+            let mut found = entries.get(name).into_iter().flatten();
+            let at = found.find(|at| !is_copy(at, &lib.path))?;
+            Some((name.to_os_string(), at.clone()))
         };
-        if let Some(name) = known.into_iter().flatten().chain(asked).find(is_other) {
-            bail!(
-                "the image has another file or folder named {}",
-                printable(Path::new(name))
-            );
-        }
+        other = other.or_else(|| {
+            known
+                .into_iter()
+                .flatten()
+                .chain(asked)
+                .find_map(find_other)
+        });
         if !bundled.iter().any(|(real, _)| *real == lib.path) {
             libs.push(lib);
         }
@@ -195,7 +213,7 @@ fn absent_from(
         .edges
         .retain(|edge| edge.to.as_deref().is_some_and(is_absent));
     absent.libs = libs;
-    Ok(absent)
+    Ok((absent, other))
 }
 
 // Whether the kernel and the loader find in the image all that tini needs.

@@ -3206,6 +3206,13 @@ fn a_musl_library_that_a_program_loads_too_is_there_once_or_warned_of() {
     let warnings = pack(&linked);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].starts_with(&start), "{warnings:?}");
+    // musl knows a file by its device and inode, so a hard link is the same one (TASK-1030).
+    let hard = at("hard.so");
+    std::fs::hard_link(&lib, &hard).unwrap();
+    let warnings = pack(&hard);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let start_hard = start.replace(&linked, &hard);
+    assert!(warnings[0].starts_with(&start_hard), "{warnings:?}");
     // The program finds the library at the added path.
     tool("link");
     assert_eq!(pack(&linked), [] as [&str; 0]);
@@ -5074,6 +5081,40 @@ fn a_program_that_gets_another_library_than_on_the_host_is_named() {
     assert_eq!((codes, warnings), (vec![Some(12)], vec![]));
 }
 
+// The RUNPATH goes through a linked folder, which the image does not have, and ldconfig caches no name
+// like `f.so`. With the `--add-file` of the warning, the program starts.
+#[test]
+fn a_library_behind_a_linked_folder_warns_and_the_advice_works() {
+    if !can_build_for("glibc") || !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let d = dir.display();
+    let link = dir.join("link");
+    let new_dtags = "-Wl,--enable-new-dtags";
+    foo_app(
+        &dir,
+        "real/f.so",
+        None,
+        "bin/a",
+        new_dtags,
+        link.to_str().unwrap(),
+    );
+    std::os::unix::fs::symlink("real", &link).unwrap();
+    let on_host = Command::new(dir.join("bin/a")).status().unwrap();
+    assert_eq!(on_host.code(), Some(0));
+    let pair = format!("{d}/real/f.so:{d}/link/f.so");
+    let warning = format!(
+        "{d}/bin/a needs `f.so`. The image has it at {d}/real/f.so, where the loader does not look for \
+         it, so {d}/bin/a cannot start. Put it where the loader looks: `--add-file {pair}`"
+    );
+    let (codes, warnings) = library_warnings_of(&dir, &["a"], &[]);
+    assert_eq!((codes, warnings), (vec![Some(127)], vec![warning]));
+    let (codes, warnings) = library_warnings_of(&dir, &["a"], &["--add-file", &pair]);
+    assert_eq!((codes, warnings), (vec![Some(0)], vec![]));
+}
+
 // Two versions in one directory, where the image has one file of the name. A program that gets its own
 // library has no warning, and neither has one that gets a file which the user put there.
 #[test]
@@ -5375,6 +5416,18 @@ fn a_library_of_the_host_or_root_that_the_other_replaces_is_named() {
         std::fs::copy(from, to).unwrap();
     }
     assert_eq!(Command::new(&program).status().unwrap().code(), Some(10));
+    let pack = |added: &str, output: &Path, packed: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--sysroot"])
+            .arg(&root)
+            .args(["--add-binary", added, "-o"])
+            .args([output, packed])
+            .output()
+            .unwrap();
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        said
+    };
     // The folder and name of the packed program, those of the added one, and what both return in the image.
     for (at, name, added_at, added, code) in [
         (&app, "a", &in_root, "b", 12),
@@ -5386,28 +5439,29 @@ fn a_library_of_the_host_or_root_that_the_other_replaces_is_named() {
         let added = format!("{}:{}", p(&added_at.join(&added)), p(&app.join(&added)));
         let start = format!(
             "in the image, {0}/bin/{name} loads {0}/bin/../lib/libv.so.1 for `libv.so.1`, not \
-             {1}/lib/libv.so.1 on this machine, which `pack` found for it, ",
+             {1}/lib/libv.so.1 on this machine, which `pack` found for it, because the image has the \
+             other library at the path of that one. To change that, put a copy of that file, named \
+             `libv.so.1`, in another directory",
             p(&app),
             p(at)
         );
+        let replaced = format!(
+            "the image does not have {0}/lib/libv.so.1: {1}/lib/libv.so.1 has the same path there, \
+             {2}/lib/libv.so.1, and replaced it. A program that needs the first one gets the other one",
+            p(at),
+            p(added_at),
+            p(&app)
+        );
         for _ in 0..10 {
             let _ = std::fs::remove_dir_all(&rootfs);
-            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-                .args(["pack", "-n", "--packages", "none", "--sysroot"])
-                .arg(&root)
-                .args(["--add-binary", &added, "-o"])
-                .args([&rootfs, &packed])
-                .output()
-                .unwrap();
-            let said = [&out.stdout[..], &out.stderr].concat();
-            let said = String::from_utf8_lossy(&said);
-            assert_eq!(out.status.code(), Some(0), "{said}");
+            let said = pack(&added, &rootfs, &packed);
             let ours: Vec<_> = said
                 .lines()
                 .filter(|line| line.contains(" for `"))
                 .collect();
             assert_eq!(ours.len(), 1, "{said}");
             assert!(ours[0].contains(&start), "{said}");
+            assert_eq!(said.matches(&replaced).count(), 1, "{said}");
         }
         std::fs::create_dir_all(rootfs.join("proc")).unwrap();
         for name in ["a", "b"] {
@@ -5415,6 +5469,11 @@ fn a_library_of_the_host_or_root_that_the_other_replaces_is_named() {
             assert_eq!(status.unwrap().code(), Some(code), "{name}");
         }
     }
+    // With the same content, nothing is lost.
+    std::fs::copy(app.join("lib/libv.so.1"), in_root.join("lib/libv.so.1")).unwrap();
+    let added = format!("{}:{}", p(&in_root.join("bin/b")), p(&app.join("bin/b")));
+    let said = pack(&added, &dir.join("same"), &program);
+    assert!(!said.contains("replaced it"), "{said}");
 }
 
 // The cache has no entry for a name that is no soname, so the loader finds it in a default directory.

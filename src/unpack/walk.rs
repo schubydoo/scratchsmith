@@ -448,8 +448,8 @@ fn openat2_fails() -> Option<rustix::io::Errno> {
 pub(super) const AUFS_DIRS: &[u8] = b".wh..wh.";
 
 // How `walk_in_root_at` treats what it meets. `Lookup` answers `None` for an absent part, a part
-// that is not a directory or a symlink loop, and keeps a `..` above the root at the root, as a
-// whiteout is read. `Strict` refuses that `..` and a loop instead, for an extracted path.
+// above the last that is not a directory or a symlink loop, and keeps a `..` above the root at the
+// root, as a whiteout is read. `Strict` refuses that `..` and a loop instead, for an extracted path.
 // `Make` is `Strict` that also makes a missing directory.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Walk {
@@ -588,8 +588,9 @@ pub(super) fn walk_in_root_at(
                     pending.push_front(part.to_os_string());
                 }
             }
-            // An entry, or the target of a hard link, right beneath a file that is no directory: the
-            // layer is broken, so say so.
+            // The path itself is no directory, whatever the mode. If an entry, a whiteout or the target
+            // of a hard link is right beneath it, the layer is broken, so say so. `remove_empty_dirs`
+            // passes this error on too, and `settle_links` takes it for a name that is gone.
             _ if last => return Err(Errno::NOTDIR).with_context(opening),
             _ => return Ok(None),
         }

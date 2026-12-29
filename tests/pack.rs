@@ -1131,6 +1131,36 @@ fn an_added_library_named_through_a_directory_link_is_the_one_that_another_needs
     // As the warning says.
     let one = format!("{needed}:{lib}");
     assert_eq!(warned(&["--add-binary", &one, "--add-binary", &plugin]), "");
+    // The loader also knows a hard link as the same file (TASK-1030).
+    let hard = tree.at("hard/libssy.so");
+    std::fs::create_dir(tree.at("hard")).unwrap();
+    std::fs::hard_link(&lib, &hard).unwrap();
+    let args_of = |added| ["--add-binary", added, "--add-binary", &*plugin];
+    let twice_hard = twice.replace(&needed, &hard);
+    let twice_hard =
+        twice_hard.replace("set the DST", &format!("set the SRC to {lib} and the DST"));
+    assert_eq!(warned(&args_of(&hard)), twice_hard.trim_end());
+    let one = format!("{lib}:{lib}");
+    assert_eq!(warned(&args_of(&one)), "");
+    // Two hard links that the program needs under their own names: no `SRC` and `DST` give one copy.
+    tree.build("two/libone.so", "int one(void) { return 0; }", &shared);
+    std::fs::hard_link(tree.at("two/libone.so"), tree.at("two/libtwo.so")).unwrap();
+    let main = "void *dlopen(const char *, int); int main(void) { return !dlopen(0, 1); }";
+    let (dir, two) = (format!("-L{}", tree.at("two")), tree.rpath("two"));
+    let needs = ["-Wl,--no-as-needed", &dir, "-lone", "-ltwo", "-ldl", &two];
+    tree.build("app", main, &needs);
+    for name in ["two/libone.so", "two/libtwo.so"] {
+        let (_, _, said) = tree.pack_with(&[], &["--add-binary", &tree.at(name)]);
+        assert!(!said.contains("a second time at"), "{name}: {said}");
+        let both = ["two/libone.so", "two/libtwo.so"]
+            .map(|lib| format!("{}{}", tree.at("rootfs"), tree.at(lib)));
+        assert!(both.iter().all(|lib| Path::new(lib).exists()), "{both:?}");
+    }
+    tree.build_opener("plugin.so", &[]);
+    // A copy is another file on the host too.
+    std::fs::remove_file(&hard).unwrap();
+    std::fs::copy(&lib, &hard).unwrap();
+    assert_eq!(warned(&args_of(&hard)), "");
     // All that needs it finds it at the added path.
     let link = tree.rpath("link");
     tree.build("plugin.so", code, &[&shared[..], &[&lib, &link]].concat());
@@ -2405,14 +2435,16 @@ fn smoke_run_passes_for_a_plain_binary() {
         .tag
         .unwrap();
 
-    // `id` with no args prints `uid=…` — proves the smoke-run mechanism starts the binary.
+    // `id` with no args prints `uid=…` — proves the smoke-run mechanism starts the binary, as the
+    // image's non-root user.
     let outcome = smoke_run(Runtime::Docker, &tag, None, &[], 15).expect("smoke run");
     assert!(
         !outcome.loader_failed(),
         "loader failed: {}",
         outcome.stderr
     );
-    assert!(outcome.stdout.contains("uid="), "got: {}", outcome.stdout);
+    let stdout = outcome.stdout;
+    assert!(stdout.starts_with("uid=65532"), "got: {stdout}");
 }
 
 #[test]
@@ -2755,7 +2787,7 @@ fn oci_archive_sink_writes_daemonless() {
 #[test]
 fn skopeo_reads_an_oci_archive_as_a_normal_user() {
     if Command::new("skopeo").arg("--version").output().is_err() {
-        return skip_optional("no skopeo");
+        return skip_required("no skopeo");
     }
     let Some(fixture) = small_fixture() else {
         return skip_required("no /usr/bin/id to pack");

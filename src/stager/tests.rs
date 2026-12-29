@@ -1,5 +1,5 @@
 use super::*;
-use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
+use crate::resolver::tests::{assert_not_found, retried, swap_once, SWAP};
 use crate::resolver::{ResolvedInterp, ResolvedLib};
 use crate::test_support::{optional, required};
 use std::fs;
@@ -1424,7 +1424,7 @@ fn at_places_the_binary_at_a_fixed_image_path() {
     std::os::unix::fs::symlink("tool", &link).unwrap();
     let loader = make_file(&tmp.path().join("ld.so"), b"LOADER");
     let res = with_interp("/lib64/ld-linux-x86-64.so.2", &loader);
-    let tree = stage_files_at(
+    let (tree, _) = stage_files_at(
         &link,
         &res,
         &dest,
@@ -3718,14 +3718,54 @@ fn two_files_of_tini_at_one_path_are_an_error() {
             fs::write(from.join("b/x"), "two").unwrap();
         }
         std::os::unix::fs::symlink("b", dest.join("a")).unwrap();
-        let before = entries_of(&dest).unwrap();
-        let err = stage_absent(&from, &dest, None, &[])
+        let before = entries_of(&dest);
+        let mut made = Made::default();
+        let err = stage_absent(&from, &dest, None, &[], &mut made)
             .unwrap_err()
             .to_string();
         assert!(err.contains("something else at /b/x"), "{err}");
-        remove_added(&dest, &before).unwrap();
-        assert_eq!(entries_of(&dest).unwrap(), before);
+        made.undo().unwrap();
+        assert_eq!(entries_of(&dest), before);
     }
+}
+
+fn entries_of(dest: &Path) -> BTreeSet<PathBuf> {
+    let entries = crate::walk(dest).into_iter();
+    entries.map(|entry| entry.unwrap().into_path()).collect()
+}
+
+// TASK-1070. Another process can write to `--output` before the undo.
+#[test]
+fn the_undo_of_tinis_files_keeps_what_another_process_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, dest) = (tmp.path().join("from"), tmp.path().join("dest"));
+    for dir in ["from/a/b", "from/c", "from/d", "from/e/f", "dest/c"] {
+        fs::create_dir_all(tmp.path().join(dir)).unwrap();
+    }
+    for file in ["a/b/lib", "c/lib", "d/lib", "d/gone", "e/f/lib"] {
+        fs::write(from.join(file), "ours").unwrap();
+    }
+    std::os::unix::fs::symlink("lib", from.join("c/link")).unwrap();
+    let mut made = Made::default();
+    stage_absent(&from, &dest, None, &[], &mut made).unwrap();
+    for file in ["a/theirs", "c/theirs"] {
+        fs::write(dest.join(file), "theirs").unwrap();
+    }
+    // One that takes the place of a staged file, as an editor saves it, and one that is gone.
+    fs::write(dest.join("new"), "theirs").unwrap();
+    fs::rename(dest.join("new"), dest.join("d/lib")).unwrap();
+    fs::remove_file(dest.join("d/gone")).unwrap();
+    made.undo().unwrap();
+    let left = ["", "a", "a/theirs", "c", "c/theirs", "d", "d/lib"];
+    let left = left.map(|at| {
+        if at.is_empty() {
+            dest.clone()
+        } else {
+            dest.join(at)
+        }
+    });
+    assert_eq!(entries_of(&dest), BTreeSet::from(left));
+    assert_eq!(fs::read(dest.join("d/lib")).unwrap(), b"theirs");
 }
 
 // The same for the search path file of musl.
@@ -3862,6 +3902,108 @@ fn a_library_named_like_libc_gives_no_nss_directory() {
         "{:?}",
         report.warnings
     );
+}
+
+// TASK-1103. Before glibc 2.34, each module is a link to a file named for the version.
+#[test]
+fn a_module_that_links_to_a_library_of_the_binary_stays_a_link() {
+    for needed in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap().join("lib");
+        let dest = tmp.path().join("dest");
+        let mut resolv = tiny_so(62);
+        resolv.extend(b"resolv");
+        let resolv = make_file(&dir.join("libresolv-2.27.so"), &resolv);
+        std::os::unix::fs::symlink("libresolv-2.27.so", dir.join("libresolv.so.2")).unwrap();
+        for name in ["libnss_files", "libnss_dns"] {
+            make_file(&dir.join(format!("{name}-2.27.so")), &tiny_so(62));
+            let link = dir.join(format!("{name}.so.2"));
+            std::os::unix::fs::symlink(format!("{name}-2.27.so"), link).unwrap();
+        }
+        let lib = |soname: &str, path: &Path| ResolvedLib {
+            soname: soname.into(),
+            path: path.into(),
+        };
+        let libc = make_file(&dir.join("libc.so.6"), &tiny_so(62));
+        let mut needs = vec![lib("libc.so.6", &libc)];
+        needs.extend(needed.then(|| lib("libresolv.so.2", &resolv)));
+        let res = Resolution {
+            libs: needs,
+            ..Resolution::default()
+        };
+        let binary = make_file(&tmp.path().join("app"), &tiny_so(62));
+        let tree = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        // `--deny` and `--require` read the names from here.
+        assert!(report.staged.contains(&dir.join("libresolv.so.2")));
+
+        let module = under(&dest, &dir.join("libresolv.so.2"));
+        assert_eq!(module.is_symlink(), needed);
+        assert_eq!(fs::read(&module).unwrap(), fs::read(&resolv).unwrap());
+        let extra = &report.staged;
+        let sizes = SizeOptions {
+            extra,
+            strip: None,
+            upx: false,
+        };
+        let sizes = strip_and_measure_with(&dest, &tree, &res, sizes).unwrap();
+        let counted = sizes
+            .entries
+            .iter()
+            .filter(|e| e.path.contains("libresolv"));
+        let counted: Vec<_> = counted.map(|e| Path::new(&e.path)).collect();
+        let file = if needed {
+            &resolv
+        } else {
+            &dir.join("libresolv.so.2")
+        };
+        assert_eq!(counted, [file.as_path()]);
+        // With the binary, libc and the other two modules.
+        assert_eq!(sizes.entries.len(), 5);
+    }
+}
+
+// A library from outside the root can replace the one that the module links to. The module is then a copy
+// of its own library.
+#[test]
+fn a_module_does_not_link_to_a_library_that_replaced_its_own() {
+    for root_is_last in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let (root, dest, outside) = (base.join("root"), base.join("dest"), base.join("lib"));
+        let dir = under(&root, &outside);
+        let own = make_file(&dir.join("libresolv-2.27.so"), &tiny_so(62));
+        std::os::unix::fs::symlink("libresolv-2.27.so", dir.join("libresolv.so.2")).unwrap();
+        let mut other = tiny_so(62);
+        other.extend(b"other");
+        let other = make_file(&outside.join("libresolv-2.27.so"), &other);
+        let lib = |soname: &str, path: PathBuf| ResolvedLib {
+            soname: soname.into(),
+            path,
+        };
+        let mut libs = vec![
+            lib("libresolv.so.2", other),
+            lib("libresolv.so.2", own.clone()),
+        ];
+        if !root_is_last {
+            libs.reverse();
+        }
+        libs.push(lib(
+            "libc.so.6",
+            make_file(&dir.join("libc.so.6"), &tiny_so(62)),
+        ));
+        let res = Resolution {
+            sysroot: crate::resolver::Root::new(root),
+            libs,
+            ..Resolution::default()
+        };
+        assert_eq!(stage_libs(&res, &dest, None).unwrap().len(), 1);
+        stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        let module = under(&dest, &outside.join("libresolv.so.2"));
+        assert_eq!(module.is_symlink(), root_is_last);
+        assert_eq!(fs::read(&module).unwrap(), fs::read(&own).unwrap());
+    }
 }
 
 // TASK-405. An NSS module that is also a library of the binary (libresolv here) is
@@ -4435,7 +4577,7 @@ fn the_tree_names_a_linked_binary_path_and_whether_the_link_is_in_the_image() {
     };
     let tree = stage_files_at(&real, &res, &dest, place);
     assert_eq!(
-        tree.unwrap().named.as_deref(),
+        tree.unwrap().0.named.as_deref(),
         Some(Path::new("/usr/bin/id"))
     );
 }
@@ -4845,7 +4987,8 @@ fn a_link_that_the_kernel_finds_too_long_is_not_made() {
         )
         .unwrap();
         assert!(dest.join("etc/most").is_symlink(), "{mode:?}");
-        assert_eq!(fs::read(dest.join("etc/most")).unwrap(), b"plain");
+        let most = retried(|| fs::read(dest.join("etc/most")), Result::is_ok);
+        assert_eq!(most.unwrap(), b"plain");
         let more = fs::read(dest.join("etc/more")).ok();
         let copy = (mode == SymlinkMode::CopyUnsafe).then(|| b"host".to_vec());
         assert_eq!(more, copy, "{mode:?}");
@@ -4856,6 +4999,104 @@ fn a_link_that_the_kernel_finds_too_long_is_not_made() {
             err.raw_os_error(),
             Some(rustix::io::Errno::LOOP.raw_os_error())
         );
+    }
+}
+
+// TASK-1076. The first entry of a path takes it, so a later link that leads to nothing does not.
+#[test]
+fn a_second_link_at_the_path_of_a_skipped_one_does_not_replace_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let entries = [
+        ("/opt/x/y", ""),
+        ("/opt/f", ""),
+        ("/etc/d", "../opt/x"),
+        ("/etc/a", "d/../f"),
+        ("/etc/a", "d/../gone"),
+        ("/etc/b", "a"),
+    ];
+    let files = add_entries(tmp.path(), &entries);
+    let said = stage_added_files(&dest, &files, SymlinkMode::SkipUnsafe).unwrap();
+    let skipped =
+        "--add-file: skipped /etc/a: it is a symlink to d/../gone, which is not in the image";
+    assert_eq!(said, [skipped]);
+    for at in ["etc/a", "etc/b"] {
+        assert!(dest.join(at).is_symlink(), "{at}");
+        assert_eq!(fs::read(dest.join(at)).unwrap(), b"plain", "{at}");
+    }
+}
+
+// TASK-1076. With the skipped link of `/opt/m`, `/etc/c` would have 41 links on its way.
+#[test]
+fn a_file_at_the_path_of_a_skipped_link_wins_over_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let chain = (2..=25).map(|n| (format!("/n{n}"), format!("n{}", n - 1)));
+    let chain: Vec<_> = chain.collect();
+    let mut entries = vec![("/opt/x/y", ""), ("/opt/f", ""), ("/n1", "opt/x")];
+    entries.extend(chain.iter().map(|(at, value)| (&**at, &**value)));
+    entries.extend([
+        ("/opt/m", "../n25/../f"),
+        ("/opt/m", ""),
+        ("/etc/c", "../n14/../m"),
+    ]);
+    let files = add_entries(tmp.path(), &entries);
+    let said = stage_added_files(&dest, &files, SymlinkMode::SkipUnsafe).unwrap();
+    let kept =
+        "--add-file: cannot keep /opt/m as a symlink to ../n25/../f: the image has something \
+                else at that path";
+    assert_eq!(said, [kept]);
+    assert!(dest.join("etc/c").is_symlink());
+    assert_eq!(fs::read(dest.join("etc/c")).unwrap(), b"plain");
+}
+
+// TASK-1076. `/s1` has one link in one lookup, or two if it goes through `/d`. Each link after it adds
+// one, or two through `/d`.
+#[test]
+fn a_kept_link_dangles_if_the_kernel_finds_too_many_links_on_its_way() {
+    for (through_dir, first, links, dangles) in [
+        (false, "f", 40, false),
+        (false, "f", 41, true),
+        (true, "d/f", 20, false),
+        // 41 links, and the last one is no directory.
+        (true, "f", 21, true),
+        (true, "d/f", 21, true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = fs::canonicalize(tmp.path()).unwrap().join("dest");
+        let dir = if through_dir { "d/" } else { "" };
+        let link = |n: usize| {
+            let value = format!("{dir}s{}", n - 1);
+            (format!("/s{n}"), if n == 1 { first.into() } else { value })
+        };
+        let chain: Vec<_> = (1..=links).map(link).collect();
+        let mut entries = vec![("/f", ""), ("/d", ".")];
+        entries.extend(chain.iter().map(|(at, value)| (&**at, &**value)));
+        let add = |(n, (at, value)): (usize, &(&str, &str))| {
+            let mut src = make_file(&tmp.path().join("plain"), b"plain");
+            if !value.is_empty() {
+                src = tmp.path().join(n.to_string());
+                std::os::unix::fs::symlink(value, &src).unwrap();
+            }
+            AddFile {
+                src,
+                dst: at.into(),
+                bare: false,
+            }
+        };
+        let files: Vec<_> = entries.iter().enumerate().map(add).collect();
+        stage_added_files(&dest, &files, SymlinkMode::Preserve).unwrap();
+        let case = format!("{first} and {links} links");
+        let top = dest.join(format!("s{links}"));
+        assert_eq!(fs::read(top).is_err(), dangles, "the kernel: {case}");
+        let said = dangling_links(&dest, &files[files.len() - 1..]);
+        assert_eq!(said.len(), usize::from(dangles), "{case}: {said:?}");
+        if dangles {
+            assert!(
+                said[0].contains("leads to nothing in the image"),
+                "{said:?}"
+            );
+        }
     }
 }
 

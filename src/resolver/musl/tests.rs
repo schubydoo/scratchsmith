@@ -940,7 +940,8 @@ fn an_entry_that_only_musl_reads_as_too_long_warns() {
     assert!(first.contains("needs `liba.so`"), "{first}");
     assert!(first.contains("it is longer than 511 bytes"), "{first}");
     assert!(
-        second.contains("skips that entry, because it is too long there"),
+        second.contains("skips that entry, because it is too long there")
+            && second.contains("an entry of at most "),
         "{second}"
     );
 }
@@ -1143,6 +1144,8 @@ fn a_program_at_a_path_that_is_too_long_for_its_origin_warns() {
         let warned = warned.filter(|w| w.contains("skips the whole search path of a program"));
         // An absolute directory beside `$ORIGIN`, as in `origin`, does not help.
         let warned = warned.filter(|w| w.contains("in place of each `$ORIGIN`"));
+        // 511 bytes less `/liba.so`.
+        let warned = warned.filter(|w| w.contains("an entry of at most 503 bytes"));
         assert_eq!(warned.count(), warnings, "{len} {runpath}: {res:?}");
         assert_eq!(res.arch_warnings.len(), warnings, "{len} {runpath}");
     };

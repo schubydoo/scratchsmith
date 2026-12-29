@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -44,9 +45,10 @@ pub(super) struct Loads {
     whole_dirs: HashSet<(PathBuf, String)>,
     is_host: bool,
     is_musl: bool,
-    // The place of each `--add-binary` library as a library of the image, if its `DST` leads to that
-    // file through a link of the host.
-    twins: Vec<Option<PathBuf>>,
+    // The places of each `--add-binary` library as a library of the image, if its `DST` leads to that
+    // file on the host, through a link or as a hard link. A hard link has the real path of the
+    // library too, as `--add-binary` must name that one for the place.
+    twins: Vec<Vec<(PathBuf, Option<PathBuf>)>>,
     // See `Resolution::start_refused`.
     start_refused: bool,
 }
@@ -234,14 +236,27 @@ impl Loads {
             .map(|(add, read)| (read.path.clone(), add.dst.clone()))
             .collect();
         let root = sysroot.root().path();
+        // The loader knows a file by these, so a hard link is the same file too.
+        let id = |real: &Path| {
+            let meta = real.symlink_metadata().ok()?;
+            Some((meta.dev(), meta.ino()))
+        };
         let twins = added.iter().map(|(real, dst)| {
-            let mut libs = resolution.libs.iter();
+            let file = id(real);
+            let is_file = |path: &Path| path == real || (file.is_some() && id(path) == file);
             let leads = resolver::canonical_in(root, &stager::under(root, dst));
-            let is_twin = leads.as_ref() == Some(real) && libs.any(|lib| lib.path == *real);
-            is_twin.then(|| resolution.image_path(real))
+            let libs = resolution.libs.iter().map(|lib| &lib.path);
+            let twins = libs.filter(|lib| is_file(lib));
+            let twins = twins.filter(|_| leads.as_deref().is_some_and(is_file));
+            twins
+                .map(|lib| {
+                    let source = (lib != real).then(|| lib.clone());
+                    (resolution.image_path(lib), source)
+                })
+                .collect()
         });
-        let twins: Vec<_> = twins.collect();
-        if is_host && is_musl && twins.iter().all(Option::is_none) {
+        let twins: Vec<Vec<_>> = twins.collect();
+        if is_host && is_musl && twins.iter().all(Vec::is_empty) {
             return None;
         }
         let objects = resolution.objects.iter();
@@ -292,7 +307,8 @@ impl Loads {
     /// A warning for each library that the loader does not find in the staged image, with the
     /// `--add-file` that puts it where the loader looks, for each one in whose place it opens another
     /// library of the image, and for each added one that a program can load twice because its `DST` leads
-    /// to the library through a link of the host. For a musl program of the host, only the last kind.
+    /// to the library on the host, by a link or a hard link. For a musl program of the host, only the last
+    /// kind.
     ///
     /// Then those that say that a program cannot start, but for a need that another line tells 3.0
     /// refuses.
@@ -567,16 +583,21 @@ impl<'a> Search<'a> {
             return;
         }
         let loads = self.loads;
-        for ((_, dst), twin) in loads.files[1..].iter().zip(&loads.twins) {
-            let Some(twin) = twin else { continue };
-            let file = |at| stager::opened_file(self.image.dest, at);
-            let (Some(added), Some(lib)) = (file(dst), file(twin)) else {
-                continue;
-            };
-            if added == lib || !process.files.contains(&lib) {
+        let file = |at: &Path| stager::opened_file(self.image.dest, at);
+        // If the `DST` is the place of a library that a file needs, the image needs both copies.
+        let files = loads.files[1..].iter().zip(&loads.twins);
+        let files = files.filter(|((_, dst), twins)| {
+            let added = file(dst);
+            added.is_none() || twins.iter().all(|(twin, _)| file(twin) != added)
+        });
+        let pairs = files.flat_map(|((_, dst), twins)| twins.iter().map(move |twin| (dst, twin)));
+        for (dst, (twin, source)) in pairs {
+            if file(dst).is_none() || !file(twin).is_some_and(|lib| process.files.contains(&lib)) {
                 continue;
             }
             let (dst, twin) = (printable(dst), printable(twin));
+            let source = source.as_deref().map(printable);
+            let source = source.map_or(String::new(), |lib| format!("the SRC to {lib} and "));
             self.join_warning(
                 format!(
                     "the image has {twin} a second time at {dst}, which leads to the same file on the \
@@ -584,8 +605,8 @@ impl<'a> Search<'a> {
                 ),
                 printable(program),
                 format!(
-                    " can load both copies, by opening {dst}. For one copy, set the DST to {twin}, and open \
-                     the library there"
+                    " can load both copies, by opening {dst}. For one copy, set {source}the DST to {twin}, \
+                     and open the library there"
                 ),
             );
         }
@@ -1017,12 +1038,7 @@ impl<'a> Search<'a> {
             );
             (printable(&beside), why)
         } else {
-            let why = format!(
-                "because the links to libraries there are not all those of the host. To change that, \
-                 put a copy of that file, named `{}`, in another directory, and list that directory \
-                 first in the RPATH of {of}, or in its RUNPATH if it has one.",
-                escape_for_display(&edge.soname)
-            );
+            let mut cause = "the links to libraries there are not all those of the host";
             let found = if moved {
                 let to = edge.to.as_ref()?;
                 let mut added = self.loads.added_at(to, dest);
@@ -1030,12 +1046,21 @@ impl<'a> Search<'a> {
                 // The image does not have it if another library was copied over it. `to` can be a path of the
                 // host or one in the root.
                 added.map_or_else(
-                    || format!("{} on this machine", printable(to)),
+                    || {
+                        cause = "the image has the other library at the path of that one";
+                        format!("{} on this machine", printable(to))
+                    },
                     |(at, _)| printable(at),
                 )
             } else {
                 printable(staged)
             };
+            let why = format!(
+                "because {cause}. To change that, put a copy of that file, named `{}`, in another \
+                 directory, and list that directory first in the RPATH of {of}, or in its RUNPATH if it \
+                 has one.",
+                escape_for_display(&edge.soname)
+            );
             (found, why)
         };
         let tail = format!(

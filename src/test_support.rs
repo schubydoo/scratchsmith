@@ -11,7 +11,8 @@
 //! test then runs, and `https_front`, which puts TLS in front of a mock server.
 #![allow(dead_code)]
 
-/// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
+/// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`, and if
+/// `SCRATCHSMITH_TEST_NO_SKIP` is set.
 ///
 /// nextest records an early `return` as a **pass**, so a runner that loses Docker or `cc`
 /// reports a green suite having run nothing. Measured against CI run 35544425984, the workflow
@@ -21,7 +22,7 @@
 /// - `getent` ships in `libc-bin`, which is `Essential: yes` — the same package as `ldconfig`,
 ///   which `CONTRIBUTING.md` names as a tool that the suite fails without.
 /// - `docker info` answers on the runner.
-/// - `ci.yml` installs `upx-ucl` and `syft` for the test and coverage jobs, the two
+/// - `ci.yml` installs `upx-ucl`, `syft` and `skopeo` for the test and coverage jobs, the two
 ///   jobs that run the suite on a PR.
 /// - `ci.yml` allows unprivileged user namespaces in those two jobs, so `unshare -r` works for
 ///   `tests/differential.rs` and `tests/differential_musl.rs`, and a pid namespace inside one
@@ -59,7 +60,8 @@
 ///   `/etc/localtime`.
 /// - Both suite jobs and `msrv` run on the `ubuntu-latest` runner itself, not in a container, with
 ///   a kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
-///   and the resolver tests that compare `walk_in_root` with it). No `AppArmor` profile, such as a
+///   the resolver tests that compare `walk_in_root` with it, and the test of a deep tree in
+///   `src/pack/output.rs`). No `AppArmor` profile, such as a
 ///   Docker container has, refuses a directory whose full path is past 8192 bytes (the deep-path
 ///   tests of `unpack`). That kernel (7.0 in CI run 51131136514) has Landlock with TCP rules, for
 ///   the `--cgo-confine` and `--packages-confine` tests.
@@ -84,13 +86,17 @@ pub fn skip_required(reason: &str) {
         "{reason} — and CI is set. The workflow guarantees this, so a missing one is a broken \
          runner, not a host to tolerate. nextest would otherwise record this test as passed."
     );
+    refuse_no_skip(reason);
     eprintln!("skipping: {reason}");
 }
 
-/// Report that a test cannot run, for a thing CI does not guarantee. Skips everywhere.
+/// Report that a test cannot run, for a thing CI does not guarantee. Panics only if
+/// `SCRATCHSMITH_TEST_NO_SKIP` is set, as in a CI step that has the tool.
 ///
-/// Four shapes:
+/// Five shapes:
 ///
+/// - **In one CI job only.** `grype` needs a database of over 4 GB, so the suite jobs do not
+///   install it. The `pack real tools` job of `ci.yml` has both and runs its tests.
 /// - **Absent on the runner.** `tini` is absent on `ubuntu-latest`, proven by CI run
 ///   35544425984: its gated test returned in 0.05s or less while its neighbors took seconds.
 ///   The host locale sources are the same, at 0.029s. Since then the coverage job installs
@@ -105,8 +111,50 @@ pub fn skip_required(reason: &str) {
 ///   that allows it and a file system that can be a lower layer.
 // libtest captures the print macros only, not a write to std::io::stderr().
 #[allow(clippy::disallowed_macros)]
+#[track_caller]
 pub fn skip_optional(reason: &str) {
+    refuse_no_skip(reason);
     eprintln!("skipping: {reason}");
+}
+
+#[track_caller]
+fn refuse_no_skip(reason: &str) {
+    assert!(
+        !env_truthy("SCRATCHSMITH_TEST_NO_SKIP"),
+        "{reason} — and SCRATCHSMITH_TEST_NO_SKIP is set, so no test here may skip."
+    );
+}
+
+// Each skip runs in a child, since the variables belong to the whole process. The test crates that
+// include this file have the test too, so its name comes from the module path.
+#[test]
+fn no_skip_refuses_each_skip() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_SKIP_CHILD";
+    match std::env::var(CHILD).as_deref() {
+        Ok("required") => return skip_required("no such tool"),
+        Ok(_) => return skip_optional("no such tool"),
+        Err(_) => {}
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::no_skip_refuses_each_skip");
+    for skip in ["required", "optional"] {
+        // Empty counts as unset.
+        let child = |no_skip| {
+            let envs = [
+                (CHILD, skip),
+                ("CI", ""),
+                ("SCRATCHSMITH_TEST_NO_SKIP", no_skip),
+            ];
+            rerun(&name, envs)
+        };
+        child("").unwrap();
+        let refused = child("1").unwrap_err();
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("SCRATCHSMITH_TEST_NO_SKIP is set"),
+            "{stderr}"
+        );
+    }
 }
 
 /// A pipe of the smallest size, one page, and that size, which depends on the host: 4 KiB on
