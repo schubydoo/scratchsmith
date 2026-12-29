@@ -896,6 +896,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-sysroot-search-path-file-of-musls-loader-past-its-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --sysroot search path file of musl's loader past its limit
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1954,6 +1965,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-sysroot-search-path-file-of-musls-loader-past-its-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --sysroot search path file of musl's loader past its limit
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2674,6 +2696,12 @@ an input since that version.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2.9.3</td>
+<td><code>graph</code></td>
+<td>With <code>--sysroot</code>, a <a href="#sysroot-musl-path-file-past-its-limit">search path file of musl's loader over 1 MiB</a></td>
+<td><code>1</code></td>
+</tr>
 <tr>
 <td>2.9.2</td>
 <td><code>verify</code></td>
@@ -3615,6 +3643,22 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 <p><strong>Also hits:</strong> a far larger database than usual (20,000 dpkg packages take a few seconds).</p>
 </li>
 <li><strong>What to do:</strong> pack with <code>--packages none</code>.</li>
+</ul>
+</details>
+<details id="sysroot-musl-path-file-past-its-limit">
+<summary>
+<h3 id="a-sysroot-search-path-file-of-musls-loader-past-its-limit">A <code>--sysroot</code> search path file of musl's loader past its limit<a class="headerlink" href="#a-sysroot-search-path-file-of-musls-loader-past-its-limit" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.3</li>
+<li><strong>Before:</strong> through 2.9.2, <code>graph</code> read the root's <code>/etc/ld-musl-&lt;arch&gt;.path</code> whole, whatever its size.
+  A crafted file of 16 MiB took 1.6 GB of memory, and a larger one could take all memory of the host.</li>
+<li><strong>Now:</strong> for a musl program, <code>graph</code> exits <code>1</code> and names the file if it holds more than 1 MiB before its
+  first NUL byte, where musl stops reading. The host's own file has no limit. <code>pack</code> takes no musl program
+  with <code>--sysroot</code>.</li>
+<li><strong>Also hits:</strong> a valid file with more than 1 MiB of directories, which musl's loader reads. No normal
+  root has one.</li>
+<li><strong>What to do:</strong> remove the directories that the program does not need, or repeats, from the file.</li>
 </ul>
 </details>
 <h2 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h2>

@@ -1273,7 +1273,9 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 </li>
 <li>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it, but a program from a source is read
-  as a file in <code>DIR/usr/local/bin</code>. For a file under <code>DIR</code>, <code>$ORIGIN</code>
+  as a file in <code>DIR/usr/local/bin</code>. For a musl program outside <code>DIR</code>, <code>graph</code> searches there last,
+  after the system directories, so it can show the copy under <code>DIR</code> where the loader takes the one
+  beside the program. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So for a glibc program, a file at the top of
   <code>DIR</code> reads <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a musl program at the
   top of <code>DIR</code>, or a library there that is needed as <code>/liba.so</code>, <code>$ORIGIN</code> is empty. So <code>$ORIGIN-x</code>
