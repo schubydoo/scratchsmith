@@ -235,7 +235,7 @@ fn an_empty_directory_gets_the_modification_time_of_its_entry() {
 }
 
 // What a test runs at each step: `put_dir` has one before it opens the directory and one before it sets
-// the mode, and a hard link one after it is made.
+// the mode, a hard link one after it is made, and a lower file one after it is set aside.
 type AtStep = Box<dyn Fn(usize)>;
 thread_local!(static STEP: RefCell<Option<(usize, AtStep)>> = const { RefCell::new(None) });
 
@@ -422,6 +422,92 @@ fn a_marker_directory_that_holds_something_is_not_removed() {
     assert!(dest.join("k/a").exists() && !dest.join("k/a/b").exists());
     assert_eq!(clean_up(parts(3, 3), ""), None);
     assert!(dest.join("k").exists() && !dest.join("k/a").exists());
+}
+
+// If the cleanup fails too, unpack shows the first error, and then where the lower file is.
+#[test]
+fn a_failed_cleanup_does_not_hide_why_a_marker_directory_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(dest.join("f"), b"lower").unwrap();
+    // While `f` is aside, another process makes a directory there. In it, a file is in the way of `f/g`.
+    let there = dest.join("f");
+    let swap = move |_| {
+        std::fs::create_dir(&there).unwrap();
+        std::fs::write(there.join("g"), b"theirs").unwrap();
+    };
+    STEP.set(Some((0, Box::new(swap))));
+    let layer = tar_entries(&[("f/g/.wh.x", tar::EntryType::Regular, 0o644, "")]);
+    let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
+    STEP.set(None);
+    assert!(dest.join("f/g").is_file(), "the swap did not run");
+    let err = format!("{:#}", result.unwrap_err());
+    assert!(err.starts_with(r#"making "f/g": "#), "{err}");
+    let kept = err.split_once(r#". The cleanup failed too: keeping "/f", which is now "#);
+    let kept = kept.unwrap_or_else(|| panic!("{err}")).1;
+    let kept = dest.join(kept.split_once(": ").unwrap().0);
+    assert_eq!(std::fs::read(kept).unwrap(), b"lower");
+}
+
+// If a directory in its place cannot go, the lower file cannot come back. The error then says where it is,
+// also if the next path would keep that directory.
+#[test]
+fn a_lower_file_is_named_if_the_directory_in_its_place_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let set_mode = |dir: &Path, mode| {
+        std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    for (closed, next) in [(false, ""), (true, ""), (true, "f/h")] {
+        if closed && rustix::process::geteuid().is_root() {
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(dest.join("f"), b"lower").unwrap();
+        let mut held = None;
+        let root = held_root(&mut held, &dest, Path::new("f")).unwrap();
+        let aside = set_aside(
+            crate::unpack::walk::open_root(&dest).unwrap(),
+            OsStr::new("f"),
+            &dest,
+        );
+        let aside = aside.unwrap().unwrap();
+        let kept = aside.kept.clone();
+        // unpack made `f/g`, or a file of another process has the place of `f` by now.
+        if closed {
+            std::fs::create_dir_all(dest.join("f/g")).unwrap();
+            set_mode(&dest.join("f"), 0o500);
+            set_mode(&dest, 0o500);
+        } else {
+            std::fs::write(dest.join("f"), b"theirs").unwrap();
+        }
+        let mut unsure = Unsure {
+            made: MarkerParts {
+                first: Some(1),
+                last: if closed { 3 } else { 1 },
+            },
+            aside: Some((aside, PathBuf::from("/f"), 1)),
+        };
+        let result = unsure.clean_up(root, Path::new("f/g"), Path::new(next));
+        set_mode(&dest, 0o700);
+        let err = format!("{:#}", result.unwrap_err());
+        let named = format!(r#", and keeping "/f", which is now {}: "#, kept.display());
+        let (first, _) = err.split_once(&named).unwrap_or_else(|| panic!("{err}"));
+        let first_is = if closed {
+            r#"removing "f/g": "#
+        } else {
+            "opening "
+        };
+        assert!(first.starts_with(first_is), "{err}");
+        assert_eq!(std::fs::read(dest.join(kept)).unwrap(), b"lower");
+        if closed {
+            set_mode(&dest.join("f"), 0o700);
+        } else {
+            assert_eq!(std::fs::read(dest.join("f")).unwrap(), b"theirs");
+        }
+    }
 }
 
 // TASK-1099. Docker and podman give 0755 to each directory that a layer needs but does not list, also to one

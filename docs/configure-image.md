@@ -169,7 +169,8 @@ the container runs with `--read-only`.
 so tini runs as pid 1. It takes the first static tini it finds, and looks for `tini-static`
 first. For a dynamic `tini`, `pack` also stages its loader and libraries if the image lacks them,
 and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. No file that the image already
-has changes. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason.
+has changes. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason. The warning
+also comes if the image has another file with the name of one of the libraries, and gives its path.
 That tini may not start. With `--sysroot`, tini comes from the root,
 as [Pack against a sysroot](platforms.md#pack-against-a-sysroot) explains.
 
@@ -287,8 +288,8 @@ program or a library linked with `-z nodlopen`, does not count. In a musl image 
 because musl does not look at the soname.
 
 A `DST` through a linked directory, such as `/lib` on a host where that leads to `/usr/lib`, can give the
-image a second copy of a library that it already has. `pack` warns if a program can load both. Set `DST` to
-the path that the warning gives for it, and open the library there.
+image a second copy of a library that it already has. So can a hard link to that library. `pack` warns if a
+program can load both. Set the paths that the warning gives, and open the library there.
 
 In a glibc image, an `--add-binary` program can open the library too. There, `pack` takes the libraries that
 the added library needs from the first of these that works:

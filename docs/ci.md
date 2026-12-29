@@ -466,7 +466,7 @@ certificate store. It runs every subcommand that needs no external tool. That is
 every one as missing, which is the right answer on an image that carries none.
 
 `verify` does not run there, because it needs cosign. `pack` needs ldconfig for a dynamic glibc
-binary of the image's architecture, plus a container engine for the default sink and strip, syft or
+binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
 grype for the options that use them. So there it works only in simple cases, such as a static program
 with `--oci-archive` or `--push`. Add `--tmpfs /tmp` to `docker run`, because the image has no `/tmp`,
 and let the image's user, 65532, write to the directory of the archive. The `:toolbox` image below

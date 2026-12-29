@@ -4572,16 +4572,24 @@ fn init_adds_nothing_over_the_files_of_the_image() {
     root.adds_nothing("all", "app/prog", &all, "");
     let own_only = ["--add-file", &add_own];
     root.adds_nothing("dynamic", "app/dynamic", &own_only, "");
+    // Nothing is missing there, so the warning does not say that something was not added.
+    let more = over("/srv/libown.so");
+    let more = [&own_only[..], &["--add-file", &more]].concat();
+    let (_, _, warning) = root.rootfs("has-all", "app/dynamic", &[&["--init"], &more[..]].concat());
+    let why =
+        "`pack` had nothing to add, but the image has another file or folder named libown.so, \
+               at /srv/libown.so";
+    assert!(warning.ends_with(why), "{warning}");
     for (name, at, why) in [
         (
             "library",
             own.as_str(),
-            "another file or folder named libown.so.1",
+            "another file or folder named libown.so.1, at /opt/own/libown.so.1",
         ),
         (
             "elsewhere",
             "/srv/libown.so",
-            "another file or folder named libown.so",
+            "another file or folder named libown.so, at /srv/libown.so",
         ),
         ("loader", loader, "the path of one of its files"),
         ("blocked", &loader_dir, "is not a directory in the image"),

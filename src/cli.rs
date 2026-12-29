@@ -518,7 +518,8 @@ pub struct PackArgs {
     pub packages_confine: Option<PackagesConfine>,
     /// Fail the pack if this library ships. Resolved libraries, the loader, NSS modules,
     /// --add-binary libraries and the files that --init adds for a dynamic tini are all in scope.
-    /// Matches any soname or file name the library has in the image; repeatable.
+    /// Matches the library's file name, any soname that a file asks for, or the one that it
+    /// records; repeatable.
     #[arg(long = "deny", value_name = "SONAME")]
     pub deny: Vec<String>,
     /// Fail the pack if this library does NOT ship; repeatable.

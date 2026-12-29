@@ -279,7 +279,7 @@ fn a_dynamic_arm64_tini_gets_an_arm64_cache() {
         .unwrap();
     let said = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{said}");
-    assert!(!said.contains("did not add them"), "{said}");
+    assert!(!said.contains("/tini is not a static binary"), "{said}");
     let cache = std::fs::read(rootfs.join("etc/ld.so.cache")).unwrap();
     let entries = scratchsmith::ldcache::parse(&cache).unwrap();
     let libc = entries.iter().find(|e| e.soname == b"libc.so.6");

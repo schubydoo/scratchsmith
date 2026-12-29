@@ -188,6 +188,11 @@ else
   for v in TUF_MIRROR TUF_ROOT; do
     [ -z "${!v:-}" ] || warn "${v} is set, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good release fails this check too. Then unset it for this install."
   done
+  # `cosign initialize --mirror` keeps the mirror here, and both variables come before it.
+  remote="${HOME:-}/.sigstore/root/remote.json"
+  if [ -z "${TUF_MIRROR:-}${TUF_ROOT:-}" ] && [ -f "$remote" ] && ! grep -qF tuf-repo-cdn.sigstore.dev "$remote"; then
+    warn "${remote} names a Sigstore mirror, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good release fails this check too. Then set TUF_ROOT to an empty folder for this install."
+  fi
   die "cosign signature verification FAILED for checksums.txt — refusing to install a possibly-tampered binary. Re-download, or (at your own risk) uninstall cosign to fall back to checksum-only."
 fi
 
