@@ -16,7 +16,9 @@ scratchsmith graph --include /opt/app/plugins/liba.so ./app   # add a dlopen'd l
 
 The tree's first line is `binary: `, the binary's file name and, in parentheses, its real path, for
 example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
-repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
+repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A tree has 64 levels at
+most. A library at the last one that needs others is marked `(continued below)`, and a line
+`continued: ` with its name and path starts a new tree for what it needs. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
 tree. If the binary has a loader (`PT_INTERP`) and `graph` finds it, a line after the tree names it.
 Any `warning:` lines on standard output come last. The `note:` lines that `pack` prints about the

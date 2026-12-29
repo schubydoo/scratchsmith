@@ -2698,7 +2698,7 @@ fn generate_ld_cache_for(
     let wishes = needs.iter().map(|(e, dir)| (&e.soname[..], dir.as_path()));
     let conf = Path::new("/etc/ld.so.conf");
     let cache = Path::new("/etc/ld.so.cache");
-    let (cached, warnings) = if let Some(machine) = foreign {
+    let (cached, mut warnings) = if let Some(machine) = foreign {
         let all: Vec<PathBuf> = dirs.into_iter().collect();
         let mut entries = crate::ldcache::scan(dest, &all, machine)?;
         let ordered = crate::ldcache::search_order(&all, &entries, machine, wishes);
@@ -2717,13 +2717,13 @@ fn generate_ld_cache_for(
         let ordered = crate::ldcache::search_order(&listed, &scan.entries, host, wishes);
         crate::ldcache::reorder(&mut scan.entries, &ordered, host);
         write_into(dest, conf, &lines(&ordered))?;
-        if scan.mixed {
-            // The types are set in the new format only, which is not the default before glibc 2.32.
+        if scan.needs_rewrite() {
+            // `rewrite` reads the new format only, which is not the default before glibc 2.32.
             run_ldconfig(dest, &["-c", "new"], LDCONFIG_LIMIT)?;
             let at = staged_path(dest, cache, false)?;
             let mut body =
                 std::fs::read(&at).with_context(|| format!("reading {}", printable(&at)))?;
-            crate::ldcache::set_types(&mut body, &scan.entries)?;
+            crate::ldcache::rewrite(&mut body, &scan.entries, host, scan.mixed)?;
             write_into(dest, cache, &body)?;
         } else {
             run_ldconfig(dest, &[], LDCONFIG_LIMIT)?;
@@ -2735,11 +2735,55 @@ fn generate_ld_cache_for(
     if !cache.exists() {
         bail!("ldconfig produced no cache at {}", printable(&cache));
     }
+    if let Ok(body) = std::fs::read(&cache) {
+        let machine = foreign.unwrap_or_else(crate::resolver::host_machine);
+        warnings.extend(missed_warnings(&crate::ldcache::missed(&body, machine)));
+    }
     crate::verbose::line(|| {
         let shown: Vec<_> = cached.iter().map(|d| d.display().to_string()).collect();
         format!("built /etc/ld.so.cache for {}", shown.join(", "))
     });
     Ok(warnings)
+}
+
+// One warning for the names that the loader does not find, and one for those of which it opens another
+// library.
+fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
+    const SHOWN: usize = 10;
+    let quoted = |bytes: &[u8]| crate::display::quoted(&String::from_utf8_lossy(bytes));
+    let list = |names: Vec<String>| {
+        let more = match names.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        format!("{}{more}", names[..names.len().min(SHOWN)].join(", "))
+    };
+    let (mut absent, mut taken) = (Vec::new(), Vec::new());
+    for (name, other) in missed {
+        match other {
+            None => absent.push(quoted(name)),
+            Some(path) => taken.push(format!("{} for {}", quoted(path), quoted(name))),
+        }
+    }
+    let why = "It reads a number above 2147483647 in a library name as another number.";
+    let then = "Use shorter numbers in the library names.";
+    let mut warnings = Vec::new();
+    if !absent.is_empty() {
+        warnings.push(format!(
+            "the loader does not find these libraries in the image's /etc/ld.so.cache: {}. {why} A \
+             program that finds one of them only there cannot load it. {then}",
+            list(absent)
+        ));
+    }
+    if !taken.is_empty() {
+        warnings.push(format!(
+            "the loader can take another library than the one with the name from the image's \
+             /etc/ld.so.cache: {}. {why} A program that finds one of these names only there can get \
+             the wrong library. {then}",
+            list(taken)
+        ));
+    }
+    warnings
 }
 
 // Each needed name that the loader looks up in the cache, with the directory in the image from which

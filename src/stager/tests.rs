@@ -3359,6 +3359,75 @@ fn two_soname_dso(soname: &[u8]) -> Vec<u8> {
     bytes
 }
 
+// The numbers of these names are 0 or 2^31, so the loader looks for each one after each other one. No
+// order, and no small number of copies, lets it find them all. The warning is no error.
+#[test]
+fn a_library_that_the_loader_misses_in_the_cache_gets_a_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let machine = crate::resolver::host_machine();
+    let warnings = |dest: &Path, names: &[String]| {
+        for name in names {
+            let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(name.as_bytes()));
+            make_file(&dest.join("usr/lib").join(name), &bytes);
+        }
+        let res = Resolution {
+            libs: vec![ResolvedLib {
+                soname: names[0].clone(),
+                path: Path::new("/usr/lib").join(&names[0]),
+            }],
+            ..Default::default()
+        };
+        generate_ld_cache(dest, &res).unwrap()
+    };
+    let names: Vec<String> = (0..64)
+        .map(|i| {
+            let runs = (0..6).map(|bit| ["0", "2147483648"][i >> bit & 1]);
+            format!("lib{}.so", Vec::from_iter(runs).join("_"))
+        })
+        .collect();
+    let dest = tmp.path().join("missed");
+    let shown = warnings(&dest, &names);
+    let missed = crate::ldcache::missed(&fs::read(dest.join("etc/ld.so.cache")).unwrap(), machine);
+    assert!(missed.len() > 10);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let first = String::from_utf8(missed.first_key_value().unwrap().0.clone()).unwrap();
+    assert!(
+        shown[0].contains(&format!("ld.so.cache: \"{first}\", ")),
+        "{shown:?}"
+    );
+    let more = format!(" and {} more. ", missed.len() - 10);
+    assert!(shown[0].contains(&more), "{shown:?}");
+    // Two numbers that are equal modulo 2^32. The loader takes one library for both names.
+    let pair = ["libk1.so", "libk4294967297.so"].map(String::from);
+    let shown = warnings(&tmp.path().join("pair"), &pair);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let (one, long) = (
+        r#""/usr/lib/libk4294967297.so" for "libk1.so""#,
+        r#""/usr/lib/libk1.so" for "libk4294967297.so""#,
+    );
+    assert!(
+        shown[0].contains(one) != shown[0].contains(long),
+        "{shown:?}"
+    );
+    // Few such names, and none, give no warning.
+    let few = [
+        "libq0.so",
+        "libq1500000000.so",
+        "libq3000000000.so",
+        "liba.so",
+        "libb.so",
+    ];
+    assert_eq!(
+        warnings(&tmp.path().join("few"), &few.map(String::from)),
+        [] as [String; 0]
+    );
+    let plain = ["liba.so.1", "libb.so.20"].map(String::from);
+    assert_eq!(
+        warnings(&tmp.path().join("plain"), &plain),
+        [] as [String; 0]
+    );
+}
+
 // `ldconfig -X` makes no link, so the cache step does: a library whose file name is not its soname.
 #[test]
 fn the_cache_step_makes_the_soname_link() {

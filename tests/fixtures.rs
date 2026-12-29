@@ -2337,6 +2337,105 @@ fn a_library_that_the_cache_finds_by_another_rule_ships() {
     }
 }
 
+// Pack a program that needs 40 libraries whose names hold a number past a C `int`, with `extra` as
+// more arguments, and give the image's cache and what the packed program gives. glibc's loader
+// compares such a number as a C `int`, which wraps, and searches the cache by that order. In the order
+// in which ldconfig puts these names, the loader missed several of them. The program finds each library
+// over a link in RUNPATH that the image lacks, so only through the cache. `None` without the tools.
+fn run_with_long_numbers(base: &Path, extra: &[&str]) -> Option<(PathBuf, std::process::Output)> {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return None;
+    }
+    let p = |name: &str| base.join(name).to_str().unwrap().to_string();
+    std::fs::create_dir_all(base.join("zz")).unwrap();
+    std::os::unix::fs::symlink("zz", base.join("lib64")).unwrap();
+    std::fs::write(base.join("empty.c"), "").unwrap();
+    std::fs::write(base.join("main.c"), "int main(void){return 0;}").unwrap();
+    let mut args = ["-Wl,--no-as-needed", "-Wl,--enable-new-dtags"]
+        .map(String::from)
+        .to_vec();
+    args.extend(["-Wl,-rpath,$ORIGIN/lib64", "-o"].map(String::from));
+    args.extend([p("app"), p("main.c")]);
+    for i in 0..40u64 {
+        let name = format!("libq{}.so", 1_000_000_000 + i * 220_000_000);
+        let lib = p(&format!("zz/{name}"));
+        let own = format!("-Wl,-soname,{name}");
+        cc(&["-shared", "-nostdlib", &own, "-o", &lib, &p("empty.c")]);
+        args.push(lib);
+    }
+    cc(&args);
+    let rootfs = base.join("rootfs");
+    let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "-o", rootfs.to_str().unwrap()])
+        .args(extra)
+        .arg(base.join("app"))
+        .output()
+        .unwrap();
+    assert!(pack.status.success(), "{pack:?}");
+    // The text report on stdout holds the warnings.
+    assert!(!text(&pack).contains("the loader "), "{pack:?}");
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return None;
+    }
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    let ran = in_rootfs(&rootfs, &base.join("app")).output().unwrap();
+    Some((rootfs.join("etc/ld.so.cache"), ran))
+}
+
+// TASK-1116. Beside libc and its modules, these names have no order in which the loader finds each
+// one, so an entry is in the cache three times.
+#[test]
+fn the_loader_finds_each_library_with_a_number_past_int_in_the_cache_of_the_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    if let Some((_, ran)) = run_with_long_numbers(&base, &[]) {
+        assert!(ran.status.success(), "{ran:?}");
+    }
+}
+
+// The extension of the cache names the hwcaps by their places in the file, and the copies move those.
+// `ldconfig -p` reads the extension as the loader does.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_glibc_hwcaps_library_beside_long_numbers_keeps_its_hwcap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let dir = base.join("zz/glibc-hwcaps/x86-64-v3");
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = dir.join("libhx.so");
+    if cc_available() {
+        std::fs::write(base.join("empty.c"), "").unwrap();
+        let (lib, source) = (lib.to_str().unwrap(), base.join("empty.c"));
+        let source = source.to_str().unwrap();
+        cc(&[
+            "-shared",
+            "-nostdlib",
+            "-Wl,-soname,libhx.so",
+            "-o",
+            lib,
+            source,
+        ]);
+    }
+    let include = ["--include", lib.to_str().unwrap()];
+    let Some((cache, ran)) = run_with_long_numbers(&base, &include) else {
+        return;
+    };
+    assert!(ran.status.success(), "{ran:?}");
+    let listed = Command::new("/sbin/ldconfig")
+        .args(["-p", "-C", cache.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let own = listed.lines().find(|line| line.contains("libhx.so"));
+    let own = own.unwrap_or_else(|| panic!("{listed}"));
+    assert!(
+        own.contains("x86-64-v3\"") && own.ends_with(lib.to_str().unwrap()),
+        "{own}"
+    );
+}
+
 #[test]
 fn an_include_in_a_colon_directory_stages_as_in_1x() {
     // The ldconfig rule is for DT_NEEDED names. An --include file is the operator's: a data

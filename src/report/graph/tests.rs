@@ -137,6 +137,60 @@ fn dep_graph_text_terminates_on_cycle() {
     assert!(text.contains("libA.so (*)"), "cycle not marked: {text}");
 }
 
+// A chain of `length` libraries below the program, whose last one misses a library.
+fn chain(length: usize) -> DepGraphReport {
+    let id = |at: usize| format!("/lib/lib{at}.so");
+    let mut nodes = vec![node("/app", "app", &[&id(1)], &[])];
+    nodes.extend((1..length).map(|at| node(&id(at), &format!("lib{at}.so"), &[&id(at + 1)], &[])));
+    nodes.push(node(&id(length), "last.so", &[], &["libghost.so"]));
+    DepGraphReport {
+        sysroot: "/".into(),
+        root: "/app".into(),
+        interpreter: None,
+        libc: None,
+        nodes,
+        missing: vec!["libghost.so".into()],
+        warnings: vec![],
+        notes: vec![],
+        missing_shown: String::new(),
+    }
+}
+
+// TASK-1041. The text of 8,000 libraries in a chain took 129 MB.
+#[test]
+fn dep_graph_text_of_a_chain_grows_with_its_length() {
+    let (short, long) = (chain(2_000).to_text(), chain(8_000).to_text());
+    assert!(
+        long.len() < 5 * short.len(),
+        "{} {}",
+        short.len(),
+        long.len()
+    );
+    // Each library has its own line, and one more where its tree goes on.
+    assert_eq!(long.lines().count(), 1 + 8_000 + 8_000 / LEVELS + 1);
+    assert!(long.ends_with("libghost.so (missing)"));
+}
+
+#[test]
+fn dep_graph_text_goes_on_in_a_new_tree_after_the_last_level() {
+    // The missing library is at the last level, so one tree holds all.
+    let text = chain(LEVELS - 1).to_text();
+    assert!(!text.contains("continued"), "{text}");
+    assert_eq!(text.lines().count(), LEVELS + 1);
+
+    let text = chain(LEVELS).to_text();
+    let lines: Vec<&str> = text.lines().skip(LEVELS).collect();
+    let indent = "    ".repeat(LEVELS - 1);
+    assert_eq!(
+        lines,
+        [
+            &*format!("{indent}└── last.so (/lib/lib{LEVELS}.so) (continued below)"),
+            &*format!("continued: last.so (/lib/lib{LEVELS}.so)"),
+            "└── libghost.so (missing)",
+        ]
+    );
+}
+
 #[test]
 fn dep_graph_json_schema_is_stable() {
     let report = DepGraphReport {
