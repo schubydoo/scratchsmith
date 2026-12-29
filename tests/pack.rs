@@ -1131,6 +1131,21 @@ fn an_added_library_named_through_a_directory_link_is_the_one_that_another_needs
     // As the warning says.
     let one = format!("{needed}:{lib}");
     assert_eq!(warned(&["--add-binary", &one, "--add-binary", &plugin]), "");
+    // The loader also knows a hard link as the same file (TASK-1030).
+    let hard = tree.at("hard/libssy.so");
+    std::fs::create_dir(tree.at("hard")).unwrap();
+    std::fs::hard_link(&lib, &hard).unwrap();
+    let args_of = |added| ["--add-binary", added, "--add-binary", &*plugin];
+    let twice_hard = twice.replace(&needed, &hard);
+    let twice_hard =
+        twice_hard.replace("set the DST", &format!("set the SRC to {lib} and the DST"));
+    assert_eq!(warned(&args_of(&hard)), twice_hard.trim_end());
+    let one = format!("{lib}:{lib}");
+    assert_eq!(warned(&args_of(&one)), "");
+    // A copy is another file on the host too.
+    std::fs::remove_file(&hard).unwrap();
+    std::fs::copy(&lib, &hard).unwrap();
+    assert_eq!(warned(&args_of(&hard)), "");
     // All that needs it finds it at the added path.
     let link = tree.rpath("link");
     tree.build("plugin.so", code, &[&shared[..], &[&lib, &link]].concat());
