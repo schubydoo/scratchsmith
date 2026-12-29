@@ -92,8 +92,8 @@ const DIRS: [&str; 7] = [
 ];
 // A folder that no entry of a list can spell, except where the resolver reads a whole string as one.
 const COLON_DIR: &str = "opt/x:y";
-// The last five cannot be pasted, or only in quotes. The loader reads the numbers of the last two as 1.
-const NAMES: [&str; 9] = [
+// The last six cannot be pasted, or only in quotes. The loader reads the numbers of the last three as 1.
+const NAMES: [&str; 10] = [
     "liba.so.1",
     "libb.so.1",
     "libc.so.6",
@@ -103,6 +103,7 @@ const NAMES: [&str; 9] = [
     "libh\n.so",
     "libh\n1.so",
     "libh\n4294967297.so",
+    "libh\n01.so",
 ];
 
 #[derive(Arbitrary, Debug, Clone, Copy)]
@@ -114,7 +115,7 @@ struct Place {
 impl Place {
     // From the image's root, with no `/` at its start.
     fn path(self) -> PathBuf {
-        Path::new(dir_of(self.dir)).join(pick(&NAMES, self.name))
+        Path::new(dir_of(self.dir)).join(name_of(self.name))
     }
 }
 
@@ -161,8 +162,8 @@ enum Need {
 impl Need {
     fn text(&self, root: &Path) -> String {
         match self {
-            Need::Name(name) => pick(&NAMES, *name).into(),
-            Need::Origin(name) => format!("$ORIGIN/{}", pick(&NAMES, *name)),
+            Need::Name(name) => name_of(*name).into(),
+            Need::Origin(name) => format!("$ORIGIN/{}", name_of(*name)),
             Need::Path(at) => format!("/{}", at.path().display()),
             Need::Prefixed(at) => root.join(at.path()).display().to_string(),
         }
@@ -294,7 +295,7 @@ enum Hosted {
 
 impl Extra {
     fn what(self) -> What {
-        let name = pick(&NAMES, self.names[0]);
+        let name = name_of(self.names[0]);
         match self.what % 8 {
             // `Pie` too before, as the values below 128 still are.
             0 if self.what >= 128 && (self.what / 8).is_multiple_of(2) => What::Tini,
@@ -332,7 +333,7 @@ impl Extra {
 
     // What an entry holds: one name, a list of two, or a list of none.
     fn list(self) -> String {
-        let [first, second] = self.names.map(|name| pick(&NAMES, name));
+        let [first, second] = self.names.map(name_of);
         match self.names[1] % 4 {
             0 => format!("{first}:{second}"),
             1 if self.names[0].is_multiple_of(4) => String::new(),
@@ -450,6 +451,16 @@ impl Input {
             }
         }
         lists
+    }
+}
+
+// The four values after the last full round of the first nine `NAMES` mean the last one, as in `dir_of`.
+fn name_of(i: u8) -> &'static str {
+    let (last, others) = NAMES.split_last().expect("there are names");
+    if i >= 252 {
+        last
+    } else {
+        pick(others, i)
     }
 }
 
@@ -707,7 +718,7 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         plain.bytes(root, machine, None, own_name, &More::default()),
     )?;
     for (i, library) in case.libraries.iter().take(LIBRARIES).enumerate() {
-        let soname = library.soname.map(|name| pick(&NAMES, name));
+        let soname = library.soname.map(name_of);
         let bytes = library
             .object
             .bytes(root, machine, None, soname, &More::of(input, 2 + i));
@@ -1059,7 +1070,7 @@ fn run_in(
     let holds = |name: &str| files.iter().any(|file| file.ends_with(name));
     let opened_name = input.case.opened.as_ref();
     let mut named: Vec<_> = opened_name
-        .map(|(at, _)| pick(&NAMES, at.name))
+        .map(|(at, _)| name_of(at.name))
         .into_iter()
         .collect();
     // The image can lack a link by the `DT_SONAME` of an added library too.
@@ -1433,7 +1444,7 @@ fn check_tini_cases(name: u8) {
         soname: Some(name),
         object: Object::default(),
     };
-    let warnings = |needed, of, more: Option<Extra>| {
+    let warnings = |needed, of, names, more: Option<Extra>| {
         let case = Case {
             program: Object {
                 needed,
@@ -1443,14 +1454,14 @@ fn check_tini_cases(name: u8) {
             libraries: vec![library(1), library(2)],
             ..Case::default()
         };
-        let (what, names) = (128, [0, 1]);
+        let what = 128;
         let mut extras = vec![Extra { what, of, names }];
         extras.extend(more);
         run_plain(case, extras).expect("a plain case packs")
     };
     let [dynamic, of_static, relative] = [1, 129, 1 + 8 + 32];
     for of in [dynamic, of_static] {
-        assert_eq!(warnings(Vec::new(), of, None), [""; 0]);
+        assert_eq!(warnings(Vec::new(), of, [0, 1], None), [""; 0]);
     }
     let own = || vec![Need::Name(name)];
     // A library of `--add-file` where the image has no loader yet.
@@ -1459,13 +1470,21 @@ fn check_tini_cases(name: u8) {
         of: 255,
         names: [0, 0],
     };
-    for (needed, of, more) in [
-        (own(), dynamic, None),
-        (Vec::new(), relative, None),
-        (Vec::new(), of_static, Some(at_loader)),
+    for (needed, of, names, more, text) in [
+        (own(), dynamic, [0, 1], None, NOT_ADDED),
+        (Vec::new(), relative, [0, 1], None, NOT_ADDED),
+        (Vec::new(), of_static, [0, 1], Some(at_loader), NOT_ADDED),
+        // tini needs the library of the program, and the image also has the other one.
+        (
+            own(),
+            dynamic,
+            [1, 2],
+            Some(more(2, 0, [0, 0])),
+            NOTHING_TO_ADD,
+        ),
     ] {
-        let ran = warnings(needed, of, more);
-        assert!(ran.iter().any(|w| w.contains(NOT_ADDED)), "{ran:?}");
+        let ran = warnings(needed, of, names, more);
+        assert!(ran.iter().any(|w| w.contains(text)), "{ran:?}");
     }
 }
 
@@ -1481,8 +1500,8 @@ fn check_linked_folder() {
     assert_eq!(run_plain(Case::default(), links), Some(Vec::new()));
 }
 
-// The loader takes one of these libraries for both names.
-fn check_long_numbers() {
+// The loader takes one of these libraries for both names. The warning holds `text`.
+fn check_equal_names(other: u8, text: &str) {
     let library = |name| Library {
         at: Place { dir: 0, name },
         soname: None,
@@ -1490,14 +1509,14 @@ fn check_long_numbers() {
     };
     let case = Case {
         program: Object {
-            needed: vec![Need::Name(7), Need::Name(8)],
+            needed: vec![Need::Name(7), Need::Name(other)],
             ..Object::default()
         },
-        libraries: vec![library(7), library(8)],
+        libraries: vec![library(7), library(other)],
         ..Case::default()
     };
     let ran = run_plain(case, Vec::new()).expect("a plain case packs");
-    assert!(ran.iter().any(|w| w.contains("2147483647")), "{ran:?}");
+    assert!(ran.iter().any(|w| w.contains(text)), "{ran:?}");
 }
 
 fn before_the_first_run() {
@@ -1532,7 +1551,8 @@ fn before_the_first_run() {
     check_tini_cases(0);
     check_tini_cases(6);
     check_linked_folder();
-    check_long_numbers();
+    check_equal_names(8, "2147483647");
+    check_equal_names(252, "differ only in zeros");
 }
 
 fuzz_target!(init: before_the_first_run(), |input: Input| {

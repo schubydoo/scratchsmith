@@ -13,6 +13,9 @@
 ".so"
 "ld-linux-x86-64.so.2"
 "ld-musl-x86_64.so.1"
+# glibc's `$LIB` comes from the folder of this file.
+"libc.so.6"
+"/usr/lib/glibc-hwcaps/x86-64-v3"
 # The harness's own loader file. A DT_NEEDED entry that names it makes the walk reach the
 # loader as a library too. With shared-object facts from `interp_core`, it resolves and is
 # queued. With no facts, the corrupt loader fails at PT_INTERP first, whether or not a library

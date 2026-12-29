@@ -282,11 +282,11 @@ fn check_missed(cache: &[u8], entries: &[Entry], machine: u16) {
             Some(_) => {}
         }
     }
-    assert_eq!(
-        ldcache::missed(cache, machine, |_, _| false),
-        want,
-        "{entries:?}"
-    );
+    let missed = |one_file| ldcache::missed(cache, machine, |_, _| one_file);
+    assert_eq!(missed(false), want, "{entries:?}");
+    // If all paths lead to one file, no name gets a wrong library.
+    want.retain(|_, other| other.is_none());
+    assert_eq!(missed(true), want, "{entries:?}");
 }
 
 // `cache` with the extension that ldconfig writes from glibc 2.33 on.
@@ -615,6 +615,9 @@ fn check_long_numbers(host: bool, aarch64: bool, before: &[u8]) {
     assert!(absent.values().any(Option::is_none), "{absent:?}");
     let taken = missed(vec![Name::Known(7), Name::Known(8)]);
     assert!(taken.values().any(Option::is_some), "{taken:?}");
+    // Two that differ only in zeros. `check_missed` also reads this cache as if both were one file.
+    let zeros = missed(vec![Name::Known(7), Name::Raw(b"libn01.so".to_vec())]);
+    assert!(zeros.values().any(Option::is_some), "{zeros:?}");
 }
 
 fn before_the_first_run() {

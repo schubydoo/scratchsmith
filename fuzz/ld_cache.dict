@@ -10,6 +10,8 @@
 ".#prelink#.XXXXXX"
 ".dpkg-new"
 ".dpkg-tmp"
+"libn1.so"
+"libn01.so"
 ";"
 "/"
 ".."
