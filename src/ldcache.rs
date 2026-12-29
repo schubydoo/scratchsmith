@@ -73,6 +73,11 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
     }
 }
 
+// Whether the C `char` of `machine` is signed: that of this host for one that `target` does not list.
+fn signed_char(machine: u16) -> bool {
+    target(machine).map_or(std::ffi::c_char::MIN != 0, |(_, _, signed)| signed)
+}
+
 /// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf` that lists
 /// `conf_dirs`, in its file format, less an entry that leads to a file of another type, which ld.so
 /// refuses. With a name that holds a number past a C `int`, the entries can be in another order
@@ -426,10 +431,7 @@ pub(crate) fn reorder(entries: &mut Vec<Entry>, dirs: &[PathBuf], machine: u16) 
             .and_then(|dir| positions.get(dir))
             .map_or(dirs.len(), |at| *at)
     });
-    sort(
-        entries,
-        target(machine).map_or(std::ffi::c_char::MIN != 0, |(_, _, signed)| signed),
-    );
+    sort(entries, signed_char(machine));
 }
 
 fn positions(dirs: &[PathBuf]) -> HashMap<&Path, usize> {
@@ -1191,7 +1193,8 @@ pub(crate) fn search_order<'a>(
 }
 
 /// Put the entries of `cache`, which the host's `ldconfig` wrote, in the order that `sort_by_soname`
-/// gives them, copies included, with the directories in the order of `entries` from [`link_sonames`].
+/// gives them for a loader of `machine`, copies included, with the directories in the order of
+/// `entries` from [`link_sonames`].
 /// With `types`, it also sets the type of each entry to that of the file its path leads to, as
 /// `entries` say it. For libraries of two types with one soname in one directory, `ldconfig` records
 /// the type of the one that the file system lists first.
@@ -1200,7 +1203,12 @@ pub(crate) fn search_order<'a>(
 ///
 /// Fails if `cache` is not a new-format cache, if its extension is cut and there are copies, or if it
 /// would pass 4 GiB.
-pub(crate) fn rewrite(cache: &mut Vec<u8>, entries: &[Entry], types: bool) -> Result<()> {
+pub(crate) fn rewrite(
+    cache: &mut Vec<u8>,
+    entries: &[Entry],
+    machine: u16,
+    types: bool,
+) -> Result<()> {
     let known: HashMap<&[u8], (usize, i32)> = entries
         .iter()
         .enumerate()
@@ -1233,7 +1241,7 @@ pub(crate) fn rewrite(cache: &mut Vec<u8>, entries: &[Entry], types: bool) -> Re
         })
         .collect();
     // `compare` in cache.c, then the order of the directories.
-    let signed = std::ffi::c_char::MIN != 0;
+    let signed = signed_char(machine);
     sort_by_soname(
         &mut rows,
         |(e, ..)| &e.soname,
@@ -1313,7 +1321,7 @@ fn make_room(cache: &mut Vec<u8>, end: usize, added: usize) -> Result<()> {
 /// and those for which it takes the library of another name, with the path of that one. Either can only
 /// be if a name holds a number past a C `int`. A file that is no cache has none.
 pub(crate) fn missed(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
-    let signed = target(machine).map_or(std::ffi::c_char::MIN != 0, |(_, _, signed)| signed);
+    let signed = signed_char(machine);
     // The new format can follow an old one, as in `index`.
     let start = cache.windows(MAGIC.len()).position(|at| at == MAGIC);
     let cache = &cache[start.unwrap_or(cache.len())..];
@@ -1402,7 +1410,7 @@ pub fn host_cache(
         e.flags = *recorded;
     }
     let mut cache = encode(&written)?;
-    rewrite(&mut cache, &entries, true)?;
+    rewrite(&mut cache, &entries, machine, true)?;
     Ok(HostCache {
         order,
         entries,
@@ -1879,7 +1887,13 @@ pub(crate) mod tests {
         // with `-X` too, so `rewrite` corrects ours: the link leads to the 32-bit library.
         let at = ours.path().join("etc/ld.so.cache");
         let mut bytes = fs::read(&at).unwrap();
-        rewrite(&mut bytes, &found.entries, true).unwrap();
+        rewrite(
+            &mut bytes,
+            &found.entries,
+            crate::resolver::host_machine(),
+            true,
+        )
+        .unwrap();
         fs::write(&at, &bytes).unwrap();
         let both = "libboth.so.1 0x0003 /opt/app/lib/libboth.so.1".to_string();
         assert!(shown(&parse(&bytes).unwrap()).contains(&both));
@@ -1926,7 +1940,7 @@ pub(crate) mod tests {
             }
             written.sort_by(|a, b| b.soname.cmp(&a.soname).then(b.flags.cmp(&a.flags)));
             let mut cache = encode(&written).unwrap();
-            rewrite(&mut cache, &found, true).unwrap();
+            rewrite(&mut cache, &found, EM_X86_64, true).unwrap();
             assert_eq!(parse(&cache).unwrap(), want, "{recorded}");
             // The bytes too, and they are those of `encode`.
             assert_eq!(cache, encode(&want).unwrap(), "{recorded}");
@@ -1937,12 +1951,12 @@ pub(crate) mod tests {
             cache.extend_from_slice(b"an extension");
             let rest = cache[HEADER + want.len() * ENTRY..].to_vec();
             let header = cache[..HEADER].to_vec();
-            rewrite(&mut cache, &found, true).unwrap();
+            rewrite(&mut cache, &found, EM_X86_64, true).unwrap();
             assert_eq!(parse(&cache).unwrap(), want, "{recorded}");
             assert_eq!(cache[..HEADER], header);
             assert_eq!(cache[HEADER + want.len() * ENTRY..], rest);
         }
-        assert!(rewrite(&mut b"ld.so-1.7.0".to_vec(), &found, true).is_err());
+        assert!(rewrite(&mut b"ld.so-1.7.0".to_vec(), &found, EM_X86_64, true).is_err());
     }
 
     // For a host whose types the scan does not tell apart, the order changes and the types stay.
@@ -1952,7 +1966,7 @@ pub(crate) mod tests {
         let want = names.map(|name| entry(name, "/a", 0x1003));
         let found = names.map(|name| entry(name, "/a", 0x0003));
         let mut cache = encode(&[&want[2], &want[0], &want[1]].map(Entry::clone)).unwrap();
-        rewrite(&mut cache, &found, false).unwrap();
+        rewrite(&mut cache, &found, EM_X86_64, false).unwrap();
         let written = parse(&cache).unwrap();
         assert!(all_found(&written), "{written:?}");
         assert!(want.iter().all(|e| written.contains(e)), "{written:?}");
@@ -1972,6 +1986,31 @@ pub(crate) mod tests {
         let want = ["/b", "/a"].map(|dir| entry("libz.so.1", dir, 0x0303));
         assert_eq!(made.entries, want);
         assert_eq!(parse(&made.cache).unwrap(), want);
+    }
+
+    // The byte 0xe9 sorts after the letters for a loader on arm64 and before them on x86_64, which gives
+    // these names another number of copies. Both sorts must be for the machine, on any host.
+    #[test]
+    fn host_cache_sorts_the_names_for_the_machine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a");
+        fs::create_dir(&dir).unwrap();
+        let names = [
+            &b"libn0.so"[..],
+            b"libn1500000000.so",
+            b"libn3000000000.so",
+            b"liba.so",
+            b"lib\xe9.so",
+        ];
+        for machine in [EM_AARCH64, EM_X86_64] {
+            for name in names {
+                let file = dir.join(std::ffi::OsStr::from_bytes(name));
+                fs::write(file, tiny_dso(machine, None)).unwrap();
+            }
+            let made = host_cache(tmp.path(), &["/a".into()], machine, &[], &[3]).unwrap();
+            assert_eq!(parse(&made.cache).unwrap(), made.entries);
+            assert_eq!(missed(&made.cache, machine), BTreeMap::new());
+        }
     }
 
     // A file that holds the soname's name stays, so the path leads to it and not to the newer library.
@@ -3244,7 +3283,7 @@ pub(crate) mod tests {
             }
             // The other sort, of a cache that ldconfig wrote.
             let mut cache = encode(&all).unwrap();
-            rewrite(&mut cache, &all, true).unwrap();
+            rewrite(&mut cache, &all, EM_X86_64, true).unwrap();
             assert_eq!(parse(&cache).unwrap(), entries);
         }
     }
@@ -3297,11 +3336,11 @@ pub(crate) mod tests {
                 }
                 // A cache that ldconfig wrote gets the same entries, and keeps its extension.
                 let mut cache = encode(&all).unwrap();
-                rewrite(&mut cache, &all, true).unwrap();
+                rewrite(&mut cache, &all, EM_X86_64, true).unwrap();
                 assert_eq!(cache, encode(&rows).unwrap());
                 assert_eq!(missed(&cache, EM_X86_64), BTreeMap::new());
                 let mut cache = with_extension(encode(&all).unwrap());
-                rewrite(&mut cache, &all, true).unwrap();
+                rewrite(&mut cache, &all, EM_X86_64, true).unwrap();
                 assert_eq!(parse(&cache).unwrap(), rows);
                 assert_eq!(extension_strings(&cache), EXTENSION);
                 if rows.len() > all.len() {
@@ -3369,7 +3408,7 @@ pub(crate) mod tests {
         let hwcap = [1, 0, 0, 0, 0, 0, 0, 0x40];
         let at = HEADER + 3 * ENTRY + 16;
         cache[at..at + 8].copy_from_slice(&hwcap);
-        rewrite(&mut cache, &all, true).unwrap();
+        rewrite(&mut cache, &all, EM_X86_64, true).unwrap();
         let written = parse(&cache).unwrap();
         assert!(written.len() > all.len(), "{written:?}");
         assert!(all_found(&written), "{written:?}");
@@ -3382,7 +3421,7 @@ pub(crate) mod tests {
         // A cut extension is an error, and no panic.
         let mut cut = with_extension(encode(&all).unwrap());
         cut.truncate(cut.len() - 4);
-        assert!(rewrite(&mut cut, &all, true).is_err());
+        assert!(rewrite(&mut cut, &all, EM_X86_64, true).is_err());
     }
 
     #[test]
@@ -3523,12 +3562,12 @@ pub(crate) mod tests {
         let mut header = [MAGIC, &[0; 4]].concat();
         assert_eq!(header.len(), 24);
         assert!(parse(&header).is_err());
-        assert!(rewrite(&mut header, &[], true).is_err());
+        assert!(rewrite(&mut header, &[], EM_X86_64, true).is_err());
         // One entry, of which the flags and the two offsets are there.
         let mut cut = [MAGIC, &1u32.to_le_bytes()].concat();
         cut.resize(HEADER + 12, 0);
         assert!(parse(&cut).is_err());
-        assert!(rewrite(&mut cut, &[], true).is_err());
+        assert!(rewrite(&mut cut, &[], EM_X86_64, true).is_err());
         // No entries is a whole cache.
         assert_eq!(parse(&encode(&[]).unwrap()).unwrap(), []);
     }

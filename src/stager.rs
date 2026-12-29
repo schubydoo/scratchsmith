@@ -2723,7 +2723,7 @@ fn generate_ld_cache_for(
             let at = staged_path(dest, cache, false)?;
             let mut body =
                 std::fs::read(&at).with_context(|| format!("reading {}", printable(&at)))?;
-            crate::ldcache::rewrite(&mut body, &scan.entries, scan.mixed)?;
+            crate::ldcache::rewrite(&mut body, &scan.entries, host, scan.mixed)?;
             write_into(dest, cache, &body)?;
         } else {
             run_ldconfig(dest, &[], LDCONFIG_LIMIT)?;
