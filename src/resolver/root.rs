@@ -441,20 +441,45 @@ pub(super) fn canonical(path: &Path) -> PathBuf {
 
 // `Path::exists`, with `tell_unread`.
 pub(super) fn is_there(path: &Path) -> bool {
-    let meta = std::fs::metadata(path);
+    meta_of(path).is_some()
+}
+
+/// What `path` leads to, or `None` if that is missing or cannot be read, with `tell_unread`.
+pub(crate) fn meta_of(path: &Path) -> Option<std::fs::Metadata> {
+    told(path, std::fs::metadata(path))
+}
+
+/// [`meta_of`] for `path` itself, also if it is a link.
+pub(crate) fn own_meta_of(path: &Path) -> Option<std::fs::Metadata> {
+    told(path, std::fs::symlink_metadata(path))
+}
+
+fn told(path: &Path, meta: std::io::Result<std::fs::Metadata>) -> Option<std::fs::Metadata> {
     #[cfg(test)]
     let meta = if fails_at(path) {
         Err(rustix::io::Errno::IO.into())
     } else {
         meta
     };
-    meta.inspect_err(|e| tell_unread(path, e)).is_ok()
+    meta.inspect_err(|e| tell_unread(path, e)).ok()
+}
+
+// The first path of `tell_unread` since `note_unread` began, with its error.
+thread_local!(static UNREAD: std::cell::RefCell<Option<String>> =
+    const { std::cell::RefCell::new(None) });
+
+/// What `read` returns, and the first path that it could not read, as "PATH cannot be read (ERROR)".
+/// Only an error that gets a warning of `tell_unread` counts.
+pub(crate) fn note_unread<T>(read: impl FnOnce() -> T) -> (T, Option<String>) {
+    UNREAD.take();
+    let found = read();
+    (found, UNREAD.take())
 }
 
 // The walks take each error for a missing path. Some errors do not say that, such as one of the disk, so
 // the first one of a kind gets a warning. A path that is closed to this user, too long or a loop is an
 // ordinary find in a search.
-fn tell_unread(path: &Path, error: &std::io::Error) {
+pub(crate) fn tell_unread(path: &Path, error: &std::io::Error) {
     use rustix::io::Errno;
     let Some(errno) = Errno::from_io_error(error) else {
         return;
@@ -470,13 +495,15 @@ fn tell_unread(path: &Path, error: &std::io::Error) {
     ) {
         return;
     }
+    let shown = escape_for_display(&cut_for_display(path));
+    UNREAD.with_borrow_mut(|unread| {
+        unread.get_or_insert_with(|| format!("{shown} cannot be read ({error})"));
+    });
     crate::stderr::first_of(
         &format!("unread {}", errno.raw_os_error()),
         format_args!(
-            "warning: cannot read {} ({error}). Scratchsmith goes on as if it were missing, so the \
-             result can lack a file or hold another copy. It gives no warning for other paths with this \
-             error",
-            escape_for_display(&cut_for_display(path))
+            "warning: cannot read {shown} ({error}), so the result can lack a file or hold another copy. \
+             Scratchsmith gives no warning for other paths with this error"
         ),
     );
 }

@@ -30,8 +30,8 @@ pub use self::root::{
     canonical_in, locate, locate_in, named_in, only_on_host, open_both_ways, OpenedAt,
 };
 pub(crate) use self::root::{
-    entry_under_root, hold_root, lstat_in, open_dir, open_in, try_canonical_in, under_root,
-    NOT_IN_ROOT,
+    entry_under_root, hold_root, lstat_in, meta_of, note_unread, open_dir, open_in, own_meta_of,
+    try_canonical_in, under_root, NOT_IN_ROOT,
 };
 #[cfg(test)]
 pub(crate) use self::root::{FORCE_WALK, ROOT_OPENS, WALK_FAILS_AT};

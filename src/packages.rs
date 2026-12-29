@@ -404,7 +404,7 @@ pub(crate) fn link_to_host(db: Option<&Database>, root: &Path) -> Option<(PathBu
 /// Whether `root` holds a dpkg or rpm database, and not only the directory of one.
 pub(crate) fn holds_database(root: &Path) -> bool {
     let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
-    let dpkg = under("var/lib/dpkg/status").and_then(|status| std::fs::metadata(status).ok());
+    let dpkg = under("var/lib/dpkg/status").and_then(|status| crate::resolver::meta_of(&status));
     let mut rpm = RPM_DB_DIRS.iter().filter_map(|dir| under(dir));
     dpkg.is_some_and(|m| m.len() > 0) || rpm.any(|dir| !db_copy::rpm_main_files(&dir).is_empty())
 }
@@ -458,14 +458,15 @@ fn unread_database(
 ) -> Option<(&'static str, &'static str)> {
     let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
     let dpkg = under("var/lib/dpkg/status")
-        .and_then(|status| std::fs::metadata(status).ok())
+        .and_then(|status| crate::resolver::meta_of(&status))
         .is_some_and(|m| m.len() > 0);
     if dpkg && !runs("dpkg-query") {
         return Some(("dpkg", "dpkg-query"));
     }
     let rpm = RPM_DB_DIRS
         .iter()
-        .any(|dir| under(dir).is_some_and(|d| d.is_dir()));
+        .filter_map(|dir| crate::resolver::meta_of(&under(dir)?))
+        .any(|dir| dir.is_dir());
     if rpm && !runs("rpm") {
         return Some(("rpm", "rpm"));
     }
@@ -483,7 +484,7 @@ fn dpkg_available_in(root: &Path) -> bool {
     // carry the `dpkg` tool, and its files are rpm's.
     let admin = admin_dir(root);
     let known = crate::resolver::canonical_in(root, &admin.join("status"))
-        .and_then(|status| std::fs::metadata(status).ok())
+        .and_then(|status| crate::resolver::meta_of(&status))
         .is_some_and(|m| m.len() > 0);
     // A database that `database_in_root` refuses still counts, as `database_in` says.
     (known || database_in_root(root, &admin, "dpkg-query").is_err()) && tool_runs("dpkg-query")

@@ -423,6 +423,22 @@ wrong-exit-`0` rule.
 
 </details>
 
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.9.3: a package database that could not be read
+
+</summary>
+
+Up to 2.9.3, `pack` with `--packages image`, or with `--packages sbom` and `--sbom` or `--scan`, could
+exit `0` with no message although an error, for example of the disk, hid a package database. One example is a
+dpkg database beside an rpm one that `rpm` could read. The packages of the hidden one were then missing. From
+2.9.4, `pack` names the path and the error, and exits `1`. The default selection and `--packages report` still
+exit `0`, now with a warning. A path that is missing, or that you have no permission to read, counts as before.
+This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
 ## How scratchsmith escapes a path in its messages
 
 scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a

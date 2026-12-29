@@ -31,7 +31,7 @@ const SQLITE_WAL: &str = "rpmdb.sqlite-wal";
 pub(super) fn rpm_main_files(db: &Path) -> Vec<&'static str> {
     let mains = RPM_BACKENDS.iter().map(|files| files[0]);
     mains
-        .filter(|main| db.join(main).symlink_metadata().is_ok())
+        .filter(|main| crate::resolver::own_meta_of(&db.join(main)).is_some())
         .collect()
 }
 
@@ -234,7 +234,9 @@ struct Copier<'a> {
 impl Copier<'_> {
     fn rpm(&mut self, dir: &Path, to: &Path) -> Result<()> {
         let is_file = |main: &str| {
-            crate::resolver::canonical_in(self.root, &dir.join(main)).is_some_and(|f| f.is_file())
+            crate::resolver::canonical_in(self.root, &dir.join(main))
+                .and_then(|file| crate::resolver::meta_of(&file))
+                .is_some_and(|meta| meta.is_file())
         };
         let present = RPM_BACKENDS.map(|files| is_file(files[0]));
         let others = |i: usize| (0..present.len()).any(|other| other != i && present[other]);
