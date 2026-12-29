@@ -98,8 +98,8 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   warn that the loader will not load it. [3.0 refuses the file](deprecations.md#library-of-another-architecture).
   The search also skips a library of the other byte order or, for a 32-bit ARM binary, of the other float
   type (hard or soft), as the `ld.so` of Debian does. If there is no better copy, that file stages with
-  no warning. If the better copy needs a library that is missing, or is refused, the file also stages, with
-  a warning. An ARM library that names no float type fits both.
+  no warning. If a library of the binary is missing or refused with the better copies, the first file of
+  every such library stages, with a warning. An ARM library that names no float type fits both.
 - **A sysroot.** Platforms says
   [how paths under the root are read](platforms.md#how-scratchsmith-reads-paths-under-the-root).
 

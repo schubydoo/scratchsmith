@@ -492,7 +492,7 @@ struct GlibcWalk<'a> {
     hwcaps_notes: Vec<String>,
     // In the order the walk found them.
     misfits: Vec<GlibcMisfit>,
-    // The warning for each copy that `Rules::Of292` keeps.
+    // Each copy that `Rules::Of292` keeps, for `kept_warning`.
     kept: Vec<String>,
     outside: Outside,
     // The refused files that a `--verbose` line named.
@@ -1239,7 +1239,8 @@ impl<'a> GlibcWalk<'a> {
         // open_verify), so a 32-bit copy early on the path does not hide the right one.
         // When every copy is of another arch, the first stays the pick, as before, and a
         // warning says the image cannot load it: refusing would fail a pack that passes.
-        // A copy of another byte order or ARM float type is skipped too, but with no warning.
+        // A copy of another byte order or ARM float type is skipped too, but with no warning unless
+        // `Rules::Of292` keeps it.
         let has_arch = |path: &Path| arch_fits(source, root, path, root_info);
         let fits = |path: &Path| {
             if old {
@@ -1451,22 +1452,32 @@ impl<'a> GlibcWalk<'a> {
         walked
     }
 
-    // A warning when the walk keeps the copy of 2.9.2 (`Rules::Of292`).
+    // A library for which the walk keeps the copy of 2.9.2 (`Rules::Of292`), for the warning.
     fn note_kept(&mut self, soname: &str, fitting: Option<&Path>, hit: Option<&Hit>) {
         let (Some(fitting), Some(hit)) = (fitting, hit) else {
             return;
         };
-        let warning = format!(
-            "`{}` resolved to {}, which the loader skips: it is for another CPU, byte order or ARM \
-             float type than {}. The loader goes on to {}, but with that copy a library is missing or \
-             refused, so Scratchsmith keeps the one that it skips, and the program can fail. Add what {3} \
-             needs, or replace it if it is damaged",
+        let copy = format!(
+            "`{}` resolved to {} (the loader goes on to {})",
             escape_for_display(soname),
             printable(&hit.found),
-            printable(self.root_path),
             printable(fitting),
         );
-        push_unique(&mut self.kept, warning);
+        push_unique(&mut self.kept, copy);
+    }
+
+    // One warning for all of them: `Rules::Of292` holds for the whole walk, so a copy named here can have
+    // a sound one that the loader takes.
+    fn kept_warning(&self) -> Option<String> {
+        (!self.kept.is_empty()).then(|| {
+            format!(
+                "with the copies that the loader takes, a library of {} is missing or refused. So \
+                 Scratchsmith keeps these copies, which the loader skips because they are for another CPU, \
+                 byte order or ARM float type, and the program can fail: {}",
+                printable(self.root_path),
+                self.kept.join(", "),
+            )
+        })
     }
 
     // A warning when the pick is of another arch, which the loader will not load. What that costs
@@ -1813,7 +1824,7 @@ impl<'a> GlibcWalk<'a> {
         let mut arch_warnings = self.arch_warnings();
         let deprecated = arch_warnings.clone();
         arch_warnings.extend(self.passed_warnings());
-        arch_warnings.extend(self.kept.iter().cloned());
+        arch_warnings.extend(self.kept_warning());
         let mut resolution = self.resolution;
         keep_new(&mut resolution.missing, 0, &mut HashSet::new());
         resolution.deprecated = deprecated;

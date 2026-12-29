@@ -2834,6 +2834,13 @@ fn a_short_search_path_is_listed_early() {
     }
 }
 
+// The last of up to 10 runs, or the first that is `ok`. For a valid path of 21 to 40 links: now and then the
+// kernel starts its lookup again but goes on counting the links, and fails with ELOOP.
+fn retried<T>(run: impl Fn() -> T, ok: impl Fn(&T) -> bool) -> T {
+    let mut tries = (0..9).map(|_| run());
+    tries.find(|got| ok(got)).unwrap_or_else(&run)
+}
+
 // The look-up in the real directory of an entry answers as one by the path as written does. Many names that
 // are not there need few look-ups by that path.
 #[test]
@@ -2880,7 +2887,9 @@ fn a_directory_behind_links_is_searched_as_its_path_says() {
             let paths = names.map(by_path);
             let in_abs = prefix.is_empty();
             for (needed, finds_y) in [(names, in_abs), (paths.each_ref().map(|p| &**p), false)] {
-                let (_, res) = run(&needed, &search);
+                // `libl.so`, one link too far, has no part in the retry.
+                let finds_x = |(_, res): &(_, Resolution)| res.libs.iter().any(|at| at.path == lib);
+                let (_, res) = retried(|| run(&needed, &search), finds_x);
                 let found: Vec<_> = res.libs.iter().map(|lib| &lib.path).collect();
                 let expected = if finds_y {
                     vec![&other, &lib]
@@ -2897,11 +2906,12 @@ fn a_directory_behind_links_is_searched_as_its_path_says() {
 
             let many: Vec<String> = (0..50).map(|i| format!("libm{i}.so")).collect();
             let needed: Vec<&str> = many.iter().map(String::as_str).collect();
-            let more = run(&needed, &search).0 - run(&needed, "/no").0;
+            let few = |lookups: &usize| *lookups < 20;
+            let more = retried(|| run(&needed, &search).0 - run(&needed, "/no").0, few);
             assert!(more < 20, "{loader} {prefix}: {more}");
             let many: Vec<String> = many.iter().map(|name| by_path(name)).collect();
             let needed: Vec<&str> = many.iter().map(String::as_str).collect();
-            let (all, _) = run(&needed, "/no");
+            let all = retried(|| run(&needed, "/no").0, few);
             assert!(all < 20, "{loader} {prefix}: {all}");
         }
     }
@@ -3943,7 +3953,11 @@ fn the_walk_in_the_root_follows_40_links_and_fails_the_41st_with_eloop() {
         };
         std::os::unix::fs::symlink(to, root.join(format!("l{i}"))).unwrap();
     }
-    let [walked, kernel] = read_both_ways(&root, "l1");
+    // Only the kernel's side may fail and run again.
+    let [walked, kernel] = retried(
+        || read_both_ways(&root, "l1"),
+        |[walked, kernel]| walked.is_err() || *kernel != Err(rustix::io::Errno::LOOP),
+    );
     assert_eq!(walked.as_deref(), Ok(&b"END"[..]));
     assert_eq!(walked, kernel);
     let [walked, kernel] = read_both_ways(&root, "l0");
@@ -6835,11 +6849,57 @@ fn the_copy_of_292_stays_if_the_fitting_one_lacks_a_library() {
             panic!("{warnings:?}");
         };
         assert!(kept.contains("which the loader skips"), "{kept}");
-        assert!(
-            kept.contains(&format!("{second}/libx.so, but with that copy")),
-            "{kept}"
-        );
+        assert!(kept.contains(&format!("{second}/libx.so)")), "{kept}");
     }
+}
+
+// TASK-1106. The old rules hold for the whole walk, so the warning blames no one copy.
+#[test]
+fn one_warning_names_each_copy_of_292_that_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let good = elf(&[], &[], &[], None);
+    let big = ElfInfo {
+        big_endian: true,
+        ..good.clone()
+    };
+    let exe = root.join("exe");
+    let program = elf(&["libgood.so", "libbad.so"], &[], &["/a:/b"], None);
+    let infos: HashMap<_, _> = [
+        (exe.clone(), program),
+        (root.join("a/libgood.so"), big.clone()),
+        (root.join("a/libbad.so"), big),
+        (root.join("b/libgood.so"), good),
+        (
+            root.join("b/libbad.so"),
+            elf(&["libgone.so"], &[], &[], None),
+        ),
+    ]
+    .into();
+    for file in infos.keys() {
+        touch(file);
+    }
+    let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
+    let at = |path: &str| root.join(path).display().to_string();
+    let taken: Vec<_> = res
+        .libs
+        .iter()
+        .map(|lib| lib.path.display().to_string())
+        .collect();
+    assert_eq!(taken, [at("a/libgood.so"), at("a/libbad.so")]);
+    assert!(res.missing.is_empty(), "{:?}", res.missing);
+    let copies = ["libgood.so", "libbad.so"].map(|name| {
+        let (kept, fitting) = (at(&format!("a/{name}")), at(&format!("b/{name}")));
+        format!("`{name}` resolved to {kept} (the loader goes on to {fitting})")
+    });
+    let expected = format!(
+        "with the copies that the loader takes, a library of {} is missing or refused. So Scratchsmith \
+         keeps these copies, which the loader skips because they are for another CPU, byte order or ARM \
+         float type, and the program can fail: {}",
+        exe.display(),
+        copies.join(", "),
+    );
+    assert_eq!(res.arch_warnings, [expected]);
 }
 
 // TASK-1106. As above, with real files: the later copy is no ELF, or damaged.

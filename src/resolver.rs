@@ -325,9 +325,10 @@ pub struct Resolution {
     /// the loader's order misses, or the file that it meets and that is refused. For musl, also those
     /// of `MuslWalk::opened_in`. For glibc, also each file outside the `--sysroot` root that `Outside`
     /// refuses while another copy of the name ships, each search path entry through a file
-    /// (`GapKind::ThroughFile`) that leads to a library, and each copy that ld.so skips but the walk
-    /// keeps, because the one that ld.so takes lacks a library or is refused (`Rules::Of292`). With a
-    /// `--sysroot` root, also each needed name or loader path that ends in `/` or `/.` after a file.
+    /// (`GapKind::ThroughFile`) that leads to a library, and one line for all copies that ld.so skips but
+    /// the walk keeps, because a library is missing or refused with those that ld.so takes
+    /// (`Rules::Of292`). With a `--sysroot` root, also each needed name or loader path that ends in `/`
+    /// or `/.` after a file.
     pub arch_warnings: Vec<String>,
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
     /// standard error too.
@@ -3774,7 +3775,7 @@ fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &Elf
 }
 
 // `arch_fits`, and glibc's loader takes the byte order and the ARM float type too. Only for the choice
-// between copies: a misfit in these two gets no warning.
+// between copies: a misfit in these two gets no warning, unless `Rules::Of292` keeps it.
 fn loader_takes(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
     has_arch(source, root, path, |info| {
         info.has_arch_of(binary) && info.has_abi_of(binary)

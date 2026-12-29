@@ -61,8 +61,9 @@ under its payload sizes (`size.entries` in `--format json`).
   copy is found. Only the first 16 such files get a line.
 - For a glibc program with `--sysroot`: a search path entry
   [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by.
-- For a glibc program: a library that the loader skips, because it is for another CPU, byte order or ARM float
-  type. This comes only if the copy that the loader takes needs a library that is missing, or is refused.
+- For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
+  type, all in one line. This comes only if a library of the program is missing or refused with the copies that
+  the loader takes.
 - With `--sysroot`: a needed name, or the loader path of a glibc program, that ends in `/` or `/.` after a file.
   No loader opens such a path.
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
