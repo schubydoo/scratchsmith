@@ -21,7 +21,7 @@ branding:
 
 inputs:
   binary:
-    description: Path to the dynamically linked ELF binary to pack (glibc, or musl on x86_64).
+    description: "Path to the compiled program (ELF) to pack: static, or dynamic with glibc or, on x86_64, musl."
     required: true
   version:
     description: >-
@@ -209,7 +209,7 @@ inputs:
     required: false
     default: ""
   deny:
-    description: Fail the pack if a listed library ships (any soname or file name it has in the image, add-binary libraries and those of a dynamic tini included), one per line.
+    description: Fail the pack if a listed library ships (by its file name, any soname that a file asks for, or the one that it records; add-binary libraries and those of a dynamic tini included), one per line.
     required: false
     default: ""
   require:
@@ -314,6 +314,10 @@ runs:
           for v in TUF_MIRROR TUF_ROOT; do
             [ -z "${!v:-}" ] || echo "::error::${v} is set, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good scratchsmith release fails the signature check too. Then set it only on other steps, such as a later one that signs."
           done
+          remote="${HOME:-}/.sigstore/root/remote.json"
+          if [ -z "${TUF_MIRROR:-}${TUF_ROOT:-}" ] && [ -f "$remote" ] && ! grep -qF tuf-repo-cdn.sigstore.dev "$remote"; then
+            echo "::error::${remote} names a Sigstore mirror, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good scratchsmith release fails the signature check too. Then set TUF_ROOT to an empty folder for this step, and sign with that mirror in a later one."
+          fi
           exit 1
         }
         ( cd "$tmp" && sha256sum --ignore-missing --strict -c checksums.txt )
