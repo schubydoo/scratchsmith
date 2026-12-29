@@ -1247,9 +1247,11 @@ Since no toolchain is downloaded, a module that needs a newer Go than yours fail
   process group, and the pack exits <code>1</code>. With <code>--cgo-confine</code>, the download before the build has
   its own 30 minutes.</li>
 <li><strong>If scratchsmith ends early.</strong> A signal to scratchsmith acts on the build as on
-  <a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">any running tool</a>. The temporary
-  directory it built into, <code>scratchsmith-go-*</code> in <code>$TMPDIR</code> (or <code>/tmp</code>), stays behind after such an
-  end, during the build or the pack after it.</li>
+  <a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">any running tool</a>. Then
+  scratchsmith removes the temporary directory it built into, <code>scratchsmith-go-*</code> in <code>$TMPDIR</code> (or
+  <code>/tmp</code>). It has 2 seconds for that, and up to 1 of them can go to the wait for a killed build to
+  end. What it cannot remove in that time stays, and so does the directory after a SIGKILL. Go's own
+  <code>go-build*</code> directory can stay there too.</li>
 </ul>
 </details>
 <h3 id="build-with-cgo">Build with cgo<a class="headerlink" href="#build-with-cgo" title="Permanent link">&para;</a></h3>

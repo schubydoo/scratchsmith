@@ -1371,7 +1371,12 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <li><strong>Another architecture.</strong> Like <code>ld.so</code>, the search skips a file of another ELF class or machine
   than the binary, such as a 32-bit copy in <code>lib</code> ahead of the 64-bit one in <code>lib64</code>. When every copy
   is of another arch, or the needed name is a path, that file still stages. <code>pack</code> and <code>graph</code> then
-  warn that the loader will not load it. <a href="../deprecations/#library-of-another-architecture">3.0 refuses the file</a>.</li>
+  warn that the loader will not load it. <a href="../deprecations/#library-of-another-architecture">3.0 refuses the file</a>.
+  The search also skips a library of the other byte order or, for a 32-bit ARM binary, of the other float
+  type (hard or soft), as the <code>ld.so</code> of Debian does. If there is no better copy, that file stages with
+  no warning. If a library of the binary is missing or refused with the better copies, and all are found
+  with the first files, the first file of every such library stages, with a warning. An ARM library that
+  names no float type fits both.</li>
 <li><strong>A sysroot.</strong> Platforms says
   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">how paths under the root are read</a>.</li>
 </ul>
@@ -1411,8 +1416,9 @@ dpkg does, such as <code>.dpkg-new</code>. It caches the library under one of th
 <li>the file name, if it has no soname</li>
 <li>the name of a link that ends with <code>.so</code>, if the soname starts with that name</li>
 </ul>
-<p>Scratchsmith takes a copy that is cached only through such a link if it finds no other copy. The same
-holds for a copy that is cached by its soname, if a file of that name would not be, such as <code>plugin.so</code>.</p>
+<p>Scratchsmith takes a copy that is cached only through such a link if it finds no other copy that fits the
+program. The same holds for a copy that is cached by its soname, if a file of that name would not be, such
+as <code>plugin.so</code>.</p>
 <p><a id="skipped-by-ldconfig"></a>A copy whose name <code>ldconfig</code> skips, such as <code>libfoo.so.dpkg-new</code>, is still
 taken, as before 2.7.7, and <code>pack</code> warns that the loader does not find it.</p>
 </details>
@@ -1496,7 +1502,12 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   <code>pack</code> warns.
   For a binary of the host's architecture, on an x86_64 or arm64 host, a soname that a 32-bit and a
   64-bit library share gets the type of the file that its link leads to. On any other host, its type
-  is the one that <code>ldconfig</code> records, which can depend on the order of the files in the directory.</li>
+  is the one that <code>ldconfig</code> records, which can depend on the order of the files in the directory.
+  The loader reads a number above 2147483647 in a library name, such as a hash or a time stamp, as
+  another number. So it can miss such a library in the cache of <code>ldconfig</code>, or a library with an
+  ordinary name beside it. If the cache holds such a name, Scratchsmith puts the entries in an order
+  for the search of the loader, with some entries more than once if needed. If the loader still misses
+  a library or takes another one in its place, which takes unusual names, <code>pack</code> warns and names it.</li>
 <li><strong>A line break in a directory name.</strong> <code>/etc/ld.so.conf</code> lists the library directories for
   <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
@@ -1627,9 +1638,11 @@ other differences in the image.</p>
    in all three cases.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is that same name (rule 2) less
-   its last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
-   finds a library outside those defaults, the image gets its own path file that lists that directory
-   and the defaults. If an added program gives the loader another name, its path file is another one.</li>
+   its last two parts. Under a <code>--sysroot</code> root, the file has
+   <a href="../security-changes/#sysroot-musl-path-file-past-its-limit">a limit of 1 MiB</a>. With no such file, it
+   is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path finds a library outside those defaults, the
+   image gets its own path file that lists that directory and the defaults. If an added program gives
+   the loader another name, its path file is another one.</li>
 <li><strong>"Already loaded" goes by file name.</strong> musl never reads <code>DT_SONAME</code>. A name matches an
    object found under the same file name, or the same file by device and inode.</li>
 <li><strong>A glibc libc is not loaded.</strong> musl takes a library that defines <code>__libc_start_main</code> and

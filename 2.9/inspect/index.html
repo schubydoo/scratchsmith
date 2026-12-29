@@ -1284,7 +1284,9 @@
 </code></pre></div>
 <p>The tree's first line is <code>binary:</code>, the binary's file name and, in parentheses, its real path, for
 example <code>binary: app (/work/app)</code>. The tree shows each library in full the first time. A later
-repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A dependency that
+repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A tree has 64 levels at
+most. A library at the last one that needs others is marked <code>(continued below)</code>, and a line
+<code>continued:</code> with its name and path starts a new tree for what it needs. A dependency that
 does not resolve is shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the
 tree. If the binary has a loader (<code>PT_INTERP</code>) and <code>graph</code> finds it, a line after the tree names it.
 Any <code>warning:</code> lines on standard output come last. The <code>note:</code> lines that <code>pack</code> prints about the
@@ -1354,6 +1356,11 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
   copy is found. Only the first 16 such files get a line.</li>
 <li>For a glibc program with <code>--sysroot</code>: a search path entry
   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">through a file</a> that a library is found by.</li>
+<li>For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
+  type, all in one line. This comes only if a library of the program is missing or refused with the copies that
+  the loader takes.</li>
+<li>With <code>--sysroot</code>: a needed name, or the loader path of a glibc program, that ends in <code>/</code> or <code>/.</code> after a file.
+  No loader opens such a path.</li>
 <li>For a musl program: a library that its loader can miss. The loader reads <code>$ORIGIN</code> as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.</li>
 </ul>
@@ -1402,7 +1409,8 @@ or after the subcommand:</p>
 <ul>
 <li>the loader that the program names, and the default directories that it searches</li>
 <li>the directories that an object searches, at most the first 64, and only the start of a path of
-  more than 4,096 bytes</li>
+  more than 4,096 bytes. For a musl program outside the <code>--sysroot</code> root, also those beside it that
+  <code>graph</code> searches last, again at most 64</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded</li>
 <li>with <code>--sysroot</code>: that a file outside the root is not taken</li>

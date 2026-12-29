@@ -1273,7 +1273,9 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 </li>
 <li>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it, but a program from a source is read
-  as a file in <code>DIR/usr/local/bin</code>. For a file under <code>DIR</code>, <code>$ORIGIN</code>
+  as a file in <code>DIR/usr/local/bin</code>. For a musl program outside <code>DIR</code>, <code>graph</code> searches there last,
+  after the system directories, so it can show the copy under <code>DIR</code> where the loader takes the one
+  beside the program. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So for a glibc program, a file at the top of
   <code>DIR</code> reads <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a musl program at the
   top of <code>DIR</code>, or a library there that is needed as <code>/liba.so</code>, <code>$ORIGIN</code> is empty. So <code>$ORIGIN-x</code>
@@ -1335,16 +1337,22 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   and <code>/dev/shm</code>. It skips a place where another user could replace that directory, and a link at one
   of the last three names. <code>/dev/shm</code>, and on many systems <code>/tmp</code>, keep the copy in memory. If no
   place works, the lookup fails. The directory is removed after the lookup. If
-  <a href="../reference/#temporary-directories">a signal</a> such as Ctrl-C ends scratchsmith, the removal has
-  2 seconds.</li>
+  <a href="../reference/#temporary-directories">a signal</a> such as Ctrl-C ends scratchsmith, scratchsmith
+  has 2 seconds for the removal, and up to 1 of them can go to the wait for a killed tool to end. What
+  it cannot remove in that time stays.</li>
 <li>Scratchsmith refuses some databases, and the error names the file or directory. An explicit
   <code>sbom</code> or <code>image</code> then fails the pack with exit <code>1</code>. Otherwise the report warns and names no
   packages. Fix what the error names, or pack with <code>--packages none</code>. It refuses:<ul>
 <li>a link in the database, or in place of the dpkg database directory, whose target exists on this
   host and not in <code>DIR</code>. Put the real file or directory in its place. An rpm database directory behind
-  such a link counts as no database. A link to a file in <code>DIR</code> is fine, also an absolute one since
-  2.8.0. If the database directory, or a directory in it, is behind such an absolute link, a link in
-  it that leads nowhere is refused too.</li>
+  such a link counts as no database, and so does a dpkg <code>status</code> or a main rpm file that gets to such
+  a target only through another link in <code>DIR</code>, to which an absolute link leads. The warning or error
+  names the link, unless the root has an apk database, or another database whose tool this host does not
+  have. If the pack reads another database, it warns only about a link of the dpkg one. It also warns if
+  another part of the dpkg database is behind such a chain. If only relative links lead to that other
+  link, such as <code>status</code> to <code>../st</code> and that one to <code>/opt/st</code>, the database is refused.
+  A link to a file in <code>DIR</code> is fine, also an absolute one since 2.8.0. If the database directory, or a
+  directory in it, is behind such an absolute link, a link in it that leads nowhere is refused too.</li>
 <li>a database directory that scratchsmith cannot list, or a directory one level down in it,
   because it cannot check the links there</li>
 <li>a FIFO, a socket or a device in place of a database file that the tool reads, also one that

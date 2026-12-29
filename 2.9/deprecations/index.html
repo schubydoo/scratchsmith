@@ -1679,6 +1679,11 @@ security, they are in <a href="../reference/#history-of-the-exit-codes">History 
 </thead>
 <tbody>
 <tr>
+<td>2.9.3</td>
+<td>With <code>--symlinks skip-unsafe</code>, an <code>--add-file</code> link that <code>pack</code> leaves out no longer <a href="../check-image/#when-the-package-records-cannot-be-written">blocks the package records</a>. One example is <code>/etc/os-release</code> on Debian, Ubuntu and Fedora. So <code>--scan-fail-on</code> also checks the packages of these images</td>
+<td>Update the packages, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
 <td>2.9.2</td>
 <td>With cosign 1.x and <code>COSIGN_EXPERIMENTAL=1</code>, <code>verify</code> now fails if <code>--certificate-identity</code> or <code>--certificate-oidc-issuer</code> <a href="../security-changes/#an-empty-identity-or-issuer">is empty</a>, such as from a variable that is not set. Other versions of cosign refused it before</td>
 <td>Set both values</td>
@@ -2315,7 +2320,8 @@ although they have known vulnerabilities. A limit of grype's own, such as <code>
 gate here too, if grype reports it: it gives the same warning, and 3.0 fails the pack. The warning comes
 for a dpkg or rpm database if:</p>
 <ul>
-<li>This host has no <code>dpkg-query</code> or <code>rpm</code> that works, as in the <code>:toolbox</code> image. Pack on a host that has it.</li>
+<li>This host has no <code>dpkg-query</code> or <code>rpm</code> that works, as in the <code>:toolbox</code> image, and <code>pack</code> reads no other
+  database. Pack on a host that has it.</li>
 <li>The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
   <code>--packages report</code> to scan without the packages.</li>
 <li><code>rpm</code> finds a package in a damaged database but names none for the bundled files, also with an
@@ -2603,6 +2609,7 @@ found, with a warning from <code>pack</code>. Architecture has
 <li><a id="sysroot-path-that-leads-out-of-the-root"></a><a id="a---sysroot-path-that-leads-out-of-the-root"></a><a id="a-sysroot-path-that-leads-out-of-the-root"></a><a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a></li>
 <li><a id="sysroot-package-database"></a><a id="a---sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a href="../security-changes/#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a></li>
 <li><a id="sysroot-package-lookup-past-its-limit"></a><a href="../security-changes/#sysroot-package-lookup-past-its-limit">A <code>--sysroot</code> package lookup or <code>os-release</code> past its limit</a></li>
+<li><a id="sysroot-musl-path-file-past-its-limit"></a><a href="../security-changes/#sysroot-musl-path-file-past-its-limit">A <code>--sysroot</code> search path file of musl's loader past its limit</a></li>
 </ul>
 </li>
 <li><a id="other-flags-of-pack"></a><a href="../security-changes/#other-flags-of-pack">Other flags of <code>pack</code></a><ul>
