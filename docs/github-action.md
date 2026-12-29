@@ -102,6 +102,7 @@ jobs:
 
     Give this step the same inputs as the step that pushes, except the push and the signature in `args`.
     Otherwise it tests another image.
+
 - To check the signature, see [With `scratchsmith verify`](verifying.md#with-scratchsmith-verify). The
   identity there holds the name of your workflow file, here `release.yml`.
 
