@@ -182,10 +182,11 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     - a link in the database, or in place of the dpkg database directory, whose target exists on this
       host and not in `DIR`. Put the real file or directory in its place. An rpm database directory behind
       such a link counts as no database, and so does a dpkg `status` or a main rpm file that gets to such
-      a target only through another link in `DIR`. The warning or error names the link, unless the root has
-      an apk database, or another database whose tool this host does not have. If the pack reads another
-      database, it warns only about a link of the dpkg one. It also warns if another part of the dpkg
-      database is behind such a chain.
+      a target only through another link in `DIR`, to which an absolute link leads. The warning or error
+      names the link, unless the root has an apk database, or another database whose tool this host does not
+      have. If the pack reads another database, it warns only about a link of the dpkg one. It also warns if
+      another part of the dpkg database is behind such a chain. If only relative links lead to that other
+      link, such as `status` to `../st` and that one to `/opt/st`, the database is refused.
       A link to a file in `DIR` is fine, also an absolute one since 2.8.0. If the database directory, or a
       directory in it, is behind such an absolute link, a link in it that leads nowhere is refused too.
     - a database directory that scratchsmith cannot list, or a directory one level down in it,

@@ -426,8 +426,8 @@ image.
 </summary>
 
 - **Changed in:** 2.9.3
-- **Before:** through 2.9.2, `graph` read the root's `/etc/ld-musl-<arch>.path` whole, whatever its size.
-  A crafted file of 16 MiB took 1.6 GB of memory, and a larger one could take all memory of the host.
+- **Before:** through 2.9.2, `graph` read the root's `/etc/ld-musl-<arch>.path` whole, whatever its size,
+  so a very large file could use a lot of memory.
 - **Now:** for a musl program, `graph` exits `1` and names the file if it holds more than 1 MiB before its
   first NUL byte, where musl stops reading. The host's own file has no limit. `pack` takes no musl program
   with `--sysroot`.

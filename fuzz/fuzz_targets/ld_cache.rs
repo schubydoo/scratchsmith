@@ -8,7 +8,8 @@
 //! produce a cache that does not read back. `ldcache::build` is the way for a loader of another
 //! architecture than the host's. `ldcache::host_cache` has the steps around the host's `ldconfig`: the
 //! links, the order of the directories and the types. `ldcache::index` also reads a cache that the
-//! user or the root supplies, so it takes any bytes. The links of the tree also go through
+//! user or the root supplies, so it takes any bytes. What `ldcache::missed` says about each cache is
+//! compared with a second copy of the loader's search. The links of the tree also go through
 //! `stager::link_value_inside`, which gives syft and grype a link that stays in the tree.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
@@ -26,7 +27,7 @@ mod elf;
 
 const DIRS: [&str; 4] = ["lib", "usr/lib", "lib64", "opt/l"];
 // Two sonames with their files and links, so that a few libraries compete for one name.
-const NAMES: [&[u8]; 7] = [
+const NAMES: [&[u8]; 9] = [
     b"libx.so.1",
     b"libx.so.1.2",
     b"libx.so.1.10",
@@ -34,7 +35,12 @@ const NAMES: [&[u8]; 7] = [
     b"liby.so.1",
     b"liby.so.1.2",
     b"ld-x.so.1",
+    // The loader reads both numbers as 1.
+    b"libn1.so",
+    b"libn4294967297.so",
 ];
+// The strings of the extension: the name of the tool, and two hwcaps.
+const EXTENSION: [&str; 3] = ["ldconfig", "x86-64-v2", "x86-64-v3"];
 const DT_SONAME: u64 = 14;
 const I386: u16 = 3;
 const X86_64: u16 = 62;
@@ -189,7 +195,7 @@ fn check_index(bytes: &[u8]) {
 }
 
 // The cache holds `entries` and reads back both ways.
-fn check_reads_back(cache: &[u8], entries: &[Entry], before: &[u8]) {
+fn check_reads_back(cache: &[u8], entries: &[Entry], before: &[u8], machine: u16) {
     // The first magic starts the cache.
     let before = before.iter().filter(|b| **b != b'g');
     let shifted: Vec<u8> = before.copied().chain(cache.iter().copied()).collect();
@@ -204,6 +210,120 @@ fn check_reads_back(cache: &[u8], entries: &[Entry], before: &[u8]) {
                 "{entry:?}"
             );
         }
+    }
+    check_missed(&shifted, entries, machine);
+}
+
+// `_dl_cache_libcmp` of glibc, for two names with no NUL.
+fn libcmp(mut a: &[u8], mut b: &[u8], signed: bool) -> i32 {
+    let char_of = |name: &[u8]| match name.first() {
+        Some(byte) if signed => i32::from(byte.cast_signed()),
+        byte => byte.map_or(0, |byte| i32::from(*byte)),
+    };
+    let number = |name: &mut &[u8]| {
+        let mut value = 0i32;
+        while let Some((digit @ b'0'..=b'9', rest)) = name.split_first() {
+            let digit = i32::from(digit - b'0');
+            value = value.wrapping_mul(10).wrapping_add(digit);
+            *name = rest;
+        }
+        value
+    };
+    while !a.is_empty() {
+        let [a_digit, b_digit] = [a, b].map(|name| name.first().is_some_and(u8::is_ascii_digit));
+        if a_digit && b_digit {
+            let (a_value, b_value) = (number(&mut a), number(&mut b));
+            if a_value != b_value {
+                return a_value.wrapping_sub(b_value);
+            }
+        } else if a_digit || b_digit {
+            return if a_digit { 1 } else { -1 };
+        } else if char_of(a) != char_of(b) {
+            break;
+        } else {
+            (a, b) = (&a[1..], &b[1..]);
+        }
+    }
+    char_of(a) - char_of(b)
+}
+
+// The entry that the loader of `machine` opens for `name` (`search_cache` in glibc's dl-cache.c).
+fn opened<'a>(cache: &'a [Entry], name: &[u8], machine: u16) -> Option<&'a Entry> {
+    let compare = |at: usize| libcmp(name, &cache[at].soname, machine == X86_64);
+    let (mut left, mut right) = (0, cache.len());
+    while left < right {
+        let mut middle = (left + right - 1) / 2;
+        match compare(middle) {
+            0 => {
+                while middle > 0 && compare(middle - 1) == 0 {
+                    middle -= 1;
+                }
+                let equal = (middle..right).take_while(|at| compare(*at) == 0);
+                let mut equal = equal.map(|at| &cache[at]);
+                return equal.find(|e| e.flags == own_type(machine));
+            }
+            less if less < 0 => left = middle + 1,
+            _ => right = middle,
+        }
+    }
+    None
+}
+
+// Not that nothing is missed: some sets of names have no order in which the loader finds each one.
+fn check_missed(cache: &[u8], entries: &[Entry], machine: u16) {
+    let is_long = |name: &[u8]| {
+        let mut runs = name.split(|b| !b.is_ascii_digit());
+        runs.any(|run| {
+            let run = std::str::from_utf8(run).expect("only digits");
+            !run.is_empty() && run.parse::<i32>().is_err()
+        })
+    };
+    let mut want = BTreeMap::new();
+    for entry in entries.iter().filter(|e| e.flags == own_type(machine)) {
+        let name = &entry.soname;
+        match opened(entries, name, machine) {
+            None => _ = want.insert(name.clone(), None),
+            // `lib1.so` and `lib01.so` are equal in any cache.
+            Some(other) if other.soname != *name && (is_long(name) || is_long(&other.soname)) => {
+                want.insert(name.clone(), Some(other.path.clone()));
+            }
+            Some(_) => {}
+        }
+    }
+    assert_eq!(ldcache::missed(cache, machine), want, "{entries:?}");
+}
+
+// `cache` with the extension that ldconfig writes from glibc 2.33 on.
+fn with_extension(mut cache: Vec<u8>) -> Vec<u8> {
+    let offset = |cache: &Vec<u8>| u32::try_from(cache.len()).expect("a small cache");
+    let [tool, first, second] = EXTENSION.map(|name| {
+        let at = offset(&cache);
+        cache.extend(name.as_bytes());
+        cache.push(0);
+        at
+    });
+    cache.resize(cache.len().next_multiple_of(4), 0);
+    let at = offset(&cache);
+    cache[32..36].copy_from_slice(&at.to_le_bytes());
+    // The magic, the number of the sections, and for each one its tag, flags, place and size.
+    let sections = [0xeaa4_2174, 2, 0, 0, tool, 8, 1, 0, at + 40, 8];
+    let words = sections.into_iter().chain([first, second]);
+    cache.extend(words.flat_map(u32::to_le_bytes));
+    cache
+}
+
+// Each place in the extension leads to its string, also after the table grew.
+fn check_extension(cache: &[u8]) {
+    let word = |at: usize| {
+        let bytes = cache[at..at + 4].try_into().expect("four bytes");
+        u32::from_le_bytes(bytes) as usize
+    };
+    let at = word(32);
+    let hwcaps = word(at + 32);
+    let places = [word(at + 16), word(hwcaps), word(hwcaps + 4)];
+    for (place, name) in places.into_iter().zip(EXTENSION) {
+        let held = cache[place..].split(|b| *b == 0).next();
+        assert_eq!(held, Some(name.as_bytes()), "at {place}");
     }
 }
 
@@ -403,7 +523,7 @@ fn check_first(machine: u16, made: &HostCache, cached: &[Entry]) {
     }
 }
 
-fn check_host_cache(root: &Path, conf: &[PathBuf], machine: u16, tree: &Tree) {
+fn check_host_cache(root: &Path, conf: &[PathBuf], machine: u16, tree: &Tree) -> Vec<u8> {
     let dirs: Vec<PathBuf> = conf
         .iter()
         .cloned()
@@ -422,10 +542,22 @@ fn check_host_cache(root: &Path, conf: &[PathBuf], machine: u16, tree: &Tree) {
         .collect();
     let types = &tree.types[..tree.types.len().min(16)];
     let before = links_of(root);
-    let made = ldcache::host_cache(root, &dirs, machine, &wishes, types);
+    // No field of its own, so that the bytes of an older input still fill the same fields.
+    let extended = tree.before.len() % 2 == 1;
+    let extend = |cache| {
+        if extended {
+            with_extension(cache)
+        } else {
+            cache
+        }
+    };
+    let made = ldcache::host_cache(root, &dirs, machine, &wishes, types, extend);
     let made = made.expect("nothing in the tree stops a link");
     let cached = ldcache::parse(&made.cache).expect("the cache reads back");
-    check_reads_back(&made.cache, &cached, &tree.before);
+    check_reads_back(&made.cache, &cached, &tree.before, machine);
+    if extended {
+        check_extension(&made.cache);
+    }
     check_types(root, machine, &made.entries, &before);
     check_order(&dirs, &wishes, machine, &made);
     check_first(machine, &made, &cached);
@@ -437,10 +569,60 @@ fn check_host_cache(root: &Path, conf: &[PathBuf], machine: u16, tree: &Tree) {
         let found = found.unwrap_or_else(|| panic!("{entry:?} is not cached"));
         assert!(entry.flags == 0 || found.flags == entry.flags, "{found:?}");
     }
+    made.cache
 }
 
-// A link that goes back out of a file: the kernel opens nothing there.
+// The cache of plain libraries with these names, in one directory.
+fn cache_of(names: Vec<Name>, host: bool, aarch64: bool, before: &[u8]) -> Vec<u8> {
+    let files = names.into_iter().map(|name| File {
+        dir: 0,
+        name,
+        content: Content::Library {
+            wide: true,
+            machine: u8::from(aarch64),
+            soname: None,
+        },
+    });
+    let cache = check(&Tree {
+        host,
+        aarch64,
+        files: files.collect(),
+        numbers: Vec::new(),
+        links: Vec::new(),
+        conf: vec![0],
+        wishes: Vec::new(),
+        types: vec![0x0003],
+        before: before.to_vec(),
+        cache: Vec::new(),
+    });
+    cache.expect("a plain tree has a cache")
+}
+
+// Names for which the cache repeats entries, some that the loader misses, and two that it takes for one.
+fn check_long_numbers(host: bool, aarch64: bool, before: &[u8]) {
+    let machine = if aarch64 { AARCH64 } else { X86_64 };
+    let missed = |names| ldcache::missed(&cache_of(names, host, aarch64, before), machine);
+    let circle = || {
+        let numbers = [0, 1_500_000_000, 3_000_000_000].map(Name::Number);
+        let plain = [b"liba.so", b"libb.so"].map(|name| Name::Raw(name.to_vec()));
+        numbers.into_iter().chain(plain).collect::<Vec<_>>()
+    };
+    let cache = cache_of(circle(), host, aarch64, before);
+    let entries = ldcache::parse(&cache).expect("the cache reads back");
+    assert!(entries.len() > circle().len(), "no entry is repeated");
+    assert!(missed(circle()).is_empty());
+    let absent = missed((0..16).map(Name::Halves).collect());
+    assert!(absent.values().any(Option::is_none), "{absent:?}");
+    let taken = missed(vec![Name::Known(7), Name::Known(8)]);
+    assert!(taken.values().any(Option::is_some), "{taken:?}");
+}
+
 fn before_the_first_run() {
+    for (host, before) in [(false, &b""[..]), (true, b""), (true, b"x")] {
+        check_long_numbers(host, false, before);
+        check_long_numbers(host, true, before);
+    }
+    // A link that goes back out of a file: the kernel opens nothing there.
     let name = |name: &[u8]| Name::Raw(name.to_vec());
     check(&Tree {
         host: false,
@@ -468,15 +650,12 @@ fuzz_target!(init: before_the_first_run(), |tree: Tree| {
     check(&tree);
 });
 
-fn check(tree: &Tree) {
+// Returns the cache, if there is one.
+fn check(tree: &Tree) -> Option<Vec<u8>> {
     check_index(&tree.cache);
     check_index(&[&tree.before, MAGIC, &tree.cache].concat());
-    let Ok(tmp) = tempfile::tempdir() else {
-        return;
-    };
-    let Ok(base) = tmp.path().canonicalize() else {
-        return;
-    };
+    let tmp = tempfile::tempdir().ok()?;
+    let base = tmp.path().canonicalize().ok()?;
     let root = base.join("root");
     for dir in DIRS {
         let _ = std::fs::create_dir_all(root.join(dir));
@@ -507,12 +686,15 @@ fn check(tree: &Tree) {
     let conf = tree.conf.iter().take(4);
     let conf: Vec<PathBuf> = conf.map(|&i| Path::new("/").join(pick(&DIRS, i))).collect();
     let machine = if tree.aarch64 { AARCH64 } else { X86_64 };
-    if tree.host {
-        check_host_cache(&root, &conf, machine, tree);
-    } else if let Ok(cache) = ldcache::build(&root, &conf, machine) {
-        let entries = ldcache::parse(&cache).expect("the cache reads back");
-        check_reads_back(&cache, &entries, &tree.before);
-    }
+    let cache = if tree.host {
+        Some(check_host_cache(&root, &conf, machine, tree))
+    } else {
+        let cache = ldcache::build(&root, &conf, machine).ok();
+        cache.inspect(|cache| {
+            let entries = ldcache::parse(cache).expect("the cache reads back");
+            check_reads_back(cache, &entries, &tree.before, machine);
+        })
+    };
     // Nothing was made beside the root.
     let beside: Vec<_> = std::fs::read_dir(&base)
         .into_iter()
@@ -521,4 +703,5 @@ fn check(tree: &Tree) {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(beside, ["root"], "a link was made outside the root");
+    cache
 }

@@ -607,7 +607,9 @@ fn try_walk_links(
 /// before it does not count: the host can have more in its own directory there than the root. A relative
 /// link with no absolute one before it counts only if this host's own walk finds something: a root
 /// without its rpm database can keep the link `var/lib/rpm` to another directory of the root.
-pub(crate) fn only_on_host(root: &Path, path: &Path) -> Option<PathBuf> {
+#[doc(hidden)]
+#[must_use]
+pub fn only_on_host(root: &Path, path: &Path) -> Option<PathBuf> {
     if is_host(root) {
         return None;
     }
