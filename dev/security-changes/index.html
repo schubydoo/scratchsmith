@@ -3651,8 +3651,8 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 </summary>
 <ul>
 <li><strong>Changed in:</strong> 2.9.3</li>
-<li><strong>Before:</strong> through 2.9.2, <code>graph</code> read the root's <code>/etc/ld-musl-&lt;arch&gt;.path</code> whole, whatever its size.
-  A crafted file of 16 MiB took 1.6 GB of memory, and a larger one could take all memory of the host.</li>
+<li><strong>Before:</strong> through 2.9.2, <code>graph</code> read the root's <code>/etc/ld-musl-&lt;arch&gt;.path</code> whole, whatever its size,
+  so a very large file could use a lot of memory.</li>
 <li><strong>Now:</strong> for a musl program, <code>graph</code> exits <code>1</code> and names the file if it holds more than 1 MiB before its
   first NUL byte, where musl stops reading. The host's own file has no limit. <code>pack</code> takes no musl program
   with <code>--sysroot</code>.</li>
