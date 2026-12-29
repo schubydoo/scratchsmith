@@ -63,6 +63,11 @@ under its payload sizes (`size.entries` in `--format json`).
   copy is found. Only the first 16 such files get a line.
 - For a glibc program with `--sysroot`: a search path entry
   [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by.
+- For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
+  type, all in one line. This comes only if a library of the program is missing or refused with the copies that
+  the loader takes.
+- With `--sysroot`: a needed name, or the loader path of a glibc program, that ends in `/` or `/.` after a file.
+  No loader opens such a path.
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.
 
@@ -101,7 +106,8 @@ The command then prints one line on standard error for each decision, each start
 
 - the loader that the program names, and the default directories that it searches
 - the directories that an object searches, at most the first 64, and only the start of a path of
-  more than 4,096 bytes
+  more than 4,096 bytes. For a musl program outside the `--sysroot` root, also those beside it that
+  `graph` searches last, again at most 64
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
 - with `--sysroot`: that a file outside the root is not taken

@@ -68,6 +68,8 @@ impl LinkInfoSource for Tree {
             soname: None,
             is_64: true,
             machine: goblin::elf::header::EM_X86_64,
+            big_endian: false,
+            arm_float: 0,
             uses_dlopen: false,
             loader_name: None,
             e_type: goblin::elf::header::ET_DYN,

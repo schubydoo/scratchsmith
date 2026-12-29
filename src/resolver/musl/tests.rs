@@ -419,8 +419,12 @@ fn the_path_file_splits_on_colons_and_newlines_and_ends_at_a_nul() {
     use std::os::unix::ffi::OsStrExt;
     assert_eq!(
         parse_musl_path_file(b"/lib/a:/usr/lib/b\n\n/opt/c::\nrel\0/after-nul"),
-        ["/lib/a", "/usr/lib/b", "/opt/c", "rel"].map(PathBuf::from)
+        ["/lib/a", "/usr/lib/b", "/opt/c"].map(PathBuf::from)
     );
+    // A repeat adds nothing. By the bytes, because the long form of a path can be one that does not open.
+    let repeated = parse_musl_path_file(b"/b:rel/b\n/a:/b:/b/\n/a");
+    let repeated: Vec<_> = repeated.iter().map(|dir| dir.to_str().unwrap()).collect();
+    assert_eq!(repeated, ["/b", "/a", "/b/"]);
     assert_eq!(parse_musl_path_file(b""), [] as [PathBuf; 0]);
     assert_eq!(parse_musl_path_file(b":\n:"), [] as [PathBuf; 0]);
     // A file name may hold any byte but NUL and `/`.
@@ -460,15 +464,18 @@ fn a_missing_path_file_gives_the_defaults_and_an_empty_one_gives_nothing() {
     let root = tmp.path();
     let file = Path::new("/etc/ld-musl-x86_64.path");
     assert_eq!(
-        musl_system_dirs(root, file),
+        musl_system_dirs(root, file).unwrap(),
         MUSL_DEFAULT_DIRS.map(PathBuf::from)
     );
     fs::create_dir_all(root.join("etc")).unwrap();
     fs::write(root.join("etc/ld-musl-x86_64.path"), b"").unwrap();
-    assert_eq!(musl_system_dirs(root, file), [] as [PathBuf; 0]);
+    assert_eq!(musl_system_dirs(root, file).unwrap(), [] as [PathBuf; 0]);
     // Relative entries are under the working directory, which a pack cannot know.
     fs::write(root.join("etc/ld-musl-x86_64.path"), b"lib\n/usr/lib/x\n").unwrap();
-    assert_eq!(musl_system_dirs(root, file), [PathBuf::from("/usr/lib/x")]);
+    assert_eq!(
+        musl_system_dirs(root, file).unwrap(),
+        [PathBuf::from("/usr/lib/x")]
+    );
     // For a program that gives musl's loader this name.
     let program = |interpreter: &str| ElfInfo {
         interpreter: Some(interpreter.into()),
@@ -481,7 +488,77 @@ fn a_missing_path_file_gives_the_defaults_and_an_empty_one_gives_nothing() {
     // A path file that is not a regular file cannot be read, and musl searches nothing.
     fs::remove_file(root.join("etc/ld-musl-x86_64.path")).unwrap();
     fs::create_dir(root.join("etc/ld-musl-x86_64.path")).unwrap();
-    assert_eq!(musl_system_dirs(root, file), [] as [PathBuf; 0]);
+    assert_eq!(musl_system_dirs(root, file).unwrap(), [] as [PathBuf; 0]);
+}
+
+// TASK-1106. The security exception: a crafted file under the root cannot take all memory.
+#[test]
+fn a_path_file_in_a_root_over_its_limit_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    touch(&root.join("opt/l/libx.so"));
+    let at = root.join("etc/ld-musl-x86_64.path");
+    fs::create_dir_all(root.join("etc")).unwrap();
+    let run = |text: &[u8]| {
+        fs::write(&at, text).unwrap();
+        let infos = HashMap::from([(exe.clone(), bin(&["libx.so"], &[], &[]))]);
+        let source = with_leaves(root, infos);
+        resolve_with(&exe, &Sysroot::new(root), &[], &source)
+    };
+    // The entry that finds the library is the last one.
+    let sized = |len: usize| {
+        let mut text = b"/n\n".repeat((len - 7) / 3);
+        text.resize(len - 7, b'\n');
+        text.extend(b"/opt/l\n");
+        text
+    };
+    for len in [PATH_FILE_MAX - 1, PATH_FILE_MAX] {
+        assert!(has(&run(&sized(len)).unwrap(), "libx.so"), "{len}");
+    }
+    let mut ended = sized(PATH_FILE_MAX);
+    ended.push(0);
+    ended.resize(3 * PATH_FILE_MAX, b'x');
+    assert!(has(&run(&ended).unwrap(), "libx.so"));
+    let mut late_nul = sized(PATH_FILE_MAX + 1);
+    late_nul.push(0);
+    for text in [sized(PATH_FILE_MAX + 1), late_nul] {
+        let err = format!("{:#}", run(&text).unwrap_err());
+        let want = format!(
+            "{} holds more than 1 MiB before its first NUL",
+            at.display()
+        );
+        assert!(err.contains(&want), "{err}");
+    }
+    // The image's own file, and the host's, have no limit.
+    let dirs = musl_image_dirs(root, &bin(&[], &[], &[]));
+    assert_eq!(dirs, ["/n", "/opt/l"].map(PathBuf::from));
+    let host = Path::new("/");
+    assert_eq!(musl_system_dirs(host, &at).unwrap(), dirs);
+}
+
+// TASK-1106. musl checks neither, so the first copy stays the pick.
+#[test]
+fn a_library_of_another_byte_order_or_float_type_stays_the_pick() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let first = root.join("b/libx.so");
+    touch(&first);
+    touch(&root.join("a/libx.so"));
+    let big = ElfInfo {
+        big_endian: true,
+        arm_float: 0x200,
+        ..elf(&[], &[], &[], None)
+    };
+    let program = ElfInfo {
+        arm_float: 0x400,
+        ..bin(&["libx.so"], &[], &["/b:/a"])
+    };
+    let infos = HashMap::from([(exe.clone(), program), (first.clone(), big)]);
+    let res = resolve(&exe, root, infos);
+    assert_eq!(path_of(&res, "libx.so"), first);
+    assert!(res.arch_warnings.is_empty(), "{res:?}");
 }
 
 #[test]
@@ -2122,10 +2199,10 @@ fn the_musl_path_file_is_read_in_the_root() {
         fs::write(host.join("etc/ld-musl-x86_64.path"), b"/host-only\n").unwrap();
         fs::create_dir_all(root.join("in/etc")).unwrap();
         fs::write(root.join("in/etc/ld-musl-x86_64.path"), b"/root-only\n").unwrap();
-        let dirs = musl_system_dirs(&root.join("in"), file);
+        let dirs = musl_system_dirs(&root.join("in"), file).unwrap();
         assert_eq!(dirs, [PathBuf::from("/root-only")], "{how}");
         std::os::unix::fs::symlink("d/etc", root.join("etc")).unwrap();
-        let dirs = musl_system_dirs(&root, file);
+        let dirs = musl_system_dirs(&root, file).unwrap();
         assert!(
             !dirs.contains(&PathBuf::from("/host-only")),
             "{how}: {dirs:?}"
@@ -2177,4 +2254,96 @@ fn a_musl_programs_dir_swapped_for_a_host_link_after_locate_reads_no_host_byte()
         );
         assert_not_found(&res.expect_err(how));
     });
+}
+
+// TASK-1106. `base/root` with the loader, and a program outside it at `base/host/exe`.
+fn outside(base: &Path) -> (PathBuf, PathBuf) {
+    let (root, exe) = (base.join("root"), base.join("host/exe"));
+    touch(&root.join(LOADER.trim_start_matches('/')));
+    touch(&exe);
+    (root, exe)
+}
+
+fn resolve_outside(base: &Path, infos: HashMap<PathBuf, ElfInfo>) -> Resolution {
+    let (sysroot, exe) = (Sysroot::new(base.join("root")), base.join("host/exe"));
+    resolve_with(&exe, &sysroot, &[], &with_leaves(base, infos)).unwrap()
+}
+
+// TASK-1106. The program and a library beside it each read `$ORIGIN` as their own host directory.
+#[test]
+fn a_program_outside_the_root_finds_the_libraries_beside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (_, exe) = outside(base);
+    let (one, two) = (
+        base.join("host/lib/libone.so"),
+        base.join("host/two/libtwo.so"),
+    );
+    touch(&one);
+    touch(&two);
+    for origin in ["$ORIGIN", "${ORIGIN}"] {
+        let infos = HashMap::from([
+            (
+                exe.clone(),
+                bin(&["libone.so"], &[], &[&format!("{origin}/lib")]),
+            ),
+            (
+                one.clone(),
+                elf(&["libtwo.so"], &[], &[&format!("{origin}/../two")], None),
+            ),
+        ]);
+        let res = resolve_outside(base, infos);
+        assert_eq!(res.missing, [] as [String; 0], "{origin}");
+        assert_eq!(path_of(&res, "libone.so"), one, "{origin}");
+        assert_eq!(path_of(&res, "libtwo.so"), two, "{origin}");
+        assert_eq!(res.arch_warnings, [] as [String; 0], "{origin}");
+    }
+}
+
+// TASK-1106. A name that the search under the root finds keeps that copy, and an entry that does not start with
+// `$ORIGIN` names no host directory.
+#[test]
+fn a_library_beside_a_program_outside_the_root_comes_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (root, exe) = outside(base);
+    let host = base.join("host/lib/libone.so");
+    touch(&host);
+    let run = |runpath: &str| {
+        let infos = HashMap::from([(exe.clone(), bin(&["libone.so"], &[], &[runpath]))]);
+        resolve_outside(base, infos)
+    };
+    let absolute = host.parent().unwrap().display().to_string();
+    assert_eq!(run(&absolute).missing, ["libone.so"]);
+    assert_eq!(run("/x/$ORIGIN/lib").missing, ["libone.so"]);
+    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), host);
+    let system = root.join("usr/lib/libone.so");
+    touch(&system);
+    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), system);
+    let rerooted = root.join(host.strip_prefix("/").unwrap());
+    touch(&rerooted);
+    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), rerooted);
+}
+
+// TASK-1106. A library in the root, found through a link beside the program, takes no host file.
+#[test]
+fn a_library_in_the_root_behind_a_host_link_finds_nothing_beside_the_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (root, exe) = outside(base);
+    let real = root.join("opt/libone.so");
+    touch(&real);
+    touch(&base.join("host/secret/libsecret.so"));
+    fs::create_dir(base.join("host/lib")).unwrap();
+    std::os::unix::fs::symlink(&real, base.join("host/lib/libone.so")).unwrap();
+    let infos = HashMap::from([
+        (exe.clone(), bin(&["libone.so"], &[], &["$ORIGIN/lib"])),
+        (
+            real.clone(),
+            elf(&["libsecret.so"], &[], &["$ORIGIN/../secret"], None),
+        ),
+    ]);
+    let res = resolve_outside(base, infos);
+    assert_eq!(path_of(&res, "libone.so"), real);
+    assert_eq!(res.missing, ["libsecret.so"]);
 }

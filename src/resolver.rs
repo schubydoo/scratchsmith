@@ -324,8 +324,11 @@ pub struct Resolution {
     /// report. Also, if only the old order finds every library (`walk_in_order`), each library that
     /// the loader's order misses, or the file that it meets and that is refused. For musl, also those
     /// of `MuslWalk::opened_in`. For glibc, also each file outside the `--sysroot` root that `Outside`
-    /// refuses while another copy of the name ships, and each search path entry through a file
-    /// (`GapKind::ThroughFile`) that leads to a library.
+    /// refuses while another copy of the name ships, each search path entry through a file
+    /// (`GapKind::ThroughFile`) that leads to a library, and one line for all copies that ld.so skips but
+    /// the walk keeps, because a library is missing or refused with those that ld.so takes
+    /// (`Rules::Of292`). With a `--sysroot` root, also each needed name or loader path that ends in `/`
+    /// or `/.` after a file.
     pub arch_warnings: Vec<String>,
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
     /// standard error too.
@@ -1321,7 +1324,7 @@ impl Opener {
         let how = (program.keeps_host_dir, true, Order::AsLoaded);
         let root = (program.path.as_path(), info, info.needed.len());
         let start = LoadedAtStart::default();
-        let (_, at_start) = walk_glibc(root, how, sysroot, &[], start, &once)?;
+        let (_, at_start) = walk_glibc(root, how, sysroot, &[], &start, &once)?;
         Ok(Self {
             program: program.path.clone(),
             at_start,
@@ -1362,7 +1365,7 @@ impl Opener {
             let known = start.loaded.entry(name.clone());
             known.or_insert_with(|| file.clone());
         }
-        let walked = walk_glibc(root, how, sysroot, &[], start, &once)?;
+        let walked = walk_glibc(root, how, sysroot, &[], &start, &once)?;
         Ok(with_start(walked.0, library, &once))
     }
 }
@@ -2770,7 +2773,7 @@ fn walk_from(
             own_name,
             ..LoadedAtStart::default()
         };
-        let walked = walk_glibc(root, how, sysroot, &build_includes, start, source);
+        let walked = walk_glibc(root, how, sysroot, &build_includes, &start, source);
         walked.map(|(resolution, _)| resolution)
     })
 }
@@ -2858,7 +2861,7 @@ fn find_loader(
 // search as it is, because the image's ld.so.cache lists the directory and still loads the
 // library, so a pack that works today keeps working. The entry only earns a note. One exception:
 // `GapKind::ThroughFile` is searched last, or in its place if the libraries cannot all be found
-// otherwise (`How::old_files`), and earns a warning.
+// otherwise (`Rules::Of276`), and earns a warning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Gap {
     owner: PathBuf,
@@ -3768,13 +3771,30 @@ fn find_fitting(
 // an ELF, or cannot be read, fits here, and the checks after the pick report it as before. A
 // path that is not a regular file is never opened: a FIFO with no writer blocks the open.
 fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
+    has_arch(source, root, path, |info| info.has_arch_of(binary))
+}
+
+// `arch_fits`, and glibc's loader takes the byte order and the ARM float type too. Only for the choice
+// between copies: a misfit in these two gets no warning, unless `Rules::Of292` keeps it.
+fn loader_takes(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
+    has_arch(source, root, path, |info| {
+        info.has_arch_of(binary) && info.has_abi_of(binary)
+    })
+}
+
+fn has_arch(
+    source: &dyn LinkInfoSource,
+    root: &Path,
+    path: &Path,
+    fits: impl Fn(&ElfInfo) -> bool,
+) -> bool {
     #[cfg(test)]
     let _swapped = tests::swap_before("arch_fits");
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return true;
     }
     match source.read_regular_in(root, path) {
-        Ok(Some(info)) => info.is_64 == binary.is_64 && info.machine == binary.machine,
+        Ok(Some(info)) => fits(&info),
         _ => true,
     }
 }
@@ -3795,6 +3815,38 @@ fn arch_label(is_64: bool, machine: u16) -> String {
         if is_64 { 64 } else { 32 },
         goblin::elf::header::machine_to_str(machine)
     )
+}
+
+// A warning for each name in `resolution` that ends in `/` or `/.` after a file. No loader opens such a
+// path, nor does the kernel, but the walks find the file in a `--sysroot` root. On the host they do not.
+fn slash_warnings(resolution: &Resolution) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if resolution.sysroot.is_host() {
+        return warnings;
+    }
+    let end = |name: &str| ["/", "/."].into_iter().find(|end| name.ends_with(end));
+    let interp = resolution.interpreter.as_ref();
+    let interp = interp.map(|interp| interp.image_path.to_string_lossy());
+    if let Some((interp, end)) = interp.and_then(|interp| Some((interp.clone(), end(&interp)?))) {
+        warnings.push(format!(
+            "the loader path `{}` ends in `{end}` after a file, so the kernel cannot open it and the \
+             program cannot start. Link the program with a loader path without that end",
+            escape_for_display(&interp)
+        ));
+    }
+    for edge in &resolution.edges {
+        let Some(end) = end(&edge.soname).filter(|_| edge.declared && edge.to.is_some()) else {
+            continue;
+        };
+        let warning = format!(
+            "{} needs `{}`, which ends in `{end}` after a file, so the loader cannot open the library. \
+             Link it with a name without that end",
+            printable(&edge.from),
+            escape_for_display(&edge.soname)
+        );
+        push_unique(&mut warnings, warning);
+    }
+    warnings
 }
 
 // Reroot an absolute path inside the sysroot. Paths already under the root (e.g.

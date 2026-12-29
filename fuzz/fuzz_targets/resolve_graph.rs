@@ -48,6 +48,10 @@ struct Facts {
     soname: Option<String>,
     is_64: bool,
     machine: u16,
+    big_endian: bool,
+    // The float type of an ARM file: hard, soft or neither. Also for another machine, which a file never
+    // has, so that a random `machine` does not hide it.
+    hard_float: Option<bool>,
     // Not a shared object, so the refusal of an ET_EXEC library is reachable. A raw u16
     // would almost never be ET_DYN and would cut every graph short.
     not_shared: bool,
@@ -108,6 +112,10 @@ impl Facts {
             soname: self.soname,
             is_64: self.is_64,
             machine: self.machine,
+            big_endian: self.big_endian,
+            arm_float: self
+                .hard_float
+                .map_or(0, |hard| if hard { 0x400 } else { 0x200 }),
             uses_dlopen: false,
             loader_name: None,
             // ET_EXEC (2) or ET_DYN (3); goblin is not a dependency of this workspace.
@@ -484,11 +492,14 @@ fn check(scn: Scenario) -> Vec<String> {
     }
     if let Some(bytes) = &scn.musl_path_file {
         let bytes = &bytes[..bytes.len().min(4096)];
-        // Every entry is one directory: not empty, and with no separator or NUL in it.
+        // Every entry is one absolute directory, listed once, with no separator or NUL in it.
+        let mut seen = HashSet::new();
         for entry in parse_musl_path_file(bytes) {
             let raw = entry.as_os_str().as_encoded_bytes();
             assert!(
-                !raw.is_empty() && !raw.iter().any(|b| matches!(b, b':' | b'\n' | 0)),
+                raw.starts_with(b"/")
+                    && seen.insert(raw.to_vec())
+                    && !raw.iter().any(|b| matches!(b, b':' | b'\n' | 0)),
                 "path file entry {}",
                 entry.display()
             );
@@ -510,6 +521,8 @@ fn check(scn: Scenario) -> Vec<String> {
             soname: None,
             is_64: true,
             machine: 0,
+            big_endian: false,
+            arm_float: 0,
             uses_dlopen: false,
             loader_name: None,
             // ET_CORE (4) or ET_DYN (3).
@@ -813,6 +826,32 @@ fn before_the_first_run() {
         };
         assert!(misfit.contains("resolved to"), "{misfit}");
     }
+    // The loader skips the first copy, and the second one lacks a library.
+    let mut kept = case(false, LibDir::AppEscape, Entry::Empty, 62);
+    kept.bare_names[0].entry = None;
+    (kept.root.is_64, kept.root.machine) = (true, 62);
+    kept.root.runpath_lists = vec![vec![
+        Entry::Dir(LibDir::AppEscape),
+        Entry::Dir(LibDir::OptSys),
+    ]];
+    kept.libs[0].facts.big_endian = true;
+    kept.libs.push(Lib {
+        name: "liba.so".into(),
+        dir: LibDir::OptSys,
+        facts: Facts {
+            needed: vec!["libgone.so".into()],
+            is_64: true,
+            machine: 62,
+            ..Facts::default()
+        },
+        unreadable: false,
+        non_elf: false,
+        no_facts: false,
+    });
+    let [kept] = &check(kept)[..] else {
+        panic!("not one warning for the copy that the loader skips");
+    };
+    assert!(kept.contains("which the loader skips"), "{kept}");
 }
 
 fuzz_target!(init: before_the_first_run(), |scn: Scenario| {
