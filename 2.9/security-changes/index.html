@@ -980,6 +980,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-nix-database-that-an-io-error-can-hide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A Nix database that an I/O error can hide
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2049,6 +2060,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-nix-database-that-an-io-error-can-hide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A Nix database that an I/O error can hide
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2682,10 +2704,10 @@ gives the rule.</p>
 <p>For the changes that are most likely to stop a job, read
 <a href="../deprecations/#upgrade-within-2x">Upgrade within 2.x</a> first. The table below has every change.</p>
 <h2 id="the-cases-by-version">The cases by version<a class="headerlink" href="#the-cases-by-version" title="Permanent link">&para;</a></h2>
-<p><strong>Read the rows whose version is newer than the one you use now.</strong> If there is none, an upgrade brings you no
-change from this page. The cases still say why the version that you use refuses an input. Each row links to
-its case, which says what else the change can hit and what to do. The last column is the exit code for such
-an input since that version.</p>
+<p><strong>Read the rows whose version is newer than the one you use now, and skip the commands and flags that you do
+not use.</strong> Read the rows for <code>--scan-fail-on</code> also if you use <code>--scan</code> with a <code>fail-on-severity</code> in the
+project's grype configuration. Each row links to its case, which says what else the change can hit and what to
+do. The last column is the exit code for such an input since that version. <code>none</code> means that nothing fails.</p>
 <table>
 <thead>
 <tr>
@@ -2696,6 +2718,12 @@ an input since that version.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2.9.4</td>
+<td><code>pack</code></td>
+<td><code>--scan-fail-on</code>: <a href="#nix-database-that-an-io-error-can-hide">a Nix database that an I/O error can hide</a></td>
+<td><code>1</code></td>
+</tr>
 <tr>
 <td>2.9.3</td>
 <td><code>graph</code></td>
@@ -2721,15 +2749,21 @@ an input since that version.</p>
 <td>warning</td>
 </tr>
 <tr>
+<td>2.9.2</td>
+<td><code>unpack</code></td>
+<td><a href="#a-target-directory-that-another-user-changes-while-unpack-runs">Another directory in place of a new one</a> can stop <code>unpack</code> also if no layer lists the new one</td>
+<td><code>1</code></td>
+</tr>
+<tr>
 <td>2.9.1</td>
 <td><code>pack</code>, <code>index</code>, <code>verify</code></td>
-<td><a href="#an-https-registry-that-leads-to-a-plain-http-address">A registry with <code>https</code> that leads to a plain <code>http</code> address</a>: a redirect of an upload, a manifest push, a manifest read by its tag or <code>/v2/</code>, or a token server for an anonymous token</td>
+<td><a href="#an-https-registry-that-leads-to-a-plain-http-address">A registry with <code>https</code> that leads to a plain <code>http</code> address</a>, by some redirects or as its token server</td>
 <td><code>1</code>, or a warning if the command can go on</td>
 </tr>
 <tr>
 <td>2.9.1</td>
 <td><code>pack</code>, <code>index</code>, <code>verify</code></td>
-<td><a href="#a-manifest-or-image-config-over-16-mib-from-a-registry">A manifest or image config over 16 MiB</a> from a registry: a manifest for <code>index</code> and <code>verify</code>, an image config for <code>index</code>. For all three, an anonymous token that the registry needs, in an answer over 16 MiB from Docker Hub's token server or one at the registry's own address</td>
+<td><a href="#a-manifest-or-image-config-over-16-mib-from-a-registry">A manifest or image config over 16 MiB</a> from a registry, or some token answers over 16 MiB if the registry needs the token. For <code>pack</code>, only the second</td>
 <td><code>1</code></td>
 </tr>
 <tr>
@@ -3560,16 +3594,15 @@ image.</p>
 </summary>
 <ul>
 <li><strong>Changed in:</strong> 2.7.2, 2.7.4 and 2.7.5</li>
-<li><strong>Before:</strong> through 2.7.4 (another layout: through 2.7.1 for <code>lint</code>, and through 2.7.3 for <code>pack</code> and <code>graph</code>),
-  the kernel or the loader could read a crafted ELF in another way than scratchsmith. So the image and the report could miss what the program loads. <code>lint</code> could report hardening
-  that the running program does not have, and <code>--fail-on</code> passed.</li>
-<li><strong>Now:</strong> <code>pack</code>, <code>graph</code> and <code>lint</code> exit <code>1</code> for such a file. Examples are a second, different loader path
-  (<code>PT_INTERP</code>), or another layout (32-bit or 64-bit, and the byte order) than the one that a kernel loads it
-  by. <code>lint</code> prints no report for it, with or without <code>--fail-on</code>. <code>pack</code> and <code>graph</code> check the libraries
-  and the loader too.</li>
+<li><strong>Before:</strong> through 2.7.4, the kernel or the loader could read a crafted ELF in another way than
+  scratchsmith. So the image and the report could miss what the program loads. <code>lint --fail-on</code> could pass
+  for hardening that the running program does not have.</li>
+<li><strong>Now:</strong> <code>pack</code>, <code>graph</code> and <code>lint</code> exit <code>1</code> for such a file, and <code>lint</code> prints no report for it. Examples are
+  a second, different loader path (<code>PT_INTERP</code>), or another layout (32-bit or 64-bit, and the byte order)
+  than the one that a kernel loads it by. <code>pack</code> and <code>graph</code> check the libraries and the loader too.</li>
 <li><strong>Also hits:</strong> a program with a loader path that is not UTF-8, and rarely a genuine 64-bit file of about
   12 GiB or more. An x32 program is not refused.</li>
-<li><strong>What to do:</strong> link the first with another loader path. If the second has debug info or symbols to remove,
+<li><strong>What to do:</strong> link the program with a loader path in UTF-8. If the large file has debug info or symbols,
   strip it, or run <code>lint</code> on a stripped copy.</li>
 </ul>
 </details>
@@ -3686,8 +3719,8 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 <li><strong>Changed in:</strong> 2.6.0</li>
 <li><strong>Before:</strong> through 2.5.0, a library on <code>--deny</code> could ship with exit <code>0</code> if the binary named it by a
   path or another link, or if <code>--add-binary</code> added it.</li>
-<li><strong>Now:</strong> <code>--deny</code> and <code>--require</code> match <a href="../check-image/#gate-on-libraries">every name that a library has in the
-  image</a>. A denied library fails the pack with exit <code>1</code>. <code>--require</code>
+<li><strong>Now:</strong> <code>--deny</code> and <code>--require</code> match the file name of a library, <a href="../check-image/#gate-on-libraries">each soname that a file asks for and
+  the one that the library records</a>. A denied library fails the pack with exit <code>1</code>. <code>--require</code>
   can now pass where it failed before.</li>
 <li><strong>Also hits:</strong> nothing known.</li>
 <li><strong>What to do:</strong> build the program without the library, or take it off <code>--deny</code>, or the <code>deny</code> key or
@@ -3742,6 +3775,23 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
   or loses a file.</li>
 <li><strong>Also hits:</strong> an image with nothing to find there.</li>
 <li><strong>What to do:</strong> set <code>TMPDIR</code> to a writable directory with more room.</li>
+</ul>
+</details>
+<details id="nix-database-that-an-io-error-can-hide">
+<summary>
+<h3 id="a-nix-database-that-an-io-error-can-hide">A Nix database that an I/O error can hide<a class="headerlink" href="#a-nix-database-that-an-io-error-can-hide" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>Changed in:</strong> 2.9.4</li>
+<li><strong>Before:</strong> through 2.9.3, an I/O error could hide a Nix database of the image from <code>pack</code>. The scan could
+  then miss its packages, and <code>--scan-fail-on</code> could pass.</li>
+<li><strong>Now:</strong> the pack exits <code>1</code> with the path and the error, also if the gate is a <code>fail-on-severity</code> in the
+  project's grype configuration. With <code>--scan</code> and no gate, the report has a warning. Each error counts, also
+  "too many open files". The only exceptions are a missing path, no permission, a name that is too long and
+  links that form a loop.</li>
+<li><strong>Also hits:</strong> an image with no Nix database, if the error is in a directory that could hold one.</li>
+<li><strong>What to do:</strong> fix the disk or the network share that <code>$TMPDIR</code> or the output directory is on, or use
+  another one.</li>
 </ul>
 </details>
 <details id="scan-file-without-owner-read">
@@ -3880,13 +3930,13 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 <li><strong>Changed in:</strong> 2.9.2</li>
 <li><strong>Before:</strong> through 2.9.1, <code>pack --oci-archive</code> over an existing file kept its permission bits, but
   the archive had the group of a new file and lost the ACL of the old one.</li>
-<li><strong>Now:</strong> the archive keeps the group and the access ACL too. If <code>pack</code> cannot keep one of them, the
-  archive has no ACL. Its group and all other users then both get only the permissions that all of these
-  had in the old file: its group, all other users, and each user and group that its ACL names. So <code>0644</code>
-  stays, and <code>0640</code> becomes <code>0600</code>. If <code>pack</code> cannot read the ACL, they get none. If this
-  changes the bits, a warning names the archive. The exit code is the same.</li>
+<li><strong>Now:</strong> the archive keeps the group and the access ACL too. If <code>pack</code> cannot keep one of them, the archive
+  has no ACL, and everyone but its owner gets only the permissions that
+  <a href="../usage/#write-an-oci-archive">all of them had in the old file</a>. So <code>0644</code> stays, and <code>0640</code> becomes
+  <code>0600</code>. If <code>pack</code> cannot read the ACL, they get none. If this changes the bits, a warning names the
+  archive. The exit code is the same.</li>
 <li><strong>Also hits:</strong> a shared directory where you replace the archive of another user, whose group you are not
-  in. A group, or all other users, that could read the new archive before can then no longer read it.</li>
+  in. Users who could read such a new archive through 2.9.1 can then lose access.</li>
 <li><strong>What to do:</strong> set the bits with <code>chmod</code>. For one group only, first use <code>chgrp</code> to give the archive a
   group that you are in. Later packs normally keep both.</li>
 </ul>
@@ -3945,17 +3995,16 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
   from it. A registry, or anyone on the network path, could then read it. An identity token did so through
   2.0.2, and a username and password through 2.5.0. Through 2.7.0, some answers, such as a redirect of
   <code>/v2/</code>, could still send a password that way.</li>
-<li><strong>Now:</strong> the realm must be <code>https</code>, and a redirect from it is refused. Else the command exits <code>1</code>. An
-  <code>http</code> realm on a loopback address still works for a registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>. The
-  command also exits <code>1</code> if <code>/v2/</code> redirects through <code>http</code> to a login challenge for a token, even if the
-  realm is <code>https</code>. Since 2.9.1, a registry with <code>https</code> cannot redirect <code>/v2/</code>
-  <a href="#an-https-registry-that-leads-to-a-plain-http-address">to <code>http</code> at all</a>.
+<li><strong>Now:</strong> the command exits <code>1</code> if the realm is not <code>https</code> or answers with a redirect, or if <code>/v2/</code> redirects
+  through <code>http</code> to a login challenge for a token. Since 2.9.1, a registry with <code>https</code> cannot redirect <code>/v2/</code>
+  <a href="#an-https-registry-that-leads-to-a-plain-http-address">to <code>http</code> at all</a>. A registry at <code>localhost</code>,
+  <code>127.0.0.1</code> or <code>::1</code> can still use an <code>http</code> realm on a loopback address.
   <a href="../reference/#logins-and-token-servers">Logins and token servers</a> has all rules.</li>
 <li><strong>Also hits:</strong> a private registry whose token service or <code>/v2/</code> uses such an <code>http</code> address, or whose
   realm redirects. Docker Hub and GHCR keep working.</li>
-<li><strong>What to do:</strong> configure the token service to advertise an <code>https</code> realm that answers with no redirect.
-  Make the registry, or the proxy before it, redirect to <code>https</code>. For a local test registry, use
-  <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>.</li>
+<li><strong>What to do:</strong> give the token service an <code>https</code> realm that answers with no redirect. Make the registry,
+  or the proxy before it, redirect to <code>https</code>. For a local test registry, use <code>localhost</code>, <code>127.0.0.1</code> or
+  <code>::1</code>.</li>
 </ul>
 </details>
 <details>
@@ -3998,26 +4047,27 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 <li><strong>Changed in:</strong> 2.9.1</li>
 <li><strong>Before:</strong> through 2.9.0, <code>--push</code>, <code>index</code> and <code>verify</code> followed a redirect from a registry with <code>https</code>
   to a plain <code>http</code> address, and asked a token server with <code>http</code> for an anonymous token. Anyone on the
-  network path could read what was sent there, or change the answer. A warning could show the error page
-  of that address, and a token from it went to the registry.</li>
+  network path could read what was sent there, or change the answer.</li>
 <li>
-<p><strong>Now:</strong> in these cases, scratchsmith checks the address first and sends no request to it:</p>
+<p><strong>Now:</strong> in these cases, scratchsmith sends no request to such an address, also not to one on your own host:</p>
 <ul>
 <li>A redirect of an upload, of the push of a manifest or an index, or of the read of a manifest by its
   tag: the command exits <code>1</code>.</li>
 <li>A redirect of <code>/v2/</code>: with a stored login, the command exits <code>1</code>. Without one, it warns and goes on.</li>
-<li>A token server for an anonymous token, or a redirect from it: the command warns and goes on without a
-  token. It exits <code>1</code> if the registry needs the token. At Docker Hub, or a token server at the registry's
-  own address, there is no warning, and the command exits <code>1</code> if the registry needs the token.</li>
+<li>A token server for an anonymous token, or a redirect from it: the command goes on without a token, and
+  exits <code>1</code> if the registry needs one. It warns, except at Docker Hub or a token server at the registry's
+  own address.</li>
 <li>A redirect of the check if the registry has a blob: <code>--push</code> uploads the blob.</li>
 </ul>
-<p>In these cases, an <code>http</code> address on your own host is refused too. Nothing changes for a registry at
-<code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>, or for a redirect to another <code>https</code> address.
-- <strong>Also hits:</strong> a registry behind a TLS proxy that still advertises <code>http</code> in its redirects or as its token
-  server. Docker Hub, GHCR and the registry of GitLab.com keep working.
-- <strong>What to do:</strong> make the registry, or the proxy before it, name <code>https</code> addresses. Many registries do so if
-  the proxy sends the header <code>X-Forwarded-Proto: https</code>.</p>
+<p>Nothing changes for a registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>, or for a redirect to another
+<code>https</code> address.</p>
 </li>
+<li>
+<p><strong>Also hits:</strong> a registry behind a TLS proxy that still advertises <code>http</code> in its redirects or as its token
+  server. Docker Hub, GHCR and the registry of GitLab.com keep working.</p>
+</li>
+<li><strong>What to do:</strong> make the registry, or the proxy before it, name <code>https</code> addresses. Many registries do so if
+  the proxy sends the header <code>X-Forwarded-Proto: https</code>.</li>
 </ul>
 </details>
 <details>
@@ -4026,17 +4076,17 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 </summary>
 <ul>
 <li><strong>Changed in:</strong> 2.9.1</li>
-<li><strong>Before:</strong> through 2.9.0, <code>index</code> and <code>verify</code> read a manifest of any size whole into memory, and <code>index</code>
-  an image config too. <code>--push</code>, <code>index</code> and <code>verify</code> read the answer with an anonymous token whole, if the
-  token server is Docker Hub's or at the registry's own address. A registry, or for a manifest or config
-  anyone who can push to it, could so use up the memory of the host.</li>
-<li><strong>Now:</strong> they read at most 16 MiB (16777216 bytes) of each, and exit <code>1</code> if there is more. The error names
-  which one and the limit. That token answer has the same limit, and all three commands exit <code>1</code> if it is
-  larger and the registry needs the token.</li>
-<li><strong>Also hits:</strong> an image with a larger config, such as one with very large labels, as a source of <code>index</code>,
-  and a token answer with that much extra content. None of that size is known.</li>
-<li><strong>What to do:</strong> make the config smaller, such as with shorter labels, or make the token server send
-  less. No option changes the limit.</li>
+<li><strong>Before:</strong> through 2.9.0, <code>index</code> and <code>verify</code> read a manifest of any size into memory, and <code>index</code> an image
+  config too. <code>--push</code>, <code>index</code> and <code>verify</code> did the same with the answer that holds an anonymous token, from
+  Docker Hub's token server or one at the registry's own address. So a registry, or for a manifest or config
+  anyone who can push to it, could use up the memory of the host.</li>
+<li><strong>Now:</strong> each has a limit of 16 MiB (16777216 bytes). For a larger manifest or config, the command exits <code>1</code>,
+  and the error names which one and the limit. For a larger token answer, it exits <code>1</code> if the registry needs
+  the token.</li>
+<li><strong>Also hits:</strong> a source image of <code>index</code> with a larger config, such as one with very large labels, and a
+  token answer with that much extra content. None of that size is known.</li>
+<li><strong>What to do:</strong> make the config smaller, such as with shorter labels, or make the token server send less.
+  No option changes the limit.</li>
 </ul>
 </details>
 <details id="sign-with-another-digest-in-the-header">
@@ -4534,7 +4584,7 @@ such as <code>etc/hosts</code>.</p>
 <h3 id="a-target-directory-that-another-user-changes-while-unpack-runs">A target directory that another user changes while <code>unpack</code> runs<a class="headerlink" href="#a-target-directory-that-another-user-changes-while-unpack-runs" title="Permanent link">&para;</a></h3>
 </summary>
 <ul>
-<li><strong>Changed in:</strong> 2.7.5 and 2.7.6</li>
+<li><strong>Changed in:</strong> 2.7.5, 2.7.6 and 2.9.2</li>
 <li><strong>Before:</strong> through 2.7.5, if another user changed the target directory while <code>unpack</code> ran, <code>unpack</code>
   could set the mode of an entry on a file or directory that is not from the image.</li>
 <li><strong>Now:</strong> the mode of a hard link goes to the file that it was made from. If another directory, with

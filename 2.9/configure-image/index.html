@@ -1435,7 +1435,7 @@
 <h2 id="image-metadata-and-entrypoint">Image metadata and entrypoint<a class="headerlink" href="#image-metadata-and-entrypoint" title="Permanent link">&para;</a></h2>
 <p>Set what the image runs: entrypoint, arguments, environment, working directory, and user:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>/opt/app/bin/app<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>--cmd<span class="w"> </span>serve<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>C.UTF-8<span class="w"> </span>--workdir<span class="w"> </span>/data<span class="w"> </span>--user<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>--cmd<span class="w"> </span>serve<span class="w"> </span>--env<span class="w"> </span><span class="nv">LOG_LEVEL</span><span class="o">=</span>info<span class="w"> </span>--workdir<span class="w"> </span>/data<span class="w"> </span>--user<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--label<span class="w"> </span><span class="nv">role</span><span class="o">=</span>api<span class="w"> </span>--healthcheck<span class="w"> </span>/opt/app/bin/app<span class="w"> </span>--healthcheck<span class="w"> </span>--health
 </code></pre></div>
 <p>The packed binary keeps its host path in the image (its real path, after symlinks), and that path
@@ -1455,7 +1455,8 @@ With <code>--nss none</code> or <code>--nss dns</code>, the image has no such fi
 <p><code>--user</code> warns when the image runs as root: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an
 empty uid such as <code>:1000</code>. An empty uid, or one of only whitespace, is deprecated, and 3.0
 refuses it. See <a href="../deprecations/#user-empty-uid">Deprecations</a>.</p>
-<p><code>--workdir</code> sets the directory in which the program starts. <code>pack</code> only writes the path into the
+<p><code>--workdir</code> sets the directory in which the program starts. Give an absolute path. <code>pack</code> does not check that,
+and Docker does not start a container with a relative one. <code>pack</code> only writes the path into the
 image. It does not make the directory, so a <code>--no-build</code> tree does not have it. If the directory is
 missing, Docker makes it when the container starts. root then owns it, so the default user cannot
 write there. If the program writes to its working directory, mount one that the user can write to:</p>
@@ -1552,10 +1553,12 @@ written to <code>/tmp</code> live in the container's writable layer, so mount a 
 the container runs with <code>--read-only</code>.</p>
 <h2 id="add-an-init">Add an init<a class="headerlink" href="#add-an-init" title="Permanent link">&para;</a></h2>
 <p><code>--init</code> copies tini to <code>/tini</code> in the image and sets the ENTRYPOINT to <code>/tini -- &lt;entrypoint&gt;</code>,
-so tini runs as pid 1. It takes the first static tini it finds, and looks for <code>tini-static</code>
-first. For a dynamic <code>tini</code>, <code>pack</code> also stages its loader and libraries if the image lacks them,
-and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. No file that the image already
-has changes. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason.
+so tini runs as pid 1. <code>pack</code> looks only at <code>/usr/bin/tini-static</code>, <code>/sbin/tini-static</code>, <code>/usr/bin/tini</code>,
+<code>/sbin/tini</code> and <code>/bin/tini</code>, in this order, and not on your <code>PATH</code>. It takes the first static one, or
+else the first one that it finds. For a dynamic <code>tini</code>, <code>pack</code> also stages its loader and libraries if
+the image lacks them, and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. No file that
+the image already has changes. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason. The warning
+also comes if the image has another file with the name of one of the libraries, and gives its path.
 That tini may not start. With <code>--sysroot</code>, tini comes from the root,
 as <a href="../platforms/#pack-against-a-sysroot">Pack against a sysroot</a> explains.</p>
 <h2 id="add-a-host-file">Add a host file<a class="headerlink" href="#add-a-host-file" title="Permanent link">&para;</a></h2>
@@ -1629,6 +1632,9 @@ that the file needs belong at paths without the prefix. If the loader there find
 <summary>
 <h3 id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">An added shared library: its libc, its libraries and the smoke run<a class="headerlink" href="#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run" title="Permanent link">&para;</a></h3>
 </summary>
+<p><strong>Check the library first:</strong> run the image on a path that loads it. <code>--smoke</code> starts only the entrypoint, so it
+does not load an added library. If the pack warned that the library will not or cannot start, the smoke run
+passes with a deprecation warning, and 3.0 fails it.</p>
 <p>Most shared libraries name no loader, so an added one follows the packed binary's libc. <code>pack</code> finds
 the libraries of an added library as the loader does when the packed program <code>dlopen</code>s it, in this
 order:</p>
@@ -1650,8 +1656,8 @@ order, as when each of the two needs the other one first. A file that <code>dlop
 program or a library linked with <code>-z nodlopen</code>, does not count. In a musl image the pack always fails,
 because musl does not look at the soname.</p>
 <p>A <code>DST</code> through a linked directory, such as <code>/lib</code> on a host where that leads to <code>/usr/lib</code>, can give the
-image a second copy of a library that it already has. <code>pack</code> warns if a program can load both. Set <code>DST</code> to
-the path that the warning gives for it, and open the library there.</p>
+image a second copy of a library that it already has. So can a hard link to that library. <code>pack</code> warns if a
+program can load both. Set the paths that the warning gives, and open the library there.</p>
 <p>In a glibc image, an <code>--add-binary</code> program can open the library too. There, <code>pack</code> takes the libraries that
 the added library needs from the first of these that works:</p>
 <ol>
@@ -1664,17 +1670,17 @@ the added library needs from the first of these that works:</p>
 <code>pack</code> does not accept a copy that would fail <code>--deny</code> or <code>--require</code>, one at whose path you add another
 file with <code>--add-file</code> or <code>--add-binary</code>, or one that it refuses for another reason, such as a soname with a
 <code>..</code> part.</p>
-<p>In a musl image, <code>pack</code> takes the libraries that the packed program leads the added library to, and also
-those that an <code>--add-binary</code> program leads it to. It leaves out copies of an <code>--add-binary</code> program that are not
-complete, that bring a warning, or that <code>pack</code> does not accept. If the packed program does not lead the library
-to all that it needs, and all complete copies bring a warning or are not accepted, <code>pack</code> takes those of one
-program, and fails if it does not accept them. If no copies are complete, the pack fails too.</p>
+<p>In a musl image, <code>pack</code> takes the libraries that the packed program leads the added library to. It also takes
+those that an <code>--add-binary</code> program leads it to, if they are complete, bring no warning, and <code>pack</code> accepts
+them. If the packed program does not lead the library to all that it needs:</p>
+<ul>
+<li>If every complete set of an <code>--add-binary</code> program brings a warning or is not accepted, <code>pack</code> takes the set
+  of one program, and fails if it does not accept that set.</li>
+<li>If no set is complete, the pack fails.</li>
+</ul>
 <p>A library that also names a loader, such as <code>libcap.so.2</code>, can start as a program. So the image also has what
 it needs to start, and the pack fails if a search for the library alone does not find all of that. A
 position-independent program without the flag <code>DF_1_PIE</code> counts as such a library too.</p>
-<p><code>--smoke</code> starts only the entrypoint, so it does not load an added library. If the pack warned
-that the library will not or cannot start, the smoke run passes with a deprecation warning, and 3.0
-fails it. To check the library, run the image on a path that loads it.</p>
 </details>
 <h2 id="add-a-library-loaded-with-dlopen">Add a library loaded with dlopen<a class="headerlink" href="#add-a-library-loaded-with-dlopen" title="Permanent link">&para;</a></h2>
 <p>Some programs open a library while they run, for example a plugin. The call for that is <code>dlopen</code>.
@@ -1701,23 +1707,30 @@ not a library or an <code>--add-binary</code> program.</p>
    <code>strace</code> and <code>graph</code> can show the same library under two paths. Leave out <code>libnss_files</code> and
    <code>libnss_dns</code>, which <code>pack</code> adds by default.</p>
 </li>
-<li>Note each configuration file and data file that the program needs.</li>
+<li>
+<p>Note each configuration file and data file that the program needs, mostly below <code>/etc</code> and <code>/usr/share</code>. This
+   lists what it opened, except libraries, <code>/proc</code>, <code>/sys</code>, <code>/dev</code> and paths relative to an open directory. A
+   few of the paths can be directories, or files that do not exist:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>grep<span class="w"> </span>-v<span class="w"> </span>ENOENT<span class="w"> </span>trace.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'open(at2?)?\((AT_FDCWD, )?"'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">'"'</span><span class="w"> </span>-f2<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="w"> </span>-u<span class="w"> </span><span class="p">|</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^/(proc|sys|dev)/|\.so(\.|$)'</span>
+</code></pre></div>
+</li>
 </ol>
 <h3 id="add-what-you-found">Add what you found<a class="headerlink" href="#add-what-you-found" title="Permanent link">&para;</a></h3>
 <p>Name each library by its path with <code>--include</code>, and each other file with <code>--add-file</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span>./app<span class="w">   </span><span class="c1"># check the libraries first</span>
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">  </span>--include<span class="w"> </span>/opt/app/plugins/libb.so<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">  </span>--add-file<span class="w"> </span>/etc/app.conf<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="w">  </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span>./app<span class="w">   </span><span class="c1"># check the libraries first</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span>--include<span class="w"> </span>/opt/app/plugins/libb.so<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span>--add-file<span class="w"> </span>/etc/app.conf<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span>./app
 </code></pre></div>
 <ul>
 <li>Name each plugin on its own. <code>--include</code> does not take a directory. In <code>scratchsmith.toml</code>, the key
   <code>include</code> holds the list.</li>
 <li>The image has the library at the same path as the host. The libraries that it needs come too, so do not name
   a library that <code>graph</code> now shows. If <code>graph</code> marks one <code>(missing)</code>, see
-  <a href="../usage/#the-pack-fails">unresolved dependencies</a>.</li>
+  <a href="../usage/#unresolved-dependencies">unresolved dependencies</a>.</li>
 <li>Write absolute paths. A relative path does not start at your current directory, and a value with no <code>/</code> is a
   library name. See <a href="#include-paths">the rules</a>.</li>
 <li>If the program opens the library by a relative path, also set <code>--workdir</code> to the directory where that
@@ -1762,10 +1775,18 @@ runs the program once, with its default arguments. If a library is missing, the 
 <summary>
 <h3 id="a-library-that-only-an-include-library-finds">A library that only an <code>--include</code> library finds<a class="headerlink" href="#a-library-that-only-an-include-library-finds" title="Permanent link">&para;</a></h3>
 </summary>
-<p>An example: you add <code>liba.so</code> with <code>--include</code>. It needs <code>libb.so</code>. The program needs <code>libb.so</code> too, but
-through a longer chain: it needs <code>libk.so</code>, which needs <code>libl.so</code>, which needs <code>libb.so</code>. <code>libb.so</code> needs
-<code>libx.so</code>, and only the <code>RPATH</code> of <code>liba.so</code> leads to <code>libx.so</code>. <code>pack</code> then still stages <code>libx.so</code>, and
-<code>pack</code> and <code>graph</code> warn.</p>
+<p><code>pack</code> and <code>graph</code> warn that a file needs a library <code>which only an --include library leads to</code>. To fix it, put
+a copy of that library in a directory that the loader searches for that file.</p>
+<p>An example: you add <code>liba.so</code> with <code>--include</code>, and only its <code>RPATH</code> leads to <code>libx.so</code>, which
+<code>pack</code> still stages:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>app
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>└── libk.so
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>    └── libl.so
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>        └── libb.so
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>            └── libx.so
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>liba.so (--include)
+<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a>└── libb.so
+</code></pre></div>
 <p>A program loads all that it needs before it opens an <code>--include</code> library, so the loader does not search
 the <code>RPATH</code> of <code>liba.so</code> for the program. If the program needs <code>libb.so</code> at its start, and nothing else,
 such as <code>LD_LIBRARY_PATH</code>, supplies <code>libx.so</code>:</p>
@@ -1796,7 +1817,7 @@ not the link. That loses the path itself. If you pack <code>/usr/bin/python3</co
 <code>python3.13</code>, the image holds the real file and nothing at <code>/usr/bin/python3</code>. A container
 that runs the name rather than the target then fails to start. <code>--symlinks</code> chooses what
 happens instead.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--symlinks<span class="w"> </span>preserve<span class="w"> </span>/usr/bin/python3
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--symlinks<span class="w"> </span>preserve<span class="w"> </span>/usr/bin/python3
 </code></pre></div>
 <table>
 <thead>
@@ -1844,8 +1865,9 @@ that path.</p>
 <h2 id="stage-a-locale">Stage a locale<a class="headerlink" href="#stage-a-locale" title="Permanent link">&para;</a></h2>
 <p>A scratch image carries no locale data, so a glibc program runs in the C locale and <code>setlocale</code>
 fails for any other. <code>--locale</code> stages one compiled locale at <code>/usr/lib/locale/&lt;name&gt;</code>. With no
-<code>LOCPATH</code> set, glibc reads exactly that path.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--locale<span class="w"> </span>en_US.UTF-8<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>en_US.UTF-8<span class="w"> </span>./app
+<code>LOCPATH</code> set, glibc reads exactly that path. <code>C.UTF-8</code> needs its data too: with only <code>--env LANG=C.UTF-8</code>,
+<code>setlocale</code> fails, so add <code>--locale C.UTF-8</code>. A musl program needs neither.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--locale<span class="w"> </span>en_US.UTF-8<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>en_US.UTF-8<span class="w"> </span>./app
 </code></pre></div>
 <p>Name the locale the way glibc names it, such as <code>en_US.UTF-8</code> or <code>de_DE.UTF-8@euro</code>.
 Scratchsmith takes the data from a matching directory under <code>/usr/lib/locale</code> on the host (or
@@ -1857,8 +1879,9 @@ That is hundreds of megabytes on a full distribution, far more than one program 
 locale costs about 3 MB, and most of that is the collation table <code>LC_COLLATE</code>.</p>
 <p>Staging the data does not select it. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category entry such as
 <code>LC_TIME</code> with <code>--env</code>, because the environment is what glibc reads at startup. If you stage a
-locale and set none of them, the pack warns and the program runs in the C locale. If a selector
-names a locale the pack did not stage, the pack warns as well. glibc falls back to the C locale
+locale and set none of them, the pack warns and the program runs in the C locale. With
+<code>--locale</code>, the pack also warns if a selector names a locale that it did not stage, except for <code>C</code>, <code>POSIX</code>
+and <code>C.UTF-8</code>. Without <code>--locale</code>, it does not warn. glibc falls back to the C locale
 for that category. The flag repeats, and the <code>locale</code> key in <code>scratchsmith.toml</code> takes the same
 list. Locale data counts toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> exits
 <code>2</code> for a musl binary.</p>
@@ -1869,9 +1892,9 @@ name, a name that holds <code>/</code>, the names <code>.</code> and <code>..</c
 loads while the program runs. By default, the image gets the modules for local files and for DNS. If
 your program needs fewer lookups, <code>--nss</code> leaves modules out. The image is then a little smaller and
 holds less code that can carry a CVE.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app<span class="w">                 </span><span class="c1"># default: local files + DNS</span>
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--nss<span class="w"> </span>files<span class="w"> </span>./app<span class="w">     </span><span class="c1"># local-file lookups only, no DNS</span>
-<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--nss<span class="w"> </span>none<span class="w"> </span>./app<span class="w">      </span><span class="c1"># no NSS modules, for a program that resolves no names</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app<span class="w">                 </span><span class="c1"># default: local files + DNS</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--nss<span class="w"> </span>files<span class="w"> </span>./app<span class="w">     </span><span class="c1"># local-file lookups only, no DNS</span>
+<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--nss<span class="w"> </span>none<span class="w"> </span>./app<span class="w">      </span><span class="c1"># no NSS modules, for a program that resolves no names</span>
 </code></pre></div>
 <p>The table shows which lookups work in the image:</p>
 <table>
@@ -1935,7 +1958,8 @@ that module out with <code>--nss</code>. For the reason, see
 <li>
 <p><strong>Build a static program</strong>, if you can. The image then has no libraries.</p>
 <ul>
-<li>Go: <code>CGO_ENABLED=0 go build</code>. <a href="../pack-go/#pack-your-own-go-code">Test whether your program needs cgo</a>.</li>
+<li>Go: <code>CGO_ENABLED=0 go build</code>. <a href="../pack-go/#pack-your-own-go-code">Test whether your program needs cgo</a>. If
+  it does, keep your normal build and go on with step 2.</li>
 <li>Rust: <code>cargo build --release --target x86_64-unknown-linux-musl</code>, after
   <code>rustup target add x86_64-unknown-linux-musl</code>. The program is then in
   <code>target/x86_64-unknown-linux-musl/release/</code>. If the build fails with
@@ -1962,12 +1986,13 @@ that module out with <code>--nss</code>. For the reason, see
 </li>
 <li>
 <p><strong><code>--upx</code></strong> compresses the program, but not its libraries. It needs <code>upx</code> on the host. The program
-   starts more slowly and can break. <code>--smoke</code> shows only that it starts, so test its features too. A scan
+   starts more slowly and can break. <a href="../check-image/#smoke-run-the-image"><code>--smoke</code></a> shows only that it starts,
+   and a server that goes on running passes, so test its features too. A scan
    cannot see all that is in the compressed program, so <a href="#compress-with-upx">some flags do not go with it</a>.</p>
 </li>
 </ol>
-<p>For a dynamic program that looks up host names, all steps together are:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--upx<span class="w"> </span>--smoke<span class="w"> </span>./app
+<p>For a dynamic program that looks up host names, use steps 2 and 4, and keep the default of <code>--nss</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--upx<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <p>If it looks up no host names, add <code>--nss files</code>. If it looks up no users either, add <code>--nss none</code> in place of
 that. If you do not know, keep the default. For a static program, leave out <code>--nss</code>.</p>
@@ -2038,7 +2063,7 @@ below.</p>
 </ul>
 <h2 id="limit-the-size-of-the-image">Limit the size of the image<a class="headerlink" href="#limit-the-size-of-the-image" title="Permanent link">&para;</a></h2>
 <p>With <code>--max-size</code>, the pack fails if the image is too large, before it delivers the image:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--max-size<span class="w"> </span>5M<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--max-size<span class="w"> </span>5M<span class="w"> </span>./app
 </code></pre></div>
 <p>The error is like <code>packed image is 22.9 MB, over the --max-size limit of 5.0 MB</code>.</p>
 <ul>

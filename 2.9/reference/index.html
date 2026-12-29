@@ -892,6 +892,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#up-to-293-a-package-database-that-could-not-be-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.9.3: a package database that could not be read
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1497,6 +1508,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#up-to-293-a-package-database-that-could-not-be-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.9.3: a package database that could not be read
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1726,8 +1748,8 @@ the same between releases. Four of its rules matter for a script:</p>
 <li>A minor release can add a new value to a field that these pages mark as <strong>open to new values</strong>. There,
   expect a value that you do not know. The marked fields are <code>libc</code> (<code>pack</code>, <code>graph</code> and <code>lint</code>), <code>kind</code>
   (<code>verify</code>), <code>source.ecosystem</code> and <code>source.verified</code> (<code>pack</code>), and <code>field</code> in <code>escaped_paths</code> (<code>diff</code>).</li>
-<li>If you use a flag value that a later release added, such as a new <code>--fail-on</code> gate, the report can name it,
-  as in <code>violations</code>.</li>
+<li>A new value of a flag, such as a new <code>--fail-on</code> gate, can appear in the report, as in <code>violations</code>, but only
+  if you use that value.</li>
 </ul>
 <h2 id="the-pack-json-report">The <code>pack</code> JSON report<a class="headerlink" href="#the-pack-json-report" title="Permanent link">&para;</a></h2>
 <p><code>pack --format json</code> prints one object with these fields:</p>
@@ -1751,14 +1773,26 @@ the same between releases. Four of its rules matter for a script:</p>
   <code>total_after</code>, and the booleans <code>stripped</code> and <code>upx</code>. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. The libraries of an <code>--add-binary</code> program and of a
   dynamic tini are included, and the added program itself is not.</li>
-<li><code>warnings</code>: a list of warning lines, empty when there are none. Paths in them are escaped, as
-  <a href="#how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages</a>
-  says, so a file or link name with a newline or a terminal control character cannot forge a line
-  or change the terminal. Some warnings go only to standard error,
-  such as those of a <code>--smoke</code> run, those about the <code>--output</code> directory, the one about too little
-  room for syft and grype, and some deprecations.</li>
-<li><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, also when a warning says that the program may not have
-  run, otherwise null.</li>
+<li>
+<p><code>warnings</code>: a list of warning lines. <strong>An empty list does not mean that there was no warning.</strong> Some go only to
+  standard error, such as:</p>
+<ul>
+<li>those of a <code>--smoke</code> run</li>
+<li>those about the <code>--output</code> directory</li>
+<li>the one about too little room for syft and grype</li>
+<li>some deprecations</li>
+<li>those of the library search, such as for a library of another architecture or a path that cannot be
+  read. As for <a href="../inspect/#the-graph-json-report"><code>graph</code></a>, standard error gets about 256 KiB of
+  the warnings about one thing, and then a line with the number of the others. No field of this report holds
+  the others</li>
+</ul>
+<p><a href="#how-scratchsmith-escapes-a-path-in-its-messages">Paths in the lines are escaped</a>, so a file or link name
+cannot forge a line or change the terminal.</p>
+</li>
+<li>
+<p><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, also when a warning says that the program may not have
+  run, otherwise null.</p>
+</li>
 <li><code>sbom</code>: the SBOM path with <code>--sbom</code>, otherwise null.</li>
 <li><code>scan</code>: with <code>--scan</code>, the finding counts <code>critical</code>, <code>high</code>, <code>medium</code>, <code>low</code>, <code>negligible</code>,
   <code>unknown</code> and <code>total</code>. Otherwise null.</li>
@@ -1923,8 +1957,9 @@ is built. The phases add up to a little less than <code>total_ms</code>. The tex
 timings.</p>
 </details>
 <h2 id="exit-codes">Exit codes<a class="headerlink" href="#exit-codes" title="Permanent link">&para;</a></h2>
-<p><code>0</code> is success, <code>2</code> is a usage error (scratchsmith refused the command line, or a value that it
-could parse in <code>scratchsmith.toml</code>), and <code>1</code> is any other failure.
+<p><code>0</code> is success. <code>2</code> is a usage error: scratchsmith refused the command line, or a value that it could parse in
+<code>scratchsmith.toml</code>, such as a label with no <code>=</code>. <code>1</code> is any other failure. That includes a <code>scratchsmith.toml</code>
+that does not load, such as one with an unknown key or a value of the wrong type.
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#exit-codes">COMPATIBILITY.md</a> has
 the full rule and its exceptions. The sections below have the special cases, which are part of the
 same contract. <a href="#history-of-the-exit-codes">History of the exit codes</a> has the fixes.</p>
@@ -2100,6 +2135,19 @@ skipped it, or it got no soname link, and with a loader for another architecture
 <code>ld.so.cache</code>. From 2.9.3, <code>pack</code> names the file and exits <code>1</code>. A file that you have no permission to
 read is still skipped, because <code>ldconfig</code> cannot read it either. This shipped as a fix under the
 wrong-exit-<code>0</code> rule.</p>
+</details>
+<details>
+<summary>
+<h3 id="up-to-293-a-package-database-that-could-not-be-read">Up to 2.9.3: a package database that could not be read<a class="headerlink" href="#up-to-293-a-package-database-that-could-not-be-read" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Up to 2.9.3, <code>pack</code> with <code>--packages image</code>, or with <code>--packages sbom</code> and <code>--sbom</code> or <code>--scan</code>, could
+exit <code>0</code> with no message although an error, for example of the disk, hid a package database. One example is a
+dpkg database beside an rpm one that <code>rpm</code> could read. The packages of the hidden one were then missing. From
+2.9.4, <code>pack</code> names the path and the error, and exits <code>1</code>. The default selection and <code>--packages report</code> still
+exit <code>0</code>, now with a warning. Each error counts, also "too many open files", except for a missing path, no
+permission, a name that is too long and links that form a loop. A hidden rpm database beside a dpkg one that
+<code>pack</code> reads changes nothing, because <code>pack</code> then reads only the dpkg one.
+This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
 <p>scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
@@ -2361,7 +2409,7 @@ certificates, so scratchsmith does not use the built-in ones there.</p>
 <h3 id="logins-and-token-servers">Logins and token servers<a class="headerlink" href="#logins-and-token-servers" title="Permanent link">&para;</a></h3>
 </summary>
 <p>Read this only if you run your own registry, or if an error names a realm or a token server. For a
-<code>401</code> or <code>403</code>, start with <a href="../usage/#the-pack-fails">Troubleshooting</a>.</p>
+<code>401</code> or <code>403</code>, start with <a href="../usage/#push-401">Troubleshooting</a>.</p>
 <p>A realm is the token server that a registry names for logins. A login stored as an identity
 token (<code>identitytoken</code> in the Docker config) is exchanged for an access token at that realm. A
 username and password are exchanged there too, if the registry asks for a token, as Docker Hub and

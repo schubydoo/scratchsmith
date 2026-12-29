@@ -1372,8 +1372,8 @@ a GitLab runner.</p>
 <li><code>--sbom</code> needs <code>syft</code> in the job image, and <code>--scan</code> needs <code>grype</code>.</li>
 <li>If the login file is missing, <code>pack</code> goes on with no login and no warning. If the file cannot be read or is
   not valid JSON, it warns and goes on. A registry that needs a login then refuses the push with the code <code>401</code>.</li>
-<li>For a registry whose certificate comes from a private CA, see
-  <a href="../reference/#registry-connections">Registry connections</a>.</li>
+<li>For a registry whose certificate comes from a private CA, set <code>SSL_CERT_FILE</code> to a file with that CA and
+  the public ones. <code>cosign</code> and <code>crane</code> read it too. See <a href="../reference/#registry-connections">Registry connections</a>.</li>
 </ul>
 <h4 id="sign-the-image-on-gitlabcom">Sign the image on gitlab.com<a class="headerlink" href="#sign-the-image-on-gitlabcom" title="Permanent link">&para;</a></h4>
 <p>cosign can sign with a token that GitLab gives to the job, so you need no key. Make three changes
@@ -1393,6 +1393,9 @@ to the job:</p>
    its digest.</p>
 </li>
 </ol>
+<p>If the signing fails, the tag is already in the registry. To add it only after the signature, use the last
+two commands of <a href="#sign-with-your-own-key">Sign with your own key</a>, without <code>COSIGN_KEY=cosign.key</code>. They need <code>jq</code>
+and <code>crane</code>, which <a href="#jenkins-and-others">the Jenkins section</a> installs.</p>
 <p>To check the signature, name the project, the CI file and the tag. This needs cosign on the machine that
 checks, in <a href="../verifying/#with-scratchsmith-verify">2.6.3 or newer</a>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>verify<span class="w"> </span>registry.gitlab.com/you/app@sha256:...<span class="w"> </span><span class="se">\</span>
@@ -1409,50 +1412,57 @@ from another repository or a child pipeline. On your own GitLab server, push wit
 <p>This script does all steps in a shell on Linux. It signs with <a href="#sign-with-your-own-key">your own key</a>, because
 many systems do not give a job the identity token that signing without a key needs. It pushes the image with
 no tag, signs it, and adds the tag last. So a failed signature leaves no tag. The script calls <code>cosign</code>
-itself. <code>--sign</code> with <code>COSIGN_KEY</code> works too, as the next section shows:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nb">set</span><span class="w"> </span>-eu
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="nb">set</span><span class="w"> </span>+x<span class="w">    </span><span class="c1"># Jenkins prints each command, and some of them hold the login</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="c1"># Set these in the job:</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="c1">#   SCRATCHSMITH_VERSION=v&lt;ver&gt;           the newest tag on the releases page</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="c1">#   REGISTRY=registry.example.com</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="c1">#   IMAGE=registry.example.com/you/app    with no tag</span>
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="c1">#   TAG=v1.0.0</span>
-<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="c1"># Take these from the credentials store:</span>
-<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="c1">#   REGISTRY_USER, REGISTRY_PASSWORD, SIGNING_KEY (the path of the key file), COSIGN_PASSWORD</span>
-<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>
-<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://raw.githubusercontent.com/schubydoo/scratchsmith/</span><span class="nv">$SCRATCHSMITH_VERSION</span><span class="s2">/install.sh"</span>
-<a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="nv">VERSION</span><span class="o">=</span><span class="s2">"</span><span class="nv">$SCRATCHSMITH_VERSION</span><span class="s2">"</span><span class="w"> </span><span class="nv">BIN_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/bin"</span><span class="w"> </span>bash<span class="w"> </span>install.sh
-<a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="nb">export</span><span class="w"> </span><span class="nv">PATH</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/bin:</span><span class="nv">$PATH</span><span class="s2">"</span>
-<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>
-<a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>make<span class="w">                                      </span><span class="c1"># build ./app here</span>
-<a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>
-<a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="nv">DOCKER_CONFIG</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span><span class="s2">"</span>
-<a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a><span class="nb">export</span><span class="w"> </span>DOCKER_CONFIG
-<a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a><span class="nb">trap</span><span class="w"> </span><span class="s1">'rm -rf "${DOCKER_CONFIG:?}"'</span><span class="w"> </span>EXIT
-<a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a><span class="nb">trap</span><span class="w"> </span><span class="s1">'exit 1'</span><span class="w"> </span>HUP<span class="w"> </span>INT<span class="w"> </span>TERM<span class="w">    </span><span class="c1"># without this, dash leaves the login behind if the job is aborted</span>
-<a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="nv">AUTH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span><span class="nb">printf</span><span class="w"> </span><span class="s1">'%s:%s'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY_USER</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY_PASSWORD</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span>-d<span class="w"> </span><span class="s1">'\n'</span><span class="k">)</span><span class="s2">"</span>
-<a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="nb">printf</span><span class="w"> </span><span class="s1">'{"auths":{"%s":{"auth":"%s"}}}'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$DOCKER_CONFIG</span><span class="s2">/config.json"</span>
-<a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a>
-<a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--push-untagged<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span>&gt;<span class="w"> </span>report.json
-<a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a><span class="nv">image</span><span class="o">=</span><span class="k">$(</span>jq<span class="w"> </span>-r<span class="w"> </span>.pushed<span class="w"> </span>report.json<span class="k">)</span>
-<a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a>cosign<span class="w"> </span>sign<span class="w"> </span>--yes<span class="w"> </span>--key<span class="w"> </span><span class="s2">"</span><span class="nv">$SIGNING_KEY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$image</span><span class="s2">"</span>
-<a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a>crane<span class="w"> </span>tag<span class="w"> </span><span class="s2">"</span><span class="nv">$image</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span>
+itself. <code>--sign</code> with <code>COSIGN_KEY</code> works too, as the next section shows.</p>
+<p>First install the tools. Debian has no package for <code>crane</code>, which adds the tag. As root in <code>debian:trixie</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>apt-get<span class="w"> </span>update
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>apt-get<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>--no-install-recommends<span class="w"> </span>ca-certificates<span class="w"> </span>curl<span class="w"> </span>gcc<span class="w"> </span>libc6-dev<span class="w"> </span>make<span class="w"> </span>jq<span class="w"> </span>cosign
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="nv">CRANE_VERSION</span><span class="o">=</span>vX.Y.Z<span class="w">    </span><span class="c1"># the newest tag on github.com/google/go-containerregistry/releases</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="nv">base</span><span class="o">=</span><span class="s2">"https://github.com/google/go-containerregistry/releases/download/</span><span class="nv">$CRANE_VERSION</span><span class="s2">"</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="nv">file</span><span class="o">=</span>go-containerregistry_Linux_x86_64.tar.gz<span class="w">    </span><span class="c1"># on arm64: go-containerregistry_Linux_arm64.tar.gz</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"</span><span class="nv">$base</span><span class="s2">/</span><span class="nv">$file</span><span class="s2">"</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"</span><span class="nv">$base</span><span class="s2">/checksums.txt"</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>sha256sum<span class="w"> </span>--ignore-missing<span class="w"> </span>--strict<span class="w"> </span>-c<span class="w"> </span>checksums.txt<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>tar<span class="w"> </span>-xzf<span class="w"> </span><span class="s2">"</span><span class="nv">$file</span><span class="s2">"</span><span class="w"> </span>-C<span class="w"> </span>/usr/local/bin<span class="w"> </span>crane
+</code></pre></div>
+<p>Another job image also needs the tools that the <a href="#gitlab-ci">GitLab section</a> lists. Then run the script:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nb">set</span><span class="w"> </span>-eu
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="nb">set</span><span class="w"> </span>+x<span class="w">    </span><span class="c1"># Jenkins prints each command, and some of them hold the login</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="c1"># Set these in the job:</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="c1">#   SCRATCHSMITH_VERSION=v&lt;ver&gt;           the newest tag on the releases page</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="c1">#   REGISTRY=registry.example.com</span>
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="c1">#   IMAGE=registry.example.com/you/app    with no tag</span>
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="c1">#   TAG=v1.0.0</span>
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="c1"># Take these from the credentials store:</span>
+<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="c1">#   REGISTRY_USER, REGISTRY_PASSWORD, SIGNING_KEY (the path of the key file), COSIGN_PASSWORD</span>
+<a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>
+<a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://raw.githubusercontent.com/schubydoo/scratchsmith/</span><span class="nv">$SCRATCHSMITH_VERSION</span><span class="s2">/install.sh"</span>
+<a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="nv">VERSION</span><span class="o">=</span><span class="s2">"</span><span class="nv">$SCRATCHSMITH_VERSION</span><span class="s2">"</span><span class="w"> </span><span class="nv">BIN_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/bin"</span><span class="w"> </span>bash<span class="w"> </span>install.sh
+<a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="nb">export</span><span class="w"> </span><span class="nv">PATH</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/bin:</span><span class="nv">$PATH</span><span class="s2">"</span>
+<a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>
+<a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a>make<span class="w">                                      </span><span class="c1"># build ./app here</span>
+<a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a>
+<a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a><span class="nv">DOCKER_CONFIG</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span><span class="s2">"</span>
+<a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a><span class="nb">export</span><span class="w"> </span>DOCKER_CONFIG
+<a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="nb">trap</span><span class="w"> </span><span class="s1">'rm -rf "${DOCKER_CONFIG:?}"'</span><span class="w"> </span>EXIT
+<a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a><span class="nb">trap</span><span class="w"> </span><span class="s1">'exit 1'</span><span class="w"> </span>HUP<span class="w"> </span>INT<span class="w"> </span>TERM<span class="w">    </span><span class="c1"># without this, dash leaves the login behind if the job is aborted</span>
+<a id="__codelineno-4-21" name="__codelineno-4-21" href="#__codelineno-4-21"></a><span class="nv">AUTH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span><span class="nb">printf</span><span class="w"> </span><span class="s1">'%s:%s'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY_USER</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY_PASSWORD</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span>-d<span class="w"> </span><span class="s1">'\n'</span><span class="k">)</span><span class="s2">"</span>
+<a id="__codelineno-4-22" name="__codelineno-4-22" href="#__codelineno-4-22"></a><span class="nb">printf</span><span class="w"> </span><span class="s1">'{"auths":{"%s":{"auth":"%s"}}}'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$DOCKER_CONFIG</span><span class="s2">/config.json"</span>
+<a id="__codelineno-4-23" name="__codelineno-4-23" href="#__codelineno-4-23"></a>
+<a id="__codelineno-4-24" name="__codelineno-4-24" href="#__codelineno-4-24"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--push-untagged<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span>&gt;<span class="w"> </span>report.json
+<a id="__codelineno-4-25" name="__codelineno-4-25" href="#__codelineno-4-25"></a><span class="nv">image</span><span class="o">=</span><span class="k">$(</span>jq<span class="w"> </span>-r<span class="w"> </span>.pushed<span class="w"> </span>report.json<span class="k">)</span>
+<a id="__codelineno-4-26" name="__codelineno-4-26" href="#__codelineno-4-26"></a>cosign<span class="w"> </span>sign<span class="w"> </span>--yes<span class="w"> </span>--key<span class="w"> </span><span class="s2">"</span><span class="nv">$SIGNING_KEY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$image</span><span class="s2">"</span>
+<a id="__codelineno-4-27" name="__codelineno-4-27" href="#__codelineno-4-27"></a>crane<span class="w"> </span>tag<span class="w"> </span><span class="s2">"</span><span class="nv">$image</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span>
 </code></pre></div>
 <ul>
-<li>Besides the tools of the GitLab job, the job needs <code>jq</code>, <code>cosign</code> and <code>crane</code>. In <code>debian:trixie</code>, install the
-  first two with <code>apt-get install -y jq cosign</code>. <code>crane</code> adds the tag in the registry. Debian has no package
-  for the program, so take it from the
-  <a href="https://github.com/google/go-containerregistry/releases">releases of go-containerregistry</a>.</li>
 <li>
 <p>In Jenkins, save the script as a file, such as <code>ci/pack.sh</code>. Set the first four variables in the job, and
   give the script the four secrets with <code>withCredentials</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">withCredentials</span><span class="o">([</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="n">usernamePassword</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'registry'</span><span class="o">,</span><span class="w"> </span><span class="nl">usernameVariable:</span><span class="w"> </span><span class="s1">'REGISTRY_USER'</span><span class="o">,</span><span class="w"> </span><span class="nl">passwordVariable:</span><span class="w"> </span><span class="s1">'REGISTRY_PASSWORD'</span><span class="o">),</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span><span class="n">file</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'cosign-key'</span><span class="o">,</span><span class="w"> </span><span class="nl">variable:</span><span class="w"> </span><span class="s1">'SIGNING_KEY'</span><span class="o">),</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">  </span><span class="n">string</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'cosign-password'</span><span class="o">,</span><span class="w"> </span><span class="nl">variable:</span><span class="w"> </span><span class="s1">'COSIGN_PASSWORD'</span><span class="o">)</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="o">])</span><span class="w"> </span><span class="o">{</span>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">  </span><span class="n">sh</span><span class="w"> </span><span class="s1">'sh ci/pack.sh'</span>
-<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="o">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">withCredentials</span><span class="o">([</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="n">usernamePassword</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'registry'</span><span class="o">,</span><span class="w"> </span><span class="nl">usernameVariable:</span><span class="w"> </span><span class="s1">'REGISTRY_USER'</span><span class="o">,</span><span class="w"> </span><span class="nl">passwordVariable:</span><span class="w"> </span><span class="s1">'REGISTRY_PASSWORD'</span><span class="o">),</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="n">file</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'cosign-key'</span><span class="o">,</span><span class="w"> </span><span class="nl">variable:</span><span class="w"> </span><span class="s1">'SIGNING_KEY'</span><span class="o">),</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="n">string</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'cosign-password'</span><span class="o">,</span><span class="w"> </span><span class="nl">variable:</span><span class="w"> </span><span class="s1">'COSIGN_PASSWORD'</span><span class="o">)</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="o">])</span><span class="w"> </span><span class="o">{</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="n">sh</span><span class="w"> </span><span class="s1">'sh ci/pack.sh'</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="o">}</span>
 </code></pre></div>
 <p>Your build also sees these secrets. If it runs code that you do not trust, build in an earlier step,
 outside <code>withCredentials</code>, and remove the <code>make</code> line of the script.</p>
@@ -1465,30 +1475,33 @@ outside <code>withCredentials</code>, and remove the <code>make</code> line of t
 <li>To push with no signature, replace the last four lines with
   <code>scratchsmith pack --push "$IMAGE:$TAG" ./app</code>.</li>
 </ul>
-<p>The script was tested in a <code>debian:trixie</code> container with a test registry, and with no entry in
-Sigstore's public log. The values for Docker Hub were tested with a local registry in its place. No
+<p>The install commands were tested on amd64. The script was tested in a <code>debian:trixie</code> container with a test
+registry, and with no entry in Sigstore's public log. The values for Docker Hub were tested with a local registry in its place. No
 Jenkins job and no push to Docker Hub was tested.</p>
 <h3 id="sign-with-your-own-key">Sign with your own key<a class="headerlink" href="#sign-with-your-own-key" title="Permanent link">&para;</a></h3>
 <p>If you have no key, make one on your own machine:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>cosign<span class="w"> </span>generate-key-pair
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>cosign<span class="w"> </span>generate-key-pair
 </code></pre></div>
 <p>It asks for a password and writes two files. <code>cosign.key</code> is the secret key for the job. <code>cosign.pub</code> is for
 everyone who checks the signature.</p>
 <p>Install <code>cosign</code> in the job. Name the key file in <code>COSIGN_KEY</code>, put its password in <code>COSIGN_PASSWORD</code>, and add
 <code>--sign</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nv">COSIGN_KEY</span><span class="o">=</span>cosign.key<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>registry.example.com/you/app:v1.0.0<span class="w"> </span>--sign<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">COSIGN_KEY</span><span class="o">=</span>cosign.key<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>registry.example.com/you/app:v1.0.0<span class="w"> </span>--sign<span class="w"> </span>./app
 </code></pre></div>
-<p>In GitLab, make a CI/CD variable <code>COSIGN_KEY</code> of the type File, and a masked variable <code>COSIGN_PASSWORD</code>:</p>
+<p>In GitLab, make a CI/CD variable <code>COSIGN_KEY</code> of the type File, and a masked variable <code>COSIGN_PASSWORD</code>. GitLab
+sets both in the job, so add only <code>--sign</code> to the command, with no <code>COSIGN_KEY=</code>:</p>
 <ul>
 <li>Protect both variables, so that only protected branches and tags get them. Protect the release tags too. On a
-  tag that is not protected, the job does not get the key. It then pushes the image, and the signing can fail.</li>
+  tag that is not protected, the job does not get the key. It then pushes the image, and the signing
+  can fail, after a wait of up to 10 minutes.</li>
 <li>Every command of the job sees both variables. So do not build code that you do not trust in it.</li>
 <li>Use scratchsmith v2.7.4 or later. An older <code>install.sh</code> also reads <code>COSIGN_KEY</code> and can refuse a good release.</li>
 </ul>
 <p>With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To
-add it only after the signature, use <code>jq</code> and <a href="#jenkins-and-others"><code>crane</code></a>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">COSIGN_KEY</span><span class="o">=</span>cosign.key<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>registry.example.com/you/app<span class="w"> </span>--push-untagged<span class="w"> </span>--sign<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span>&gt;<span class="w"> </span>report.json
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>crane<span class="w"> </span>tag<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>jq<span class="w"> </span>-r<span class="w"> </span>.signed<span class="w"> </span>report.json<span class="k">)</span><span class="s2">"</span><span class="w"> </span>v1.0.0
+add it only after the signature, use <code>jq</code> and <a href="#jenkins-and-others"><code>crane</code></a>. In GitLab, leave out
+<code>COSIGN_KEY=cosign.key</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nv">COSIGN_KEY</span><span class="o">=</span>cosign.key<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>registry.example.com/you/app<span class="w"> </span>--push-untagged<span class="w"> </span>--sign<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span>&gt;<span class="w"> </span>report.json
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>crane<span class="w"> </span>tag<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>jq<span class="w"> </span>-r<span class="w"> </span>.signed<span class="w"> </span>report.json<span class="k">)</span><span class="s2">"</span><span class="w"> </span>v1.0.0
 </code></pre></div>
 <p>The GitLab variables and this last form were not tested.</p>
 <p>By default, cosign also records the signature in Sigstore's public log. <a href="../usage/#push-without-a-tag">Push without a
@@ -1500,14 +1513,14 @@ It checks only a signature that carries an identity.</p>
 but not the libraries of your program. So use it for a static program, for one whose libraries the
 toolbox also has, or with <code>--sysroot</code>. Its entrypoint is <code>scratchsmith</code>, and a CI job runs a shell. So clear the entrypoint first. In
 GitLab:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nt">image</span><span class="p">:</span>
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/schubydoo/scratchsmith:&lt;ver&gt;-toolbox</span>
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span><span class="nt">entrypoint</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">""</span><span class="p p-Indicator">]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nt">image</span><span class="p">:</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/schubydoo/scratchsmith:&lt;ver&gt;-toolbox</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="nt">entrypoint</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">""</span><span class="p p-Indicator">]</span>
 </code></pre></div>
 <h2 id="pack-again-on-every-change">Pack again on every change<a class="headerlink" href="#pack-again-on-every-change" title="Permanent link">&para;</a></h2>
 <p>While you develop the program that you pack, <code>--watch</code> packs it again after each build. It
 packs one time, and then packs again each time the binary changes:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--watch<span class="w"> </span>./target/release/app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--watch<span class="w"> </span>./target/release/app
 </code></pre></div>
 <p>Scratchsmith looks at the binary two times each second. After a change, it waits until the file
 is the same on two looks in a row. That keeps most half-written binaries out. If the linker
@@ -1549,11 +1562,11 @@ the GitHub Action.</p>
 commands around <code>pack</code>: <code>pre-pack</code> before it, such as a build, and <code>post-pack</code> after it, such
 as a notice or an upload. Each command is a list that starts with the program, run with no
 shell, in the order the list gives:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
-<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>
-<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="k">[hooks]</span>
-<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
-<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">]]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>
+<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="k">[hooks]</span>
+<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
+<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">]]</span>
 </code></pre></div>
 <p>A config file with hooks makes this host run its commands. Pass <code>--config</code> only for a file you
 trust. In CI, do not pass it a file from a pull request you have not read.</p>
@@ -1583,9 +1596,10 @@ the archive, the signature and the smoke run.</p>
 <li><strong>In GitHub Actions.</strong> A workflow command in hook output does nothing, except a line that starts with
   <code>::add-mask::</code> (see <a href="#in-ci">Workflow commands</a>). Scratchsmith writes out its own earlier lines before it
   starts a hook, and the whole output of the hook before it goes on, however slow the reader is.
-  <code>timeout-secs</code> does not count the first wait. A process that the hook leaves running can keep that output
-  open. It then delays the pack by 5 to 10 seconds after the hook and, if it writes later, once more at the end
-  or before an archive on the same stream. To avoid this, send the output of that process to a file.</li>
+  <code>timeout-secs</code> does not count the first wait. If a hook leaves a process running, send the output of that
+  process to a file. Otherwise it can delay the pack by 5 to 10 seconds after the hook and, if it writes later,
+  <a href="#the-wait-at-the-end-of-a-run-and-a-lost-last-line">once more at the end</a> or before an archive on the same
+  stream.</li>
 <li><strong>Time.</strong> Each command may run for <code>timeout-secs</code> seconds, 600 by default. A command past its
   limit is killed with every process in its process group. A process that left the group, as with
   <code>setsid</code>, runs on. A signal to scratchsmith, such as Ctrl-C, acts on a hook as on
@@ -1729,7 +1743,7 @@ certificate store. It runs every subcommand that needs no external tool. That is
 <code>doctor</code> is the one that looks like an exception: it probes for each external tool and reports
 every one as missing, which is the right answer on an image that carries none.</p>
 <p><code>verify</code> does not run there, because it needs cosign. <code>pack</code> needs ldconfig for a dynamic glibc
-binary of the image's architecture, plus a container engine for the default sink and strip, syft or
+binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
 grype for the options that use them. So there it works only in simple cases, such as a static program
 with <code>--oci-archive</code> or <code>--push</code>. Add <code>--tmpfs /tmp</code> to <code>docker run</code>, because the image has no <code>/tmp</code>,
 and let the image's user, 65532, write to the directory of the archive. The <code>:toolbox</code> image below
@@ -1759,20 +1773,20 @@ The toolbox has no Go either, so <code>pack go</code> exits <code>1</code> there
 on a host with Go and pack its path, or run <code>pack go</code> on that host.</p>
 <p>The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
 and the docker CLI. So the toolbox images of two releases can hold different versions of a tool.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># Daemonless — no socket needed; write an OCI archive or push straight to a registry.</span>
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
-<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.docker:/docker:ro"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">DOCKER_CONFIG</span><span class="o">=</span>/docker<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1"># Daemonless — no socket needed; write an OCI archive or push straight to a registry.</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">  </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
+<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.docker:/docker:ro"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">DOCKER_CONFIG</span><span class="o">=</span>/docker<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
 </code></pre></div>
 <p>Inside the container, <code>pack</code> reads the program's loader and libraries from the toolbox image, not
 from your host. So these examples work as written for a static program, or for one whose
 libraries the toolbox also has. A dynamic program built on your host usually needs libraries that
 the toolbox lacks, and the pack fails with <code>unresolved dependencies</code>. Mount the host's root
 read-only and pack against it with <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>-v<span class="w"> </span>/:/host:ro<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>-v<span class="w"> </span>/:/host:ro<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
 </code></pre></div>
 <p>The image then gets the host's loader and libraries. To pack a program that is on the host but
 not under <code>/w</code>, name it under the mount, such as <code>/host/usr/bin/curl</code>. <code>--packages</code> still names no
@@ -1785,8 +1799,8 @@ credentials themselves. A credential helper on the host is not available inside 
 <p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The default sink loads into
 a container engine on the host, so mount its socket. That socket is <strong>root-equivalent on the
 host</strong>, so use it only where you trust the workflow:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>
 <p>Tags: <code>:toolbox</code> (the latest <code>vX.Y.Z</code> release), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its
 signature as the <a href="../verifying/#the-toolbox-image">verifying docs</a> show for the toolbox tags.</p>
@@ -1794,32 +1808,32 @@ signature as the <a href="../verifying/#the-toolbox-image">verifying docs</a> sh
 <p>A pack with <code>--oci-archive</code> or <code>--push</code> needs no root user, no capability and no container engine. Run
 these steps as a normal user, in an empty folder. They pack the host's <code>id</code>. For your own program, change
 the first line, and read the notes on libraries below.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nv">program</span><span class="o">=</span>/usr/bin/id
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="nv">name</span><span class="o">=</span><span class="k">$(</span>basename<span class="w"> </span><span class="s2">"</span><span class="nv">$program</span><span class="s2">"</span><span class="k">)</span>
-<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>mkdir<span class="w"> </span>out<span class="w"> </span>cache
-<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a>cp<span class="w"> </span><span class="s2">"</span><span class="nv">$program</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$name</span><span class="s2">"</span>
-<a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>limited<span class="o">()</span><span class="w"> </span><span class="o">{</span>
-<a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a><span class="w">  </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--read-only<span class="w"> </span>--cap-drop<span class="w"> </span>ALL<span class="w"> </span>--security-opt<span class="w"> </span>no-new-privileges<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="w">    </span>--user<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>id<span class="w"> </span>-u<span class="k">)</span><span class="s2">:</span><span class="k">$(</span>id<span class="w"> </span>-g<span class="k">)</span><span class="s2">"</span><span class="w"> </span>--tmpfs<span class="w"> </span>/tmp<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/</span><span class="nv">$name</span><span class="s2">:/</span><span class="nv">$name</span><span class="s2">:ro"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
-<a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a><span class="o">}</span>
-<a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a>
-<a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a><span class="c1"># Lint. The small release image has all that this needs.</span>
-<a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a>limited<span class="w"> </span>--network<span class="w"> </span>none<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:latest<span class="w"> </span>lint<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
-<a id="__codelineno-14-12" name="__codelineno-14-12" href="#__codelineno-14-12"></a>
-<a id="__codelineno-14-13" name="__codelineno-14-13" href="#__codelineno-14-13"></a><span class="c1"># Pack, write an SBOM and scan. The results are in out/.</span>
-<a id="__codelineno-14-14" name="__codelineno-14-14" href="#__codelineno-14-14"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-14-15" name="__codelineno-14-15" href="#__codelineno-14-15"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/out:/out"</span><span class="w"> </span>-w<span class="w"> </span>/out<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/cache:/cache"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">XDG_CACHE_HOME</span><span class="o">=</span>/cache<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-14-16" name="__codelineno-14-16" href="#__codelineno-14-16"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-14-17" name="__codelineno-14-17" href="#__codelineno-14-17"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>--sbom<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
-<a id="__codelineno-14-18" name="__codelineno-14-18" href="#__codelineno-14-18"></a>
-<a id="__codelineno-14-19" name="__codelineno-14-19" href="#__codelineno-14-19"></a><span class="c1"># Push to a test registry on this host, and run the result.</span>
-<a id="__codelineno-14-20" name="__codelineno-14-20" href="#__codelineno-14-20"></a>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--rm<span class="w"> </span>--name<span class="w"> </span>test-registry<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:5000:5000<span class="w"> </span>registry:3
-<a id="__codelineno-14-21" name="__codelineno-14-21" href="#__codelineno-14-21"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-14-22" name="__codelineno-14-22" href="#__codelineno-14-22"></a><span class="w">  </span>--network<span class="w"> </span>container:test-registry<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-14-23" name="__codelineno-14-23" href="#__codelineno-14-23"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-14-24" name="__codelineno-14-24" href="#__codelineno-14-24"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--push<span class="w"> </span>localhost:5000/app:1.0<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
-<a id="__codelineno-14-25" name="__codelineno-14-25" href="#__codelineno-14-25"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--pull<span class="w"> </span>always<span class="w"> </span>localhost:5000/app:1.0
-<a id="__codelineno-14-26" name="__codelineno-14-26" href="#__codelineno-14-26"></a>docker<span class="w"> </span>stop<span class="w"> </span>test-registry
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="nv">program</span><span class="o">=</span>/usr/bin/id
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="nv">name</span><span class="o">=</span><span class="k">$(</span>basename<span class="w"> </span><span class="s2">"</span><span class="nv">$program</span><span class="s2">"</span><span class="k">)</span>
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>mkdir<span class="w"> </span>out<span class="w"> </span>cache
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a>cp<span class="w"> </span><span class="s2">"</span><span class="nv">$program</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>limited<span class="o">()</span><span class="w"> </span><span class="o">{</span>
+<a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a><span class="w">  </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--read-only<span class="w"> </span>--cap-drop<span class="w"> </span>ALL<span class="w"> </span>--security-opt<span class="w"> </span>no-new-privileges<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="w">    </span>--user<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>id<span class="w"> </span>-u<span class="k">)</span><span class="s2">:</span><span class="k">$(</span>id<span class="w"> </span>-g<span class="k">)</span><span class="s2">"</span><span class="w"> </span>--tmpfs<span class="w"> </span>/tmp<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/</span><span class="nv">$name</span><span class="s2">:/</span><span class="nv">$name</span><span class="s2">:ro"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
+<a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a><span class="o">}</span>
+<a id="__codelineno-15-9" name="__codelineno-15-9" href="#__codelineno-15-9"></a>
+<a id="__codelineno-15-10" name="__codelineno-15-10" href="#__codelineno-15-10"></a><span class="c1"># Lint. The small release image has all that this needs.</span>
+<a id="__codelineno-15-11" name="__codelineno-15-11" href="#__codelineno-15-11"></a>limited<span class="w"> </span>--network<span class="w"> </span>none<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:latest<span class="w"> </span>lint<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-15-12" name="__codelineno-15-12" href="#__codelineno-15-12"></a>
+<a id="__codelineno-15-13" name="__codelineno-15-13" href="#__codelineno-15-13"></a><span class="c1"># Pack, write an SBOM and scan. The results are in out/.</span>
+<a id="__codelineno-15-14" name="__codelineno-15-14" href="#__codelineno-15-14"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-15" name="__codelineno-15-15" href="#__codelineno-15-15"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/out:/out"</span><span class="w"> </span>-w<span class="w"> </span>/out<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/cache:/cache"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">XDG_CACHE_HOME</span><span class="o">=</span>/cache<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-16" name="__codelineno-15-16" href="#__codelineno-15-16"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-17" name="__codelineno-15-17" href="#__codelineno-15-17"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>--sbom<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-15-18" name="__codelineno-15-18" href="#__codelineno-15-18"></a>
+<a id="__codelineno-15-19" name="__codelineno-15-19" href="#__codelineno-15-19"></a><span class="c1"># Push to a test registry on this host, and run the result.</span>
+<a id="__codelineno-15-20" name="__codelineno-15-20" href="#__codelineno-15-20"></a>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--rm<span class="w"> </span>--name<span class="w"> </span>test-registry<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:5000:5000<span class="w"> </span>registry:3
+<a id="__codelineno-15-21" name="__codelineno-15-21" href="#__codelineno-15-21"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-22" name="__codelineno-15-22" href="#__codelineno-15-22"></a><span class="w">  </span>--network<span class="w"> </span>container:test-registry<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-23" name="__codelineno-15-23" href="#__codelineno-15-23"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-24" name="__codelineno-15-24" href="#__codelineno-15-24"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--push<span class="w"> </span>localhost:5000/app:1.0<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-15-25" name="__codelineno-15-25" href="#__codelineno-15-25"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--pull<span class="w"> </span>always<span class="w"> </span>localhost:5000/app:1.0
+<a id="__codelineno-15-26" name="__codelineno-15-26" href="#__codelineno-15-26"></a>docker<span class="w"> </span>stop<span class="w"> </span>test-registry
 </code></pre></div>
 <table>
 <thead>
@@ -1876,9 +1890,9 @@ the first line, and read the notes on libraries below.</p>
 </ul>
 <p><code>--smoke</code> runs the packed image, so it needs a container engine. Give it the socket and the socket's group.
 This command also leaves the image in the engine, here <code>scratchsmith/id:packed</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span>--network<span class="w"> </span>none<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>--group-add<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>stat<span class="w"> </span>-c<span class="w"> </span>%g<span class="w"> </span>/var/run/docker.sock<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--smoke<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span>--network<span class="w"> </span>none<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>--group-add<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>stat<span class="w"> </span>-c<span class="w"> </span>%g<span class="w"> </span>/var/run/docker.sock<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--smoke<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
 </code></pre></div>
 <p>⚠️ <strong>The socket gives away all that the options took.</strong> A process that can reach it can start a
 privileged container with the host's disk mounted, so with a normal (not rootless) engine it is root on

@@ -1295,7 +1295,8 @@ search, such as one for an entry that the loader does not search, are on standar
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules
-under its payload sizes (<code>size.entries</code> in <code>--format json</code>).</p>
+under its payload sizes (<code>size.entries</code> in <code>--format json</code>). With glibc before 2.34, the entry of
+<code>libresolv</code> is its versioned file, such as <code>libresolv-2.27.so</code>, if the program needs that library.</p>
 <details>
 <summary>
 <h3 id="the-graph-json-report">The <code>graph</code> JSON report<a class="headerlink" href="#the-graph-json-report" title="Permanent link">&para;</a></h3>
@@ -1357,8 +1358,9 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 <li>For a glibc program with <code>--sysroot</code>: a search path entry
   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">through a file</a> that a library is found by.</li>
 <li>For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
-  type, all in one line. This comes only if a library of the program is missing or refused with the copies that
-  the loader takes.</li>
+  type, all in one line that names at most 16 of them and what is missing or refused. This comes only if a library
+  of the program is missing or refused with the copies that the loader takes. A line of the same kind says that
+  Scratchsmith keeps an older value for <code>$LIB</code>.</li>
 <li>With <code>--sysroot</code>: a needed name, or the loader path of a glibc program, that ends in <code>/</code> or <code>/.</code> after a file.
   No loader opens such a path.</li>
 <li>For a musl program: a library that its loader can miss. The loader reads <code>$ORIGIN</code> as another directory, cannot
@@ -1367,8 +1369,11 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 <p>A line that names 3.0 is a <a href="../deprecations/#deprecated-input-shapes">deprecation</a>, and <code>graph</code> prints it on
 standard error too.</p>
 <p>Some lines are only on standard error, and in no field: the <code>note:</code> lines that are only about a
-missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
-a <code>DT_AUDIT</code>, <code>DT_DEPAUDIT</code>, <code>DT_FILTER</code> or <code>DT_AUXILIARY</code> entry.</p>
+missing library, the warning about a relative loader path, the warning about a path that cannot be read, and the
+warnings about libraries that a file names in a <code>DT_AUDIT</code>, <code>DT_DEPAUDIT</code>, <code>DT_FILTER</code> or <code>DT_AUXILIARY</code> entry.</p>
+<p>Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
+more line says how many are left out. Many lines about one thing hide no line about another. The fields
+<code>warnings</code> and <code>notes</code> still hold all of their own lines.</p>
 <p>Each node has these fields:</p>
 <table>
 <thead>
@@ -1416,6 +1421,8 @@ or after the subcommand:</p>
 <li>with <code>--sysroot</code>: that a file outside the root is not taken</li>
 <li>that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the <code>--include</code> libraries together with the program</li>
+<li>for a glibc program: that a library is missing or refused, so that the search starts again with
+  <a href="../architecture/#resolve">the copies that an older release took</a></li>
 <li>for <code>pack</code>: the binary, interpreter, libraries and name-service files it stages</li>
 <li>for <code>pack</code> with <code>--add-binary</code>: that a search for a library as one program opens it starts. The
   image does not always get what such a search finds.</li>
@@ -1436,11 +1443,14 @@ or after the subcommand:</p>
 prints only JSON. The wording of the <code>verbose:</code> lines is for reading, not parsing, and can change
 in any release.</p>
 <h2 id="diff-two-builds">Diff two builds<a class="headerlink" href="#diff-two-builds" title="Permanent link">&para;</a></h2>
-<p>To catch image drift, stage two builds and compare their rootfs directories:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>old<span class="w"> </span>./app-v1
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>new<span class="w"> </span>./app-v2
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>old<span class="w"> </span>new<span class="w">              </span><span class="c1"># files added, removed, changed, mode changes, size delta</span>
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>--exit-code<span class="w"> </span>old<span class="w"> </span>new<span class="w">  </span><span class="c1"># exit non-zero on any difference (a CI gate)</span>
+<p>To catch image drift, stage a program before and after you build it again, and compare the rootfs
+directories. Pack the same path both times. The program keeps its path in the image, so two builds with
+two paths always differ:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>old<span class="w"> </span>./app
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>make<span class="w"> </span>app<span class="w">                               </span><span class="c1"># or another command that builds ./app again</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>new<span class="w"> </span>./app
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>old<span class="w"> </span>new<span class="w">              </span><span class="c1"># files added, removed, changed, mode changes, size delta</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>--exit-code<span class="w"> </span>old<span class="w"> </span>new<span class="w">  </span><span class="c1"># exit non-zero on any difference (a CI gate)</span>
 </code></pre></div>
 <p>With <code>--exit-code</code>, <code>diff</code> exits <code>1</code> if the trees differ. It also exits <code>1</code> if it cannot read a
 directory. The report is on standard output only in the first case.</p>
@@ -1514,7 +1524,7 @@ the text output, and the JSON report tells them apart in <code>escaped_paths</co
 </tr>
 <tr>
 <td><code>dirs_added</code>, <code>dirs_removed</code></td>
-<td>The empty directories</td>
+<td>The paths of the added and of the removed empty directories</td>
 </tr>
 <tr>
 <td><code>escaped_paths</code></td>

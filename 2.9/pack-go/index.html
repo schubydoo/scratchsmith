@@ -1126,7 +1126,8 @@ the image gets the libc of the host where you run <code>pack</code>:</p>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>
 <p>If the program connects over TLS, add
-<a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a>.</p>
+<a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a>. For a smaller image, see
+<a href="../configure-image/#make-the-image-smaller">Make the image smaller</a>.</p>
 <h2 id="fetch-and-pack-a-go-module">Fetch and pack a Go module<a class="headerlink" href="#fetch-and-pack-a-go-module" title="Permanent link">&para;</a></h2>
 <p>For a published program, you need no copy of the code. <code>pack go &lt;package&gt;@&lt;version&gt;</code> builds it from its
 module with your Go toolchain, then packs it like any other binary. Name the package and an exact version:</p>
@@ -1255,6 +1256,7 @@ Since no toolchain is downloaded, a module that needs a newer Go than yours fail
 </ul>
 </details>
 <h3 id="build-with-cgo">Build with cgo<a class="headerlink" href="#build-with-cgo" title="Permanent link">&para;</a></h3>
+<p>For your own code, see <a href="#pack-your-own-go-code">Pack your own Go code</a>.</p>
 <p>A Go program that uses cgo links against the host's libc, glibc on most hosts. It uses cgo for
 the libc's DNS resolver (and NSS on glibc), for user lookups, or for other C code. That is the
 program an image for static programs cannot run, and the one scratchsmith is built for.
