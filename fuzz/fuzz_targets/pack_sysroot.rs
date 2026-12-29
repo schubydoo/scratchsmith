@@ -91,8 +91,7 @@ const DIRS: [&str; 7] = [
 ];
 // A folder that no entry of a list can spell, except where the resolver reads a whole string as one.
 const COLON_DIR: &str = "opt/x:y";
-// Three of them cannot be pasted, or only in quotes. The last two cannot either, and the loader reads both
-// numbers as 1.
+// The last five cannot be pasted, or only in quotes. The loader reads the numbers of the last two as 1.
 const NAMES: [&str; 9] = [
     "liba.so.1",
     "libb.so.1",

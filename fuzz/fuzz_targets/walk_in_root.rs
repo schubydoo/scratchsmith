@@ -36,7 +36,8 @@ enum Kind {
     Dir,
     File,
     // `absolute` starts the value with `/`; `host` with the host tree's real path, from `/` or, without
-    // `absolute`, from the folder above. The root lacks that path, and only the first form leads to it.
+    // `absolute`, from the folder above. The root lacks that path. On its own, only the first form leads to
+    // it. After an absolute link, `only_on_host` can name it for the second too.
     Link {
         absolute: bool,
         host: bool,

@@ -542,7 +542,7 @@ fn check_host_cache(root: &Path, conf: &[PathBuf], machine: u16, tree: &Tree) ->
         .collect();
     let types = &tree.types[..tree.types.len().min(16)];
     let before = links_of(root);
-    // No field of its own, so that an older input still gives the same tree.
+    // No field of its own, so that the bytes of an older input still fill the same fields.
     let extended = tree.before.len() % 2 == 1;
     let extend = |cache| {
         if extended {
