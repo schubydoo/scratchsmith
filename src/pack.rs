@@ -2755,6 +2755,10 @@ mod tests {
         object_of(&res, &lib);
     }
 
+    fn line(text: &str) -> resolver::Line {
+        resolver::Line::new("a test", text.to_string())
+    }
+
     #[test]
     fn an_added_binarys_libraries_join_the_resolution_once() {
         let lib = |soname: &str, path: &str| resolver::ResolvedLib {
@@ -2772,7 +2776,7 @@ mod tests {
                 lib("libtinfo.so.6", "/lib/libtinfo.so.6"),
             ],
             missing: vec!["libgone.so.1".to_string(), "libnew.so.2".to_string()],
-            notes: vec!["a note".to_string()],
+            notes: vec![line("a note")],
             ..Default::default()
         };
         into.merge(theirs);
@@ -2796,15 +2800,15 @@ mod tests {
         };
         let mut into = resolver::Resolution {
             edges: vec![edge("/bin/main", "libc.so.6")],
-            hints: vec!["our hint".to_string()],
-            arch_warnings: vec!["our warning".to_string()],
+            hints: vec![line("our hint")],
+            arch_warnings: vec![line("our warning")],
             elf_types: [(PathBuf::from("/lib/libshared.so.1"), 3)].into(),
             ..Default::default()
         };
         let theirs = resolver::Resolution {
             edges: vec![edge("/bin/added", "libz.so.1")],
-            hints: vec!["their hint".to_string()],
-            arch_warnings: vec!["their warning".to_string()],
+            hints: vec![line("their hint")],
+            arch_warnings: vec![line("their warning")],
             elf_types: [
                 (PathBuf::from("/lib/libshared.so.1"), 2),
                 (PathBuf::from("/lib/libz.so.1"), 3),
@@ -4168,7 +4172,12 @@ mod tests {
             let (start, _) = read_binary(&program, &program, &opts).unwrap();
             let there = ["../../lib/libthere.so".to_owned()];
             let walked = resolver::resolve_start(&start, &opts.sysroot(), &there).unwrap();
-            let hint = walked.hints.join(" ");
+            let hint = walked
+                .hints
+                .iter()
+                .map(|hint| &**hint)
+                .collect::<Vec<_>>()
+                .join(" ");
             assert!(hint.contains("Write an absolute path"), "{n}: {hint}");
             assert_eq!(hint.contains("in the --sysroot root"), n == 1, "{hint}");
             if n == 1 {

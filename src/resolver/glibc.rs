@@ -22,9 +22,9 @@ use super::{
     keep_new, last_list, lib_values, load_interpreter, loaded_at_start, loader_takes,
     names_platform, names_token, push_unique, real_in, refuse_unless_library,
     refuse_unless_regular, search_entries, slash_warnings, surely_lacks, walk_real, DepEdge,
-    ElfInfo, Entries, Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks,
+    ElfInfo, Entries, Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line,
     LinkInfoSource, Order, Origin, Resolution, ResolvedLib, RpathLink, RpathView, SearchDir,
-    SearchPath, Sysroot, WalkItem, Way, Which, GLIBC_HWCAPS, PATH_MAX, REFUSED_LIBRARY,
+    SearchPath, Sysroot, WalkItem, Way, Which, GLIBC_HWCAPS, OTHER_ARCH, PATH_MAX, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use crate::ldcache::cached_name;
@@ -192,6 +192,10 @@ pub(super) fn walk_glibc(
         let walked = round.walked.as_ref();
         walked.is_ok_and(|(resolution, _)| resolution.missing.is_empty())
     };
+    // 2.9.3 gave its report also with a library missing, and not an error.
+    let reports_again = |rules, first: &Round, again: &Round| {
+        rules == Rules::Of293 && first.walked.is_err() && again.walked.is_ok()
+    };
     let mut round = walk(Rules::Loader, "")?;
     // A program that one of these releases could pack must pack within 2.x (COMPATIBILITY.md).
     let mut differs = round.differs;
@@ -209,7 +213,7 @@ pub(super) fn walk_glibc(
         }
         let again = walk(rules, why)?;
         differs = differs.or(again.differs);
-        if found_all(&again) {
+        if found_all(&again) || reports_again(rules, &round, &again) {
             round = again;
         }
     }
@@ -561,10 +565,10 @@ struct GlibcWalk<'a> {
     // (decision-019: no behavior change).
     gaps: Vec<(Gap, Vec<GapLib>)>,
     // A library that ships while ld.so loads another copy on some Intel CPUs (decision-018).
-    cpu_notes: Vec<String>,
+    cpu_notes: Vec<Line>,
     // A library that ships as its baseline build while ld.so loads a glibc-hwcaps copy on a
     // newer CPU (decision-036).
-    hwcaps_notes: Vec<String>,
+    hwcaps_notes: Vec<Line>,
     // In the order the walk found them.
     misfits: Vec<GlibcMisfit>,
     // The first copies that the rules of an older release keep, for `kept_warning`, and the name and path
@@ -765,7 +769,7 @@ struct Pick {
     // Each copy of another arch, byte order or ARM float type that the search passed over.
     skipped: Vec<PathBuf>,
     // Why ldconfig would not cache a copy in a whole-string dir.
-    not_cached: Vec<String>,
+    not_cached: Vec<Line>,
     // Each copy outside the root that the search may not take.
     refused: Vec<Refused>,
 }
@@ -1318,7 +1322,7 @@ impl<'a> GlibcWalk<'a> {
         // When every copy is of another arch, the first stays the pick, as before, and a
         // warning says the image cannot load it: refusing would fail a pack that passes.
         // A copy of another byte order or ARM float type is skipped too, but with no warning unless
-        // `Rules::Of292` keeps it.
+        // `Rules::Of293` or `Rules::Of292` keeps it.
         let has_arch = |path: &Path| arch_fits(source, root, path, root_info);
         let fits = |path: &Path| {
             if rules >= Rules::Of292 {
@@ -1622,7 +1626,7 @@ impl<'a> GlibcWalk<'a> {
     // The warning for each library of another arch, which 3.0 refuses. A root with no loader is a
     // static program, which loads only an `--include` library, or a library that a program opens after
     // its start, such as an `--add-binary` one. So nothing it needs stops the start.
-    fn arch_warnings(&self) -> Vec<String> {
+    fn arch_warnings(&self) -> Vec<Line> {
         if self.misfits.is_empty() {
             return Vec::new();
         }
@@ -1642,7 +1646,7 @@ impl<'a> GlibcWalk<'a> {
                 "{}, so the loader will not load it and the program {effect}. {REFUSED_LIBRARY} {}",
                 misfit.found, misfit.advice
             );
-            push_unique(&mut warnings, warning);
+            push_unique(&mut warnings, Line::new(OTHER_ARCH, warning));
         }
         warnings
     }
@@ -1653,7 +1657,7 @@ impl<'a> GlibcWalk<'a> {
         object: &GlibcObject,
         declared: bool,
         soname: &str,
-        not_cached: Vec<String>,
+        not_cached: Vec<Line>,
     ) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let mut hints = not_cached;
@@ -1664,7 +1668,8 @@ impl<'a> GlibcWalk<'a> {
         hints.extend(
             refused
                 .next()
-                .map(|refused| refused.hint(self.root_path, None)),
+                .map(|refused| refused.hint(self.root_path, None))
+                .map(|hint| Line::new("a file outside the --sysroot root", hint)),
         );
         hints.extend(cpu_copy_hints(
             soname,
@@ -1681,11 +1686,12 @@ impl<'a> GlibcWalk<'a> {
             } else {
                 " Give --include a path with no token."
             };
-            hints.push(format!(
+            let hint = format!(
                 "ld.so expands the token in the name `{}`. Scratchsmith expands only a `$ORIGIN/` \
                  at the start of a name, and no other token after it.{fix}",
                 escape_for_display(soname)
-            ));
+            );
+            hints.push(Line::new("a needed name with a token", hint));
         }
         let built = from_build(&self.resolution.build_includes, soname, declared);
         hints.extend(built.iter().map(|_| build_include_hint(soname, root)));
@@ -1715,14 +1721,15 @@ impl<'a> GlibcWalk<'a> {
             });
             if let Some(hit) = probe {
                 let dir = hit.parent().unwrap_or(Path::new("/"));
-                hints.push(format!(
+                let hint = format!(
                     "`{}` is in {}, an RPATH that {} inherits from a parent. {2} \
                      has RUNPATH, so the loader does not search an inherited RPATH \
                      for it. Give {2} a RUNPATH that lists {1}.",
                     escape_for_display(soname),
                     printable(dir),
                     printable(&object.obj_path)
-                ));
+                );
+                hints.push(Line::new("an RPATH that a RUNPATH hides", hint));
             }
         }
         for hint in hints {
@@ -1770,7 +1777,7 @@ impl<'a> GlibcWalk<'a> {
                 default_dirs,
                 source,
             ) {
-                push_unique(&mut self.cpu_notes, note);
+                push_unique(&mut self.cpu_notes, Line::new("a copy for some CPUs", note));
             }
             let at = HwcapsAt {
                 source,
@@ -1779,7 +1786,10 @@ impl<'a> GlibcWalk<'a> {
             };
             let searched = self.searched(object, &names);
             if let Some(note) = hwcaps_note(soname, hit, searched, &at) {
-                push_unique(&mut self.hwcaps_notes, note);
+                push_unique(
+                    &mut self.hwcaps_notes,
+                    Line::new("a glibc-hwcaps copy", note),
+                );
             }
         }
         self.log(|| {
@@ -1931,8 +1941,11 @@ impl<'a> GlibcWalk<'a> {
     fn finish(self) -> Resolution {
         let mut arch_warnings = self.arch_warnings();
         let deprecated = arch_warnings.clone();
-        arch_warnings.extend(self.passed_warnings());
-        arch_warnings.extend(self.kept_warning());
+        let passed = self.passed_warnings();
+        arch_warnings
+            .extend(passed.map(|text| Line::new("a file outside the --sysroot root", text)));
+        let kept = self.kept_warning();
+        arch_warnings.extend(kept.map(|text| Line::new("copies that the loader skips", text)));
         let mut resolution = self.resolution;
         keep_new(&mut resolution.missing, 0, &mut HashSet::new());
         resolution.deprecated = deprecated;
@@ -1946,8 +1959,10 @@ impl<'a> GlibcWalk<'a> {
         for (gap, sonames) in &self.gaps {
             let note = gap.note(sonames);
             if gap.kind == GapKind::ThroughFile {
+                let note = Line::new("a search path entry through a file", note);
                 resolution.arch_warnings.push(note);
             } else {
+                let note = Line::new("a search path entry that the loader does not search", note);
                 resolution.notes.push(note);
             }
         }
@@ -2001,14 +2016,16 @@ pub(super) fn find_cached(
         };
         // ld.so cannot find this copy, so the walk does not take it from this directory.
         source.release(root, &candidate);
-        not_taken.hints.push(format!(
+        let hint = format!(
             "`{}` is in {}, a directory whose name holds ':'. ld.so splits RPATH and RUNPATH on \
              ':', so only the image's ld.so.cache can find it there, and ldconfig does not cache \
              it under that name: {why}. Move the library to a directory with no ':' in its \
              name, and list that directory in RUNPATH.",
             escape_for_display(soname),
             printable(candidate.parent().unwrap_or(Path::new("/")))
-        ));
+        );
+        let hint = Line::new("a directory whose name holds ':'", hint);
+        not_taken.hints.push(hint);
     }
     None
 }
@@ -2017,7 +2034,7 @@ pub(super) fn find_cached(
 #[derive(Default)]
 pub(super) struct NotTaken {
     // Why ldconfig would not cache a copy.
-    pub(super) hints: Vec<String>,
+    pub(super) hints: Vec<Line>,
     // Each copy that does not fit the binary, in the order of the search.
     skipped: Vec<PathBuf>,
     // Those of `skipped` that `find_cached` took up to 2.9.2.

@@ -84,7 +84,9 @@ the same between releases. Four of its rules matter for a script:
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
   such as those of a `--smoke` run, those about the `--output` directory, the one about too little
-  room for syft and grype, and some deprecations.
+  room for syft and grype, and some deprecations. As for
+  [`graph`](inspect.md#the-graph-json-report), standard error gets about 256 KiB of the warnings
+  about one thing, and then a line with the number of the others.
 - `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
   run, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.

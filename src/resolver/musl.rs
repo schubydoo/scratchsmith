@@ -8,8 +8,8 @@ use super::{
     load_interpreter, loaded_at_start, locate, lookups_max, names_of, names_token, open_dir,
     open_flags_in, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
     slash_warnings, started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo, Folders,
-    GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, RealDir, Resolution, ResolvedLib,
-    RpathView, StartFile, Sysroot, WalkItem, Way, REFUSED_LIBRARY,
+    GoblinSource, Hit, Libc, Line, LinkInfoSource, OnceSource, Order, RealDir, Resolution,
+    ResolvedLib, RpathView, StartFile, Sysroot, WalkItem, Way, OTHER_ARCH, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -238,22 +238,20 @@ fn musl_object_dirs(
     origin_dir: &Path,
     opened: &Path,
     root: &Path,
-    notes: &mut Vec<String>,
+    notes: &mut Vec<Line>,
 ) -> OwnPath {
     let Some(raw) = last_list(musl_lists(obj)).first() else {
         return OwnPath::default();
     };
     if let Some(token) = other_token(raw) {
-        push_unique(
-            notes,
-            format!(
-                "musl ignores the search path \"{}\" in {}, because it holds {}. Only \
-                 $ORIGIN is expanded.",
-                escape_for_display(raw),
-                printable(obj_path),
-                escape_for_display(token)
-            ),
+        let note = format!(
+            "musl ignores the search path \"{}\" in {}, because it holds {}. Only \
+             $ORIGIN is expanded.",
+            escape_for_display(raw),
+            printable(obj_path),
+            escape_for_display(token)
         );
+        push_unique(notes, Line::new("a search path that musl ignores", note));
         return OwnPath::default();
     }
     OwnPath {
@@ -1616,6 +1614,7 @@ impl<'a> MuslWalk<'a> {
                  written. {fix}",
                 escape_for_display(name)
             );
+            let hint = Line::new("a needed name with a token", hint);
             push_unique(&mut self.resolution.hints, hint);
         }
         let lists = object.for_children.lists();
@@ -1627,6 +1626,7 @@ impl<'a> MuslWalk<'a> {
                 "an entry of the search path in {} {why} {ENTRY_MAX} bytes.",
                 printable(&path.object)
             );
+            let hint = Line::new("a search path entry that is too long", hint);
             push_unique(&mut self.resolution.hints, hint);
         }
         if from_build(&self.resolution.build_includes, name, declared).is_some() {
@@ -1767,7 +1767,7 @@ impl<'a> MuslWalk<'a> {
     // refused, crash as it loads, or load and crash when called. Measured with musl 1.2.5 and
     // 1.2.6 on Alpine 3.21 and 3.25. It says "the program", not "the image", as the root can be an
     // `--add-binary` program.
-    fn arch_warnings(&self) -> Vec<String> {
+    fn arch_warnings(&self) -> Vec<Line> {
         if self.misfits.is_empty() {
             return Vec::new();
         }
@@ -1797,7 +1797,8 @@ impl<'a> MuslWalk<'a> {
                 misfit.found, misfit.advice
             )
         };
-        self.misfits.iter().map(warning).collect()
+        let warnings = self.misfits.iter().map(warning);
+        warnings.map(|text| Line::new(OTHER_ARCH, text)).collect()
     }
 
     fn finish(mut self) -> (Resolution, MuslLoaded) {
@@ -1810,7 +1811,8 @@ impl<'a> MuslWalk<'a> {
             dirs.any(|dir| dir.as_os_str().len() <= held.max && held.dirs.contains(dir))
         };
         let misread = self.misread.iter().filter(|held| !is_found(held));
-        let warnings = misread.map(|held| held.warning.clone());
+        let about = "a library that musl can miss, which 3.0 can refuse,";
+        let warnings = misread.map(|held| Line::new(about, held.warning.clone()));
         self.resolution.arch_warnings.extend(warnings);
         // 3.0 refuses both kinds: a library of another arch, and one that musl does not find.
         self.resolution

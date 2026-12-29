@@ -98,9 +98,10 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   warn that the loader will not load it. [3.0 refuses the file](deprecations.md#library-of-another-architecture).
   The search also skips a library of the other byte order or, for a 32-bit ARM binary, of the other float
   type (hard or soft), as the `ld.so` of Debian does. If there is no better copy, that file stages with
-  no warning. If a library of the binary is missing or refused with the better copies, and all are found
-  with the first files, the first file of every such library stages, with a warning that names what is
-  missing or refused. An ARM library that names no float type fits both.
+  no warning. If a library of the binary is missing or refused with the better copies, Scratchsmith goes back
+  to the first files, first only for `--include` libraries in a directory with `:` in its name and for
+  [`$LIB`](#the-value-of-lib), then for every such library. It keeps them if all libraries are then found, with
+  a warning that names what is missing or refused. An ARM library that names no float type fits both.
 - **A file that cannot be read.** The search takes a path that it cannot read for a missing one. If the
   cause is an error such as one of the disk, `pack` and `graph` warn on stderr, once for each kind of
   error, because the image can then lack a file.
@@ -202,8 +203,12 @@ it.
 
 `$LIB` is a token for the library directory of glibc. It takes the value that the glibc in the host
 root (or the `--sysroot` root) uses. Scratchsmith reads it from the directory where the first
-`libc.so.6` of the binary's architecture sits, without a leading `usr/`. That is
+`libc.so.6` that fits the binary sits, without a leading `usr/`. That is
 `lib/x86_64-linux-gnu` on Debian and Ubuntu, `lib64` on Fedora, and `lib` on Arch.
+
+A `libc.so.6` fits if it has the binary's architecture, byte order and, for a 32-bit ARM binary, float type.
+If none does, the first one of the architecture counts. It also counts, with a warning, if a library is
+missing or refused with the value of the one that fits, and all are found with this one.
 
 If the old fixed value, `lib64` (`lib` for a 32-bit binary), differs, it is searched next. So a
 library found there before still resolves. A string that holds `:`, tried whole, uses the glibc value

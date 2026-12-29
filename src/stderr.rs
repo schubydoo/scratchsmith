@@ -17,7 +17,7 @@ thread_local! {
     static SAID: RefCell<HashSet<String>> = RefCell::default();
 }
 
-/// Forget what [`once`] wrote. Each pack starts with this, so each round of `--watch` warns again.
+/// Forget what [`once`] and [`first_of`] wrote. Each pack starts with this, so each round of `--watch` warns again.
 pub fn new_run() {
     SAID.take();
 }

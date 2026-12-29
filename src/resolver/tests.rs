@@ -84,10 +84,10 @@ impl Drop for Unswap {
 #[test]
 fn push_unique_drops_repeats() {
     let mut v = Vec::new();
-    push_unique(&mut v, "a".into());
-    push_unique(&mut v, "b".into());
-    push_unique(&mut v, "a".into());
-    assert_eq!(v, vec!["a".to_string(), "b".to_string()]);
+    push_unique(&mut v, "a");
+    push_unique(&mut v, "b");
+    push_unique(&mut v, "a");
+    assert_eq!(v, ["a", "b"]);
 }
 
 // TASK-589. A test that panics with a swap in place shows its own panic: the undo, which
@@ -6818,7 +6818,7 @@ fn copy_taken(
     program: &ElfInfo,
     runpaths: &[&str],
     copies: &[(&str, ElfInfo)],
-) -> (String, Vec<String>) {
+) -> (String, Vec<Line>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = &canonical(tmp.path());
     let exe = root.join("app/exe");
@@ -7072,7 +7072,7 @@ fn include_taken(
     runpath: &str,
     needed: &[&str],
     files: &[(&str, ElfInfo)],
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<Line>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = &canonical(tmp.path());
     let exe = root.join("exe");
@@ -7175,7 +7175,7 @@ fn the_copy_of_292_stays_if_the_fitting_one_is_refused() {
         assert_eq!(res.arch_warnings.len(), 2, "{:?}", res.arch_warnings);
         assert_eq!(res.deprecated.len(), 1, "{:?}", res.deprecated);
         let why = format!("Scratchsmith refuses a file for {} (", exe.display());
-        let named = |w: &String| w.contains(&why) && w.contains("usr/lib/libx.so");
+        let named = |w: &Line| w.contains(&why) && w.contains("usr/lib/libx.so");
         assert!(
             res.arch_warnings.iter().any(named),
             "{:?}",
@@ -7990,7 +7990,8 @@ fn lib_token_notes(
         .iter()
         .find(|l| l.soname == "libfoo.so.1")
         .map(|found| found.path.strip_prefix(root).unwrap().to_path_buf());
-    (found, res.notes, canonical(&exe))
+    let notes = res.notes.into_iter().map(String::from).collect();
+    (found, notes, canonical(&exe))
 }
 
 #[test]
@@ -9054,26 +9055,121 @@ fn many_libraries_with_entries_that_load_a_library_are_checked_in_little_time() 
     );
     let more = LIBS * 16 - shown.len();
     assert!(
-        last.starts_with(&format!("{more} more warnings of this kind")),
+        last.starts_with(&format!(
+            "{more} more warnings about an entry of the type DT_FILTER are left out"
+        )),
         "{last}"
     );
+    // They hide no other type.
+    let end = Path::new("/lib/lib2999.so");
+    let object = with_entries(false, b"one\0", &[[AUXILIARY, 0]]);
+    let object = parse_elf(&object, true).unwrap();
+    resolution.objects.insert(end.into(), object);
+    let warnings = resolution.other_load_warnings();
+    let one = warnings.iter().filter(|w| w.contains("DT_AUXILIARY"));
+    assert_eq!(one.count(), 1);
 }
 
 // TASK-993. The other notes and warnings have the same limit, and a normal number of them stays whole.
 #[test]
 fn a_kind_of_note_or_warning_has_a_limit() {
-    let few = vec!["a".to_owned(), "b".to_owned()];
-    assert!(capped(&few, "notes").eq(["a", "b"]));
-    let long = vec!["x".repeat(PRINTED_MAX / 2); 5];
-    let shown: Vec<_> = capped(&long, "notes").collect();
-    assert_eq!(shown.len(), 3);
-    assert!(
-        shown[2].starts_with("3 more notes of this kind"),
-        "{}",
-        shown[2]
-    );
+    let line = |about, text: &str| Line::new(about, text.to_owned());
+    let few = [line("x", "a"), line("x", "b")];
+    assert_eq!(capped(&few, "notes about"), ["a", "b"]);
+    let long = "x".repeat(PRINTED_MAX / 2);
+    let mut lines = vec![line("a thing", &long); 5];
+    lines.push(line("another", "the only one"));
+    let shown = capped(&lines, "notes about");
+    let left =
+        "3 more notes about a thing are left out, because there are too many or they are too long";
+    assert_eq!(shown, [&*long, &*long, "the only one", left]);
     // One line is never left out, however long it is.
-    assert_eq!(capped(&["x".repeat(2 * PRINTED_MAX)], "notes").count(), 1);
+    let huge = [line("x", &"x".repeat(2 * PRINTED_MAX))];
+    assert_eq!(capped(&huge, "notes about").len(), 1);
+}
+
+// TASK-993. Many libraries of another architecture do not hide the warning about a library that only a
+// RUNPATH entry through a file finds, or a deprecation of another kind.
+#[test]
+fn a_flood_of_one_warning_leaves_the_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let deep = format!("opt/{0}/{0}/{0}", "d".repeat(250));
+    let names: Vec<_> = (0..400).map(|n| format!("lib{n:03}.so")).collect();
+    let needed: Vec<_> = names
+        .iter()
+        .map(|name| &**name)
+        .chain(["libt.so"])
+        .collect();
+    let exe = root.join("exe");
+    let runpaths = [&*format!("/{deep}"), "/opt/file/../t"];
+    let mut infos = HashMap::from([(exe.clone(), elf(&needed, &[], &runpaths, None))]);
+    let mut other = elf(&[], &[], &[], None);
+    other.machine = goblin::elf::header::EM_AARCH64;
+    for name in &names {
+        infos.insert(root.join(&deep).join(name), other.clone());
+    }
+    infos.insert(root.join("opt/t/libt.so"), elf(&[], &[], &[], None));
+    for file in infos.keys() {
+        touch(file);
+    }
+    touch(&root.join("opt/file"));
+    let mut res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
+    assert!(res.missing.is_empty(), "{:?}", res.missing);
+    let one = |lines: &[Line], text: &str| {
+        let shown = capped(lines, "warnings about");
+        assert!(shown.len() < 400, "{}", shown.len());
+        assert!(shown[0].contains("lib000.so"), "{}", shown[0]);
+        assert_eq!(shown.iter().filter(|l| l.contains(text)).count(), 1);
+        let left =
+            "more warnings about a library of another architecture, which 3.0 will refuse, are";
+        assert!(shown.last().unwrap().contains(left), "{:?}", shown.last());
+    };
+    one(&res.arch_warnings, "libt.so");
+    assert_eq!(res.deprecated.len(), 400);
+    res.deprecated
+        .push(Line::new("another thing", "the other".to_owned()));
+    one(&res.deprecated, "the other");
+}
+
+// An --include file for another CPU in a directory with ':' and a damaged copy in the default directory:
+// 2.9.3 took the first, and gave a result although another library is missing.
+#[test]
+fn a_missing_library_beside_a_refused_one_gives_a_result_as_in_293() {
+    struct Damaged(MapSource, PathBuf);
+    impl LinkInfoSource for Damaged {
+        fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+            if canonical(path) == self.1 {
+                bail!("damaged");
+            }
+            self.0.read(path)
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let (exe, other, damaged) = (
+        root.join("exe"),
+        root.join("opt/x:y/libx.so"),
+        root.join("usr/lib/libx.so"),
+    );
+    let mut info = elf(&[], &[], &[], None);
+    info.machine = goblin::elf::header::EM_AARCH64;
+    let program = |needed: &[&str]| elf(needed, &[], &["/opt/x:y"], None);
+    for file in [&exe, &other, &damaged] {
+        touch(file);
+    }
+    let walk = |needed: &[&str]| {
+        let infos = HashMap::from([
+            (exe.clone(), program(needed)),
+            (other.clone(), info.clone()),
+        ]);
+        let source = Damaged(MapSource { infos }, damaged.clone());
+        resolve_with(&exe, &Sysroot::new(root), &["libx.so".into()], &source).unwrap()
+    };
+    assert_eq!(walk(&[]).missing, [""; 0]);
+    let found = walk(&["libgone.so"]);
+    assert_eq!(found.missing, ["libgone.so"]);
+    assert!(found.libs.iter().any(|lib| lib.path == other), "{found:?}");
 }
 
 // TASK-1150. The search takes a path that it cannot read for a missing one. The child prints to stderr.
