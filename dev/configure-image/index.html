@@ -1435,7 +1435,7 @@
 <h2 id="image-metadata-and-entrypoint">Image metadata and entrypoint<a class="headerlink" href="#image-metadata-and-entrypoint" title="Permanent link">&para;</a></h2>
 <p>Set what the image runs: entrypoint, arguments, environment, working directory, and user:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>/opt/app/bin/app<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>--cmd<span class="w"> </span>serve<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>C.UTF-8<span class="w"> </span>--workdir<span class="w"> </span>/data<span class="w"> </span>--user<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>--cmd<span class="w"> </span>serve<span class="w"> </span>--env<span class="w"> </span><span class="nv">LOG_LEVEL</span><span class="o">=</span>info<span class="w"> </span>--workdir<span class="w"> </span>/data<span class="w"> </span>--user<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--label<span class="w"> </span><span class="nv">role</span><span class="o">=</span>api<span class="w"> </span>--healthcheck<span class="w"> </span>/opt/app/bin/app<span class="w"> </span>--healthcheck<span class="w"> </span>--health
 </code></pre></div>
 <p>The packed binary keeps its host path in the image (its real path, after symlinks), and that path
@@ -1455,7 +1455,8 @@ With <code>--nss none</code> or <code>--nss dns</code>, the image has no such fi
 <p><code>--user</code> warns when the image runs as root: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an
 empty uid such as <code>:1000</code>. An empty uid, or one of only whitespace, is deprecated, and 3.0
 refuses it. See <a href="../deprecations/#user-empty-uid">Deprecations</a>.</p>
-<p><code>--workdir</code> sets the directory in which the program starts. <code>pack</code> only writes the path into the
+<p><code>--workdir</code> sets the directory in which the program starts. Give an absolute path. <code>pack</code> does not check that,
+and Docker does not start a container with a relative one. <code>pack</code> only writes the path into the
 image. It does not make the directory, so a <code>--no-build</code> tree does not have it. If the directory is
 missing, Docker makes it when the container starts. root then owns it, so the default user cannot
 write there. If the program writes to its working directory, mount one that the user can write to:</p>
@@ -1845,7 +1846,8 @@ that path.</p>
 <h2 id="stage-a-locale">Stage a locale<a class="headerlink" href="#stage-a-locale" title="Permanent link">&para;</a></h2>
 <p>A scratch image carries no locale data, so a glibc program runs in the C locale and <code>setlocale</code>
 fails for any other. <code>--locale</code> stages one compiled locale at <code>/usr/lib/locale/&lt;name&gt;</code>. With no
-<code>LOCPATH</code> set, glibc reads exactly that path.</p>
+<code>LOCPATH</code> set, glibc reads exactly that path. <code>C.UTF-8</code> needs its data too: with only <code>--env LANG=C.UTF-8</code>,
+<code>setlocale</code> fails, so add <code>--locale C.UTF-8</code>. A musl program needs neither.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--locale<span class="w"> </span>en_US.UTF-8<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>en_US.UTF-8<span class="w"> </span>./app
 </code></pre></div>
 <p>Name the locale the way glibc names it, such as <code>en_US.UTF-8</code> or <code>de_DE.UTF-8@euro</code>.
@@ -1858,8 +1860,9 @@ That is hundreds of megabytes on a full distribution, far more than one program 
 locale costs about 3 MB, and most of that is the collation table <code>LC_COLLATE</code>.</p>
 <p>Staging the data does not select it. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category entry such as
 <code>LC_TIME</code> with <code>--env</code>, because the environment is what glibc reads at startup. If you stage a
-locale and set none of them, the pack warns and the program runs in the C locale. If a selector
-names a locale the pack did not stage, the pack warns as well. glibc falls back to the C locale
+locale and set none of them, the pack warns and the program runs in the C locale. With
+<code>--locale</code>, the pack also warns if a selector names a locale that it did not stage, except for <code>C</code>, <code>POSIX</code>
+and <code>C.UTF-8</code>. Without <code>--locale</code>, it does not warn. glibc falls back to the C locale
 for that category. The flag repeats, and the <code>locale</code> key in <code>scratchsmith.toml</code> takes the same
 list. Locale data counts toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> exits
 <code>2</code> for a musl binary.</p>

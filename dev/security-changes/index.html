@@ -3714,8 +3714,8 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 <li><strong>Changed in:</strong> 2.6.0</li>
 <li><strong>Before:</strong> through 2.5.0, a library on <code>--deny</code> could ship with exit <code>0</code> if the binary named it by a
   path or another link, or if <code>--add-binary</code> added it.</li>
-<li><strong>Now:</strong> <code>--deny</code> and <code>--require</code> match <a href="../check-image/#gate-on-libraries">every name that a library has in the
-  image</a>. A denied library fails the pack with exit <code>1</code>. <code>--require</code>
+<li><strong>Now:</strong> <code>--deny</code> and <code>--require</code> match the file name of a library, <a href="../check-image/#gate-on-libraries">each soname that a file asks for and
+  the one that the library records</a>. A denied library fails the pack with exit <code>1</code>. <code>--require</code>
   can now pass where it failed before.</li>
 <li><strong>Also hits:</strong> nothing known.</li>
 <li><strong>What to do:</strong> build the program without the library, or take it off <code>--deny</code>, or the <code>deny</code> key or
@@ -3781,7 +3781,7 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 <li><strong>Before:</strong> <code>pack</code> looks for Nix databases in the packed files, to check that grype can read them. Through
   2.9.3, it took a path that gave an I/O error for a missing one, and <code>--scan-fail-on</code> could pass.</li>
 <li><strong>Now:</strong> the pack exits <code>1</code> with the path and the error. This also counts for a <code>fail-on-severity</code> in the
-  project's grype configuration. Without a gate, the report has a warning. Each error counts, also "too many
+  project's grype configuration. With <code>--scan</code> and no gate, the report has a warning. Each error counts, also "too many
   open files", except for a missing path, no permission, a name that is too long and links that form a loop.</li>
 <li><strong>Also hits:</strong> an image with no Nix database, if the error is in a directory that could hold one.</li>
 <li><strong>What to do:</strong> fix the disk or the network share that <code>$TMPDIR</code> or the output directory is on, or use

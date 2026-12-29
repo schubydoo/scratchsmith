@@ -1778,9 +1778,11 @@ the same between releases. Four of its rules matter for a script:</p>
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
   such as those of a <code>--smoke</code> run, those about the <code>--output</code> directory, the one about too little
-  room for syft and grype, and some deprecations. As for
+  room for syft and grype, and some deprecations. So do the warnings of the library search, such as
+  those about a library of another architecture or a path that cannot be read. As for
   <a href="../inspect/#the-graph-json-report"><code>graph</code></a>, standard error gets about 256 KiB of the warnings
-  about one thing, and then a line with the number of the others.</li>
+  about one thing, and then a line with the number of the others. No field of this report holds the
+  others.</li>
 <li><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, also when a warning says that the program may not have
   run, otherwise null.</li>
 <li><code>sbom</code>: the SBOM path with <code>--sbom</code>, otherwise null.</li>
@@ -2134,7 +2136,8 @@ exit <code>0</code> with no message although an error, for example of the disk, 
 dpkg database beside an rpm one that <code>rpm</code> could read. The packages of the hidden one were then missing. From
 2.9.4, <code>pack</code> names the path and the error, and exits <code>1</code>. The default selection and <code>--packages report</code> still
 exit <code>0</code>, now with a warning. Each error counts, also "too many open files", except for a missing path, no
-permission, a name that is too long and links that form a loop.
+permission, a name that is too long and links that form a loop. A hidden rpm database beside a dpkg one that
+<code>pack</code> reads changes nothing, because <code>pack</code> then reads only the dpkg one.
 This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>

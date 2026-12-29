@@ -1680,7 +1680,7 @@ security, they are in <a href="../reference/#history-of-the-exit-codes">History 
 <tbody>
 <tr>
 <td>2.9.4</td>
-<td>On a host with glibc before 2.34, or with a <code>--sysroot</code> root that has one, such as Amazon Linux 2 or Ubuntu 18.04, the image of a program that needs <code>libresolv</code> holds that library once. Before, it held a second copy. So the image has a new digest and is about 100 KB smaller, and <code>--max-size</code> can now pass</td>
+<td>On a host with glibc before 2.34, or with a <code>--sysroot</code> root that has one, such as Amazon Linux 2 or Ubuntu 18.04, the image of a program that needs <code>libresolv</code> holds that library once. Before, it held a second copy, for the NSS module for DNS. With <code>--nss none</code> or <code>--nss files</code> there was no second copy, so nothing changes. The report lists only the versioned file, such as <code>libresolv-2.27.so</code>. So the image has a new digest and is about 100 KB smaller, and <code>--max-size</code> can now pass</td>
 <td>If you compare the image with a pinned digest, update the digest</td>
 </tr>
 <tr>
@@ -1900,7 +1900,7 @@ security, they are in <a href="../reference/#history-of-the-exit-codes">History 
 </tr>
 <tr>
 <td>2.6.0</td>
-<td><code>--deny</code> and <code>--require</code> match <a href="../security-changes/#denied-library-under-another-name">every name of a library</a>, also of one that <code>--add-binary</code> adds</td>
+<td><code>--deny</code> and <code>--require</code> match <a href="../security-changes/#denied-library-under-another-name">the file name and each soname of a library</a>, also of one that <code>--add-binary</code> adds</td>
 <td>If a pack fails now, the image held a library that you deny. Remove it, or change the list</td>
 </tr>
 <tr>

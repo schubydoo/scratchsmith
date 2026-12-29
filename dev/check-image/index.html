@@ -1478,7 +1478,7 @@ added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and 
 </tr>
 <tr>
 <td><a href="#gate-on-libraries"><code>pack --deny</code></a></td>
-<td>the image holds that library, under any of its names</td>
+<td>the image holds a library with that file name or soname</td>
 </tr>
 <tr>
 <td><a href="#gate-on-libraries"><code>pack --require</code></a></td>
@@ -1604,8 +1604,11 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <p>This is <a href="../deprecations/#gate-without-package-records">deprecated</a>: 3.0 fails a pack with a gate.</p>
 </li>
 <li>
-<p>A library that no package of the host owns, if grype does not know its file.</p>
+<p>The packages of a database that an I/O error, such as one of the disk, hides from <code>pack</code>. With the default
+  <code>--packages</code>, the pack only warns. With an explicit <code>--packages sbom</code>, it
+  <a href="../reference/#up-to-293-a-package-database-that-could-not-be-read">fails</a>.</p>
 </li>
+<li>A library that no package of the host owns, if grype does not know its file.</li>
 <li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
   <a href="../configure-image/#compress-with-upx">deprecated</a>.</li>
 <li>Findings that your own grype configuration ignores.</li>
@@ -1640,7 +1643,8 @@ If a tool finds no Nix package, <code>pack</code> lets it read the databases onc
 fails if <code>pack</code> cannot copy a database for that run, or if the run finds packages, fails or loses a file.
 Else the report only warns.</p>
 <p>If an I/O error, such as one of the disk, can hide such a database from <code>pack</code>, the gate
-<a href="../security-changes/#nix-database-that-an-io-error-can-hide">fails too</a>. Without the gate, the report warns.</p>
+<a href="../security-changes/#nix-database-that-an-io-error-can-hide">fails too</a>. With <code>--scan</code> and no gate, the report
+warns.</p>
 <p>grype writes the update of its vulnerability database to <code>$TMPDIR</code> too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
 that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
@@ -1913,6 +1917,9 @@ Without it, a scanner cannot match a package to an advisory.</p>
 <ul>
 <li>With <code>sbom</code>, those files are in the staged tree only while the SBOM and the scan run. The
   image does not contain them.</li>
+<li>An SBOM in CycloneDX can list these files as components, by their full path in the staged tree. For an image,
+  that tree is in a temporary directory with a random name, so two SBOMs of one program differ there. With
+  <code>--no-build</code>, it is the output directory.</li>
 <li>With <code>image</code>, they stay, and they count toward <code>--max-size</code>. Your image then has an
   <code>/etc/os-release</code> that names the build host's distribution. If you add your own
   <code>/etc/os-release</code> with <code>--add-file</code>, scratchsmith keeps yours. An SBOM of that image names
