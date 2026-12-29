@@ -777,8 +777,13 @@ fn make_marker_dirs(
             continue;
         }
         let next = marker_dirs.get(at + 1).filter(|_| made.is_ok());
-        unsure.clean_up(root, new.dir, next.map_or(Path::new(""), |next| next.dir))?;
+        let cleaned = unsure.clean_up(root, new.dir, next.map_or(Path::new(""), |next| next.dir));
+        // The first error is the cause. The other one can name a file of the user that has another name now.
+        if let (Err(first), Err(then)) = (&made, &cleaned) {
+            bail!("{first:#}. The cleanup failed too: {then:#}");
+        }
         made?;
+        cleaned?;
         applied
             .marker_dir_refused
             .get_or_insert_with(|| shown(new.dir.display(), SHOWN_MAX));
@@ -808,6 +813,8 @@ fn make_one_marker_dir<'a>(
                 forget_under(applied, &image, false);
             } else if let Some(aside) = set_aside(dir, name, &dest.given.join(parent))? {
                 unsure.aside = Some((aside, image, file.as_os_str().len()));
+                #[cfg(test)]
+                tests::step();
             }
         }
     }
@@ -826,7 +833,8 @@ struct Unsure<'a> {
 }
 
 impl Unsure<'_> {
-    // Remove those on `path` that the path `next` does not go through.
+    // Remove those on `path` that the path `next` does not go through. After an error, unpack ends, so this
+    // puts the lower file back if its place is free, and else the error gives its other name.
     fn clean_up(&mut self, root: Root<'_>, path: &Path, next: &Path) -> Result<()> {
         let (bytes, next) = (path.as_os_str().as_bytes(), next.as_os_str().as_bytes());
         let shared = shared_len(bytes, next);
@@ -838,14 +846,26 @@ impl Unsure<'_> {
             .chain([bytes.len()])
             .filter(goes)
             .collect();
-        remove_empty_dirs(root, bytes, &ends)?;
+        let removed = remove_empty_dirs(root, bytes, &ends);
         self.made.first = first.filter(|first| stays(*first));
-        if let Some((aside, image, _)) = self.aside.take_if(|(.., end)| !stays(*end)) {
-            aside
-                .put_back()
-                .with_context(|| format!("keeping {}", shown(image.display(), SHOWN_MAX)))?;
+        let failed = removed.is_err();
+        let aside = self.aside.take_if(|(.., end)| failed || !stays(*end));
+        let Some((aside, image, _)) = aside else {
+            return removed;
+        };
+        let back = if failed && !aside.is_place_free() {
+            Err(rustix::io::Errno::EXIST)
+        } else {
+            aside.put_back()
+        };
+        let back = back.with_context(|| {
+            let (image, kept) = (shown(image.display(), SHOWN_MAX), aside.kept.display());
+            format!("keeping {image}, which is now {kept}")
+        });
+        if let (Err(first), Err(then)) = (&removed, &back) {
+            bail!("{first:#}, and {then:#}");
         }
-        Ok(())
+        removed.and(back)
     }
 }
 
@@ -857,6 +877,12 @@ struct Aside<'a> {
 }
 
 impl Aside<'_> {
+    fn is_place_free(&self) -> bool {
+        let flags = rustix::fs::AtFlags::SYMLINK_NOFOLLOW;
+        let there = rustix::fs::statat(&self.parent, self.name, flags);
+        there.is_err_and(|e| e == rustix::io::Errno::NOENT)
+    }
+
     fn put_back(&self) -> rustix::io::Result<()> {
         rustix::fs::renameat(&self.parent, &self.kept, &self.parent, self.name)
     }

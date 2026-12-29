@@ -3689,14 +3689,54 @@ fn two_files_of_tini_at_one_path_are_an_error() {
             fs::write(from.join("b/x"), "two").unwrap();
         }
         std::os::unix::fs::symlink("b", dest.join("a")).unwrap();
-        let before = entries_of(&dest).unwrap();
-        let err = stage_absent(&from, &dest, None, &[])
+        let before = entries_of(&dest);
+        let mut made = Made::default();
+        let err = stage_absent(&from, &dest, None, &[], &mut made)
             .unwrap_err()
             .to_string();
         assert!(err.contains("something else at /b/x"), "{err}");
-        remove_added(&dest, &before).unwrap();
-        assert_eq!(entries_of(&dest).unwrap(), before);
+        made.undo().unwrap();
+        assert_eq!(entries_of(&dest), before);
     }
+}
+
+fn entries_of(dest: &Path) -> BTreeSet<PathBuf> {
+    let entries = crate::walk(dest).into_iter();
+    entries.map(|entry| entry.unwrap().into_path()).collect()
+}
+
+// TASK-1070. Another process can write to `--output` before the undo.
+#[test]
+fn the_undo_of_tinis_files_keeps_what_another_process_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, dest) = (tmp.path().join("from"), tmp.path().join("dest"));
+    for dir in ["from/a/b", "from/c", "from/d", "from/e/f", "dest/c"] {
+        fs::create_dir_all(tmp.path().join(dir)).unwrap();
+    }
+    for file in ["a/b/lib", "c/lib", "d/lib", "d/gone", "e/f/lib"] {
+        fs::write(from.join(file), "ours").unwrap();
+    }
+    std::os::unix::fs::symlink("lib", from.join("c/link")).unwrap();
+    let mut made = Made::default();
+    stage_absent(&from, &dest, None, &[], &mut made).unwrap();
+    for file in ["a/theirs", "c/theirs"] {
+        fs::write(dest.join(file), "theirs").unwrap();
+    }
+    // One that takes the place of a staged file, as an editor saves it, and one that is gone.
+    fs::write(dest.join("new"), "theirs").unwrap();
+    fs::rename(dest.join("new"), dest.join("d/lib")).unwrap();
+    fs::remove_file(dest.join("d/gone")).unwrap();
+    made.undo().unwrap();
+    let left = ["", "a", "a/theirs", "c", "c/theirs", "d", "d/lib"];
+    let left = left.map(|at| {
+        if at.is_empty() {
+            dest.clone()
+        } else {
+            dest.join(at)
+        }
+    });
+    assert_eq!(entries_of(&dest), BTreeSet::from(left));
+    assert_eq!(fs::read(dest.join("d/lib")).unwrap(), b"theirs");
 }
 
 // The same for the search path file of musl.

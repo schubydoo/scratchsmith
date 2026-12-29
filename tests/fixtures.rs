@@ -3206,6 +3206,13 @@ fn a_musl_library_that_a_program_loads_too_is_there_once_or_warned_of() {
     let warnings = pack(&linked);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].starts_with(&start), "{warnings:?}");
+    // musl knows a file by its device and inode, so a hard link is the same one (TASK-1030).
+    let hard = at("hard.so");
+    std::fs::hard_link(&lib, &hard).unwrap();
+    let warnings = pack(&hard);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let start_hard = start.replace(&linked, &hard);
+    assert!(warnings[0].starts_with(&start_hard), "{warnings:?}");
     // The program finds the library at the added path.
     tool("link");
     assert_eq!(pack(&linked), [] as [&str; 0]);
