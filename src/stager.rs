@@ -1459,8 +1459,9 @@ pub fn stage_with_includes(
     dest: &Path,
     opts: StageOptions,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let tree = stage_files_at(binary, resolution, dest, opts.place)?;
+    let (tree, replaced) = stage_files_at(binary, resolution, dest, opts.place)?;
     let mut includes = stage_default_includes(resolution, dest, opts.nss)?;
+    includes.warnings.splice(0..0, replaced);
     let unlisted = configure_loader(dest, resolution)?;
     includes.warnings.extend(unlisted);
     Ok((tree, includes))
@@ -2124,15 +2125,16 @@ fn stage_files(
         at: None,
         named: None,
     };
-    stage_files_at(binary, resolution, dest, place)
+    stage_files_at(binary, resolution, dest, place).map(|(tree, _)| tree)
 }
 
+// With the warnings of `stage_libs`.
 fn stage_files_at(
     binary: &Path,
     resolution: &Resolution,
     dest: &Path,
     place: Placement,
-) -> Result<StagedTree> {
+) -> Result<(StagedTree, Vec<String>)> {
     let Placement {
         symlinks,
         at,
@@ -2168,23 +2170,30 @@ fn stage_files_at(
         stage_name_link(dest, named, &binary_real)?;
     }
 
-    let loader = stage_loader_and_libs(resolution, dest)?;
+    let (loader, replaced) = stage_loader_and_libs(resolution, dest)?;
 
-    Ok(StagedTree {
-        root: dest.to_path_buf(),
-        entrypoint: binary_real,
-        loader,
-        // `pack` sets it from the ELF read it already did, so a read error there fails loud.
-        machine: None,
-        named,
-        named_linked,
-    })
+    Ok((
+        StagedTree {
+            root: dest.to_path_buf(),
+            entrypoint: binary_real,
+            loader,
+            // `pack` sets it from the ELF read it already did, so a read error there fails loud.
+            machine: None,
+            named,
+            named_linked,
+        },
+        replaced,
+    ))
 }
 
-// The loader, the libraries and the paths that the loader opens them by. Returns where the loader is.
-fn stage_loader_and_libs(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>> {
+// The loader, the libraries and the paths that the loader opens them by. Returns where the loader is, and
+// the warnings of `stage_libs`.
+fn stage_loader_and_libs(
+    resolution: &Resolution,
+    dest: &Path,
+) -> Result<(Option<PathBuf>, Vec<String>)> {
     let loader = stage_loader(resolution, dest)?;
-    stage_libs(resolution, dest, loader.as_deref())?;
+    let replaced = stage_libs(resolution, dest, loader.as_deref())?;
     for (edge, at, real) in resolution.opened_paths() {
         let at = resolution.image_path(&at);
         link_found_path(dest, &at, &resolution.image_path(real))
@@ -2196,7 +2205,7 @@ fn stage_loader_and_libs(resolution: &Resolution, dest: &Path) -> Result<Option<
             link_found_path(dest, &at, &resolution.image_path(real))?;
         }
     }
-    Ok(loader)
+    Ok((loader, replaced))
 }
 
 /// Stage what `resolution`, for `machine`, loads and the loader's configuration under `dest`, an empty
@@ -2209,7 +2218,8 @@ pub(crate) fn stage_without_program(
     image: &Path,
     strip: Option<&str>,
 ) -> Result<Vec<SizeEntry>> {
-    let loader = stage_loader_and_libs(resolution, dest)?;
+    // No library of tini replaces another: all come from the root, where `resolve_tini` places it.
+    let (loader, _) = stage_loader_and_libs(resolution, dest)?;
     if resolution.musl.is_some() {
         configure_loader(dest, resolution)?;
     } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
@@ -2388,12 +2398,39 @@ fn stage_loader(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>>
 
 // Each library: place the real file, then recreate the soname symlink the loader
 // looks up when the real file name differs (the versioned-soname case). `libs` keeps one name
-// per file, so `stage_files_at` links the paths that every other name opens.
-fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Result<()> {
+// per file, so `stage_files_at` links the paths that every other name opens. Under `--sysroot`, a
+// library of the root and one outside it can have one path in the image. The last one stays, and a
+// warning names both if they differ.
+fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Result<Vec<String>> {
+    let (mut placed, mut warnings) = (BTreeMap::new(), Vec::new());
     for lib in &resolution.libs {
+        let image = resolution.image_path(&lib.path);
+        let first = placed.insert(image.clone(), &lib.path);
+        let first = first.map(|first| (first, staged_digest(dest, &image)));
         stage_lib(resolution, dest, lib, loader)?;
+        if let Some((first, digest)) = first {
+            if digest.is_none() || digest != staged_digest(dest, &image) {
+                warnings.push(replaced_library(first, &lib.path, &image));
+            }
+        }
     }
-    Ok(())
+    Ok(warnings)
+}
+
+// `None` if the staged copy cannot be read, which its mode can cause.
+fn staged_digest(dest: &Path, image: &Path) -> Option<[u8; 32]> {
+    let bytes = std::fs::read(staged_path(dest, image, false).ok()?).ok()?;
+    Some(crate::resolver::sha256(&bytes))
+}
+
+fn replaced_library(first: &Path, last: &Path, image: &Path) -> String {
+    format!(
+        "the image does not have {}: {} has the same path there, {}, and replaced it. A program that \
+         needs the first one gets the other one",
+        printable(first),
+        printable(last),
+        printable(image)
+    )
 }
 
 fn stage_lib(

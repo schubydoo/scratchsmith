@@ -1424,7 +1424,7 @@ fn at_places_the_binary_at_a_fixed_image_path() {
     std::os::unix::fs::symlink("tool", &link).unwrap();
     let loader = make_file(&tmp.path().join("ld.so"), b"LOADER");
     let res = with_interp("/lib64/ld-linux-x86-64.so.2", &loader);
-    let tree = stage_files_at(
+    let (tree, _) = stage_files_at(
         &link,
         &res,
         &dest,
@@ -4406,7 +4406,7 @@ fn the_tree_names_a_linked_binary_path_and_whether_the_link_is_in_the_image() {
     };
     let tree = stage_files_at(&real, &res, &dest, place);
     assert_eq!(
-        tree.unwrap().named.as_deref(),
+        tree.unwrap().0.named.as_deref(),
         Some(Path::new("/usr/bin/id"))
     );
 }
