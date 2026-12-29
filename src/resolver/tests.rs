@@ -2836,7 +2836,7 @@ fn a_short_search_path_is_listed_early() {
 
 // The last of up to 10 runs, or the first that is `ok`. For a valid path of 21 to 40 links: now and then the
 // kernel starts its lookup again but goes on counting the links, and fails with ELOOP.
-fn retried<T>(run: impl Fn() -> T, ok: impl Fn(&T) -> bool) -> T {
+pub(crate) fn retried<T>(run: impl Fn() -> T, ok: impl Fn(&T) -> bool) -> T {
     let mut tries = (0..9).map(|_| run());
     tries.find(|got| ok(got)).unwrap_or_else(&run)
 }
@@ -8770,6 +8770,21 @@ fn a_library_that_the_loader_finds_by_the_name_of_an_entry_gives_no_warning() {
     }
 }
 
+// The CPU time of this thread, which other work on the host does not add to.
+fn thread_cpu_time() -> std::time::Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid timespec for the call to write.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut now) };
+    assert_eq!(rc, 0);
+    std::time::Duration::new(
+        now.tv_sec.try_into().unwrap(),
+        now.tv_nsec.try_into().unwrap(),
+    )
+}
+
 // A scan of the edges for each name takes about 100 times as long.
 #[test]
 fn many_libraries_with_entries_that_load_a_library_are_checked_in_little_time() {
@@ -8792,9 +8807,9 @@ fn many_libraries_with_entries_that_load_a_library_are_checked_in_little_time() 
         let soname = String::new();
         resolution.libs.push(ResolvedLib { soname, path });
     }
-    let start = std::time::Instant::now();
+    let start = thread_cpu_time();
     assert_eq!(resolution.other_load_warnings().len(), LIBS * 16);
-    let took = start.elapsed();
+    let took = thread_cpu_time().saturating_sub(start);
     assert!(took < std::time::Duration::from_secs(3), "{took:?}");
 }
 

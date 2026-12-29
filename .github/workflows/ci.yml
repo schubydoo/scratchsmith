@@ -222,12 +222,13 @@ jobs:
       # /usr/aarch64-linux-gnu, then runs the staged tree with `qemu-aarch64 -L`. No binfmt
       # handler is needed for that, and the action installs no recommended package, so
       # qemu-user-binfmt stays out.
+      # skopeo copies an OCI archive in tests/pack.rs.
       # ⚠️ Required by tests/common::skip_required — dropping one of these FAILS its tests
       # under CI rather than skipping them. That is the point: a skip reads as a pass.
-      - name: Install upx, musl-tools, the arm64 cross toolchain and qemu-user
+      - name: Install upx, musl-tools, the arm64 cross toolchain, qemu-user and skopeo
         uses: $/.github/actions/apt-install
         with:
-          packages: upx-ucl musl-tools binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          packages: upx-ucl musl-tools binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user skopeo
       # Registers an arm64 emulator with binfmt_misc, so `--smoke` of an arm64 image runs here.
       # The coverage job does not, so it runs the same test's missing-emulator path.
       - name: Register an arm64 emulator for --smoke
@@ -357,10 +358,10 @@ jobs:
       # tini-absent refusal.
       # No setup-qemu step here, so the arm64 --smoke test takes its missing-emulator path.
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
-      - name: Install upx, tini, musl-tools, the arm64 cross toolchain and qemu-user
+      - name: Install upx, tini, musl-tools, the arm64 cross toolchain, qemu-user and skopeo
         uses: $/.github/actions/apt-install
         with:
-          packages: upx-ucl tini musl-tools binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          packages: upx-ucl tini musl-tools binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user skopeo
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Install syft
         uses: $/.github/actions/install-syft
@@ -1062,13 +1063,13 @@ jobs:
     # nightly full list belongs to schubydoo/scratchsmith-images, not here.
     # Each tool is its project's x86_64 glibc Linux archive from its GitHub release, checked
     # against its pinned sha256 and, for ruff and uv, its build-provenance attestation.
-    # It also scans a Go program with the real syft and grype (TASK-301). A missing tool fails
-    # here, where the suite's fake-tool tests prove only the wiring.
+    # It also scans a Go program with the real syft and grype (TASK-301), and runs the unit tests that
+    # need grype. A missing tool fails here, where the suite's fake-tool tests prove only the wiring.
     name: pack real tools
     needs: changes
     if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # the packs take under a minute; grype's database download takes the rest
+    timeout-minutes: 20 # the packs take under a minute; grype's database, and the build and run of its tests, take the rest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1244,6 +1245,26 @@ jobs:
           TMPDIR="$dir/missing" gate 1 "no such file or directory" --add-file app.jar:/app/app.jar
           TMPDIR="$dir/missing" gate 0 ""
           gate 0 "" --add-file app.jar:/app/app.jar
+      # The unit tests of a real scan. The suite jobs have no grype, because its database takes about a
+      # minute in each of them, and here it is there already. With SCRATCHSMITH_TEST_NO_SKIP, a test
+      # that skips fails. The names catch a test that is renamed or moves to another module, which the
+      # filter would drop with no error.
+      - name: "scan: the unit tests that need grype"
+        shell: bash # with pipefail
+        env:
+          SCRATCHSMITH_TEST_NO_SKIP: "1"
+          GRYPE_DB_AUTO_UPDATE: "false" # a new database between two scans can change a count
+        run: |
+          grype db status
+          cargo test --lib -- pack::readable:: pack::view:: | tee "$RUNNER_TEMP/grype-tests.log"
+          for t in \
+            pack::readable::tests::a_file_without_owner_read_counts_for_the_scan_gate \
+            pack::view::tests::a_link_too_long_for_a_view_in_place_warns_and_the_gate_follows_the_findings \
+            pack::view::tests::the_scan_counts_the_same_with_and_without_kept_links \
+            pack::view::tests::with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_and_else_warns; do
+            grep -qxF "test $t ... ok" "$RUNNER_TEMP/grype-tests.log" \
+              || { echo "::error::$t did not run here; if it was renamed or moved, change this step"; exit 1; }
+          done
 
   ci-required-checks:
     # The single status branch protection requires. Add new required jobs to needs.
