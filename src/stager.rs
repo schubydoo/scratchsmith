@@ -1606,13 +1606,21 @@ fn stage_nss_module(
     };
     let checked = check_nss_module(name, &real, &file, libc_info)?;
     (hooks.after_check)(&real);
+    let image = resolution.image_path(src);
+    // Before glibc 2.34, `libresolv.so.2` is a link to `libresolv-2.27.so`. If that is a library of the
+    // binary, it is staged at its own path, and the module is a link to it (TASK-1103).
+    if let Some(staged) = link_to_library(resolution, dest, &image, &real)? {
+        check_staged_nss(name, &real, &staged, libc_info)?;
+        crate::verbose::line(|| format!("the NSS module {} is staged", src.display()));
+        report.staged.push(src.to_path_buf());
+        return Ok(());
+    }
     // A module that is also a library of the binary (libresolv, or a libnss_*
-    // in its DT_NEEDED) lands on the same image path as that library, so it
+    // in its DT_NEEDED) can land on the same image path as that library, so it
     // copies from the same pin, or this copy would replace the pinned one
     // (TASK-405). Any other copies from the file just checked, never opened
     // again by name.
     let pin = resolution.pins.get(&real);
-    let image = resolution.image_path(src);
     let staged = match pin {
         Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image)?,
         None => copy_from_handle(&real, &file, None, dest, &image)?,
@@ -1630,6 +1638,23 @@ fn stage_nss_module(
     crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
     report.staged.push(src.to_path_buf());
     Ok(())
+}
+
+// Make `image` lead to the library `real` of the binary, staged at another path. Returns the staged file,
+// or `None` if there is no such library or something else is at `image`.
+fn link_to_library(
+    resolution: &Resolution,
+    dest: &Path,
+    image: &Path,
+    real: &Path,
+) -> Result<Option<PathBuf>> {
+    let library = resolution.image_path(real);
+    if library == image || !resolution.libs.iter().any(|lib| lib.path == real) {
+        return Ok(None);
+    }
+    link_found_path(dest, image, &library)?;
+    let staged = opened_file(dest, image);
+    Ok(staged.filter(|staged| opened_file(dest, &library).as_ref() == Some(staged)))
 }
 
 // Walk a module's links and open what they reach, with its real path. `None` when it is
@@ -1839,7 +1864,10 @@ fn size_targets(
         if is_shared_object_name(module) && !is_lib(module) {
             let image = resolution.image_path(module);
             let staged = staged_path(dest, &image, false)?;
-            targets.push((staged, display_image_path(dest, &under(dest, &image))));
+            // A link leads to a library counted above.
+            if !staged.is_symlink() {
+                targets.push((staged, display_image_path(dest, &under(dest, &image))));
+            }
         }
     }
     Ok(targets)

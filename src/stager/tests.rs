@@ -3835,6 +3835,66 @@ fn a_library_named_like_libc_gives_no_nss_directory() {
     );
 }
 
+// TASK-1103. Before glibc 2.34, each module is a link to a file named for the version.
+#[test]
+fn a_module_that_links_to_a_library_of_the_binary_stays_a_link() {
+    for needed in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap().join("lib");
+        let dest = tmp.path().join("dest");
+        let mut resolv = tiny_so(62);
+        resolv.extend(b"resolv");
+        let resolv = make_file(&dir.join("libresolv-2.27.so"), &resolv);
+        std::os::unix::fs::symlink("libresolv-2.27.so", dir.join("libresolv.so.2")).unwrap();
+        for name in ["libnss_files", "libnss_dns"] {
+            make_file(&dir.join(format!("{name}-2.27.so")), &tiny_so(62));
+            let link = dir.join(format!("{name}.so.2"));
+            std::os::unix::fs::symlink(format!("{name}-2.27.so"), link).unwrap();
+        }
+        let lib = |soname: &str, path: &Path| ResolvedLib {
+            soname: soname.into(),
+            path: path.into(),
+        };
+        let libc = make_file(&dir.join("libc.so.6"), &tiny_so(62));
+        let mut needs = vec![lib("libc.so.6", &libc)];
+        needs.extend(needed.then(|| lib("libresolv.so.2", &resolv)));
+        let res = Resolution {
+            libs: needs,
+            ..Resolution::default()
+        };
+        let binary = make_file(&tmp.path().join("app"), &tiny_so(62));
+        let tree = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        // `--deny` and `--require` read the names from here.
+        assert!(report.staged.contains(&dir.join("libresolv.so.2")));
+
+        let module = under(&dest, &dir.join("libresolv.so.2"));
+        assert_eq!(module.is_symlink(), needed);
+        assert_eq!(fs::read(&module).unwrap(), fs::read(&resolv).unwrap());
+        let extra = &report.staged;
+        let sizes = SizeOptions {
+            extra,
+            strip: None,
+            upx: false,
+        };
+        let sizes = strip_and_measure_with(&dest, &tree, &res, sizes).unwrap();
+        let counted = sizes
+            .entries
+            .iter()
+            .filter(|e| e.path.contains("libresolv"));
+        let counted: Vec<_> = counted.map(|e| Path::new(&e.path)).collect();
+        let file = if needed {
+            &resolv
+        } else {
+            &dir.join("libresolv.so.2")
+        };
+        assert_eq!(counted, [file.as_path()]);
+        // With the binary, libc and the other two modules.
+        assert_eq!(sizes.entries.len(), 5);
+    }
+}
+
 // TASK-405. An NSS module that is also a library of the binary (libresolv here) is
 // staged to the same image path as the library, so it copies from the same pin: a
 // same-type file swapped in at the path afterwards does not replace the pinned copy.
