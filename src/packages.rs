@@ -2848,27 +2848,33 @@ mod tests {
 
     #[test]
     fn a_write_error_while_staging_records_is_not_skippable() {
-        // An unwritable status.d is a write error in the output tree, not a collision, so
-        // even the default selection fails on it.
+        // An unwritable directory is a write error in the output tree, not a collision, so
+        // even the default selection fails on it, also for a root whose database is elsewhere.
         use std::os::unix::fs::PermissionsExt;
-        let owners = Owners {
-            records: libc6_records(),
-            ..Owners::default()
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let status_d = tmp.path().join("var/lib/dpkg/status.d");
-        std::fs::create_dir_all(&status_d).unwrap();
-        std::fs::set_permissions(&status_d, std::fs::Permissions::from_mode(0o555)).unwrap();
-        if std::fs::write(status_d.join("probe"), b"").is_ok() {
-            std::fs::set_permissions(&status_d, std::fs::Permissions::from_mode(0o755)).unwrap();
-            crate::test_support::skip_required("root writes into a read-only directory");
-            return;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("etc")).unwrap();
+        std::fs::write(root.path().join("etc/os-release"), "ID=root\n").unwrap();
+        for (at, elsewhere) in [(STATUS_D, false), ("etc", false), ("etc", true)] {
+            let owners = Owners {
+                records: libc6_records(),
+                elsewhere,
+                ..Owners::default()
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join(at);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            if std::fs::write(dir.join("probe"), b"").is_ok() {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::test_support::skip_required("root writes into a read-only directory");
+                return;
+            }
+            let err = stage_records_in(tmp.path(), &owners, &[], root.path()).unwrap_err();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(err.downcast_ref::<RecordsSkipped>().is_none(), "{err:#}");
+            assert!(!err.is::<RecordsBlocked>(), "{err:#}");
+            assert!(format!("{err:#}").contains("writing"), "{err:#}");
         }
-        let err = stage_records(tmp.path(), &owners, &[]).unwrap_err();
-        std::fs::set_permissions(&status_d, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(err.downcast_ref::<RecordsSkipped>().is_none(), "{err:#}");
-        assert!(!err.is::<RecordsBlocked>(), "{err:#}");
-        assert!(format!("{err:#}").contains("writing"), "{err:#}");
     }
 
     #[test]

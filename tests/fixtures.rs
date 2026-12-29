@@ -5074,6 +5074,40 @@ fn a_program_that_gets_another_library_than_on_the_host_is_named() {
     assert_eq!((codes, warnings), (vec![Some(12)], vec![]));
 }
 
+// The RUNPATH goes through a linked folder, which the image does not have, and ldconfig caches no name
+// like `f.so`. With the `--add-file` of the warning, the program starts.
+#[test]
+fn a_library_behind_a_linked_folder_warns_and_the_advice_works() {
+    if !can_build_for("glibc") || !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let d = dir.display();
+    let link = dir.join("link");
+    let new_dtags = "-Wl,--enable-new-dtags";
+    foo_app(
+        &dir,
+        "real/f.so",
+        None,
+        "bin/a",
+        new_dtags,
+        link.to_str().unwrap(),
+    );
+    std::os::unix::fs::symlink("real", &link).unwrap();
+    let on_host = Command::new(dir.join("bin/a")).status().unwrap();
+    assert_eq!(on_host.code(), Some(0));
+    let pair = format!("{d}/real/f.so:{d}/link/f.so");
+    let warning = format!(
+        "{d}/bin/a needs `f.so`. The image has it at {d}/real/f.so, where the loader does not look for \
+         it, so {d}/bin/a cannot start. Put it where the loader looks: `--add-file {pair}`"
+    );
+    let (codes, warnings) = library_warnings_of(&dir, &["a"], &[]);
+    assert_eq!((codes, warnings), (vec![Some(127)], vec![warning]));
+    let (codes, warnings) = library_warnings_of(&dir, &["a"], &["--add-file", &pair]);
+    assert_eq!((codes, warnings), (vec![Some(0)], vec![]));
+}
+
 // Two versions in one directory, where the image has one file of the name. A program that gets its own
 // library has no warning, and neither has one that gets a file which the user put there.
 #[test]

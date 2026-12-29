@@ -1332,6 +1332,54 @@ fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
     }
 }
 
+// The same roots, and a write of the records that fails: that stops the pack.
+#[test]
+fn a_write_error_of_the_rpm_records_of_a_root_stops_the_pack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    // A database of 64 MiB, which rpmdb writes with no limit.
+    let import = r#"ulimit -S -f unlimited; /bin/cat > /dev/null; d="$3$FAKE_DB"; /bin/mkdir -p "$d"
+    /usr/bin/truncate -s 64M "$d/rpmdb.sqlite""#;
+    // For a root, the call starts with `--root`.
+    rpm.exportdb(&format!(
+        ":;;\n  --root) /bin/cat \"$FAKE_HEADERS\" ;;\n  --importdb) {import}"
+    ));
+    fake_tools(&base, &[("syft", FAKE_SYFT)]);
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
+    for host_path in ["/home/me/.rpmdb", "/usr/lib/sysimage/rpm"] {
+        // The limit is 16 MiB, in blocks of 512 bytes (dash) or 32 MiB, in blocks of 1024 (bash).
+        for (limit, code) in [("unlimited", 0), ("32768", 1)] {
+            let out = tempfile::tempdir_in(&base).unwrap();
+            let run = format!("trap '' XFSZ; ulimit -S -f {limit}; exec \"$0\" \"$@\"");
+            let fakes = rpm.command();
+            let env = fakes.get_envs().filter_map(|(k, v)| Some((k, v?)));
+            let packed = Command::new("/bin/sh")
+                .envs(env)
+                .env("FAKE_DB", host_path)
+                .current_dir(&base)
+                .args(["-c", &run, env!("CARGO_BIN_EXE_scratchsmith")])
+                .args(["pack", "--no-build", "--sbom", "--sysroot"])
+                .args([&root, Path::new("-o"), &out.path().join("out"), &bin])
+                .output()
+                .unwrap();
+            let said = text(&packed);
+            assert_eq!(packed.status.code(), Some(code), "{host_path}: {said}");
+            assert!(!said.contains("see no package records"), "{said}");
+            let failed = said.contains("rpmdb.sqlite: File too large");
+            assert_eq!(failed, code == 1, "{host_path}: {said}");
+        }
+    }
+}
+
 // As above, where 2.7.7 failed each pack: the records of dpkg, and those of rpm at the path of this
 // host's rpm. Now only a scan gate or an explicit output fails it. grype can have a limit of its own,
 // and it can leave it out of its report.
@@ -2726,6 +2774,46 @@ fn unfound(base: &Path, args: &[String], at: &str) -> (Vec<String>, Option<i32>)
         .output()
         .expect("run unshare");
     (warnings.collect(), ran.status.code())
+}
+
+// ld.so does not search an entry that goes on with `..` from a file, so it takes the copy in the default
+// directory. `--deny` judges the library that this copy needs.
+#[test]
+fn a_library_that_the_copy_of_ld_so_brings_is_denied() {
+    let Some(from) = FromOutside::new() else {
+        return;
+    };
+    from.library(
+        "root/opt/v/libv.so.1",
+        "libv.so.1",
+        "/none",
+        &["f.c", "g.c"],
+    );
+    from.library("root/usr/lib/libbad.so.1", "libbad.so.1", "/none", &["f.c"]);
+    let needs = ["g.c", "root/usr/lib/libbad.so.1"];
+    from.library("root/usr/lib/libv.so.1", "libv.so.1", "/none", &needs);
+    from.program("/opt/v/libv.so.1/..", &["root/opt/v/libv.so.1"]);
+    let out = from.path("out");
+    let pack = |extra: &[&str]| {
+        let _ = std::fs::remove_dir_all(&out);
+        let prog = from.path("work/prog");
+        from.run(&[&["pack", "-n", "-o", &out, &prog], extra].concat())
+    };
+    let (code, said) = pack(&[]);
+    assert_eq!(code, Some(0), "{said}");
+    let ships = |at: &str| Path::new(&out).join(at).exists();
+    let shipped = [
+        "usr/lib/libv.so.1",
+        "usr/lib/libbad.so.1",
+        "opt/v/libv.so.1",
+    ]
+    .map(ships);
+    assert_eq!(shipped, [true, true, false], "{said}");
+    let (code, said) = pack(&["--deny", "libbad.so.1"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("libbad.so.1"), "{said}");
+    let (code, said) = pack(&["--deny", "libother.so.1"]);
+    assert_eq!(code, Some(0), "{said}");
 }
 
 // The warning that `from` needs `name`, with `lib` as the library in the image and `add` as the
