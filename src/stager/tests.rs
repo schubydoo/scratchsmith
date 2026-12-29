@@ -3387,7 +3387,8 @@ fn a_library_that_the_loader_misses_in_the_cache_gets_a_warning() {
         .collect();
     let dest = tmp.path().join("missed");
     let shown = warnings(&dest, &names);
-    let missed = crate::ldcache::missed(&fs::read(dest.join("etc/ld.so.cache")).unwrap(), machine);
+    let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
+    let missed = crate::ldcache::missed(&cache, machine, |_, _| false);
     assert!(missed.len() > 10);
     assert_eq!(shown.len(), 1, "{shown:?}");
     let first = String::from_utf8(missed.first_key_value().unwrap().0.clone()).unwrap();
@@ -3409,6 +3410,34 @@ fn a_library_that_the_loader_misses_in_the_cache_gets_a_warning() {
         shown[0].contains(one) != shown[0].contains(long),
         "{shown:?}"
     );
+    // Two names that are equal but for a zero. The same file under both is no wrong library.
+    let zeros = ["libk01.so", "libk1.so"].map(String::from);
+    let shown = warnings(&tmp.path().join("zeros"), &zeros);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let (one, zero) = (
+        r#""/usr/lib/libk01.so" for "libk1.so""#,
+        r#""/usr/lib/libk1.so" for "libk01.so""#,
+    );
+    assert!(
+        shown[0].contains(one) != shown[0].contains(zero),
+        "{shown:?}"
+    );
+    assert!(shown[0].contains("only in zeros") && !shown[0].contains("2147483647"));
+    let dest = tmp.path().join("linked");
+    let [file, link] = zeros.map(|name| dest.join("usr/lib").join(name));
+    make_file(&file, &crate::ldcache::tests::tiny_dso_bytes(machine, None));
+    std::os::unix::fs::symlink("libk01.so", link).unwrap();
+    let libs = vec![ResolvedLib {
+        soname: "libk01.so".into(),
+        path: "/usr/lib/libk01.so".into(),
+    }];
+    let res = Resolution {
+        libs,
+        ..Default::default()
+    };
+    assert_eq!(generate_ld_cache(&dest, &res).unwrap(), [] as [String; 0]);
+    let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
+    assert_eq!(crate::ldcache::parse(&cache).unwrap().len(), 2);
     // Few such names, and none, give no warning.
     let few = [
         "libq0.so",
