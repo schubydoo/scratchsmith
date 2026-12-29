@@ -91,7 +91,8 @@ On your own machine, the tools in this list are optional. If one is absent, its 
   in `src/fetch.rs`, which also read Go's source
 - Landlock (Linux 6.7 or later): the tests of `--packages-confine`
 - a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp): the `unpack`
-  fast-path tests, and the resolver tests that compare its in-root walk with `openat2`
+  fast-path tests, the resolver tests that compare its in-root walk with `openat2`, and the test
+  of a deep tree in `src/pack/output.rs`
 
 ### Tests in CI
 

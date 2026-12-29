@@ -1038,12 +1038,7 @@ impl<'a> Search<'a> {
             );
             (printable(&beside), why)
         } else {
-            let why = format!(
-                "because the links to libraries there are not all those of the host. To change that, \
-                 put a copy of that file, named `{}`, in another directory, and list that directory \
-                 first in the RPATH of {of}, or in its RUNPATH if it has one.",
-                escape_for_display(&edge.soname)
-            );
+            let mut cause = "the links to libraries there are not all those of the host";
             let found = if moved {
                 let to = edge.to.as_ref()?;
                 let mut added = self.loads.added_at(to, dest);
@@ -1051,12 +1046,21 @@ impl<'a> Search<'a> {
                 // The image does not have it if another library was copied over it. `to` can be a path of the
                 // host or one in the root.
                 added.map_or_else(
-                    || format!("{} on this machine", printable(to)),
+                    || {
+                        cause = "the image has the other library at the path of that one";
+                        format!("{} on this machine", printable(to))
+                    },
                     |(at, _)| printable(at),
                 )
             } else {
                 printable(staged)
             };
+            let why = format!(
+                "because {cause}. To change that, put a copy of that file, named `{}`, in another \
+                 directory, and list that directory first in the RPATH of {of}, or in its RUNPATH if it \
+                 has one.",
+                escape_for_display(&edge.soname)
+            );
             (found, why)
         };
         let tail = format!(

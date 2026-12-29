@@ -10,7 +10,9 @@ use crate::error::ToolFailed;
 use crate::fetch::PackedSource;
 use crate::{stager, supplychain};
 use anyhow::{bail, Context, Result};
-use rustix::fs::{Access, AtFlags, FallocateFlags, FileType, Mode, OFlags, StatxFlags};
+use rustix::fs::{
+    Access, AtFlags, FallocateFlags, FileType, Mode, OFlags, ResolveFlags, StatxFlags,
+};
 use rustix::io::Errno;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -367,14 +369,45 @@ impl<'a> Output<'a> {
     // The directory at `at` in the output directory, through no link. `None` when something else
     // took its place since the copy made it.
     fn reopen(&self, at: &Path, id: FileId) -> rustix::io::Result<Option<OwnedFd>> {
+        let dir = match self.open_at_once(at) {
+            // No openat2 before Linux 5.6, and an older seccomp profile answers EPERM. The walk has its
+            // own answer to any error but these three.
+            Err(e) if !matches!(e, Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => self.walk_to(at),
+            opened => opened,
+        };
+        match dir {
+            Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(None),
+            dir => {
+                let dir = dir?;
+                Ok(FileId::of(&dir, c"")?.is(&id).then_some(dir))
+            }
+        }
+    }
+
+    // One call for the whole path, as a call for each part takes the square of the depth of a tree.
+    fn open_at_once(&self, at: &Path) -> rustix::io::Result<OwnedFd> {
+        #[cfg(test)]
+        if tests::NO_OPENAT2.with(std::cell::Cell::get) {
+            return Err(Errno::NOSYS);
+        }
+        #[cfg(test)]
+        tests::OPENS.with(|n| n.set(n.get() + 1));
+        let at = if at.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            at
+        };
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS;
+        rustix::fs::openat2(&self.dir, at, flags, Mode::empty(), resolve)
+    }
+
+    fn walk_to(&self, at: &Path) -> rustix::io::Result<OwnedFd> {
         let mut dir = open_dir(&self.dir, c".", OFlags::empty())?;
         for part in at {
-            dir = match open_dir(&dir, part, OFlags::NOFOLLOW) {
-                Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
-                opened => opened?,
-            };
+            dir = open_dir(&dir, part, OFlags::NOFOLLOW)?;
         }
-        Ok(FileId::of(&dir, c"")?.is(&id).then_some(dir))
+        Ok(dir)
     }
 
     /// `err` with a file of `rootfs` named in the output directory, where the partial tree goes.
@@ -1214,6 +1247,8 @@ pub(super) fn open_dir(
     name: impl rustix::path::Arg,
     more: OFlags,
 ) -> rustix::io::Result<OwnedFd> {
+    #[cfg(test)]
+    tests::OPENS.with(|n| n.set(n.get() + 1));
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | more;
     rustix::fs::openat(at, name, flags, Mode::empty())
 }
@@ -1336,6 +1371,10 @@ mod tests {
         static BASE: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
         /// Runs with the path of each entry in the tree before it is copied.
         pub(super) static BEFORE_ENTRY: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+        /// Has `open_at_once` fail as without openat2.
+        pub(super) static NO_OPENAT2: Cell<bool> = const { Cell::new(false) };
+        /// Counts the calls that open a directory.
+        pub(super) static OPENS: Cell<usize> = const { Cell::new(0) };
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -2119,6 +2158,13 @@ mod tests {
                 symlink(base.join("old"), etc).unwrap();
             });
         }
+        // The same, but the link does not leave the output directory.
+        fn moved_within(at: &Path) {
+            at_usr(at, |etc, _| {
+                std::fs::rename(etc, etc.with_file_name("old")).unwrap();
+                symlink("old", etc).unwrap();
+            });
+        }
         fn folder(at: &Path) {
             at_usr(at, |etc, base| {
                 std::fs::rename(etc, base.join("old")).unwrap();
@@ -2129,8 +2175,10 @@ mod tests {
             at_usr(at, |etc, _| std::fs::remove_dir_all(etc).unwrap());
         }
         let id = required!(glibc_id(), NO_GLIBC_ID);
-        let changes = [link as fn(&Path), moved, folder, gone];
-        for (change, late) in changes.iter().flat_map(|c| [(*c, false), (*c, true)]) {
+        let changes = [link as fn(&Path), moved, moved_within, folder, gone];
+        let cases = changes.iter().flat_map(|c| [(*c, false), (*c, true)]);
+        for ((change, late), walks) in cases.flat_map(|case| [(case, false), (case, true)]) {
+            NO_OPENAT2.with(|no| no.set(walks));
             let (tmp, out, victim) = base();
             if late {
                 std::fs::write(tmp.path().join("late"), "").unwrap();
@@ -2148,6 +2196,36 @@ mod tests {
             let err = format!("{:#}", result.expect_err("a changed directory"));
             assert!(err.contains("something else changed"), "{err}");
             assert!(out.join(staged_at(id)).is_file(), "the rest is not there");
+        }
+        NO_OPENAT2.with(|no| no.set(false));
+    }
+
+    // TASK-1119: the calls grow with the depth of a tree, not with its square.
+    #[test]
+    fn a_deep_tree_takes_a_few_opens_for_each_directory() {
+        const DEPTH: usize = 200;
+        let deep = PathBuf::from("d/".repeat(DEPTH));
+        for walks in [false, true] {
+            let (tmp, out, _) = base();
+            let staged = tmp.path().join("staged");
+            std::fs::create_dir_all(staged.join(&deep)).unwrap();
+            symlink("gone", staged.join(&deep).join("link")).unwrap();
+            let output = Output::open(&out).unwrap();
+            if !walks {
+                let answers = output.open_at_once(Path::new("")).ok();
+                required!(answers, "openat2 is missing or blocked");
+            }
+            NO_OPENAT2.with(|no| no.set(walks));
+            OPENS.with(|n| n.set(0));
+            output.copy(&staged, false, None).unwrap();
+            assert_eq!(output.fill(&staged, false).unwrap(), [""; 0]);
+            let link = std::fs::read_link(out.join(&deep).join("link"));
+            assert_eq!(link.unwrap(), Path::new("gone"));
+            assert!(output.clear().unwrap());
+            NO_OPENAT2.with(|no| no.set(false));
+            assert_eq!(names(&out), [""; 0]);
+            let opens = OPENS.with(Cell::get);
+            assert_eq!(opens < 10 * DEPTH, !walks, "{opens} opens");
         }
     }
 

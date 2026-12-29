@@ -28,7 +28,8 @@ search, such as one for an entry that the loader does not search, are on standar
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
 program and its libraries, which `pack` also stages. The pack report lists the NSS modules
-under its payload sizes (`size.entries` in `--format json`).
+under its payload sizes (`size.entries` in `--format json`). With glibc before 2.34, the entry of
+`libresolv` is its versioned file, such as `libresolv-2.27.so`, if the program needs that library.
 
 <details markdown="1">
 <summary markdown="block">

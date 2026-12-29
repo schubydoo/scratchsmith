@@ -64,6 +64,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   library, `pack` warns and names the `--add-file` to add. If the loader finds the copy of another
   program in the image instead, `pack` warns too. For a glibc program, it also gives both warnings
   without `--sysroot`.
+- **Two libraries with one path in the image.** A library outside `DIR`, which a program outside it can
+  find through `$ORIGIN`, and one under `DIR` can have the same path in the image. The image then holds
+  only one of them. If they differ, `pack` warns and names both.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
