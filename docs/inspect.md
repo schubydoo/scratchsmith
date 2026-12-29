@@ -225,7 +225,7 @@ the text output, and the JSON report tells them apart in `escaped_paths`.
 | `added`, `removed` | The added and the removed files, each with `path` and `size` |
 | `changed` | A list of the changed paths |
 | `mode_changed` | The files whose mode changed, each with `path`, and `before` and `after` as four octal digits |
-| `dirs_added`, `dirs_removed` | The empty directories |
+| `dirs_added`, `dirs_removed` | The paths of the added and of the removed empty directories |
 | `escaped_paths` | From 2.8. An entry for each path in the lists above that is escaped because the name is not valid UTF-8. `field` is the name of the list, **[open to new values](reference.md#for-scripts)**, and `index` is the place in it, from 0. Any other path is the name itself |
 | `size_before`, `size_after` | The total file bytes of each tree. A total past 18446744073709551615 (2^64 - 1) shows as that number |
 

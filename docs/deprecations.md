@@ -19,23 +19,33 @@ security case is on the page [Security changes](security-changes.md).
 
 ## Upgrade within 2.x
 
-This table lists the changes that are most likely to stop a job or to change its result. **Read each
-row whose version is newer than the one you use now.** From 2.6.3, for example, start at the rows for
-2.6.4 and read up. Most rows name a flag or a command. If you do not use it, skip the row. A release with
-no row has only rarer changes, or none. A command that fails exits `1`, unless the row names another code.
-Rarer cases, such as an archive that `tar --sparse` wrote, are in
-[the table of all security changes](security-changes.md#the-cases-by-version). If they are not about
-security, they are in [History of the exit codes](reference.md#history-of-the-exit-codes) or the
-[changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md).
+First try the new version once in a branch, without `--push` or with a test tag:
+
+- If the job fails or a gate gives another result, search the table for the command or flag, such as `verify`.
+- Read the standard error. A deprecation warning names an input that 3.0 refuses or reads in
+  another way. [Deprecated input shapes](#deprecated-input-shapes) says what to write instead.
+
+The table lists the changes that are most likely to stop a job or to change its result. Not each
+of them fails a job, so **also read each row whose version is newer than the one you use
+now.** From 2.6.3, for example, start at the rows for 2.6.4 and read up. Skip a row that names a flag or a command
+that you do not use. A release with no row has only rarer changes, or none. A command that fails exits `1`,
+unless the row names another code.
+
+If no row explains a failure, look for a rarer case:
+
+- [the table of all security changes](security-changes.md#the-cases-by-version), such as for an archive
+  that `tar --sparse` wrote
+- [History of the exit codes](reference.md#history-of-the-exit-codes)
+- the [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 
 | New in | What changed | What to do |
 |---|---|---|
-| 2.9.4 | On a host with glibc before 2.34, or with a `--sysroot` root that has one, such as Amazon Linux 2 or Ubuntu 18.04, the image of a program that needs `libresolv` holds that library once. Before, it held a second copy, for the NSS module for DNS. With `--nss none` or `--nss files` there was no second copy, so nothing changes. The report lists only the versioned file, such as `libresolv-2.27.so`. So the image has a new digest and is about 100 KB smaller, and `--max-size` can now pass | If you compare the image with a pinned digest, update the digest |
+| 2.9.4 | If the program needs `libresolv` and the glibc is older than 2.34, the image holds that library once and not twice. That is the glibc of the host or of the `--sysroot` root, such as Amazon Linux 2 or Ubuntu 18.04. So the image has a new digest and is about 100 KB smaller, and `--max-size` can now pass. The report lists only the versioned file, such as `libresolv-2.27.so`. With `--nss none` or `--nss files`, nothing changes | If you compare the image with a pinned digest, update the digest |
 | 2.9.3 | With `--symlinks skip-unsafe`, an `--add-file` link that `pack` leaves out no longer [blocks the package records](check-image.md#when-the-package-records-cannot-be-written). One example is `/etc/os-release` on Debian, Ubuntu and Fedora. So `--scan-fail-on` also checks the packages of these images | Update the packages, or [handle the finding](check-image.md#list-the-findings) |
 | 2.9.2 | With cosign 1.x and `COSIGN_EXPERIMENTAL=1`, `verify` now fails if `--certificate-identity` or `--certificate-oidc-issuer` [is empty](security-changes.md#an-empty-identity-or-issuer), such as from a variable that is not set. Other versions of cosign refused it before | Set both values |
 | 2.9.2 | If `--oci-archive` replaces a file and [cannot keep its group or ACL](security-changes.md#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file), the archive can get fewer permissions, with a warning. So a job of another user can fail to read it | Set the bits with `chmod`. For one group only, first use `chgrp` to give the archive a group that you are in. Later packs normally keep both |
 | 2.9.2 | `unpack` gives a directory that no layer lists [the mode `0755`](inspect.md#unpack-an-image). Before, your umask set it. With a umask other than `022`, `diff --exit-code` can now fail against a tree that an older version unpacked, with `002` your group can no longer write to such a directory, and with `077` other users can enter it if they can enter the target | Unpack both images again with one version. Or change the modes with `chmod` |
-| 2.9.1 | `--push`, `index` and `verify` fail if a registry with `https` [leads to a plain `http` address](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address): by a redirect of an upload, of a manifest push or of a manifest read by its tag, by a redirect of `/v2/` if you have a stored login, or for an anonymous token that the registry needs. This can happen behind a TLS proxy that still advertises `http` | Make the registry, or the proxy before it, name `https` addresses |
+| 2.9.1 | `--push`, `index` and `verify` can fail if your registry is behind a TLS proxy that still advertises `http`. They now refuse a registry with `https` that [leads to a plain `http` address](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address): by a redirect of an upload, of a manifest push or of a manifest read by its tag, by a redirect of `/v2/` if you have a stored login, or for an anonymous token that the registry needs | Make the registry, or the proxy before it, name `https` addresses |
 | 2.9.0 | On Debian and Ubuntu, also in a `--sysroot` root of them, `pack` and `graph` search [the default directories](architecture.md#resolve) in another order: first the multiarch directory, such as `/usr/lib/x86_64-linux-gnu`, then `/usr/lib`, then `/usr/lib64`. Before, `/usr/lib64` came first. If a library is in more than one of them, the image can hold another copy. So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
 | 2.8.0 | With `--symlinks copy-unsafe` or `skip-unsafe`, more links of an added file stay links, because `pack` now checks if the link [works in the image](configure-image.md#keep-a-symlink-as-a-symlink). Before, `pack` copied the target of such a link, or left the link out. The program can now open another file, and `--scan-fail-on` or `--smoke` can fail | To get the content in place of the link, add the target file itself at that path. Or change the gate |
 | 2.8.0 | With the same two values, `--scan-fail-on` fails if a link that is now kept has a `..` part and `pack` [cannot make a second tree](security-changes.md#scan-with-a-dot-dot-link) for the scan | Set `TMPDIR` to a directory with more room |
@@ -50,7 +60,7 @@ security, they are in [History of the exit codes](reference.md#history-of-the-ex
 | 2.7.6 | In a musl image, a library from `--add-binary` can bring [the copies of its libraries that a program in the image leads it to](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run). So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.6 | With `--sysroot`, `pack` and `graph` fail if a library in the root, found through a link outside it, [needs a file outside the root](security-changes.md#sysroot-path-that-leads-out-of-the-root) in a folder that only this library names | Add the folder to the `RUNPATH` of the program as a path from `$ORIGIN`, or copy the file into a directory in the root that the library searches |
 | 2.7.5 | In a glibc image, a library from `--add-binary` can bring [another copy of a library that it needs](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run), or two copies. So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
-| 2.7.5 | With `--sysroot`, a library that a program outside the root finds through `$ORIGIN`, a relative `--include` or, since 2.7.4, the path of a program or added file no longer goes [through a link in the root to a host file](security-changes.md#sysroot-path-that-leads-out-of-the-root) | Use a path to the host file that goes through no link in the root |
+| 2.7.5 | With `--sysroot`, `pack` no longer follows [a link in the root to a host file](security-changes.md#sysroot-path-that-leads-out-of-the-root) in three cases: for a relative `--include`, for a library that a program outside the root finds through `$ORIGIN`, and, since 2.7.4, for the path of a program or added file | Use a path to the host file that goes through no link in the root |
 | 2.7.4 | `verify` ignores [cosign variables that replace what it checks](security-changes.md#cosign-variable-in-verify), such as `COSIGN_KEY`. A job that set it to check a signature by a key now fails | Run `cosign verify --key` for that image |
 | 2.7.3 | `pack --sbom --sign` fails after the push if cosign [cannot read a private folder](security-changes.md#sign-with-a-private-sbom) in `$TMPDIR`. This can happen if your `cosign` is a script that starts a container | Mount `$TMPDIR` in that container at the same path |
 | 2.7.3 | `--push`, `index` and `verify` fail if the name of your registry redirects to another address that [redirects again and needs the login](security-changes.md#login-after-a-second-redirect) | Name the real registry in the image reference, and run `docker login` for it |
@@ -89,10 +99,6 @@ security, they are in [History of the exit codes](reference.md#history-of-the-ex
 | 2.1.0 | [`diff --exit-code`](inspect.md#diff-two-builds) also compares modes and empty directories. Two staged trees from builders with different umasks now differ | Stage both builds on one builder, or `unpack` both images and compare those trees |
 | 2.0.3 | With a login that is an identity token, `--push` and `index` fail if the token server [has only `http`, or redirects](security-changes.md#an-identity-token-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http` | Give the token server an `https` address that does not redirect |
 | 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | `unpack` has no way around the limit |
-
-After the upgrade, run your pack once and read its standard error. A deprecation warning names an
-input that 3.0 refuses or reads in another way. [Deprecated input shapes](#deprecated-input-shapes)
-says what to write instead.
 
 To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 

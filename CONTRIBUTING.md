@@ -26,19 +26,20 @@ You need Linux, the current stable Rust, a C compiler (`cc`) and `ldconfig`. A g
 has `ldconfig`. The crate builds on Rust **1.96** (the MSRV) and later, but run the tests on the
 current stable.
 
-To send a change, fork the repository on GitHub first, and clone your fork in place of the address below.
+To send a change, fork the repository on GitHub first. Then clone your fork:
 
 ```sh
-git clone https://github.com/schubydoo/scratchsmith
+git clone https://github.com/<your-name>/scratchsmith
 cd scratchsmith
 cargo build
 cargo test            # a test whose optional tool is missing is skipped
 cargo run -- doctor   # shows which external tools you have
 ```
 
-Docker, `musl-gcc`, `strip`, `upx`, `cosign`, `syft` and most other tools are optional on your
-machine ([Tools for the tests](#tools-for-the-tests) names the main ones that are not). If the variable `CI` is set there, a missing tool can fail its test. See
-[Tests in CI](#tests-in-ci).
+The tests need `cc`, `ldconfig`, `kill`, `bash` and the coreutils. A normal glibc Linux system with a C compiler
+has them. Docker, `musl-gcc`, `strip`, `upx`, `cosign`, `syft` and most other tools are optional
+([Tools for the tests](#tools-for-the-tests)). If the variable `CI` is set on your machine, a missing optional
+tool can fail its test. See [Tests in CI](#tests-in-ci).
 
 ### Where the code is
 
