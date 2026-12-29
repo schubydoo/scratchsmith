@@ -2158,6 +2158,13 @@ mod tests {
                 symlink(base.join("old"), etc).unwrap();
             });
         }
+        // The same, but the link does not leave the output directory.
+        fn moved_within(at: &Path) {
+            at_usr(at, |etc, _| {
+                std::fs::rename(etc, etc.with_file_name("old")).unwrap();
+                symlink("old", etc).unwrap();
+            });
+        }
         fn folder(at: &Path) {
             at_usr(at, |etc, base| {
                 std::fs::rename(etc, base.join("old")).unwrap();
@@ -2168,7 +2175,7 @@ mod tests {
             at_usr(at, |etc, _| std::fs::remove_dir_all(etc).unwrap());
         }
         let id = required!(glibc_id(), NO_GLIBC_ID);
-        let changes = [link as fn(&Path), moved, folder, gone];
+        let changes = [link as fn(&Path), moved, moved_within, folder, gone];
         let cases = changes.iter().flat_map(|c| [(*c, false), (*c, true)]);
         for ((change, late), walks) in cases.flat_map(|case| [(case, false), (case, true)]) {
             NO_OPENAT2.with(|no| no.set(walks));
@@ -2190,6 +2197,7 @@ mod tests {
             assert!(err.contains("something else changed"), "{err}");
             assert!(out.join(staged_at(id)).is_file(), "the rest is not there");
         }
+        NO_OPENAT2.with(|no| no.set(false));
     }
 
     // TASK-1119: the calls grow with the depth of a tree, not with its square.
