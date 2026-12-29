@@ -351,7 +351,14 @@ not a library or an `--add-binary` program.
    `| grep '\.so'` to the last command of step 1. Compare the file names and not the directories, because
    `strace` and `graph` can show the same library under two paths. Leave out `libnss_files` and
    `libnss_dns`, which `pack` adds by default.
-3. Note each configuration file and data file that the program needs.
+3. Note each configuration file and data file that the program needs, mostly below `/etc` and `/usr/share`. This
+   lists what it opened, except libraries, `/proc`, `/sys`, `/dev` and paths relative to an open directory. A
+   few of the paths can be directories, or files that do not exist:
+
+    ```sh
+    grep -v ENOENT trace.txt | grep -E 'open(at2?)?\((AT_FDCWD, )?"' | cut -d'"' -f2 | sort -u |
+      grep -vE '^/(proc|sys|dev)/|\.so(\.|$)'
+    ```
 
 ### Add what you found
 
@@ -370,7 +377,7 @@ scratchsmith pack \
   `include` holds the list.
 - The image has the library at the same path as the host. The libraries that it needs come too, so do not name
   a library that `graph` now shows. If `graph` marks one `(missing)`, see
-  [unresolved dependencies](usage.md#the-pack-fails).
+  [unresolved dependencies](usage.md#unresolved-dependencies).
 - Write absolute paths. A relative path does not start at your current directory, and a value with no `/` is a
   library name. See [the rules](#include-paths).
 - If the program opens the library by a relative path, also set `--workdir` to the directory where that

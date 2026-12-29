@@ -7,10 +7,9 @@
 
 # Scratchsmith
 
-**The daemonless supply-chain packager for prebuilt dynamic Linux binaries.**
-
 Scratchsmith takes a compiled Linux program and makes a small container image with that program, the
-libraries that it needs and a few small system files. You need no Dockerfile.
+libraries that it needs and a few small system files. You need no Dockerfile. You need a container engine, such
+as Docker, only to load and run the image.
 
 ```sh
 scratchsmith pack ./app

@@ -232,7 +232,7 @@ the SBOM is complete.
 | `identity_is_regexp` | `true` if `identity` is a pattern, otherwise `false` |
 | `issuer` | the issuer that you gave |
 | `signature` | `true`: the signature check passed |
-| `attestation` | the type of the attestation that `--sbom` checked, such as `"cyclonedx"`, or null without `--sbom` |
+| `attestation` | the type of the attestation that `--sbom` checked, `"cyclonedx"` or `"spdxjson"`, or null without `--sbom` |
 
 ### With cosign directly
 

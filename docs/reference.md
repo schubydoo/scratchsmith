@@ -53,8 +53,8 @@ the same between releases. Four of its rules matter for a script:
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
   (`verify`), `source.ecosystem` and `source.verified` (`pack`), and `field` in `escaped_paths` (`diff`).
-- If you use a flag value that a later release added, such as a new `--fail-on` gate, the report can name it,
-  as in `violations`.
+- A new value of a flag, such as a new `--fail-on` gate, can appear in the report, as in `violations`, but only
+  if you use that value.
 
 ## The `pack` JSON report
 
@@ -79,16 +79,20 @@ the same between releases. Four of its rules matter for a script:
   `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. The libraries of an `--add-binary` program and of a
   dynamic tini are included, and the added program itself is not.
-- `warnings`: a list of warning lines, empty when there are none. Paths in them are escaped, as
-  [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
-  says, so a file or link name with a newline or a terminal control character cannot forge a line
-  or change the terminal. Some warnings go only to standard error,
-  such as those of a `--smoke` run, those about the `--output` directory, the one about too little
-  room for syft and grype, and some deprecations. So do the warnings of the library search, such as
-  those about a library of another architecture or a path that cannot be read. As for
-  [`graph`](inspect.md#the-graph-json-report), standard error gets about 256 KiB of the warnings
-  about one thing, and then a line with the number of the others. No field of this report holds the
-  others.
+- `warnings`: a list of warning lines. **An empty list does not mean that there was no warning.** Some go only to
+  standard error, such as:
+    - those of a `--smoke` run
+    - those about the `--output` directory
+    - the one about too little room for syft and grype
+    - some deprecations
+    - those of the library search, such as for a library of another architecture or a path that cannot be
+      read. As for [`graph`](inspect.md#the-graph-json-report), standard error gets about 256 KiB of
+      the warnings about one thing, and then a line with the number of the others. No field of this report holds
+      the others
+
+    [Paths in the lines are escaped](#how-scratchsmith-escapes-a-path-in-its-messages), so a file or link name
+    cannot forge a line or change the terminal.
+
 - `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
   run, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
@@ -178,8 +182,9 @@ timings.
 
 ## Exit codes
 
-`0` is success, `2` is a usage error (scratchsmith refused the command line, or a value that it
-could parse in `scratchsmith.toml`), and `1` is any other failure.
+`0` is success. `2` is a usage error: scratchsmith refused the command line, or a value that it could parse in
+`scratchsmith.toml`, such as a label with no `=`. `1` is any other failure. That includes a `scratchsmith.toml`
+that does not load, such as one with an unknown key or a value of the wrong type.
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#exit-codes) has
 the full rule and its exceptions. The sections below have the special cases, which are part of the
 same contract. [History of the exit codes](#history-of-the-exit-codes) has the fixes.
@@ -690,7 +695,7 @@ certificates, so scratchsmith does not use the built-in ones there.
 </summary>
 
 Read this only if you run your own registry, or if an error names a realm or a token server. For a
-`401` or `403`, start with [Troubleshooting](usage.md#the-pack-fails).
+`401` or `403`, start with [Troubleshooting](usage.md#push-401).
 
 A realm is the token server that a registry names for logins. A login stored as an identity
 token (`identitytoken` in the Docker config) is exchanged for an access token at that realm. A
