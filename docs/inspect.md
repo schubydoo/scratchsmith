@@ -76,7 +76,9 @@ standard error too.
 
 Some lines are only on standard error, and in no field: the `note:` lines that are only about a
 missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
-a `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
+a `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry. Standard error gets about 256 KiB of one kind
+of these lines, of `warnings` or of `notes`. Then one more line says how many are left out. The fields hold every
+line.
 
 Each node has these fields:
 

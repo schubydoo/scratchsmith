@@ -8793,9 +8793,38 @@ fn many_libraries_with_entries_that_load_a_library_are_checked_in_little_time() 
         resolution.libs.push(ResolvedLib { soname, path });
     }
     let start = std::time::Instant::now();
-    assert_eq!(resolution.other_load_warnings().len(), LIBS * 16);
+    let warnings = resolution.other_load_warnings();
+    let (last, shown) = warnings.split_last().unwrap();
     let took = start.elapsed();
     assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    // TASK-993. The rest is counted.
+    let bytes: usize = shown.iter().map(String::len).sum();
+    assert!(
+        (PRINTED_MAX..PRINTED_MAX + 1000).contains(&bytes),
+        "{bytes}"
+    );
+    let more = LIBS * 16 - shown.len();
+    assert!(
+        last.starts_with(&format!("{more} more warnings of this kind")),
+        "{last}"
+    );
+}
+
+// TASK-993. The other notes and warnings have the same limit, and a normal number of them stays whole.
+#[test]
+fn a_kind_of_note_or_warning_has_a_limit() {
+    let few = vec!["a".to_owned(), "b".to_owned()];
+    assert!(capped(&few, "notes").eq(["a", "b"]));
+    let long = vec!["x".repeat(PRINTED_MAX / 2); 5];
+    let shown: Vec<_> = capped(&long, "notes").collect();
+    assert_eq!(shown.len(), 3);
+    assert!(
+        shown[2].starts_with("3 more notes of this kind"),
+        "{}",
+        shown[2]
+    );
+    // One line is never left out, however long it is.
+    assert_eq!(capped(&["x".repeat(2 * PRINTED_MAX)], "notes").count(), 1);
 }
 
 // TASK-806. The host's own ldconfig caches a library under a needed name exactly when the three checks

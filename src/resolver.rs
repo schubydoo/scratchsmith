@@ -55,7 +55,6 @@ use self::root::{
 use crate::display::{escape_for_display, printable, quoted};
 use crate::ldcache::cached_name;
 use anyhow::{bail, Context, Result};
-#[cfg(test)]
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::hash_map::Entry;
@@ -750,7 +749,7 @@ impl Resolution {
     /// Print each hint as one stderr line, never stdout: stdout carries the `--format json`
     /// report (`COMPATIBILITY.md`).
     pub fn print_hints(&self) {
-        for h in &self.hints {
+        for h in capped(&self.hints, "notes") {
             crate::stderr::line(format_args!("note: {h}"));
         }
     }
@@ -796,7 +795,7 @@ impl Resolution {
 
     /// Print each note as one stderr line, the way `print_hints` does.
     pub fn print_notes(&self) {
-        for n in &self.notes {
+        for n in capped(&self.notes, "notes") {
             crate::stderr::line(format_args!("note: {n}"));
         }
     }
@@ -804,8 +803,15 @@ impl Resolution {
     /// Print each of `arch_warnings` as one stderr line. `graph` has them in its report instead, and
     /// prints only `deprecated`.
     pub fn print_arch_warnings(&self) {
-        for w in &self.arch_warnings {
+        for w in capped(&self.arch_warnings, "warnings") {
             crate::stderr::once(format_args!("warning: {w}"));
+        }
+    }
+
+    /// Print each of `deprecated` as one stderr line, for `graph`.
+    pub fn print_deprecated(&self) {
+        for w in capped(&self.deprecated, "warnings") {
+            crate::stderr::line(format_args!("warning: {w}"));
         }
     }
 
@@ -818,15 +824,25 @@ impl Resolution {
         }
     }
 
+    // Up to `PRINTED_MAX`. The others are only counted, so they cost no memory.
     fn other_load_warnings(&self) -> Vec<String> {
-        let mut warnings = Vec::new();
+        let (mut warnings, mut bytes, mut more) = (Vec::new(), 0, 0);
+        let mut add = |warning: &dyn Fn() -> String| {
+            if bytes >= PRINTED_MAX {
+                more += 1;
+                return;
+            }
+            let warning = warning();
+            bytes += warning.len();
+            warnings.push(warning);
+        };
         if self.musl.is_some() {
-            return warnings;
+            return Vec::new();
         }
         let held = HeldNames::new(self);
         for (from, object) in &self.objects {
             let loads = &object.other_loads;
-            let mut own = Vec::new();
+            let mut own = HashSet::new();
             for (kind, name) in &loads.entries {
                 let holds = |name: &str| held.hold(from, &object.info, name);
                 let is_held = if is_audit(kind) {
@@ -837,19 +853,22 @@ impl Resolution {
                     // A program is worse off with the library.
                     !loads.program && holds(name)
                 };
-                if !is_held {
-                    push_unique(&mut own, loads.warning(from, kind, name));
+                if !is_held && own.insert((kind, name)) {
+                    add(&|| loads.warning(from, kind, name));
                 }
             }
-            warnings.append(&mut own);
             if loads.more {
-                warnings.push(format!(
-                    "{} has more than {OTHER_LOADS_MAX} entries of the types DT_AUDIT, DT_DEPAUDIT, \
-                     DT_FILTER and DT_AUXILIARY. Scratchsmith shows no warning for the others",
-                    printable(from)
-                ));
+                add(&|| {
+                    format!(
+                        "{} has more than {OTHER_LOADS_MAX} entries of the types DT_AUDIT, \
+                         DT_DEPAUDIT, DT_FILTER and DT_AUXILIARY. Scratchsmith shows no warning for the \
+                         others",
+                        printable(from)
+                    )
+                });
             }
         }
+        warnings.extend(left_out(more, "warnings"));
         warnings
     }
 
@@ -941,6 +960,30 @@ impl Resolution {
             }
         }
     }
+}
+
+// The most text of one kind of warning or note that goes to stderr, but for the end of the last line. A
+// crafted tree can make any number of long ones. A normal tree gets nowhere near it.
+const PRINTED_MAX: usize = 256 << 10;
+
+// The `lines` up to `PRINTED_MAX`, and one that says how many more there are.
+fn capped<'l>(lines: &'l [String], what: &str) -> impl Iterator<Item = Cow<'l, str>> {
+    let mut bytes = 0;
+    let fits = |line: &&String| {
+        let fits = bytes < PRINTED_MAX;
+        bytes += line.len();
+        fits
+    };
+    let shown = lines.iter().take_while(fits).count();
+    let more = left_out(lines.len() - shown, what);
+    let shown = lines[..shown].iter().map(|line| line.as_str().into());
+    shown.chain(more.map(Cow::Owned))
+}
+
+fn left_out(count: usize, what: &str) -> Option<String> {
+    (count > 0).then(|| {
+        format!("{count} more {what} of this kind are left out, because the ones above are long")
+    })
 }
 
 // The names by which glibc's loader finds a library in the image. It can lack one that the image holds.
