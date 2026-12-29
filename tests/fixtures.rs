@@ -3640,6 +3640,63 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
     }
 }
 
+// TASK-1106. The last directories that `graph` searches for a musl program outside the root are the host's.
+#[test]
+fn verbose_names_the_directories_beside_a_musl_program_outside_the_root() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (root, host) = (base.join("root"), base.join("host"));
+    let inside = root.join("app");
+    for dir in [&host.join("lib"), &inside.join("lib")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let at = |path: &str| host.join(path).display().to_string();
+    let (lib_c, main_c, lib, exe) = (at("lib.c"), at("main.c"), at("lib/libone.so"), at("exe"));
+    std::fs::write(&lib_c, "int f(void){return 0;}").unwrap();
+    std::fs::write(&main_c, "int main(void){return 0;}").unwrap();
+    musl_gcc(&[
+        "-shared",
+        "-fPIC",
+        "-Wl,-soname,libone.so",
+        "-o",
+        &lib,
+        &lib_c,
+    ]);
+    let runpath = "-Wl,--no-as-needed,-rpath,/opt/x:$ORIGIN/lib:/y/$ORIGIN";
+    musl_gcc(&["-o", &exe, &main_c, runpath, &lib]);
+    let interp = read_elf_info(Path::new(&exe)).unwrap().interpreter.unwrap();
+    let loader = root.join(interp.trim_start_matches('/'));
+    std::fs::create_dir_all(loader.parent().unwrap()).unwrap();
+    std::fs::copy(&interp, loader).unwrap();
+    std::fs::copy(&exe, inside.join("exe")).unwrap();
+    std::fs::copy(&lib, inside.join("lib/libone.so")).unwrap();
+    // The end of the program's `searches` line, after the directories before the system ones.
+    let after = |exe: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["graph", "--verbose"])
+            .args(args)
+            .arg(exe)
+            .output()
+            .expect("run scratchsmith");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{err}");
+        let start = format!("verbose: {} searches ", exe.display());
+        let line = err.lines().find_map(|line| line.strip_prefix(&start));
+        let (_, after) = line.unwrap().split_once(" before the system dirs").unwrap();
+        after.to_owned()
+    };
+    let sysroot = ["--sysroot", root.to_str().unwrap()];
+    // Only the entry that starts with `$ORIGIN`.
+    let last = format!(", and {} after them", at("lib"));
+    assert_eq!(after(Path::new(&exe), &sysroot), last);
+    assert_eq!(after(Path::new(&exe), &[]), "");
+    assert_eq!(after(&inside.join("exe"), &sysroot), "");
+}
+
 // TASK-851. musl's `$ORIGIN` is the text before the last `/` of the path that it opened: empty for
 // `/app`, and `/deps/` for a library that the entry `/deps/` finds.
 #[test]

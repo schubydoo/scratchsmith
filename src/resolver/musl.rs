@@ -274,7 +274,7 @@ const OPENED_MAX: usize = 511;
 // shorter one of the same directory can still open the file.
 const NAME_MAX: usize = 256;
 
-// The most directories that the `searches` line of `--verbose` shows.
+// The most directories that the `searches` line of `--verbose` shows before the system dirs, and after them.
 const SHOWN_DIRS: usize = 64;
 
 // A part of a search path that is one directory once `$ORIGIN` is expanded. musl splits after it
@@ -665,15 +665,24 @@ impl OwnPath {
     // As `find`, for a file outside a `--sysroot` root: in the host's directories that its entries
     // from `$ORIGIN` name. `dir` reads those under the root. A file in the root names no host file.
     fn find_beside(&self, root: &Path, name: &str) -> Option<(Place, PathBuf)> {
-        if is_host(root) || self.object.starts_with(root) || self.origin_dir.starts_with(root) {
-            return None;
-        }
         let dir_of = |place: Place| self.searched.dir(&self.raw, place.piece);
-        let dirs = self.beside.get_or_init(|| {
-            let from_origin = |place: &Place| leads_with_origin(self.entry_of(place.piece));
-            Dirs::new(root, self.places().filter(from_origin), dir_of)
-        });
+        let dirs = self
+            .beside
+            .get_or_init(|| Dirs::new(root, self.places_beside(root), dir_of));
         dirs.find(root, name, dir_of)
+    }
+
+    fn places_beside(&self, root: &Path) -> impl Iterator<Item = Place> + '_ {
+        let in_root = self.object.starts_with(root) || self.origin_dir.starts_with(root);
+        let searched = !is_host(root) && !in_root;
+        let places = searched.then(|| self.places()).into_iter().flatten();
+        places.filter(|place| leads_with_origin(self.entry_of(place.piece)))
+    }
+
+    // The directories of `find_beside`, in order, for `--verbose`.
+    fn dirs_beside(&self, root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+        let places = self.places_beside(root);
+        places.filter_map(|place| self.searched.dir(&self.raw, place.piece))
     }
 
     // The first text of musl's that names one of `dirs` and has at most `max` bytes, else the first
@@ -1234,17 +1243,23 @@ impl MuslObject {
             return;
         }
         crate::verbose::line(|| {
-            let mut dirs = self.dirs(root);
-            let first: Vec<_> = dirs.by_ref().take(SHOWN_DIRS).collect();
-            let mut shown = dirs_for_display(&first);
-            if first.is_empty() {
-                shown.push_str("nothing");
-            } else if dirs.next().is_some() {
-                shown.push_str(" and more");
-            }
+            let shown = |dirs: &mut dyn Iterator<Item = PathBuf>| {
+                let first: Vec<_> = dirs.take(SHOWN_DIRS).collect();
+                let more = if dirs.next().is_some() {
+                    " and more"
+                } else {
+                    ""
+                };
+                (!first.is_empty()).then(|| dirs_for_display(&first) + more)
+            };
+            let before = shown(&mut self.dirs(root));
+            let lists = self.for_children.lists();
+            let last = shown(&mut lists.flat_map(|path| path.dirs_beside(root)));
             format!(
-                "{} searches {shown} before the system dirs",
-                self.obj_path.display()
+                "{} searches {} before the system dirs{}",
+                self.obj_path.display(),
+                before.as_deref().unwrap_or("nothing"),
+                last.map_or_else(String::new, |last| format!(", and {last} after them"))
             )
         });
     }
