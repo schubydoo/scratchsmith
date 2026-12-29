@@ -682,6 +682,10 @@ fn stage_added_files_with(
         }
 
         let copied = copy_added(dest, file, flag, root, hooks);
+        // The file has the path now, not the skipped link of an earlier entry.
+        if mode == SymlinkMode::SkipUnsafe && copied.is_ok() {
+            later.remove(&resolved(dest, &file.dst)?);
+        }
         match to_link {
             Some(value) if copied.is_ok() => misjudged.push((file.clone(), value)),
             // The link needs no source that can be copied. 2.7.7 failed here.
@@ -902,10 +906,17 @@ fn would_lead(dest: &Path, image: &Path, value: &Path, later: &mut Links) -> boo
         return false;
     };
     let at = dir.join(name);
-    later.insert(at.clone(), value.to_path_buf());
+    let first = later.insert(at.clone(), value.to_path_buf());
     let leads = leads_somewhere(dest, &at, later);
-    if !leads {
-        later.remove(&at);
+    match first {
+        // The first entry of a path takes it.
+        Some(first) => {
+            later.insert(at, first);
+        }
+        None if !leads => {
+            later.remove(&at);
+        }
+        None => {}
     }
     leads
 }
@@ -2541,8 +2552,7 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 }
 
 // The value in `later` of the link at `place`, unless a later entry put a directory or a link there. A
-// regular file there is the link's own copy. With `SkipUnsafe` it is a later entry's, and the walk still
-// takes the link: a third link through that path can stay skipped, as in 2.7.7.
+// regular file there is the link's own copy.
 fn later_value(dest: &Path, later: &Links, place: &Path) -> Option<PathBuf> {
     let value = later.get(place)?;
     let meta = under(dest, place).symlink_metadata();
@@ -2921,12 +2931,12 @@ pub(crate) fn opened_file(dest: &Path, image: &Path) -> Option<PathBuf> {
 /// The host path of what `image` leads to, each staged link read inside the image. It is no link, and
 /// there can be nothing at it. `None` for a loop, or if a directory on the way is not there.
 pub(crate) fn end_of_links(dest: &Path, image: &Path) -> Option<PathBuf> {
-    walk_links(dest, image, &Links::new()).map(|(end, _)| end)
+    walk_links(dest, image, &Links::new(), false).map(|(end, _)| end)
 }
 
 // Whether the image finds something at `image`, with `later` in the tree too.
 fn leads_somewhere(dest: &Path, image: &Path, later: &Links) -> bool {
-    walk_links(dest, image, later).is_some_and(|(end, needs_dir)| {
+    walk_links(dest, image, later, true).is_some_and(|(end, needs_dir)| {
         end.symlink_metadata()
             .is_ok_and(|meta| meta.is_dir() || !needs_dir)
             // A directory that only the link itself makes is nothing.
@@ -2935,13 +2945,18 @@ fn leads_somewhere(dest: &Path, image: &Path, later: &Links) -> bool {
 }
 
 // `end_of_links`, and whether the kernel needs a directory there: the value of a link on the way ends in
-// a `/` or `/.`, which `Path` drops.
-fn walk_links(dest: &Path, image: &Path, later: &Links) -> Option<(PathBuf, bool)> {
+// a `/` or `/.`, which `Path` drops. The kernel has one count for all links of a lookup. Without
+// `one_count`, each directory on the way has its own, as in 2.7.7.
+fn walk_links(
+    dest: &Path,
+    image: &Path,
+    later: &Links,
+    one_count: bool,
+) -> Option<(PathBuf, bool)> {
     let (mut at, mut needs_dir, mut links) = (image.to_path_buf(), false, 0);
-    // The kernel's own limit before ELOOP.
-    for _ in 0..40 {
-        // The kernel has one count for all. Without `later`, each directory has its own, as in 2.7.7.
-        if later.is_empty() {
+    // The kernel follows 40 links and fails at the next one (ELOOP).
+    for _ in 0..=40 {
+        if !one_count {
             links = 0;
         }
         let place = match at.file_name() {

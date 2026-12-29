@@ -4890,6 +4890,104 @@ fn a_link_that_the_kernel_finds_too_long_is_not_made() {
     }
 }
 
+// TASK-1076. The first entry of a path takes it, so a later link that leads to nothing does not.
+#[test]
+fn a_second_link_at_the_path_of_a_skipped_one_does_not_replace_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let entries = [
+        ("/opt/x/y", ""),
+        ("/opt/f", ""),
+        ("/etc/d", "../opt/x"),
+        ("/etc/a", "d/../f"),
+        ("/etc/a", "d/../gone"),
+        ("/etc/b", "a"),
+    ];
+    let files = add_entries(tmp.path(), &entries);
+    let said = stage_added_files(&dest, &files, SymlinkMode::SkipUnsafe).unwrap();
+    let skipped =
+        "--add-file: skipped /etc/a: it is a symlink to d/../gone, which is not in the image";
+    assert_eq!(said, [skipped]);
+    for at in ["etc/a", "etc/b"] {
+        assert!(dest.join(at).is_symlink(), "{at}");
+        assert_eq!(fs::read(dest.join(at)).unwrap(), b"plain", "{at}");
+    }
+}
+
+// TASK-1076. With the skipped link of `/opt/m`, `/etc/c` would have 41 links on its way.
+#[test]
+fn a_file_at_the_path_of_a_skipped_link_wins_over_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let chain = (2..=25).map(|n| (format!("/n{n}"), format!("n{}", n - 1)));
+    let chain: Vec<_> = chain.collect();
+    let mut entries = vec![("/opt/x/y", ""), ("/opt/f", ""), ("/n1", "opt/x")];
+    entries.extend(chain.iter().map(|(at, value)| (&**at, &**value)));
+    entries.extend([
+        ("/opt/m", "../n25/../f"),
+        ("/opt/m", ""),
+        ("/etc/c", "../n14/../m"),
+    ]);
+    let files = add_entries(tmp.path(), &entries);
+    let said = stage_added_files(&dest, &files, SymlinkMode::SkipUnsafe).unwrap();
+    let kept =
+        "--add-file: cannot keep /opt/m as a symlink to ../n25/../f: the image has something \
+                else at that path";
+    assert_eq!(said, [kept]);
+    assert!(dest.join("etc/c").is_symlink());
+    assert_eq!(fs::read(dest.join("etc/c")).unwrap(), b"plain");
+}
+
+// TASK-1076. `/s1` has one link in one lookup, or two if it goes through `/d`. Each link after it adds
+// one, or two through `/d`.
+#[test]
+fn a_kept_link_dangles_if_the_kernel_finds_too_many_links_on_its_way() {
+    for (through_dir, first, links, dangles) in [
+        (false, "f", 40, false),
+        (false, "f", 41, true),
+        (true, "d/f", 20, false),
+        // 41 links, and the last one is no directory.
+        (true, "f", 21, true),
+        (true, "d/f", 21, true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = fs::canonicalize(tmp.path()).unwrap().join("dest");
+        let dir = if through_dir { "d/" } else { "" };
+        let link = |n: usize| {
+            let value = format!("{dir}s{}", n - 1);
+            (format!("/s{n}"), if n == 1 { first.into() } else { value })
+        };
+        let chain: Vec<_> = (1..=links).map(link).collect();
+        let mut entries = vec![("/f", ""), ("/d", ".")];
+        entries.extend(chain.iter().map(|(at, value)| (&**at, &**value)));
+        let add = |(n, (at, value)): (usize, &(&str, &str))| {
+            let mut src = make_file(&tmp.path().join("plain"), b"plain");
+            if !value.is_empty() {
+                src = tmp.path().join(n.to_string());
+                std::os::unix::fs::symlink(value, &src).unwrap();
+            }
+            AddFile {
+                src,
+                dst: at.into(),
+                bare: false,
+            }
+        };
+        let files: Vec<_> = entries.iter().enumerate().map(add).collect();
+        stage_added_files(&dest, &files, SymlinkMode::Preserve).unwrap();
+        let case = format!("{first} and {links} links");
+        let top = dest.join(format!("s{links}"));
+        assert_eq!(fs::read(top).is_err(), dangles, "the kernel: {case}");
+        let said = dangling_links(&dest, &files[files.len() - 1..]);
+        assert_eq!(said.len(), usize::from(dangles), "{case}: {said:?}");
+        if dangles {
+            assert!(
+                said[0].contains("leads to nothing in the image"),
+                "{said:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_failed_tool_s_messages_cannot_forge_a_line() {
     // TASK-378 (F82). `sh -c` runs the "path" as a script that fails the way a tool would.
