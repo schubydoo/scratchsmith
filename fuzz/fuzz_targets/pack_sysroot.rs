@@ -1437,7 +1437,7 @@ fn check_many_programs() {
 }
 
 // tini needs the library `name` of the folder 1. The image has it only because of tini, or has another
-// one of that name.
+// one of that name. In the last case, tini needs the one of the folder 2, as the program does.
 fn check_tini_cases(name: u8) {
     let library = |dir| Library {
         at: Place { dir, name },

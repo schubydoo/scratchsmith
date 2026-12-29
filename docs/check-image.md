@@ -500,8 +500,10 @@ The records depend on the package manager of the build host, or of the root with
 | rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the path that this host's `rpm` uses. With `--sysroot`, it is at `/var/lib/rpm` unless that path is `/usr/lib/sysimage/rpm` |
 
 - With `sbom`, those files are in the staged tree only while the SBOM and the scan run. The
-  image does not contain them. An SBOM in CycloneDX can still list them as file components, by their path in a
-  temporary directory with a random name. So two SBOMs of one program differ there.
+  image does not contain them.
+- An SBOM in CycloneDX can list these files as components, by their full path in the staged tree. For an image,
+  that tree is in a temporary directory with a random name, so two SBOMs of one program differ there. With
+  `--no-build`, it is the output directory.
 - With `image`, they stay, and they count toward `--max-size`. Your image then has an
   `/etc/os-release` that names the build host's distribution. If you add your own
   `/etc/os-release` with `--add-file`, scratchsmith keeps yours. An SBOM of that image names

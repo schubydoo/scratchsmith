@@ -498,7 +498,7 @@ that path.
 A scratch image carries no locale data, so a glibc program runs in the C locale and `setlocale`
 fails for any other. `--locale` stages one compiled locale at `/usr/lib/locale/<name>`. With no
 `LOCPATH` set, glibc reads exactly that path. `C.UTF-8` needs its data too: with only `--env LANG=C.UTF-8`,
-`setlocale` fails, so add `--locale C.UTF-8`. For a musl program, the variable alone is enough.
+`setlocale` fails, so add `--locale C.UTF-8`. A musl program needs neither.
 
 ```sh
 scratchsmith pack --locale en_US.UTF-8 --env LANG=en_US.UTF-8 ./app
