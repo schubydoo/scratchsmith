@@ -553,8 +553,9 @@ Otherwise the program probably opens the library while it runs. See
 **A host name is not found: `Name or service not known`, `Temporary failure in name resolution`,
 `Name does not resolve`, `Could not resolve host` or `no such host`**
 
-The image may have no module for DNS, or the container cannot reach a DNS server. A musl program, or
-a Go program built without cgo, uses no such module, so for it only the second point counts.
+The image may have no module for DNS, or the container cannot reach a DNS server. A musl program uses no such
+module, so for it only the second point counts. A Go program built without cgo needs no module either, but it
+reads the file that `--nss` writes, so check both points.
 
 - Check `--nss`, and the key `nss` in `scratchsmith.toml`. They choose the
   [modules for name lookups](configure-image.md#trim-the-nss-modules). The value `files` leaves DNS
