@@ -5,6 +5,84 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.9.3 (2026-12-29)
+
+### Fixes
+
+#### `doctor` looks for each tool where `pack` does ([#1325](https://github.com/schubydoo/scratchsmith/pull/1325))
+
+`doctor` showed `ok` for a tool that is only in `/usr/sbin` or `/sbin` and not on `PATH`, but `pack` looks there only for `ldconfig` and failed. It also showed `ok` when the first `ldconfig` failed and a later one worked, but `pack` uses the first. Both now show `MISS`, and a first `ldconfig` that does not answer shows `warn`. The exit code of `doctor` is still `0`.
+
+#### `pack go` and `pack github` remove the program's directory when a signal ends them ([#1325](https://github.com/schubydoo/scratchsmith/pull/1325))
+
+If SIGINT (Ctrl-C), SIGTERM, SIGHUP or SIGQUIT ends `pack go` or `pack github`, scratchsmith now removes `scratchsmith-go-*` or `scratchsmith-github-*` from `$TMPDIR` first. Before, that directory stayed, and the second can hold up to 2 GB. scratchsmith has 2 seconds for the removal, and up to 1 of them can go to the wait for a killed build to end. What it cannot remove in that time stays, and so does the directory after a SIGKILL.
+
+#### `pack` and `graph` skip a library of another byte order or ARM float type ([#1330](https://github.com/schubydoo/scratchsmith/pull/1330))
+
+If the first copy of a library on a glibc program's search path had the other byte order or, on 32-bit ARM, the other float type (hard or soft), the search took it. It now goes on to a copy that fits, as the loader of Debian does. If there is no such copy, the first one stays. All the first copies stay if a library of the program is missing or refused with the copies that fit, and none is with the first ones. The image can then hold another copy, so `--scan-fail-on`, `--max-size`, `--deny` or `--require` can give another result, and a copy whose soname has a `..` part fails the pack.
+
+#### `pack` and `graph` skip a library for another CPU if RPATH or RUNPATH spells out a directory with `:` ([#1330](https://github.com/schubydoo/scratchsmith/pull/1330))
+
+If an RPATH or RUNPATH spells out the `:` in the name of a directory, a library there loads only through the loader cache, and the loader takes from it only a library for its own CPU. If the copy there was for another CPU, it went into the image with a warning, even if a default directory had a good copy. The search now takes the good copy, unless a library of the program is missing or refused with the good copies, and none is with the first ones. The image can then hold another copy, so `--scan-fail-on`, `--max-size`, `--deny` or `--require` can give another result, and a copy whose soname has a `..` part fails the pack.
+
+#### `pack go` reads a `GOPRIVATE` pattern with many stars fast ([#1328](https://github.com/schubydoo/scratchsmith/pull/1328))
+
+A pattern in `GOPRIVATE` or `GONOSUMDB` with many `*` could keep `pack go` busy for minutes. It now takes no noticeable time. The modules that a pattern matches stay the same.
+
+#### `graph --sysroot` finds the libraries beside a musl program outside the root ([#1330](https://github.com/schubydoo/scratchsmith/pull/1330))
+
+If a musl program outside the `--sysroot` directory finds a library through `$ORIGIN`, `graph` looked for it only under that directory, listed it as missing and exited `1`. It now also looks beside the program, as it already does for a glibc program. It looks there last, so a name that the search under the root finds keeps that copy.
+
+#### Keep the text of `graph` small for a very deep chain of libraries ([#1329](https://github.com/schubydoo/scratchsmith/pull/1329))
+
+The indentation of the `graph` text grew with the depth, so a chain of 8,000 libraries gave 129 MB. Now a tree has 64 levels at most, and what a library at the last level needs is in a new tree below, which starts with `continued: `. The text of a program with fewer levels does not change, and neither does `--format json`.
+
+#### `pack` fails if it cannot read a library while it builds the loader cache ([#1328](https://github.com/schubydoo/scratchsmith/pull/1328))
+
+If a staged library or its directory could not be read, for example because of a disk error, `pack` left the library out of its checks or out of the loader cache, said nothing and exited `0`. It now names the file and exits `1`. A file that you have no permission to read is still skipped, as `ldconfig` does. See [History of the exit codes](https://schubydoo.github.io/scratchsmith/latest/reference/#history-of-the-exit-codes).
+
+#### Find each library beside a name with a long number ([#1329](https://github.com/schubydoo/scratchsmith/pull/1329))
+
+An image could fail to start with exit code 127, because the loader missed a library in `/etc/ld.so.cache`. The cause is a library name with a number above 2147483647, such as a hash or a time stamp, and it can also hide a library with an ordinary name. Now `pack` writes the cache for the search of the loader, with some entries more than once if needed, and warns if the loader still misses a library or takes another one in its place. The cache of an image without such a name does not change.
+
+#### `--strip`, `--upx` and `--locale` work with an `--output` that starts with `-` ([#1328](https://github.com/schubydoo/scratchsmith/pull/1328))
+
+If `pack` cannot stage in `$TMPDIR`, it stages in the output directory. With a relative name such as `--output=-V3`, `strip`, `upx` and `localedef` then took the path for an option. `--strip` and `--upx` failed, and `--locale` could exit `0` with an empty locale directory. All three now work.
+
+#### `pack --sysroot` warns about a package database link that leads out of the root ([#1326](https://github.com/schubydoo/scratchsmith/pull/1326))
+
+In some `--sysroot` roots, a link in the package database leads to a file or directory that only this host has. For an rpm database directory, and for an absolute link that gets there through another link in the root, `pack` left the packages out and did not name the link. It now warns and names the link and its target, and the error of an explicit `--packages sbom` or `image` names them too. The exit code does not change.
+
+#### `pack` warns about a dpkg database that it cannot read beside an rpm one ([#1326](https://github.com/schubydoo/scratchsmith/pull/1326))
+
+If a host or a `--sysroot` root has a dpkg and an rpm database, and this host has no `dpkg-query`, `pack` reads only the rpm one. It now warns that the report, the SBOM and the scan can miss the dpkg packages. The exit code does not change. With `dpkg-query`, `pack` reads the dpkg database in place of the rpm one, as before.
+
+#### A skipped `--add-file` link does not block the package records ([#1326](https://github.com/schubydoo/scratchsmith/pull/1326))
+
+With `--symlinks skip-unsafe`, an `--add-file` link that `pack` left out could still block the package records, for example at `/etc/os-release`. So `--packages image`, and `--packages sbom` with `--sbom` or `--scan`, failed with exit `1`, and the default left the records out of the SBOM and the scan. `pack` now writes the records there, and these packs exit `0`. A scan gate can then find more, because it sees the packages.
+
+#### The message of a failed `--scan-fail-on` gate counts the `unknown` findings ([#1328](https://github.com/schubydoo/scratchsmith/pull/1328))
+
+With `--scan-fail-on negligible`, a finding that grype could not rank fails the pack too. The message now ends with `unknown=` and their count. Before, it could say `1 finding(s)` and show only zeros.
+
+#### `--smoke` passes a foreign program that only prints `exec format error` ([#1328](https://github.com/schubydoo/scratchsmith/pull/1328))
+
+If the image is for another architecture than the host, a program that printed `exec format error` failed the smoke run, also when it ran and exited `0`. Now the message counts only after an exit code other than `0`. An image that the host cannot run still fails.
+
+#### `pack` and `graph` warn about a library or loader path that ends in `/` ([#1330](https://github.com/schubydoo/scratchsmith/pull/1330))
+
+With `--sysroot`, a needed library or a loader path such as `/opt/lib/libfoo.so/` was found with no warning, but no loader or kernel opens a file by such a path. `pack` and `graph` now warn that the library cannot be opened, or that the program cannot start. The exit code stays `0`.
+
+#### `pack --watch` sees a program swapped for one of the same size and time ([#1328](https://github.com/schubydoo/scratchsmith/pull/1328))
+
+A `cp -p` or `mv` can put another build in place that has the same size and modification time. `--watch` missed it, and now packs it. For this, it reads the program once for each pack, and again if the file changed but its size and time did not.
+
+### Security
+
+#### `graph --sysroot` limits the search path file of musl's loader to 1 MiB ([#1330](https://github.com/schubydoo/scratchsmith/pull/1330))
+
+For a musl program, `graph --sysroot` reads the root's `/etc/ld-musl-<arch>.path`. If the file holds more than 1 MiB before its first NUL byte, `graph` now exits `1` and names the file, as a security exception. Through 2.9.2 it had no limit. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#sysroot-musl-path-file-past-its-limit).
+
 ## 2.9.2 (2026-12-28)
 
 ### Fixes
