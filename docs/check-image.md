@@ -247,6 +247,9 @@ If a tool finds no Nix package, `pack` lets it read the databases once more. For
 fails if `pack` cannot copy a database for that run, or if the run finds packages, fails or loses a file.
 Else the report only warns.
 
+If an I/O error, such as one of the disk, can hide such a database from `pack`, the gate
+[fails too](security-changes.md#nix-database-that-an-io-error-can-hide). Without the gate, the report warns.
+
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
 that. With no database, as on a first run, or with one that is too old for grype, grype fails, and

@@ -111,6 +111,13 @@ fn maybe_scan(
              {path} in {dir} ({reason}), so the scan would miss its packages{hint}"
         );
     }
+    if let Some(unread) = databases.unread() {
+        let why = format!("{unread}, so the scan can miss the packages of a Nix database");
+        if req.gate().is_some() {
+            bail!("--scan-fail-on cannot pass this pack: {why}");
+        }
+        warnings.push(why);
+    }
     let (summary, own_limit, loss) = supplychain::run_grype(rootfs)?;
     if let Some(why) = readers
         .blocked
@@ -3045,6 +3052,59 @@ mod tests {
         assert!(upx_supplychain_deprecation(&project).is_some());
         let err = refuse_upx_scan_gate_on_go(&go, &both).unwrap_err();
         assert!(err.to_string().contains("for a Go program"), "{err}");
+    }
+
+    // decision-285. The child runs with a grype that finds nothing.
+    #[test]
+    fn a_gate_does_not_pass_a_tree_where_an_io_error_can_hide_a_nix_database() {
+        use crate::supplychain::Severity::{High, Low};
+        const CHILD: &str = "SCRATCHSMITH_TEST_NIX_UNREAD";
+        if let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) {
+            for (fail_on, project_fail_on) in [(Some(High), None), (None, Some(Low)), (None, None)]
+            {
+                let scan = Some(ScanRequest {
+                    fail_on,
+                    project_fail_on,
+                });
+                let opts = PackOptions {
+                    scan,
+                    ..PackOptions::default()
+                };
+                let databases = NixDatabases::of(&dir);
+                let mut warnings = Vec::new();
+                resolver::WALK_FAILS_AT.set(Some(dir.join("nix")));
+                let readers = Readers::of(&opts);
+                let found = maybe_scan(&dir, &databases, scan.as_ref(), readers, &mut warnings);
+                resolver::WALK_FAILS_AT.set(None);
+                let database = dir.join("nix/var/nix/db/db.sqlite");
+                let why = format!("{} cannot be read (", database.display());
+                let miss = "so the scan can miss the packages of a Nix database";
+                if fail_on.or(project_fail_on).is_some() {
+                    let err = found.unwrap_err().to_string();
+                    let gate = format!("--scan-fail-on cannot pass this pack: {why}");
+                    assert!(err.starts_with(&gate) && err.ends_with(miss), "{err}");
+                } else {
+                    assert!(found.unwrap().is_some());
+                    assert_eq!(warnings.len(), 1, "{warnings:?}");
+                    assert!(
+                        warnings[0].starts_with(&why) && warnings[0].ends_with(miss),
+                        "{warnings:?}"
+                    );
+                }
+            }
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(tree.join("nix/var/nix/db")).unwrap();
+        std::fs::write(tree.join("nix/var/nix/db/db.sqlite"), "x").unwrap();
+        let script = "#!/bin/sh\necho '{\"matches\":[]}'\n";
+        crate::test_support::write_program(&dir.join("grype"), script);
+        let test =
+            "pack::tests::a_gate_does_not_pass_a_tree_where_an_io_error_can_hide_a_nix_database";
+        crate::test_support::rerun(test, [(CHILD, tree), ("PATH", dir)])
+            .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     }
 
     #[test]
