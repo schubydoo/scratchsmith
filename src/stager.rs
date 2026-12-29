@@ -1652,7 +1652,8 @@ fn stage_nss_module(
 }
 
 // Make `image` lead to the library `real` of the binary, staged at another path. Returns the staged file,
-// or `None` if there is no such library or something else is at `image`.
+// or `None` if there is no such library, another one replaced it (see `stage_libs`), or something else is
+// at `image`.
 fn link_to_library(
     resolution: &Resolution,
     dest: &Path,
@@ -1660,7 +1661,9 @@ fn link_to_library(
     real: &Path,
 ) -> Result<Option<PathBuf>> {
     let library = resolution.image_path(real);
-    if library == image || !resolution.libs.iter().any(|lib| lib.path == real) {
+    let mut libs = resolution.libs.iter().rev();
+    let last = libs.find(|lib| resolution.image_path(&lib.path) == library);
+    if library == image || last.is_none_or(|lib| lib.path != real) {
         return Ok(None);
     }
     link_found_path(dest, image, &library)?;
@@ -2448,6 +2451,7 @@ fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Re
         let first = first.map(|first| (first, staged_digest(dest, &image)));
         stage_lib(resolution, dest, lib, loader)?;
         if let Some((first, digest)) = first {
+            // On purpose, this warns too if it cannot compare the two.
             if digest.is_none() || digest != staged_digest(dest, &image) {
                 warnings.push(replaced_library(first, &lib.path, &image));
             }

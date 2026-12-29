@@ -3895,6 +3895,48 @@ fn a_module_that_links_to_a_library_of_the_binary_stays_a_link() {
     }
 }
 
+// A library from outside the root can replace the one that the module links to. The module is then a copy
+// of its own library.
+#[test]
+fn a_module_does_not_link_to_a_library_that_replaced_its_own() {
+    for root_is_last in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let (root, dest, outside) = (base.join("root"), base.join("dest"), base.join("lib"));
+        let dir = under(&root, &outside);
+        let own = make_file(&dir.join("libresolv-2.27.so"), &tiny_so(62));
+        std::os::unix::fs::symlink("libresolv-2.27.so", dir.join("libresolv.so.2")).unwrap();
+        let mut other = tiny_so(62);
+        other.extend(b"other");
+        let other = make_file(&outside.join("libresolv-2.27.so"), &other);
+        let lib = |soname: &str, path: PathBuf| ResolvedLib {
+            soname: soname.into(),
+            path,
+        };
+        let mut libs = vec![
+            lib("libresolv.so.2", other),
+            lib("libresolv.so.2", own.clone()),
+        ];
+        if !root_is_last {
+            libs.reverse();
+        }
+        libs.push(lib(
+            "libc.so.6",
+            make_file(&dir.join("libc.so.6"), &tiny_so(62)),
+        ));
+        let res = Resolution {
+            sysroot: crate::resolver::Root::new(root),
+            libs,
+            ..Resolution::default()
+        };
+        assert_eq!(stage_libs(&res, &dest, None).unwrap().len(), 1);
+        stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        let module = under(&dest, &outside.join("libresolv.so.2"));
+        assert_eq!(module.is_symlink(), root_is_last);
+        assert_eq!(fs::read(&module).unwrap(), fs::read(&own).unwrap());
+    }
+}
+
 // TASK-405. An NSS module that is also a library of the binary (libresolv here) is
 // staged to the same image path as the library, so it copies from the same pin: a
 // same-type file swapped in at the path afterwards does not replace the pinned copy.
