@@ -141,11 +141,14 @@ in any release.
 
 ## Diff two builds
 
-To catch image drift, stage two builds and compare their rootfs directories:
+To catch image drift, stage a program before and after you build it again, and compare the rootfs
+directories. Pack the same path both times. The program keeps its path in the image, so two builds with
+two paths always differ:
 
 ```sh
-scratchsmith pack --no-build --output old ./app-v1
-scratchsmith pack --no-build --output new ./app-v2
+scratchsmith pack --no-build --output old ./app
+make app                               # or another command that builds ./app again
+scratchsmith pack --no-build --output new ./app
 scratchsmith diff old new              # files added, removed, changed, mode changes, size delta
 scratchsmith diff --exit-code old new  # exit non-zero on any difference (a CI gate)
 ```

@@ -10,7 +10,7 @@ Set what the image runs: entrypoint, arguments, environment, working directory, 
 
 ```sh
 scratchsmith pack /opt/app/bin/app \
-  --cmd serve --env LANG=C.UTF-8 --workdir /data --user 65532:65532 \
+  --cmd serve --env LOG_LEVEL=info --workdir /data --user 65532:65532 \
   --label role=api --healthcheck /opt/app/bin/app --healthcheck --health
 ```
 
@@ -35,7 +35,8 @@ With `--nss none` or `--nss dns`, the image has no such file.
 empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
 refuses it. See [Deprecations](deprecations.md#user-empty-uid).
 
-`--workdir` sets the directory in which the program starts. `pack` only writes the path into the
+`--workdir` sets the directory in which the program starts. Give an absolute path. `pack` does not check that,
+and Docker does not start a container with a relative one. `pack` only writes the path into the
 image. It does not make the directory, so a `--no-build` tree does not have it. If the directory is
 missing, Docker makes it when the container starts. root then owns it, so the default user cannot
 write there. If the program writes to its working directory, mount one that the user can write to:
@@ -496,7 +497,8 @@ that path.
 
 A scratch image carries no locale data, so a glibc program runs in the C locale and `setlocale`
 fails for any other. `--locale` stages one compiled locale at `/usr/lib/locale/<name>`. With no
-`LOCPATH` set, glibc reads exactly that path.
+`LOCPATH` set, glibc reads exactly that path. `C.UTF-8` needs its data too: with only `--env LANG=C.UTF-8`,
+`setlocale` fails, so add `--locale C.UTF-8`. For a musl program, the variable alone is enough.
 
 ```sh
 scratchsmith pack --locale en_US.UTF-8 --env LANG=en_US.UTF-8 ./app
@@ -514,8 +516,9 @@ locale costs about 3 MB, and most of that is the collation table `LC_COLLATE`.
 
 Staging the data does not select it. Set `LANG`, `LC_ALL`, or a per-category entry such as
 `LC_TIME` with `--env`, because the environment is what glibc reads at startup. If you stage a
-locale and set none of them, the pack warns and the program runs in the C locale. If a selector
-names a locale the pack did not stage, the pack warns as well. glibc falls back to the C locale
+locale and set none of them, the pack warns and the program runs in the C locale. With
+`--locale`, the pack also warns if a selector names a locale that it did not stage, except for `C`, `POSIX`
+and `C.UTF-8`. Without `--locale`, it does not warn. glibc falls back to the C locale
 for that category. The flag repeats, and the `locale` key in `scratchsmith.toml` takes the same
 list. Locale data counts toward `--max-size`. musl does not read these locales, so `--locale` exits
 `2` for a musl binary.

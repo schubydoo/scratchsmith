@@ -129,7 +129,7 @@ the size:
   with:
     binary: ./dist/app
     env: |
-      LANG=C.UTF-8
+      LOG_LEVEL=info
     workdir: /data
     label: |
       org.opencontainers.image.source=https://github.com/you/app
@@ -290,7 +290,7 @@ the `packages` input to `none`.
 | `packages` | `report,sbom` | Where to record the distribution packages that own the bundled files, comma-separated: `report`, `sbom`, `image`, or `none`. See [Check the image](check-image.md#name-the-packages-behind-the-bundled-files). With a 1.x `version`, the default is `report`. |
 | `packages-confine` | `off` | With `sysroot`, let the tools that read the root's package database write only in a private directory: `off`, `auto`, or `on`. If the runner cannot do that, `on` fails the pack, and `auto` warns and goes on without the limit. Both fail the pack without a `sysroot` other than `/`. See [Platforms](platforms.md#limit-where-the-package-tools-can-write). Needs scratchsmith v2.8.0 or later. |
 | `max-size` | | If the packed image exceeds this size, such as `25MB` or `512KiB`, the job fails. See [Configure the image](configure-image.md#limit-the-size-of-the-image). |
-| `deny` | | If a listed library ships, the pack fails. One per line. See [Check the image](check-image.md#gate-on-libraries). A match on every name, and on a library that you add with `add-binary` itself, needs scratchsmith v2.6.0 or later. |
+| `deny` | | If a listed library ships, the pack fails. One per line. See [Check the image](check-image.md#gate-on-libraries). A match on the file name and each soname of a library, and on a library that you add with `add-binary` itself, needs scratchsmith v2.6.0 or later. |
 | `require` | | If a listed library does not ship, the pack fails. One per line. See [Check the image](check-image.md#gate-on-libraries). |
 | `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not with `output`. See [the rules](#push). |
 | `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended. See [the rules](#args). A `--config` file passed here runs its `[hooks]` commands on the runner. |

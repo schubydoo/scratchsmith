@@ -81,7 +81,7 @@ A config file with every top-level key, and how to run it (`[fetch]` and `[hooks
 binary = "/opt/app/bin/app"
 entrypoint = "/opt/app/bin/app"   # the default; the binary keeps its host path in the image
 cmd = ["--serve"]
-env = ["LANG=C.UTF-8"]
+env = ["LANG=en_US.UTF-8"]
 workdir = "/data"
 user = "65532:65532"
 label = ["role=api"]

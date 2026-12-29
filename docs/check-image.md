@@ -75,7 +75,7 @@ To try the gates with no registry, replace the whole `--push ... --sign \` line 
 |---|---|
 | [`lint --fail-on`](#check-the-hardening-of-a-binary) | the program lacks a hardening feature that you name |
 | [`pack --scan-fail-on high`](#scan-for-vulnerabilities) | grype finds a vulnerability of severity high or critical |
-| [`pack --deny`](#gate-on-libraries) | the image holds that library, under any of its names |
+| [`pack --deny`](#gate-on-libraries) | the image holds a library with that file name or soname |
 | [`pack --require`](#gate-on-libraries) | the image does not hold that library, or only a dynamic tini needs it |
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
 | [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
@@ -205,6 +205,9 @@ scratchsmith step. For the gates alone, leave out the `args` line:
 
     This is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
 
+- The packages of a database that an I/O error, such as one of the disk, hides from `pack`. With the default
+  `--packages`, the pack only warns. With an explicit `--packages sbom`, it
+  [fails](reference.md#up-to-293-a-package-database-that-could-not-be-read).
 - A library that no package of the host owns, if grype does not know its file.
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
   [deprecated](configure-image.md#compress-with-upx).
@@ -248,7 +251,8 @@ fails if `pack` cannot copy a database for that run, or if the run finds package
 Else the report only warns.
 
 If an I/O error, such as one of the disk, can hide such a database from `pack`, the gate
-[fails too](security-changes.md#nix-database-that-an-io-error-can-hide). Without the gate, the report warns.
+[fails too](security-changes.md#nix-database-that-an-io-error-can-hide). With `--scan` and no gate, the report
+warns.
 
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
@@ -496,7 +500,8 @@ The records depend on the package manager of the build host, or of the root with
 | rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the path that this host's `rpm` uses. With `--sysroot`, it is at `/var/lib/rpm` unless that path is `/usr/lib/sysimage/rpm` |
 
 - With `sbom`, those files are in the staged tree only while the SBOM and the scan run. The
-  image does not contain them.
+  image does not contain them. An SBOM in CycloneDX can still list them as file components, by their path in a
+  temporary directory with a random name. So two SBOMs of one program differ there.
 - With `image`, they stay, and they count toward `--max-size`. Your image then has an
   `/etc/os-release` that names the build host's distribution. If you add your own
   `/etc/os-release` with `--add-file`, scratchsmith keeps yours. An SBOM of that image names
