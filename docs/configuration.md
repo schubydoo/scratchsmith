@@ -27,7 +27,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `fetch.asset-certificate-oidc-issuer` | `--asset-certificate-oidc-issuer` | For `github`: the issuer that the signer's certificate must name. |
 | `fetch.asset-bundle` | `--asset-bundle` | For `github`: the exact name of the release file that holds the signature. |
 | `entrypoint` | `--entrypoint` | Image `ENTRYPOINT`. Default: the packed binary's real path, after symlinks. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
-| `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
+| `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). Words after the image name in `docker run` replace this list. |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `workdir` | `--workdir` | Image `WORKDIR`. |
 | `user` | `--user` | Image user `UID[:GID]`. Default: the non-root `65532:65532`. With `1000` alone, the group is `0` (root). A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
@@ -224,8 +224,8 @@ command-line flag. Each kind of value layers in its own way:
   but no `cgo-confine` builds unconfined, even if the base sets the key. No flag turns off a
   `cgo = true`, but a path or a source on the command line replaces the whole table.
 - `binary` and `[fetch]`: a profile cannot swap one for the other. The two together fail the
-  pack with exit code 2, even with a path on the command line. So keep the one a profile swaps
-  in out of the base.
+  pack with exit code 2, even with a path on the command line. So if a profile sets one of them, do not
+  set the other one in the base config.
 
 A `[profile.<name>.hooks]` table layers key by key. A non-empty `pre-pack` or `post-pack`
 replaces the base's list, and an empty `[]` keeps it, so a profile cannot drop one stage

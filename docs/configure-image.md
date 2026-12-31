@@ -94,7 +94,7 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 
 Does your program use HTTPS or other TLS connections? Add `--ca-certs`. Most programs check a server
 against the CA certificates of the system, and a scratch image has none. Without them, the connection
-fails with an error like `certificate signed by unknown authority`.
+fails with an error like `certificate signed by unknown authority` or `error setting certificate file`.
 
 Does your program show local time? Add `--tz`. It adds the time zone of the host.
 
@@ -352,8 +352,8 @@ not a library or an `--add-binary` program.
 
 2. Note each `.so` file that `scratchsmith graph ./app` does not show. To see only those lines, add
    `| grep '\.so'` to the last command of step 1. Compare the file names and not the directories, because
-   `strace` and `graph` can show the same library under two paths. Leave out `libnss_files` and
-   `libnss_dns`, which `pack` adds by default.
+   `strace` and `graph` can show the same library under two paths. Leave out `/etc/ld.so.cache`, which is not a
+   library, and `libnss_files` and `libnss_dns`, which `pack` adds by default.
 3. Note each configuration file and data file that the program needs, mostly below `/etc` and `/usr/share`. This
    lists what it opened, except libraries, `/proc`, `/sys`, `/dev` and paths relative to an open directory. A
    few of the paths can be directories, or files that do not exist:
@@ -606,7 +606,9 @@ Try these in order, and test the image after each step:
 
 2. **`--strip`** removes symbols from the program and its libraries. Debuggers and some stack traces then
    show less. It needs `strip` on the host. A file from `--add-binary`
-   [can keep its symbols](#add-a-program-with-its-libraries).
+   [can keep its symbols](#add-a-program-with-its-libraries). For a Go program, you then do not need
+   `-ldflags='-s -w'`. Settings that make the compiler write less code, such as `lto` and `opt-level` in a Cargo
+   profile, still help.
 3. **`--nss`** names the [modules for name lookups](#trim-the-nss-modules) that stay in the image. The
    default is `files,dns`. A static program has no modules, so it saves almost nothing there. It can still turn DNS
    off for a Go program. So leave it out for a static program.
@@ -637,7 +639,8 @@ Four small release builds, as the bytes that `pack` reports:
 | Go with cgo, an HTTP client | 10,647,206 | 7,958,392 | 4,594,988 |
 | The same Go program, static | 8,266,220 | 5,597,976 | 2,266,088 |
 
-In the two dynamic rows, `--nss files` saves 74,176 bytes more, or `--nss none` 88,512.
+In the two dynamic rows, `--nss` saves little: 74,176 bytes more with `files`, or 88,512 with `none`. But the HTTP
+client must keep the default, because it looks up host names.
 
 These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. In the small
 dynamic Rust program, most of what is left is glibc.

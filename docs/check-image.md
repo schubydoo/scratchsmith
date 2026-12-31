@@ -8,13 +8,13 @@ or on the size:
 ```sh
 scratchsmith pack --sbom --strip --smoke ./app        # SBOM + stripped + auto smoke-run
 scratchsmith pack --sbom --sbom-format spdx-json --sbom-file bom.spdx.json ./app   # SPDX SBOM, custom path
-scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail the build on a high+ CVE
+scratchsmith pack --packages sbom --scan --scan-fail-on high ./app   # grype vuln scan; fail the build on a high+ CVE
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
-To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci). For a scan gate, add
-`--packages sbom`, or it can pass [without a check of the libc](#what-the-scan-gate-can-miss). That needs a
-dpkg or rpm database, on the host or in the `--sysroot` root.
+To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci). In the scan recipe,
+`--packages sbom` needs a dpkg or rpm database, on the host or in the `--sysroot` root. Without this flag, the
+gate can pass [without a check of the libc](#what-the-scan-gate-can-miss).
 [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
 
 Some sections are closed at first. Select the title of a section to open it.
@@ -91,17 +91,26 @@ try the gates with no registry, replace the whole `--push ... --sign \` line wit
   or if the lookup fails. Without it, the scan gate can pass without a check of the libc. The flag does not
   catch every damaged rpm database. See [What the scan gate can miss](#what-the-scan-gate-can-miss). With
   `--format json`, write `--packages report,sbom` to keep the list `packages` in the report.
-- **Leave it out for a static program on a host with no such database.** The pack fails there too, although
-  the image has no library.
+- **The exception is a static program on a host with no dpkg or rpm database.** Leave out `--packages sbom`
+  there. The image has no library to look up, but the pack would still fail.
 - **`no-relro` accepts partial RELRO.** To require full RELRO, use `--fail-on partial-relro`.
 
-A Go program built with `CGO_ENABLED=0 go build` is not PIE and has no RELRO, so it fails `no-pie` and
-`no-relro`. For it, use only `--fail-on no-nx`.
+Which `lint` gates to use depends on the program:
 
-A static musl program, such as a default Rust musl build, has no working RELRO, whatever the linker flags are.
-Use only `no-nx`, and `no-pie` for a static PIE: the RELRO gates
-[will fail in 3.0](deprecations.md#lint-gate-static-relro). For RELRO, link dynamically, or statically with
-glibc 2.31 or later. For `partial-relro`, also link with `-z now`, and a static program as a static PIE.
+| Program | Values of `--fail-on` |
+|---|---|
+| Dynamic, but not Go | `no-pie`, `no-relro`, `no-nx` |
+| Go with cgo | only `no-nx`. Built with `-buildmode=pie`: also `no-pie` and `no-relro` |
+| Go, built with `CGO_ENABLED=0 go build` | only `no-nx`. The program is not PIE and has no RELRO |
+| Static musl PIE, such as a default Rust musl build | `no-pie`, `no-nx` |
+| Other static musl program | only `no-nx` |
+| Static glibc PIE | `no-pie`, `no-relro`, `no-nx` |
+| Other static glibc program | `no-relro`, `no-nx` |
+
+Do not use a RELRO gate for a static musl program. It can pass today, but nothing protects the program, whatever
+the linker flags are, and the gate [will fail in 3.0](deprecations.md#lint-gate-static-relro). For RELRO, link
+dynamically, or statically with glibc 2.31 or later. For full RELRO (`partial-relro`), also link with `-z now`, and a
+static glibc program as a static PIE.
 
 - **A failed gate exits `1`.** The gates of `pack`, except `--smoke`, run before the delivery. So a pack
   that fails one of them loads, writes and pushes no image. `--smoke` runs after the load, so the image
