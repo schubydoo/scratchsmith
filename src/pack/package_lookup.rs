@@ -131,8 +131,8 @@ impl Readers {
         }
     }
 
-    // The same for what the lookup did not read beside an rpm database that names no package
-    // (decision-293). A leftover database beside one that works does not count.
+    // The same for what the lookup did not read beside an rpm database that names no package, although it
+    // was asked about the C library (decision-293). A leftover database beside one that works does not count.
     fn warn_of_beside<'a>(&mut self, whys: impl Iterator<Item = &'a String>) {
         for why in whys {
             self.warn_of_blind_gate(&format!(

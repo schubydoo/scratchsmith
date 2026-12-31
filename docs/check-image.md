@@ -218,15 +218,14 @@ scratchsmith step. For the gates alone, leave out the `args` line:
     - The tool fails, or `pack` cannot make the package records, for example because an `--add-file` is at
       their path.
     - `rpm` names no package, because [the database is damaged](#hosts-with-no-package-database).
-    - An I/O error, such as one of the disk, hides the database. An explicit `--packages sbom`
-      [fails](reference.md#up-to-293-a-package-database-that-could-not-be-read) already.
+    - An I/O error, such as one of the disk, hides the database.
     - The database is behind a link that leads out of the `--sysroot` root.
     - `pack` reads only the rpm one of two databases, and `rpm` names no package, not even for the C library.
 
     This is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
 
-- The packages of a dpkg database that `pack` does not read beside an rpm one, if `rpm` names a package. The
-  pack [only warns](#hosts-with-no-package-database), also in 3.0.
+- The packages of a dpkg database beside an rpm one that `rpm` names a package from, if the dpkg one needs a
+  missing `dpkg-query` or is behind a link out of the root. The pack only warns, also in 3.0.
 - A library that no package of the host owns, if grype does not know its file.
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
   [deprecated](configure-image.md#compress-with-upx).
@@ -256,7 +255,7 @@ tree and 16 MiB.
 It also looks in their log for a file that they could not unpack or copy there, or read back, because of
 the room or for any other reason, such as a missing or read-only `$TMPDIR`. If grype left out such a
 file, a pack with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning
-instead. With a [limit of grype's own](#the-configuration-of-syft-and-grype), 3.0 fails the pack too. For syft it is always a warning, because only grype decides the gate.
+instead. For syft it is always a warning, because only grype decides the gate.
 
 Both tools also leave out packages in a damaged archive, RPM database, kernel module or GGUF file. If
 they log that they cannot read it, the report has a warning, and the gate does not fail.
@@ -348,11 +347,11 @@ With `--scan` or `--scan-fail-on`, these limits can fail the pack:
   `pack` finds the key in another form, or cannot read the file, it exits `1`. It does not see a key
   written with escapes.
 - If grype started in that directory and can read a configuration that is new there when it ends, the gate
-  [fails](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image).
+  [fails](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image). With a limit of grype's
+  own, that is [deprecated](deprecations.md#own-limit-missed-file).
 - If the scan [cannot see the packages](#what-the-scan-gate-can-miss), each of these limits counts as a scan
   gate, and gives the same warning or [deprecation](deprecations.md#gate-without-package-records). A limit
-  of grype's own does so only if grype reports it.
-- For a limit of grype's own, the warning of the last column also needs a grype that reports it.
+  of grype's own does so, and gives the warning of the last column, only if grype reports it.
 - The last column also holds for a file that grype could miss
   [behind a kept link](#links-in-the-sbom-and-the-scan). To fail on such a file now, pass `--scan-fail-on`.
 
@@ -592,7 +591,7 @@ happens without one depends on what you asked for:
 
 | You set | Result on a host with neither database |
 |---|---|
-| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, with two exceptions: a scan gate and an apk database on the host or in the root, which 3.0 does not fail, and a link in a `--sysroot` root that leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root), which 3.0 fails with a scan gate |
+| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, with two exceptions: a scan gate and an apk database on the host or in the root, which 3.0 does not fail, and a link in a `--sysroot` root that leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root) |
 | `--packages report` | `packages` is `null`, with a warning |
 | `--packages` with `image` | The pack fails. Scratchsmith does not ship an image without the data that you asked for |
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |
@@ -600,15 +599,14 @@ happens without one depends on what you asked for:
 
 A host or a root can have both databases. If this host has no `dpkg-query`, scratchsmith reads only the rpm
 one. The pack then warns, with the same exit code, because the report, the SBOM and the scan can miss the
-dpkg packages. With `dpkg-query`, it reads the dpkg database in place of the rpm one. If `rpm` then names no
-package, not even for the C library, a pack with a scan gate also prints a
-[deprecation](deprecations.md#gate-without-package-records), except with `--packages report`.
+dpkg packages. With `dpkg-query`, it reads the dpkg database in place of the rpm one.
 
 An I/O error, such as one of the disk, can hide a database. The default and `report` then warn, and an
 explicit `sbom` or `image` fails as above. This also holds for a hidden dpkg database if scratchsmith reads
-the rpm one. If it reads the dpkg one, a hidden rpm database changes nothing. With a scan gate, the default also
-prints a [deprecation](deprecations.md#gate-without-package-records), but not if only an apk database can be
-hidden.
+the rpm one. If it reads the dpkg one, a hidden rpm database changes nothing.
+
+With a scan gate, some of these cases are [deprecated](#what-the-scan-gate-can-miss), but not an I/O error that can
+hide only an apk database.
 
 A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. With a scan
 gate, the default also prints a [deprecation](deprecations.md#gate-without-package-records). An explicit

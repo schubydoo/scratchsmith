@@ -8370,6 +8370,8 @@ to download db: write $(realpath -ms "$TMPDIR")/getter1/archive: no space left o
   nix) [ "$(ls "${1#dir:}")" != nix ] || { echo 'no way
 not at all'; exit 1; }
     echo "[0000] DEBUG discovered 0 packages cataloger=nix-cataloger from=syft" ;;
+  # The home is this directory, so a `.grype.yaml` would be the user's own.
+  entry) mkdir -p .grype; : > .grype/config.yaml ;;
 esac >&2
 echo "{\"matches\":[],\"descriptor\":{\"configuration\":{$REPORTED}}}""#;
     let tools = fake_tools(&base, &[("grype", grype)]);
@@ -8390,6 +8392,9 @@ echo "{\"matches\":[],\"descriptor\":{\"configuration\":{$REPORTED}}}""#;
         ("update", usable, high, "the update of its", false),
         ("nix", usable, high, "and a second try failed", true),
         ("nix", usable, unset, "and a second try failed", false),
+        // The scan can have read a configuration that came during the run.
+        ("entry", usable, high, "an entry came into", true),
+        ("entry", usable, unset, "an entry came into", false),
         ("", usable, high, "", false),
         // The log of grype says nothing of its lost copy, and neither does the report.
         ("", missing, high, "", true),
