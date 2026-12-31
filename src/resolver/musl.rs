@@ -2,6 +2,7 @@
 //! binary's `PT_INTERP` is musl's loader, or for an `--add-binary` library beside such a binary
 //! (`MuslOpener`), so the glibc walk in `glibc.rs` runs as before.
 
+use super::glibc::not_all_found;
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
     find_lib, from_build, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
@@ -563,10 +564,10 @@ struct OwnPath {
     kept: Option<Origin>,
     // With `kept`, the entries that start with the root's own path as they are written.
     literal: HashSet<PathBuf>,
-    // Each made once, for the first name that needs it.
-    dirs: OnceCell<Dirs<Place>>,
-    // For `find_beside`.
-    beside: OnceCell<Dirs<Place>>,
+    // Each made once, for the first name that needs it, by `Reading`.
+    dirs: [OnceCell<Dirs<Place>>; 2],
+    // For `find_last`.
+    last: [OnceCell<Dirs<Place>>; 2],
     texts: OnceCell<(RandomState, Vec<Text>)>,
     skips: OnceCell<Option<&'static str>>,
     // Whether musl drops the whole path, because it cannot read `$ORIGIN` of the program that has it.
@@ -653,35 +654,55 @@ impl OwnPath {
     }
 
     // The first of its directories that has `name`, and the path of it there.
-    fn find(&self, root: &Path, name: &str) -> Option<(Place, PathBuf)> {
-        let dir_of = |place| self.dir(place, root);
-        let dirs = self
-            .dirs
-            .get_or_init(|| Dirs::new(root, self.places(), dir_of));
+    fn find(&self, root: &Path, reading: Reading, name: &str) -> Option<(Place, PathBuf)> {
+        let dir_of = |place| self.dir_by(place, root, reading == Reading::Loader);
+        let dirs =
+            self.dirs[reading as usize].get_or_init(|| Dirs::new(root, self.places(), dir_of));
         dirs.find(root, name, dir_of)
     }
 
-    // As `find`, for a file outside a `--sysroot` root: in the host's directories that its entries
-    // from `$ORIGIN` name. `dir` reads those under the root. A file in the root names no host file.
-    fn find_beside(&self, root: &Path, name: &str) -> Option<(Place, PathBuf)> {
-        let dir_of = |place: Place| self.searched.dir(&self.raw, place.piece);
-        let dirs = self
-            .beside
+    // As `find`, for the places of `is_beside`, by the other of their two directories.
+    fn find_last(&self, root: &Path, reading: Reading, name: &str) -> Option<(Place, PathBuf)> {
+        let dir_of = |place| self.dir_by(place, root, reading == Reading::Of294);
+        let dirs = self.last[reading as usize]
             .get_or_init(|| Dirs::new(root, self.places_beside(root), dir_of));
         dirs.find(root, name, dir_of)
     }
 
-    fn places_beside(&self, root: &Path) -> impl Iterator<Item = Place> + '_ {
-        let in_root = self.object.starts_with(root) || self.origin_dir.starts_with(root);
-        let searched = !is_host(root) && !in_root;
-        let places = searched.then(|| self.places()).into_iter().flatten();
-        places.filter(|place| leads_with_origin(self.entry_of(place.piece)))
+    // Whether `place` is of an entry from `$ORIGIN` in a file outside a `--sysroot` root. musl reads
+    // it as the host's directory, and `dir` as one under the root. A file in the root names no host file.
+    fn is_beside(&self, place: Place, root: &Path) -> bool {
+        self.is_outside(root) && leads_with_origin(self.entry_of(place.piece))
     }
 
-    // The directories of `find_beside`, in order, for `--verbose`.
-    fn dirs_beside(&self, root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    fn is_outside(&self, root: &Path) -> bool {
+        !is_host(root) && !self.object.starts_with(root) && !self.origin_dir.starts_with(root)
+    }
+
+    fn has_beside(&self, root: &Path) -> bool {
+        self.is_outside(root) && self.raw.split(':').any(leads_with_origin)
+    }
+
+    // `dir`, or with `beside` the host's directory for a place of `is_beside`.
+    fn dir_by(&self, place: Place, root: &Path, beside: bool) -> Option<PathBuf> {
+        if beside && self.is_beside(place, root) {
+            return self.searched.dir(&self.raw, place.piece);
+        }
+        self.dir(place, root)
+    }
+
+    fn places_beside<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = Place> + 'a {
+        self.places().filter(|place| self.is_beside(*place, root))
+    }
+
+    // The directories of `find_last`, in order, for `--verbose`.
+    fn dirs_last<'a>(
+        &'a self,
+        root: &'a Path,
+        reading: Reading,
+    ) -> impl Iterator<Item = PathBuf> + 'a {
         let places = self.places_beside(root);
-        places.filter_map(|place| self.searched.dir(&self.raw, place.piece))
+        places.filter_map(move |place| self.dir_by(place, root, reading == Reading::Of294))
     }
 
     // The first text of musl's that names one of `dirs` and has at most `max` bytes, else the first
@@ -745,9 +766,9 @@ impl OwnPath {
     }
 
     // The directories that the walk searches, in order, for `--verbose`.
-    fn dirs<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
+    fn dirs<'a>(&'a self, root: &'a Path, reading: Reading) -> impl Iterator<Item = PathBuf> + 'a {
         self.places().filter_map(move |place| {
-            let dir = self.dir(place, root)?;
+            let dir = self.dir_by(place, root, reading == Reading::Loader)?;
             let read = place.kept && !place.piece.middle;
             let read = read.then(|| {
                 self.dir(
@@ -958,7 +979,7 @@ impl MuslOpener {
             path,
             info,
             info.needed.len(),
-            MuslStart::default(),
+            &MuslStart::default(),
             sysroot,
             &OnceSource::new(source),
         )?;
@@ -995,7 +1016,7 @@ impl MuslOpener {
             ..MuslStart::default()
         };
         let declared = info.needed.len();
-        let (resolution, _) = resolve_musl(path, &info, declared, start, sysroot, once)?;
+        let (resolution, _) = resolve_musl(path, &info, declared, &start, sysroot, once)?;
         Ok(resolution)
     }
 }
@@ -1049,7 +1070,7 @@ pub(super) struct MuslLoaded {
 // Where a musl walk starts: the search path of the objects above its root (empty for a
 // program, the program's for a library it dlopen's), what is already loaded, and
 // `Resolution::build_includes`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MuslStart {
     inherited: MuslView,
     loaded: MuslLoaded,
@@ -1069,6 +1090,16 @@ impl MuslStart {
     }
 }
 
+// Where the walk searches the entries from `$ORIGIN` of a file outside a `--sysroot` root.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    // As musl: beside the file, each entry in its place. The same path under the root, where earlier
+    // releases looked, comes after the system dirs.
+    Loader,
+    // As 2.9.3 and 2.9.4: under the root, each entry in its place, and beside the file last.
+    Of294,
+}
+
 // Resolve a musl program, or a library the program dlopen's (`start` says which), the way musl's
 // loader does. `root_info.needed` already holds the --include entries after its first
 // `declared_needed` names. Returns the resolution and what it loaded, which is what
@@ -1077,9 +1108,61 @@ pub(super) fn resolve_musl(
     root_path: &Path,
     root_info: &ElfInfo,
     declared_needed: usize,
+    start: &MuslStart,
+    sysroot: &Sysroot,
+    source: &dyn LinkInfoSource,
+) -> Result<(Resolution, MuslLoaded)> {
+    let has_beside = Cell::new(false);
+    let walk = |reading| {
+        let (start, how) = (start.clone(), (reading, &has_beside));
+        walk_musl(
+            root_path,
+            root_info,
+            declared_needed,
+            start,
+            sysroot,
+            source,
+            how,
+        )
+    };
+    let walked = walk(Reading::Loader);
+    let found_all = |walked: &Result<(Resolution, MuslLoaded)>| {
+        walked.as_ref().is_ok_and(|(r, _)| r.missing.is_empty())
+    };
+    if !has_beside.get() || found_all(&walked) {
+        return walked;
+    }
+    // A program that 2.9.4 found all libraries of must not fail in 2.x (COMPATIBILITY.md). It gave
+    // its report also with a library missing, and not an error.
+    crate::verbose::line(|| {
+        "a library is missing or refused, so walk again by the rules of an older release".to_owned()
+    });
+    let mut again = walk(Reading::Of294);
+    if !found_all(&again) && (walked.is_ok() || again.is_err()) {
+        return walked;
+    }
+    if let Ok((resolution, _)) = &mut again {
+        let warning = format!(
+            "in the order in which musl's loader searches, {}. So Scratchsmith searches the `$ORIGIN` \
+             directories of a file outside the --sysroot root last, and the program can load another \
+             copy of a library than this one, or fail",
+            not_all_found(&walked, root_path)
+        );
+        let warning = Line::new("the search beside a program outside the root", warning);
+        resolution.arch_warnings.push(warning);
+    }
+    again
+}
+
+// One walk of `resolve_musl`. Sets the flag of `how` if `reading` can make a difference.
+fn walk_musl(
+    root_path: &Path,
+    root_info: &ElfInfo,
+    declared_needed: usize,
     start: MuslStart,
     sysroot: &Sysroot,
     source: &dyn LinkInfoSource,
+    (reading, has_beside): (Reading, &Cell<bool>),
 ) -> Result<(Resolution, MuslLoaded)> {
     let MuslStart {
         inherited,
@@ -1088,6 +1171,10 @@ pub(super) fn resolve_musl(
         build_includes,
         order,
     } = start;
+    let root = sysroot.root.path();
+    if inherited.lists().any(|path| path.has_beside(root)) {
+        has_beside.set(true);
+    }
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
 
@@ -1151,6 +1238,8 @@ pub(super) fn resolve_musl(
         misread: Vec::new(),
         dlopened,
         order,
+        reading,
+        has_beside,
         queue: VecDeque::new(),
         named: RefCell::default(),
     };
@@ -1213,6 +1302,9 @@ struct MuslWalk<'a> {
     // As in `MuslStart`.
     dlopened: bool,
     order: Order,
+    // As in `walk_musl`.
+    reading: Reading,
+    has_beside: &'a Cell<bool>,
     // Each with `opened` as in `musl_object_dirs`.
     queue: VecDeque<(WalkItem<MuslView>, PathBuf)>,
     named: RefCell<Folders>,
@@ -1239,12 +1331,12 @@ impl MuslObject {
     }
 
     // The directories it searches before the system dirs.
-    fn dirs<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
+    fn dirs<'a>(&'a self, root: &'a Path, reading: Reading) -> impl Iterator<Item = PathBuf> + 'a {
         let lists = self.for_children.lists();
-        lists.flat_map(|path| path.dirs(root))
+        lists.flat_map(move |path| path.dirs(root, reading))
     }
 
-    fn log_search(&self, root: &Path) {
+    fn log_search(&self, root: &Path, reading: Reading) {
         if self.obj.needed.is_empty() {
             return;
         }
@@ -1258,9 +1350,9 @@ impl MuslObject {
                 };
                 (!first.is_empty()).then(|| dirs_for_display(&first) + more)
             };
-            let before = shown(&mut self.dirs(root));
+            let before = shown(&mut self.dirs(root, reading));
             let lists = self.for_children.lists();
-            let last = shown(&mut lists.flat_map(|path| path.dirs_beside(root)));
+            let last = shown(&mut lists.flat_map(|path| path.dirs_last(root, reading)));
             format!(
                 "{} searches {} before the system dirs{}",
                 self.obj_path.display(),
@@ -1383,6 +1475,9 @@ impl<'a> MuslWalk<'a> {
         if !self.dlopened && obj_path == self.root_path {
             path = of_program(path, root, &obj_path);
         }
+        if path.has_beside(root) {
+            self.has_beside.set(true);
+        }
         let for_children = if path.raw.is_empty() {
             inherited
         } else {
@@ -1395,7 +1490,7 @@ impl<'a> MuslWalk<'a> {
             obj,
             for_children,
         };
-        object.log_search(root);
+        object.log_search(root, self.reading);
         object
     }
 
@@ -1488,7 +1583,7 @@ impl<'a> MuslWalk<'a> {
             return hit.map(|hit| (hit, Via::Path));
         }
         for path in object.for_children.lists() {
-            if let Some((place, hit)) = path.find(root, name) {
+            if let Some((place, hit)) = path.find(root, self.reading, name) {
                 return Some((hit, Via::Own(path, place)));
             }
         }
@@ -1496,10 +1591,8 @@ impl<'a> MuslWalk<'a> {
         if let Some((i, hit)) = self.system_dirs.find(root, name, host) {
             return Some((hit, Via::System(self.system[i].1.clone())));
         }
-        // musl searches these in their place. Up to 2.9.2 the walk did not, so they come last: a
-        // name that the search under the root finds keeps that copy.
         object.for_children.lists().find_map(|path| {
-            let (place, hit) = path.find_beside(root, name)?;
+            let (place, hit) = path.find_last(root, self.reading, name)?;
             Some((hit, Via::Own(path, place)))
         })
     }

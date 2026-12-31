@@ -778,7 +778,7 @@ impl LinkInfoSource for MapSource {
     }
 }
 
-pub(super) fn elf(
+pub(crate) fn elf(
     needed: &[&str],
     rpaths: &[&str],
     runpaths: &[&str],
@@ -7188,6 +7188,63 @@ fn the_copy_of_292_stays_if_the_fitting_one_is_refused() {
     put("usr/lib/libx.so", b"no library");
     fs::remove_file(&skipped).unwrap();
     assert!(run().is_err());
+}
+
+#[test]
+fn the_header_alone_tells_what_the_loader_passes_over() {
+    use goblin::elf::header::{EM_386, EM_AARCH64, EM_ARM, EM_X86_64};
+    let header = |class: u8, order: u8, machine: u16, flags: u32| {
+        let mut bytes = vec![0; 64];
+        bytes[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, order, 1]);
+        let at = if class == 2 { 48 } else { 36 };
+        let (mut machine, mut flags) = (machine.to_le_bytes(), flags.to_le_bytes());
+        if order == 2 {
+            machine.reverse();
+            flags.reverse();
+        }
+        bytes[18..20].copy_from_slice(&machine);
+        bytes[at..at + 4].copy_from_slice(&flags);
+        bytes
+    };
+    let program = |class: u8, order: u8, machine, arm_float| ElfInfo {
+        is_64: class == 2,
+        big_endian: order == 2,
+        machine,
+        arm_float,
+        ..elf(&[], &[], &[], None)
+    };
+    let (hard, soft) = (0x0500_0400, 0x0500_0200);
+    let files = [
+        (2, 1, EM_X86_64, 0),
+        (2, 1, EM_AARCH64, 0),
+        (2, 2, EM_AARCH64, 0),
+        (1, 1, EM_386, 0),
+        // x32.
+        (1, 1, EM_X86_64, 0),
+        (1, 1, EM_ARM, hard),
+        (1, 1, EM_ARM, soft),
+        (1, 1, EM_ARM, 0x0500_0000),
+    ];
+    // The two readers of a file agree.
+    for (class, order, machine, flags) in files {
+        let file = header(class, order, machine, flags);
+        let info = program(class, order, machine, flags & 0x600);
+        for (class, order, machine, flags) in files {
+            let program = program(class, order, machine, flags & 0x600);
+            let takes = info.has_arch_of(&program) && info.has_abi_of(&program);
+            assert_eq!(
+                passed_over(&file[..], &program),
+                !takes,
+                "{info:?} {program:?}"
+            );
+        }
+    }
+    // The loader stops with an error at a file that is no ELF, or is shorter than its header.
+    let (arm64, x86) = (header(2, 1, EM_AARCH64, 0), program(2, 1, EM_X86_64, 0));
+    assert!(passed_over(&arm64[..], &x86));
+    assert!(!passed_over(&arm64[..63], &x86));
+    assert!(!passed_over(&arm64[1..], &x86));
+    assert!(!passed_over(&[b' '; 64][..], &x86));
 }
 
 #[test]

@@ -762,6 +762,189 @@ fn a_sysroot_without_a_ca_bundle_stages_the_host_s_and_says_so() {
     );
 }
 
+// `run` with an I/O error at the path `at`.
+fn with_error_at<T>(at: &Path, run: impl FnOnce() -> T) -> T {
+    crate::resolver::WALK_FAILS_AT.set(Some(at.to_path_buf()));
+    let out = run();
+    crate::resolver::WALK_FAILS_AT.set(None);
+    out
+}
+
+fn hidden(at: &Path) -> String {
+    format!(
+        "{} cannot be read (Input/output error (os error 5))",
+        at.display()
+    )
+}
+
+// TASK-1156. A file that a flag asks for and that an I/O error hides is named, with what is staged.
+#[test]
+fn an_io_error_on_the_ca_bundle_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (root, host) = (base.join("root"), base.join("host"));
+    let [first, second, ..] = CA_BUNDLE_SOURCES;
+    let make = |dir: &Path, image: &str| make_file(&under(dir, Path::new(image)), b"x");
+    let find = |root: &Path, at: &Path| {
+        let from = ExtrasFrom {
+            root,
+            machine: None,
+        };
+        with_error_at(at, || find_ca_bundle(from, &host, &mut |_: &Path| {}))
+    };
+    let (on_host, in_root) = (make(&host, first), make(&root, first));
+    let told = format!(
+        "--ca-certs: {}, so this host's {} is staged",
+        hidden(&in_root),
+        on_host.display()
+    );
+    assert_eq!(
+        find(&root, &in_root).unwrap(),
+        (on_host.clone(), Some(told))
+    );
+    // Another one in the same place.
+    for (root, dir, at) in [(&*root, &root, &in_root), (Path::new("/"), &host, &on_host)] {
+        let other = make(dir, second);
+        let told = format!(
+            "--ca-certs: {}, so {} is staged",
+            hidden(at),
+            other.display()
+        );
+        assert_eq!(find(root, at).unwrap(), (other, Some(told)));
+    }
+}
+
+#[test]
+fn an_io_error_on_the_time_zone_file_of_a_root_is_named() {
+    let on_host = fs::canonicalize("/etc/localtime").ok();
+    let on_host = optional!(on_host, "no /etc/localtime");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let in_root = make_file(&root.join("etc/localtime"), b"TZif root");
+    let from = ExtrasFrom {
+        root: &root,
+        machine: None,
+    };
+    let tz = RuntimeExtras {
+        tz: true,
+        ..Default::default()
+    };
+    let dest = root.join("dest");
+    let result = with_error_at(&in_root, || stage_runtime_extras_in(&dest, &tz, from)).unwrap();
+    let told = format!(
+        "--tz: {}, so this host's {} is staged",
+        hidden(&in_root),
+        on_host.display()
+    );
+    assert_eq!(result.warnings, [told]);
+}
+
+#[test]
+fn an_io_error_on_a_tini_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let gone = make_file(&root.join("usr/bin/tini-static"), &tiny_elf(None));
+    let other = make_file(&root.join("sbin/tini-static"), &tiny_elf(None));
+    let from = |machine| ExtrasFrom {
+        root: &root,
+        machine,
+    };
+    let find = |machine| with_error_at(&gone, || find_tini_in(from(machine), &mut |_: &Path| {}));
+    let (tini, note, dynamic) = find(None).unwrap();
+    let told = format!(
+        "--init: {}, so {} is staged",
+        hidden(&gone),
+        other.display()
+    );
+    assert_eq!((tini, note, dynamic), (other.clone(), Some(told), None));
+    // With no other one in the root, a foreign image is refused as before.
+    fs::remove_file(&other).unwrap();
+    let err = find(Some(foreign_machine())).unwrap_err();
+    assert!(crate::error::is_usage(&err), "{err}");
+    let told = format!(
+        "--init: {}, and this host's tini is built for",
+        hidden(&gone)
+    );
+    assert!(err.to_string().starts_with(&told), "{err}");
+
+    // On the host, also if the error comes only with the read: `mem` has nothing at its start.
+    let mem = PathBuf::from("/proc/self/mem");
+    let fixed = make_file(&other, &tiny_elf(None));
+    for (at, first) in [(&*gone, &gone), (Path::new("/none"), &mem)] {
+        let pick = || pick_tini(Path::new("/"), [first.clone(), fixed.clone()]);
+        let (picked, unread) = with_error_at(at, || note_unread(pick));
+        assert_eq!(picked.unwrap(), (fixed.clone(), None));
+        assert_eq!(unread.unwrap().to_string(), hidden(first));
+    }
+    // CI installs tini in the coverage job only, so the test job has none.
+    let (on_host, _) = optional!(find_tini().ok(), "tini is not installed");
+    fs::remove_file(&fixed).unwrap();
+    let (tini, note, _) = find(None).unwrap();
+    let told = format!(
+        "--init: {}, so this host's {} is staged",
+        hidden(&gone),
+        on_host.display()
+    );
+    assert_eq!((tini, note), (on_host, Some(told)));
+}
+
+#[test]
+fn an_io_error_on_an_nss_module_is_named() {
+    let name = "libnss_dns.so.2";
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let (in_root, _) = replaced_fixture(&base, &[], "/bin/app");
+    let (_tmp, on_host, dest) = nss_fixture();
+    for (res, dest) in [(in_root, base.join("dest")), (on_host, dest)] {
+        let at = glibc(&res).unwrap().path.with_file_name(name);
+        let stage = || stage_default_includes(&res, &dest, &NssSelection::default());
+        let report = with_error_at(&at, stage).unwrap();
+        let told = format!("the NSS module {name} is not staged: {}", hidden(&at));
+        assert_eq!(report.warnings, [told]);
+    }
+}
+
+#[test]
+fn an_io_error_on_a_locale_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (root, host) = (base.join("root"), base.join("host"));
+    // A name that localedef cannot build.
+    let locale = "usr/lib/locale/xx";
+    for dir in [&root, &host] {
+        make_file(&dir.join(locale).join("LC_CTYPE"), b"x");
+    }
+    let stage = || stage_locales_with_host(&base.join("dest"), &["xx".into()], &root, &host);
+    let at = root.join(locale);
+    let told = format!(
+        "--locale xx: {}, so it comes from this host, and the root's libc may not read it. Compile \
+         it in the root to match",
+        hidden(&at)
+    );
+    assert_eq!(with_error_at(&at, stage).unwrap(), [told]);
+
+    let sources = Path::new("/usr/share/i18n/locales/en_US");
+    let builds = Path::new("/usr/bin/localedef").exists() && sources.exists();
+    optional!(builds.then_some(()), "this host cannot compile a locale");
+    let name = "en_US.UTF-8";
+    let at = make_file(
+        &host.join("usr/lib/locale").join(name).join("LC_CTYPE"),
+        b"x",
+    );
+    let at = at.parent().unwrap();
+    let dest = base.join("built");
+    let stage = || stage_locales_with_host(&dest, &[name.into()], Path::new("/"), &host);
+    let told = format!(
+        "--locale {name}: {}, so localedef compiles the locale",
+        hidden(at)
+    );
+    assert_eq!(with_error_at(at, stage).unwrap(), [told]);
+    assert_ne!(
+        fs::read(dest.join(at.strip_prefix(&host).unwrap()).join("LC_CTYPE")).unwrap(),
+        b"x"
+    );
+}
+
 // TASK-687. libc and the loader swapped for ELFs of another machine after the resolver read
 // them: the NSS modules are still judged against the libc that ships, and the cache is still
 // built for the loader that ships.
@@ -4003,6 +4186,149 @@ fn a_module_does_not_link_to_a_library_that_replaced_its_own() {
         let module = under(&dest, &outside.join("libresolv.so.2"));
         assert_eq!(module.is_symlink(), root_is_last);
         assert_eq!(fs::read(&module).unwrap(), fs::read(&own).unwrap());
+    }
+}
+
+// Libraries of a root and from outside it, each with its image path, and that of the program. The NSS
+// modules are in the folder `/lib` of the root.
+fn replaced_fixture(base: &Path, libs: &[(bool, &str)], program: &str) -> (Resolution, PathBuf) {
+    let root = base.join("root");
+    let mut found = Vec::new();
+    for (at, (in_root, image)) in libs.iter().enumerate() {
+        let image = under(base, Path::new(image));
+        let path = if *in_root {
+            under(&root, &image)
+        } else {
+            image
+        };
+        let mut bytes = tiny_so(62);
+        bytes.extend(std::iter::repeat_n(b'x', at + 1));
+        found.push(ResolvedLib {
+            soname: path.file_name().unwrap().to_str().unwrap().into(),
+            path: make_file(&path, &bytes),
+        });
+    }
+    let of_root = under(&root, &base.join("lib/libc.so.6"));
+    for name in ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"] {
+        make_file(&of_root.with_file_name(name), &tiny_so(62));
+    }
+    found.push(ResolvedLib {
+        soname: "libc.so.6".into(),
+        path: make_file(&of_root, &tiny_so(62)),
+    });
+    let res = Resolution {
+        sysroot: crate::resolver::Root::new(root),
+        libs: found,
+        ..Resolution::default()
+    };
+    let program = under(base, Path::new(program));
+    if !program.exists() {
+        make_file(&program, &tiny_so(62));
+    }
+    (res, program)
+}
+
+// TASK-1164. The report lists and counts a path once, whichever file replaced another one there.
+#[test]
+fn a_replaced_file_is_listed_and_counted_once() {
+    for (libs, twice) in [
+        (
+            &[(false, "/lib/liba.so"), (true, "/lib/liba.so")][..],
+            "lib/liba.so",
+        ),
+        // Replaced by the NSS module.
+        (&[(false, "/lib/libresolv.so.2")], "lib/libresolv.so.2"),
+        // A library at the place of the program.
+        (&[(true, "/bin/app")], "bin/app"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let (res, program) = replaced_fixture(&base, libs, "/bin/app");
+        let dest = base.join("dest");
+        let tree = stage_files(&program, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let includes = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        let sizes = SizeOptions {
+            extra: &includes.staged,
+            strip: None,
+            upx: false,
+        };
+        let sizes = strip_and_measure_with(&dest, &tree, &res, sizes).unwrap();
+        let mut paths: Vec<_> = sizes.entries.iter().map(|e| e.path.clone()).collect();
+        let twice = base.join(twice).display().to_string();
+        assert_eq!(
+            paths.iter().filter(|p| **p == twice).count(),
+            1,
+            "{paths:?}"
+        );
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), sizes.entries.len());
+        let on_disk = |p: &String| fs::metadata(under(&dest, Path::new(p))).unwrap().len();
+        assert_eq!(sizes.total_after, paths.iter().map(on_disk).sum::<u64>());
+        assert_eq!(sizes.total_before, sizes.total_after);
+    }
+}
+
+// TASK-1157. An NSS module of the root replaces a library from outside it.
+#[test]
+fn an_nss_module_that_replaces_another_library_is_named() {
+    let name = "libresolv.so.2";
+    for same in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let libs = [(false, "/lib/libresolv.so.2")];
+        let (res, program) = replaced_fixture(&base, &libs, "/bin/app");
+        let (library, dest) = (&res.libs[0].path, base.join("dest"));
+        let module = under(res.root(), library);
+        if same {
+            fs::copy(library, &module).unwrap();
+        }
+        stage_files(&program, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let staged = under(&dest, library);
+        assert_eq!(fs::read(&staged).unwrap(), fs::read(library).unwrap());
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), fs::read(&module).unwrap());
+        let told = format!(
+            "the image does not have {}: {} has the same path there, {}, and replaced it. A program \
+             that needs the first one gets the other one",
+            base.join("lib").join(name).display(),
+            module.display(),
+            library.display(),
+        );
+        let expected = if same { vec![] } else { vec![told] };
+        assert_eq!(report.warnings, expected);
+    }
+}
+
+// The same if only a link to the library has the path of the module.
+#[test]
+fn an_nss_module_that_replaces_a_link_to_a_library_is_named() {
+    let name = "libresolv.so.2";
+    for same in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let libs = [(false, "/lib/libresolv-9.so")];
+        let (mut res, program) = replaced_fixture(&base, &libs, "/bin/app");
+        res.libs[0].soname = name.into();
+        let (library, dest) = (&res.libs[0].path, base.join("dest"));
+        let image = library.with_file_name(name);
+        let module = under(res.root(), &image);
+        if same {
+            fs::copy(library, &module).unwrap();
+        }
+        stage_files(&program, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        assert!(under(&dest, &image).is_symlink());
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert!(!under(&dest, &image).is_symlink());
+        let told = format!(
+            "in the image, {} is {}, which replaced a link there to {}. A program that needs the \
+             library of that link gets the other one",
+            image.display(),
+            module.display(),
+            library.display(),
+        );
+        let expected = if same { vec![] } else { vec![told] };
+        assert_eq!(report.warnings, expected);
     }
 }
 

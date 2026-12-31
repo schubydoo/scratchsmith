@@ -710,7 +710,12 @@ impl<'a> Search<'a> {
             .iter()
             .all(|name| resolver::is_bare(&name.to_string_lossy()));
         let tried = |which| self.paths(object, lists, names, bare, which);
-        if let Some(hit) = self.open(tried(Which::Present), names, bare, process) {
+        let mut hit = self.open(tried(Which::Present), names, bare, process, true);
+        // If the library that `pack` found is such a file, it found no better one, so its place counts.
+        if hit.is_none() && self.passes_over(staged) {
+            hit = self.open(tried(Which::Present), names, bare, process, false);
+        }
+        if let Some(hit) = hit {
             // Two programs can lead an added library to two files.
             let finds = |e: &DepEdge| {
                 let find = || (e.from.clone(), e.soname.clone(), e.to.clone());
@@ -760,7 +765,11 @@ impl<'a> Search<'a> {
             tried(Which::Every).chain(defaults)
         };
         let first = tried().next()?;
-        let found = tried().find_map(|at| Some((self.image.plain(&at)?, at)));
+        // Not where a file is that the loader passes over: it stays there.
+        let free = tried().filter(|at| !self.passes_over(at));
+        let found = free
+            .chain(tried())
+            .find_map(|at| Some((self.image.plain(&at)?, at)));
         let (dst, at, folders) = match found {
             Some((dst, at)) => (dst, at, String::new()),
             None => (
@@ -860,6 +869,19 @@ impl<'a> Search<'a> {
         resolver::surely_missing(self.image.dest, &stager::under(self.image.dest, at))
     }
 
+    // Whether the image has a file at `at` that a search of the loader passes over, because it is for
+    // another architecture. musl's loader stops there.
+    fn passes_over(&self, at: &Path) -> bool {
+        let program = self.loads.objects.get(&self.loads.files[0].0);
+        let program = program.filter(|_| !self.loads.is_musl);
+        program.is_some_and(|program| {
+            // A file swapped for a FIFO since does not block the open.
+            let file = stager::opened_file(self.image.dest, at)
+                .and_then(|file| resolver::open_in(Path::new("/"), &file, true).ok());
+            file.is_some_and(|file| resolver::passed_over(file, program))
+        })
+    }
+
     // Where the loader looks for one of `names` before the cache, or for a name with a `/`. It reads a
     // relative path from the working directory.
     fn paths<'b>(
@@ -901,13 +923,15 @@ impl<'a> Search<'a> {
     }
 
     // What the loader opens for one of `names`: at one of `tried`, or for a bare one also through the
-    // cache and then in the default directories. `None` too if the cache does not tell.
+    // cache and then in the default directories. `None` too if the cache does not tell. With `skips`,
+    // the search for a bare name goes on past a file of `passes_over`, as the loader's does.
     fn open(
         &self,
         mut tried: impl Iterator<Item = PathBuf>,
         names: &[PathBuf],
         bare: bool,
         process: &Process,
+        skips: bool,
     ) -> Option<Hit> {
         // A real cache lists a few paths for a name. A crafted one can list any number.
         const MAX: usize = 100;
@@ -915,8 +939,12 @@ impl<'a> Search<'a> {
             move |at: PathBuf| {
                 let there = !self.misses(&at);
                 let file = there.then(|| stager::opened_file(self.image.dest, &at));
+                let file = file.flatten()?;
+                if skips && bare && self.passes_over(&at) {
+                    return None;
+                }
                 Some(Hit {
-                    file: file.flatten()?,
+                    file,
                     at,
                     from_cache,
                 })
@@ -960,7 +988,7 @@ impl<'a> Search<'a> {
         let runpath = Dirs::new(&info.runpaths, &program.at, info);
         let lists = (rpath, &*main.library_path, &runpath);
         let tried = || self.paths(&program, lists, &names, true, Which::Present);
-        let hit = self.open(tried(), &names, true, main);
+        let hit = self.open(tried(), &names, true, main, true);
         let warning = hit.and_then(|hit| self.other_library(edge, staged, &hit, tried(), main));
         self.warn_of_other(warning, main);
     }
@@ -1018,7 +1046,9 @@ impl<'a> Search<'a> {
         }
         let mut before = tried.take_while(|path| path != at);
         let is_there = |path: PathBuf| {
-            !self.misses(&path) && stager::end_of_links(dest, &path).is_some_and(|end| end.exists())
+            !self.misses(&path)
+                && stager::end_of_links(dest, &path).is_some_and(|end| end.exists())
+                && !self.passes_over(&path)
         };
         let by_env = process
             .library_path

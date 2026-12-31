@@ -66,14 +66,18 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   without `--sysroot`.
 - **Two libraries with one path in the image.** A library outside `DIR`, which a program outside it can
   find through `$ORIGIN`, and one under `DIR` can have the same path in the image. The image then holds
-  only one of them. If they differ, `pack` warns and names both.
+  only one of them. If they differ, `pack` warns and names both. The one under `DIR` can also be an NSS
+  module, such as `libresolv.so.2`, which `pack` adds for name lookups. The module then stays, and the
+  program gets it in place of its own library. [`--nss none`](configure-image.md#trim-the-nss-modules)
+  leaves the modules out.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
   there names the distribution.
   [Packages from the database of the root](#packages-from-the-database-of-the-root) has the rules.
 - **Extras.** With any `--sysroot`, `--ca-certs`, `--tz`, `--locale` and `--init` take their files
-  from the root first. If the root lacks one, the host's file is staged with a warning. The host's
+  from the root first. If the root lacks one, the host's file is staged with a warning. If an I/O error
+  hides one, `pack` takes the next file that it finds, in the root first, and warns. The host's
   `localedef` can also build a locale that both lack. For another architecture, `--init` needs the
   root's tini, as
   [Pack for another architecture](#pack-for-another-architecture) says.
@@ -109,9 +113,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `--deny` can fail for it.
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
-  as a file in `DIR/usr/local/bin`. For a musl program outside `DIR`, `graph` searches there last,
-  after the system directories, so it can show the copy under `DIR` where the loader takes the one
-  beside the program. For a file under `DIR`, `$ORIGIN`
+  as a file in `DIR/usr/local/bin`. For a musl program outside `DIR`, `graph` also searches that
+  path under `DIR`, after the system directories. If a library is missing or refused in this order,
+  `graph` tries the order of 2.9.4: under `DIR` first, and beside the program last. It keeps that
+  result, with a warning, only if it is better. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So for a glibc program, a file at the top of
   `DIR` reads `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a musl program at the
   top of `DIR`, or a library there that is needed as `/liba.so`, `$ORIGIN` is empty. So `$ORIGIN-x`

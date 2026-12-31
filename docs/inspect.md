@@ -72,6 +72,9 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
   No loader opens such a path.
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.
+- For a musl program outside the `--sysroot` root: that `graph` searched
+  [beside the program last](platforms.md#how-scratchsmith-reads-paths-under-the-root). This comes only if a
+  library of the program is missing or refused in the order in which the loader searches.
 
 A line that names 3.0 is a [deprecation](deprecations.md#deprecated-input-shapes), and `graph` prints it on
 standard error too.
@@ -112,8 +115,9 @@ The command then prints one line on standard error for each decision, each start
 
 - the loader that the program names, and the default directories that it searches
 - the directories that an object searches, at most the first 64, and only the start of a path of
-  more than 4,096 bytes. For a musl program outside the `--sysroot` root, also those beside it that
-  `graph` searches last, again at most 64
+  more than 4,096 bytes. For a musl program outside the `--sysroot` root, also the paths under the
+  root that `graph` searches last for its `$ORIGIN` entries, or those beside the program if the search
+  starts again, again at most 64
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
 - with `--sysroot`: that a file outside the root is not taken
@@ -121,6 +125,8 @@ The command then prints one line on standard error for each decision, each start
   takes the `--include` libraries together with the program
 - for a glibc program: that a library is missing or refused, so that the search starts again with
   [the copies that an older release took](architecture.md#resolve)
+- for a musl program outside the `--sysroot` root: that a library is missing or refused, so that the search
+  starts again in [the order of 2.9.4](platforms.md#how-scratchsmith-reads-paths-under-the-root)
 - for `pack`: the binary, interpreter, libraries and name-service files it stages
 - for `pack` with `--add-binary`: that a search for a library as one program opens it starts. The
   image does not always get what such a search finds.
@@ -597,7 +603,7 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 | `layers` | How many layers were applied |
 | `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too |
 | `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
-| `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
+| `privileged_paths` | The same paths, but no symlinks, because the bits have no effect on a symlink. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 | `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective`, and `root_id`, which is `null` before version 3 of the attribute. An unnamed capability shows its number, such as `"cap_41"` |
 | `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false`, with a warning, if a value cannot be decoded, [the limit](#the-limits-of-unpack) left a file out, or container runtimes can disagree about a file |
 

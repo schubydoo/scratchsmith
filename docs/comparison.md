@@ -8,17 +8,24 @@ The tools differ mainly in **what you feed them**.
 |---|---|---|---|---|---|
 | **Scratchsmith** | a compiled Linux program, a published Go package at an exact version (`pack go`), or a GitHub release file (`pack github`) | ✅ | ✅ glibc, and musl on x86_64. Finds the libraries for you | ✅ SBOM (via syft) and an ELF hardening lint | ✅ with `--push`, `--oci-archive` or `--no-build`. The default loads into a container engine |
 | Static binary + `FROM scratch` | source that you can link statically | ❌ needs a short one | ❌ must be static | SBOM with `docker buildx build --sbom=true`, no lint | ❌ `docker build` needs a daemon or BuildKit |
-| Docker multi-stage build | a Dockerfile and source | ❌ | ✅ you find and copy the libraries | SBOM with `docker buildx build --sbom=true`, no lint | ❌ `docker build` needs a daemon or BuildKit |
+| Docker multi-stage build | a Dockerfile, and source or a prebuilt program | ❌ | ✅ you find and copy the libraries | SBOM with `docker buildx build --sbom=true`, no lint | ❌ `docker build` needs a daemon or BuildKit |
 | [Distroless](https://github.com/GoogleContainerTools/distroless) base image | a Dockerfile and your program | ❌ | ✅ glibc is in the `base` image. You add the libraries that it lacks | as for a multi-stage build | ❌ `docker build` needs a daemon or BuildKit |
 | [apko](https://github.com/chainguard-dev/apko) | apk packages | ✅ | ❌ needs an apk package | SBOM, no lint | ✅ |
 | [ko](https://github.com/ko-build/ko) | Go source | ✅ | ❌ Go only | SBOM, no lint | ✅ |
 | [slim](https://github.com/slimtoolkit/slim) | an image that is already built | ✅ | ✅ makes the image smaller | seccomp and AppArmor profiles | ❌ works with Docker |
 
-A multi-stage build can hold a prebuilt dynamic program too, and slim can shrink its image. With
-Scratchsmith, you give only the program, and it finds the loader and the libraries itself.
-
 One pack makes an image for one architecture. To put two under one tag, push both and combine them with
 [`index`](platforms.md#multi-arch-images).
+
+### A multi-stage build or Scratchsmith
+
+- Keep the multi-stage build if your program is static, or if your Dockerfile already copies the right libraries.
+  slim can shrink its image.
+- Use Scratchsmith if you do not want to find and copy the loader and the libraries yourself.
+
+If a builder image compiles your program, run `pack` in a container of that image, because `pack` copies the
+libraries from where it runs. With `--push` or `--oci-archive`, it needs no container engine there. The
+[GitLab job](ci.md#gitlab-ci) works this way.
 
 ### A distroless base image or Scratchsmith
 
@@ -33,10 +40,12 @@ updates it. Its `base` image has glibc, libssl, CA certificates and time zone da
 - **Your own Go code without cgo:** use ko. It builds from your source tree, pushes the image, and makes an
   SBOM by default.
 - **Your own Go code with cgo:** run `go build`, and [pack the file](pack-go.md#pack-your-own-go-code) with
-  `pack`. It adds the libc of the build host and the other libraries that the program needs. The alternative is
-  distroless `base`. It has glibc and libssl. Both must be as new as your program needs, which is sure only
-  if they are at least as new as on your build host. You also add each library that `base` lacks.
-  Distroless `static` has no libc, so it cannot run such a program.
+  `pack`. It adds the libc of the build host and the other libraries that the program needs.
+
+    The alternative is distroless `base`, which has glibc and libssl. They are new enough if they are at least as
+    new as those on your build host. If they are older, the program may not start. You also add each library that
+    `base` lacks. Distroless `static` has no libc, so it cannot run such a program.
+
 - **A published Go module:** `pack go` builds it at an exact version. The image is non-root and can have an
   SBOM and a scan, as with any other pack. With `--cgo`, `pack go` links the program against the host's
   libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.
