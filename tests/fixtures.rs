@@ -5552,6 +5552,149 @@ fn a_library_of_the_host_or_root_that_the_other_replaces_is_named() {
     assert!(!said.contains("replaced it"), "{said}");
 }
 
+// A root in `dir` with the loader and the libraries of the host, and `lib/libv.so.1` beside it. Returns the
+// path of the loader.
+fn replacing_library(dir: &Path) -> String {
+    let root = dir.join("root");
+    let host = resolve(&PathBuf::from("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+    let interp = host.interpreter.as_ref().unwrap();
+    let libs = host.libs.iter().map(|lib| (&lib.path, &lib.path));
+    for (from, to) in libs.chain([(&interp.source, &interp.image_path)]) {
+        let to = root.join(to.strip_prefix("/").unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from, to).unwrap();
+    }
+    let needed = [("lib/libv.so.1", "libv.so.1", '2')];
+    versions_of_a_library(dir, &needed, &[], &[]);
+    interp.image_path.to_str().unwrap().to_string()
+}
+
+// TASK-1157. A library has the path of the packed program in the image: one of the root that the program
+// needs, or one from outside it that an added program finds through `$ORIGIN`.
+#[test]
+fn a_library_that_replaces_the_program_is_named() {
+    if !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let (root, app) = (dir.join("root"), dir.join("app"));
+    let in_root = root.join(app.strip_prefix("/").unwrap());
+    replacing_library(&dir);
+    let p = |path: &Path| path.to_str().unwrap().to_string();
+    let program = |out: &Path, rpath: &str| {
+        let rpath = format!("-Wl,--disable-new-dtags,-rpath,{rpath}");
+        let (main, stub) = (p(&dir.join("m.c")), p(&dir.join("stub/libv.so.1")));
+        cc(&["-o", &p(out), &main, &stub, &rpath]);
+    };
+    let main = app.join("prog");
+    let added = format!("{0}:{0}", p(&app.join("other")));
+    // The folder of the packed program, that of the library, and the arguments of `pack`.
+    for (at, lib_at, args) in [
+        (&app, &in_root, &[][..]),
+        (&in_root, &app, &["--add-binary", &*added]),
+    ] {
+        for dir in [at, lib_at] {
+            let _ = std::fs::remove_dir_all(dir);
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        program(&at.join("prog"), &p(&app));
+        if !args.is_empty() {
+            program(&app.join("other"), "$ORIGIN");
+            cc(&["-o", &p(&at.join("prog")), &p(&dir.join("n.c"))]);
+        }
+        let pack = |name: &str| {
+            let rootfs = dir.join(name);
+            let _ = std::fs::remove_dir_all(&rootfs);
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "--packages", "none", "--format", "json"])
+                .arg("--sysroot")
+                .arg(&root)
+                .args(args)
+                .arg("-o")
+                .args([&rootfs, &at.join("prog")])
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{said}");
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            let warnings = report["warnings"].as_array().unwrap().iter();
+            let warnings = warnings.map(|w| w.as_str().unwrap().to_string());
+            let ours = warnings.filter(|w| w.contains(" replaced "));
+            (rootfs, ours.collect::<Vec<_>>())
+        };
+        // Beside the program, so nothing is replaced.
+        std::fs::copy(dir.join("lib/libv.so.1"), lib_at.join("libv.so.1")).unwrap();
+        assert_eq!(pack("without").1, [""; 0]);
+        // Behind a link to a file with the name of the program.
+        std::fs::rename(lib_at.join("libv.so.1"), lib_at.join("prog")).unwrap();
+        std::os::unix::fs::symlink("prog", lib_at.join("libv.so.1")).unwrap();
+        let (rootfs, warnings) = pack("with");
+        let told = format!(
+            "{} replaced the program {} in the image, because both have the path {} there. Running that \
+             path does not start the program",
+            p(&lib_at.join("prog")),
+            p(&at.join("prog")),
+            p(&main)
+        );
+        assert_eq!(warnings, [told]);
+        let staged = std::fs::read(rootfs.join(main.strip_prefix("/").unwrap())).unwrap();
+        assert_eq!(staged, std::fs::read(lib_at.join("prog")).unwrap());
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        assert!(!in_rootfs(&rootfs, &main).status().unwrap().success());
+    }
+}
+
+// An added program needs the packed one as a library, which puts it back after a library of the root.
+#[test]
+fn a_program_that_is_put_back_after_a_library_gives_no_warning() {
+    if !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let (root, app) = (dir.join("root"), dir.join("app"));
+    let in_root = root.join(app.strip_prefix("/").unwrap());
+    let interp = replacing_library(&dir);
+    let p = |path: &Path| path.to_str().unwrap().to_string();
+    let main = app.join("prog");
+    let added = format!("{0}:{0}", p(&app.join("other")));
+    for dir in [&app, &in_root] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::copy(dir.join("lib/libv.so.1"), in_root.join("prog")).unwrap();
+    std::os::unix::fs::symlink("prog", in_root.join("libv.so.1")).unwrap();
+    let shared = "int ver(void);int f(void){return ver();}";
+    let section = "__attribute__((section(\".interp\")))";
+    let shared = format!("const char interp[] {section}=\"{interp}\";{shared}");
+    std::fs::write(dir.join("s.c"), shared).unwrap();
+    std::fs::write(dir.join("o.c"), "int f(void);int main(void){return f();}").unwrap();
+    let rpath = format!("-Wl,--disable-new-dtags,-rpath,{}", p(&app));
+    let (code, stub) = (p(&dir.join("s.c")), p(&dir.join("stub/libv.so.1")));
+    let shared = ["-shared", "-fPIC", &rpath, "-o", &p(&main)];
+    cc(&[&shared[..], &[&code, &stub]].concat());
+    let (other, code) = (p(&app.join("other")), p(&dir.join("o.c")));
+    let search = format!("-L{}", p(&app));
+    let link = ["-Wl,--allow-shlib-undefined", &search, "-l:prog"];
+    let own = "-Wl,--disable-new-dtags,-rpath,$ORIGIN";
+    cc(&[&["-o", &other, &code][..], &link, &[own]].concat());
+    let rootfs = dir.join("back");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "--packages", "none", "--sysroot"])
+        .arg(&root)
+        .args(["--add-binary", &added, "-o"])
+        .args([&rootfs, &main])
+        .output()
+        .unwrap();
+    let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let staged = std::fs::read(rootfs.join(main.strip_prefix("/").unwrap())).unwrap();
+    assert_eq!(staged, std::fs::read(&main).unwrap());
+    // The library that lost its path is named.
+    assert!(said.contains(" and replaced it. "), "{said}");
+    assert!(!said.contains(" replaced the program "), "{said}");
+}
+
 // The cache has no entry for a name that is no soname, so the loader finds it in a default directory.
 #[test]
 fn a_name_that_only_a_default_directory_has_gives_no_warning() {

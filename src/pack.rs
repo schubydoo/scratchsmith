@@ -367,6 +367,8 @@ struct Added {
     loadable: HashSet<PathBuf>,
     /// The program that they join.
     packed: Packed,
+    /// What a file of `--ca-certs`, `--tz` or `--init` can replace.
+    starts: stager::Starts,
 }
 
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
@@ -457,7 +459,7 @@ fn build_rootfs(
     let pin = Some(start.pin.clone());
     resolution.pins.insert(real.clone(), pin);
     let will_not_start = version_gaps(binary, &start, &joined.files, &resolution, opts);
-    let added = added_files(&start, joined.files, &resolution, opts, strip.clone());
+    let mut added = added_files(&start, joined.files, &resolution, opts, strip.clone());
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
@@ -475,6 +477,7 @@ fn build_rootfs(
         },
     )?;
     tree.machine = Some(info.machine);
+    added.starts = default_includes.starts;
     warnings.extend(default_includes.warnings);
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
@@ -813,6 +816,7 @@ fn added_files(
             info: start.object.info.clone(),
             strip,
         },
+        starts: stager::Starts::default(),
     }
 }
 
@@ -1339,7 +1343,7 @@ fn finish_staging(
     warnings: &mut Vec<String>,
     timings: &mut Timings,
     bundled: Vec<(PathBuf, PathBuf)>,
-    added: Added,
+    mut added: Added,
 ) -> Result<Finished> {
     let (dest, machine) = (tree.root.as_path(), tree.machine);
     let staging = Instant::now();
@@ -1348,7 +1352,7 @@ fn finish_staging(
         root: &db_root,
         machine,
     };
-    let (extras, said) = stage_requested_files(dest, opts, &added, from)?;
+    let (extras, said) = stage_requested_files(dest, opts, &mut added, from)?;
     warnings.extend(said);
     // Each refusal of the command line comes before this, and syft and grype have not run yet.
     if let Some(why) = &opts.project_error {
@@ -1471,10 +1475,11 @@ fn accept_unread(why: String, readers: &Readers) -> Result<String> {
 fn stage_requested_files(
     dest: &Path,
     opts: &PackOptions,
-    added: &Added,
+    added: &mut Added,
     from: stager::ExtrasFrom,
 ) -> Result<(stager::RuntimeResult, Vec<String>)> {
-    let mut extras = stager::stage_runtime_extras_in(dest, &opts.extras, from)?;
+    let starts = &mut added.starts;
+    let mut extras = stager::stage_runtime_extras_over(dest, opts.extras, from, starts)?;
     let mut warnings = std::mem::take(&mut extras.warnings);
     let sysroot = opts.sysroot();
     let root = sysroot.root().path();
