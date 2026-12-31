@@ -1549,8 +1549,9 @@ async fn registry_transport(
     let answer = if stay {
         silence::execute(client, request, silence).await?
     } else {
-        // oci-client takes the address of a PATCH and a PUT from the answer to the request before it.
-        // It asks for a token only at the origin of the registry, or at Docker Hub's https realm.
+        // oci-client takes only the address of a PATCH or PUT of a blob upload from the answer before
+        // it. The other addresses it builds from the image reference, so with https here. It asks for a
+        // token only at the origin of the registry, or at Docker Hub's https realm.
         if !token && leaves_https(endpoint, request.url()) {
             warn_plain_upload(endpoint, request.url());
         }

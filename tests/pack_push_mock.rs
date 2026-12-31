@@ -1744,7 +1744,7 @@ fn a_ctrl_c_at_the_login_prompt_ends_cosign_and_scratchsmith() {
 }
 
 // A registry for `app` at an https address, a second one like it, and a plain http one that counts
-// what a refused redirect would send. Each takes a push and serves the image `amd64`. The plain one
+// all requests that come to plain http, also those that 2.x still sends there. Each takes a push and serves the image `amd64`. The plain one
 // gives the token `PLAIN` at `/token` and refuses `/page` with that word.
 struct Https {
     rt: tokio::runtime::Runtime,
@@ -2067,19 +2067,31 @@ fn a_read_by_digest_that_is_redirected_to_plain_http_goes_on_with_one_warning() 
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One table, for each step of an upload.
 fn an_upload_address_at_plain_http_is_used_with_one_warning() {
     // TASK-1124. The answer to the start of an upload names the address of the PATCH, and the answer to
-    // the PATCH that of the PUT.
+    // the PATCH that of the PUT. After a 200 to the PATCH, oci-client starts again with a single PUT.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
     };
     let bin = bin.to_str().unwrap();
-    for (verb, at, sent) in [
-        ("POST", "/v2/app/blobs/uploads/", "PATCH"),
-        ("PATCH", "/upload", "PUT"),
+    let start = "/v2/app/blobs/uploads/";
+    for (verb, at, again, sent) in [
+        ("POST", start, false, ["PATCH", "PATCH"]),
+        ("PATCH", "/upload", false, ["PUT", "PUT"]),
+        // Only the layer starts again, and its second start names the address.
+        ("POST", start, true, ["PUT", "PATCH"]),
     ] {
-        for (tls, to_plain) in [(true, true), (true, false), (false, true)] {
+        // Whether the registry has https, whether the address has plain http, and the login that the
+        // registry asks for.
+        for (tls, to_plain, login) in [
+            (true, true, None),
+            (true, true, Some("Basic")),
+            (true, true, Some("Bearer")),
+            (true, false, None),
+            (false, true, None),
+        ] {
             let Some(https) = Https::new() else {
                 skip_required("no openssl that makes a certificate");
                 return;
@@ -2090,23 +2102,66 @@ fn an_upload_address_at_plain_http_is_used_with_one_warning() {
             } else {
                 https.other()
             };
+            if again {
+                for (verb, at, status) in [("POST", start, 202), ("PATCH", "/upload", 200)] {
+                    let answer = wiremock::ResponseTemplate::new(status);
+                    https.rt.block_on(
+                        wiremock::Mock::given(wiremock::matchers::method(verb))
+                            .and(wiremock::matchers::path(at))
+                            .respond_with(answer.insert_header("Location", "/upload"))
+                            .up_to_n_times(1)
+                            .with_priority(1)
+                            .mount(&https.registry),
+                    );
+                }
+            }
             https.upload_at(verb, at, &to);
+            if let Some(scheme) = login {
+                let asks = format!(r#"{scheme} realm="{}/token",service="s""#, https.other());
+                let asks = Some(("WWW-Authenticate", asks.as_str()));
+                mount_get(&https.rt, &https.registry, "/v2/", u64::MAX, 401, asks);
+            }
             let host = if tls {
                 https.fronts[0].address
             } else {
                 *https.registry.address()
             };
-            let (code, stderr) = https.run_at(host, "push", NO_LOGIN, bin);
-            let what = format!("{verb}, {tls} {to_plain}");
+            let stored = login.map_or(NO_LOGIN, |_| PASSWORD);
+            let (code, stderr) = https.run_at(host, "push", stored, bin);
+            let what = format!("{verb}, again {again}, {tls} {to_plain} {login:?}");
             assert_eq!(code, Some(0), "{what}: {stderr}");
+            // The registry gets the login with each upload, and the other address none.
+            let auth = |r: &wiremock::Request| {
+                let auth = r.headers.get("authorization");
+                auth.map(|a| a.to_str().unwrap().to_string())
+            };
+            let want = login.map(|scheme| match scheme {
+                "Basic" => "Basic dTpzM2NyZXQ=".to_string(),
+                _ => "Bearer tok".to_string(),
+            });
+            let at_registry = https
+                .rt
+                .block_on(https.registry.received_requests())
+                .unwrap();
+            let starts: Vec<_> = at_registry
+                .iter()
+                .filter(|r| r.url.path() == start)
+                .collect();
+            assert_eq!(starts.len(), if again { 3 } else { 2 }, "{what}: {stderr}");
+            assert!(starts.iter().all(|r| auth(r) == want), "{what}: {stderr}");
             // The layer and the config.
             let server = if to_plain { &https.plain } else { &https.other };
             let seen = https.rt.block_on(server.received_requests()).unwrap();
+            assert!(seen.iter().all(|r| auth(r).is_none()), "{what}: {stderr}");
             let seen: Vec<_> = seen
                 .iter()
                 .map(|r| (r.method.as_str(), r.url.path()))
                 .collect();
-            assert_eq!(seen, [(sent, "/up/0"), (sent, "/up/1")], "{what}: {stderr}");
+            assert_eq!(
+                seen,
+                [(sent[0], "/up/0"), (sent[1], "/up/1")],
+                "{what}: {stderr}"
+            );
             let warned = usize::from(tls && to_plain);
             let line = format!(
                 "warning: {host} has https, but names a plain http address for an upload \
