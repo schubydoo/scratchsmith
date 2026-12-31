@@ -619,6 +619,70 @@ jobs:
           got="$(docker image inspect "$IMAGE" --format '{{ index .Config.Labels "selftest.args" }}')"
           [ "$got" = "reached" ] || { echo "::error::the label from args is '$got' — is the args input still appended in action.yml?"; exit 1; }
           echo "args input wired"
+      # Until 3.0, the split of args expands file name patterns, with a warning. A later step cannot
+      # read the log of a `uses:` step, so this runs the script of the Pack step, with a stand-in for the CLI
+      # that records its arguments. So it does not depend on the released CLI. The script writes its outputs
+      # to this step, which has no `id`, so nothing reads them.
+      - name: Warn when args expands a file name pattern
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          mkdir "$work/scratchsmith-bin" "$work/files"
+          cat > "$work/scratchsmith-bin/scratchsmith" <<'EOF'
+          #!/bin/bash
+          printf '%s\0' "$@" > "$RUNNER_TEMP/got"
+          echo '{}'
+          EOF
+          chmod +x "$work/scratchsmith-bin/scratchsmith"
+          {
+            echo 'state() { set +o; shopt -p || true; declare -p IFS; }'
+            echo "state > '$work/before'"
+            awk '/^    - name: /{on = /: Pack$/; run = 0}
+              on && run {sub(/^        /, ""); print}
+              on && /^      run: \|$/{run = 1}' action.yml
+            echo "state > '$work/after'"
+          } > "$work/pack.sh"
+          mapfile -t inputs < <(sed -nE 's/^        (IN_[A-Z_]+): .*/\1=/p' action.yml)
+          cd "$work/files"
+          touch -- 'one two.so' $'line\n::error::injected.so' -dash.so ::error::injected.so b1 'q?' .hidden
+          # check <case> <warns|silent> <args> [the arguments that the CLI must get]
+          # `opts` holds options for the shell, which must be the same after the script.
+          opts=()
+          check() {
+            local got out fault=
+            rm -f "$work/got" "$work/after"
+            out="$(env "${inputs[@]}" IN_BINARY=app IN_ARGS="$3" RUNNER_TEMP="$work" \
+              bash -euo pipefail "${opts[@]}" "$work/pack.sh" 2>&1)" \
+              || fault="the script failed"
+            case "$out" in
+              '{}') got=silent ;;
+              '::warning::'*'3.0 will pass the pattern as written'*$'\n{}') got=warns ;;
+              *) got="other output" ;;
+            esac
+            [ "$got" = "$2" ] || fault="got '$got', want '$2'"
+            [ "$(wc -l <<< "$out")" -le 2 ] || fault="more than one line of warning"
+            case "$out" in *injected*|*dash*|*two.so*) fault="the output names a file" ;; esac
+            printf '%s\0' pack app --format json "${@:4}" | cmp - "$work/got" || fault="other arguments"
+            cmp "$work/before" "$work/after" || fault="other shell options"
+            # %q, so that a name in the output is no workflow command here.
+            [ -z "$fault" ] || { printf '::error::args with %s: %s: %q\n' "$1" "$fault" "$out"; exit 1; }
+            echo "ok: args with $1: $2"
+          }
+          all=(*.so)
+          [ "${#all[@]}" = 4 ]
+          check "no value" silent ""
+          check "no pattern" silent $'--label a=b\n--tz' --label a=b --tz
+          check "a *" warns "--label a=b *.so --tz" --label a=b "${all[@]}" --tz
+          check "a ?" warns "one?two.so" "one two.so"
+          check "a [...]" warns "b[0-9]" b1
+          check "patterns that match nothing" silent "*.none z? [z]1" "*.none" "z?" "[z]1"
+          check "a pattern that matches only its own text" silent "q?" "q?"
+          opts=(-f)
+          check "a * and noglob" silent "*.so" "*.so"
+          opts=(-O nullglob)
+          check "no match and nullglob" warns "--tz *.none" --tz
+          opts=(-O dotglob)
+          check "a * and dotglob" warns "*hidden" .hidden
       # upx and init each need a tool the runner does not carry; the action preflights for upx.
       - name: Install upx and tini (for the upx and init inputs)
         uses: $/.github/actions/apt-install
