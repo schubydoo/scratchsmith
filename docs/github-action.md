@@ -252,9 +252,9 @@ action-specific:
     - It splits the value on whitespace and appends the parts to the command.
     - Quotes are not honoured, so a value cannot hold a space.
     - A part with `*`, `?` or `[...]` is a file name pattern. If it matches files, it expands to their
-      names, and a relative pattern starts at the workspace. Quotes do not prevent it. This is
-      deprecated since v2.10.0 of the action, which warns about it: 3.0 passes the pattern as written.
-      Write the file names themselves. A pattern that matches nothing is passed as written already.
+      names, and a relative pattern starts at the workspace. Quotes are part of the pattern: `"*.toml"`
+      matches only a name with the quotes in it. The expansion is deprecated since v2.10.0 of the
+      action, which warns about it: 3.0 passes the pattern as written. Write the file names themselves. A pattern that matches nothing is passed as written already.
 
 <a id="empty-image"></a>
 
