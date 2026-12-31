@@ -18,7 +18,7 @@ use self::add_binary::{
 };
 use self::glibc::symbol_version_warnings;
 use self::init_libs::{add_init_libs, Packed};
-use self::locales::locale_env_warning;
+use self::locales::{lacks_c_utf8, locale_env_warning};
 use self::output::Output;
 pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
@@ -1486,7 +1486,9 @@ fn stage_requested_files(
         stager::stage_added_binaries(dest, add, read, root)?;
     }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
-    warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
+    let (locales, env) = (&opts.locales, &opts.image.env);
+    let lacks_c_utf8 = lacks_c_utf8(dest, locales, env, &added.packed.info);
+    warnings.extend(locale_env_warning(locales, env, lacks_c_utf8));
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.
     let files = opts.add_files.iter().map(|add| (add, "--add-file", false));

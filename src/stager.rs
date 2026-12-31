@@ -4,7 +4,10 @@
 
 use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
-use crate::resolver::{DepEdge, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
+use crate::resolver::{
+    meta_of, note_unread, tell_unread, DepEdge, Pin, Resolution, ResolvedLib, StartFile, Unread,
+    MUSL_DEFAULT_DIRS,
+};
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -89,7 +92,7 @@ impl ExtrasFrom<'_> {
         }
         let at = self.root.join(image.trim_start_matches('/'));
         let real = crate::resolver::canonical_in(self.root, &at)?;
-        let file = real.metadata().is_ok_and(|m| m.is_file());
+        let file = is_regular(&real);
         if file {
             after_walk(&real);
         }
@@ -106,11 +109,26 @@ impl ExtrasFrom<'_> {
         })
     }
 
+    // The line on `src` in place of a file that an error hides. `host_note` would say that the root has
+    // none.
+    fn unread_note(&self, flag: &str, unread: &Unread, src: &Path) -> String {
+        let whose = if self.sysroot() && !src.starts_with(self.root) {
+            "this host's "
+        } else {
+            ""
+        };
+        format!("{flag}: {unread}, so {whose}{} is staged", printable(src))
+    }
+
     // The image is for another machine than this host's.
     fn foreign(&self) -> Option<u16> {
         self.machine
             .filter(|&m| m != crate::resolver::host_machine())
     }
+}
+
+fn is_regular(path: &Path) -> bool {
+    meta_of(path).is_some_and(|meta| meta.is_file())
 }
 
 /// Where `--ca-certs` stages the CA bundle, and the first path it is read from.
@@ -235,13 +253,16 @@ fn stage_runtime_extras_with(
         // /etc/localtime is usually a symlink into the zoneinfo DB; copy the resolved
         // zone file so the container's local time is correct without the whole DB.
         let localtime = Path::new("/etc/localtime");
-        let real = if let Some(real) = from.file("/etc/localtime", after_walk) {
+        let (in_root, unread) = note_unread(|| from.file("/etc/localtime", after_walk));
+        let real = if let Some(real) = in_root {
             real
         } else {
-            result
-                .warnings
-                .extend(from.host_note("--tz", "/etc/localtime"));
-            std::fs::canonicalize(localtime).context("resolving /etc/localtime")?
+            let real = std::fs::canonicalize(localtime).context("resolving /etc/localtime")?;
+            result.warnings.extend(match unread {
+                Some(unread) => Some(from.unread_note("--tz", &unread, &real)),
+                None => from.host_note("--tz", "/etc/localtime"),
+            });
+            real
         };
         copy_into(&real, from.root, dest, localtime)?;
         result.copied.push((real, localtime.to_path_buf()));
@@ -263,19 +284,24 @@ fn stage_runtime_extras_with(
     Ok(result)
 }
 
-// The CA bundle to stage: the `--sysroot` root's first, then the host's with a warning. With no
-// root, the host's and no warning. The host root is a parameter so a test can stand in a fake one.
+// The CA bundle to stage: the `--sysroot` root's first, then the host's with a warning. With no root, the
+// host's. An I/O error on an earlier bundle, in the root or on the host, gives a warning too. The host
+// root is a parameter so a test can stand in a fake one.
 fn find_ca_bundle(
     from: ExtrasFrom,
     host: &Path,
     after_walk: &mut impl FnMut(&Path),
 ) -> Result<(PathBuf, Option<String>)> {
-    let mut sources = CA_BUNDLE_SOURCES.iter();
-    if let Some(src) = sources.find_map(|image| from.file(image, after_walk)) {
-        return Ok((src, None));
-    }
-    let on_host = CA_BUNDLE_SOURCES.map(|image| under(host, Path::new(image)));
-    let Some(src) = on_host.into_iter().find(|src| src.is_file()) else {
+    let (found, unread) = note_unread(|| {
+        let mut sources = CA_BUNDLE_SOURCES.iter();
+        if let Some(src) = sources.find_map(|image| from.file(image, after_walk)) {
+            return Some((src, None));
+        }
+        let on_host = CA_BUNDLE_SOURCES.map(|image| under(host, Path::new(image)));
+        let src = on_host.into_iter().find(|src| is_regular(src))?;
+        Some((src, from.host_note("--ca-certs", "CA bundle")))
+    });
+    let Some((src, note)) = found else {
         let [first, second, third, fourth] = CA_BUNDLE_SOURCES;
         let tried = if from.sysroot() {
             format!(", in --sysroot {} or on this host", printable(from.root))
@@ -288,7 +314,8 @@ fn find_ca_bundle(
              BUNDLE:{CA_BUNDLE}"
         );
     };
-    Ok((src, from.host_note("--ca-certs", "CA bundle")))
+    let unread = unread.map(|unread| from.unread_note("--ca-certs", &unread, &src));
+    Ok((src, unread.or(note)))
 }
 
 /// The mode `--tmp` gives /tmp: world-writable with the sticky bit, as on any Linux host.
@@ -349,25 +376,36 @@ fn find_tini_in(
     after_walk: &mut impl FnMut(&Path),
 ) -> Result<(PathBuf, Option<String>, Option<String>)> {
     let not_found = "--init: tini not found; install tini";
+    let mut unread = None;
     if from.sysroot() {
         let in_root = TINI_CANDIDATES
             .iter()
             .filter_map(|c| from.file(c, after_walk));
-        if let Ok((tini, dynamic)) = pick_tini(from.root, in_root) {
-            return Ok((tini, None, dynamic));
+        let (picked, hidden) = note_unread(|| pick_tini(from.root, in_root));
+        if let Ok((tini, dynamic)) = picked {
+            let note = hidden.map(|unread| from.unread_note("--init", &unread, &tini));
+            return Ok((tini, note, dynamic));
         }
+        unread = hidden;
         if let Some(machine) = from.foreign() {
+            let why = unread.map_or_else(
+                || format!("--sysroot {} has no tini", printable(from.root)),
+                |unread| unread.to_string(),
+            );
             bail!(crate::error::UsageError(format!(
-                "--init: --sysroot {} has no tini, and this host's tini is built for {}, not \
+                "--init: {why}, and this host's tini is built for {}, not \
                  {}. Install tini in the root, or drop --init",
-                printable(from.root),
                 goblin::elf::header::machine_to_str(crate::resolver::host_machine()),
                 goblin::elf::header::machine_to_str(machine),
             )));
         }
     }
-    let (tini, dynamic) = find_tini().context(not_found)?;
-    let host = from.host_note("--init", "tini");
+    let (picked, hidden) = note_unread(find_tini);
+    let (tini, dynamic) = picked.context(not_found)?;
+    let host = match unread.or(hidden) {
+        Some(unread) => Some(from.unread_note("--init", &unread, &tini)),
+        None => from.host_note("--init", "tini"),
+    };
     let foreign = from.foreign().and_then(|machine| {
         let theirs = crate::resolver::read_elf_info(&tini).ok()?.machine;
         (theirs != machine).then(|| {
@@ -394,10 +432,7 @@ fn pick_tini(
 ) -> Result<(PathBuf, Option<String>)> {
     let mut dynamic = None;
     // A regular file only: reading a FIFO at a candidate path would block the pack.
-    for path in candidates
-        .into_iter()
-        .filter(|p| p.metadata().is_ok_and(|m| m.is_file()))
-    {
+    for path in candidates.into_iter().filter(|p| is_regular(p)) {
         if is_static_elf(root, &path) {
             return Ok((path, None));
         }
@@ -416,8 +451,12 @@ fn pick_tini(
 
 // Static means no PT_INTERP and no DT_NEEDED. A file that does not parse is not static.
 fn is_static_elf(root: &Path, path: &Path) -> bool {
-    crate::resolver::read_elf_info_in(root, path)
-        .is_ok_and(|info| info.interpreter.is_none() && info.needed.is_empty())
+    let info = crate::resolver::read_elf_info_in(root, path).inspect_err(|err| {
+        if let Some(e) = err.chain().find_map(|cause| cause.downcast_ref()) {
+            tell_unread(path, e);
+        }
+    });
+    info.is_ok_and(|info| info.interpreter.is_none() && info.needed.is_empty())
 }
 
 /// What to do with a symlink the user named: the packed binary's own path, and each
@@ -1058,28 +1097,39 @@ fn stage_locales_with_host(
             );
         }
         let target = staged_path(dest, &image, true)?;
+        let is_dir = |path: &Path| meta_of(path).is_some_and(|meta| meta.is_dir());
         if !crate::resolver::is_host(root) {
             let at = root.join(image.strip_prefix("/").unwrap_or(&image));
-            if let Some(dir) = crate::resolver::canonical_in(root, &at).filter(|d| d.is_dir()) {
+            let (dir, unread) =
+                note_unread(|| crate::resolver::canonical_in(root, &at).filter(|dir| is_dir(dir)));
+            if let Some(dir) = dir {
                 copy_dir_into(root, &dir, &target).with_context(|| {
                     format!("--locale: staging {shown} from {}", printable(&dir))
                 })?;
                 continue;
             }
+            let why = unread.map_or_else(
+                || format!("--sysroot {} has no {LOCALE_ROOT}/{shown}", printable(root)),
+                |unread| unread.to_string(),
+            );
             warnings.push(format!(
-                "--locale {shown}: --sysroot {} has no {LOCALE_ROOT}/{shown}, so it comes from \
-                 this host, and the root's libc may not read it. Compile it in the root to \
-                 match",
-                printable(root)
+                "--locale {shown}: {why}, so it comes from this host, and the root's libc may not \
+                 read it. Compile it in the root to match"
             ));
         }
         let host_dir = host.join(LOCALE_ROOT.trim_start_matches('/')).join(name);
-        if host_dir.is_dir() {
+        let (there, unread) = note_unread(|| is_dir(&host_dir));
+        if there {
             copy_dir_into(Path::new("/"), &host_dir, &target).with_context(|| {
                 format!("--locale: staging {shown} from {}", printable(&host_dir))
             })?;
             continue;
         }
+        warnings.extend(
+            unread.map(|unread| {
+                format!("--locale {shown}: {unread}, so localedef compiles the locale")
+            }),
+        );
         compile_locale(name, &target)?;
     }
     Ok(warnings)
@@ -1609,10 +1659,12 @@ fn stage_nss_module(
     hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let root = resolution.root();
-    let Some((file, real)) = open_nss_module(resolution, src, &mut hooks.after_walk)? else {
-        report
-            .warnings
-            .push(format!("NSS module not found: {name}"));
+    let (opened, unread) = note_unread(|| open_nss_module(resolution, src, &mut hooks.after_walk));
+    let Some((file, real)) = opened? else {
+        report.warnings.push(unread.map_or_else(
+            || format!("NSS module not found: {name}"),
+            |unread| format!("the NSS module {name} is not staged: {unread}"),
+        ));
         return Ok(());
     };
     let checked = check_nss_module(name, &real, &file, libc_info)?;
@@ -1626,6 +1678,19 @@ fn stage_nss_module(
         report.staged.push(src.to_path_buf());
         return Ok(());
     }
+    // The library that the image opens at the module's path, which the copy below replaces: its own file
+    // there, or a soname link to it.
+    let opened = opened_file(dest, &image);
+    let is_opened = |lib: &&ResolvedLib| {
+        let staged = staged_path(dest, &resolution.image_path(&lib.path), false);
+        opened.is_some() && staged.ok() == opened
+    };
+    let replaced = resolution.libs.iter().rev().find(is_opened);
+    let replaced = replaced.filter(|lib| lib.path != real).map(|lib| {
+        let at = resolution.image_path(&lib.path);
+        let digest = staged_digest(dest, &at);
+        (lib.path.as_path(), at == image, digest)
+    });
     // A module that is also a library of the binary (libresolv, or a libnss_*
     // in its DT_NEEDED) can land on the same image path as that library, so it
     // copies from the same pin, or this copy would replace the pinned one
@@ -1646,6 +1711,16 @@ fn stage_nss_module(
     // The same check on the copy, so a link swapped in after the first
     // read does not ship (TASK-370).
     check_staged_nss(name, &real, &staged, libc_info)?;
+    if let Some((library, same_place, digest)) = replaced {
+        if differs(dest, digest, &image) {
+            let tell = if same_place {
+                replaced_library
+            } else {
+                replaced_link
+            };
+            report.warnings.push(tell(library, &real, &image));
+        }
+    }
     crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
     report.staged.push(src.to_path_buf());
     Ok(())
@@ -1682,7 +1757,7 @@ fn open_nss_module(
     // Under --sysroot a module's links are walked inside the root: the host's
     // copy would not match the staged libc.
     let real = if resolution.sysroot.is_host() {
-        std::fs::canonicalize(src).ok()
+        crate::resolver::real_of(src)
     } else {
         crate::resolver::canonical_in(resolution.sysroot.path(), src)
     };
@@ -1873,9 +1948,8 @@ fn size_targets(
 ) -> Result<Vec<(PathBuf, String)>> {
     let mut targets = vec![(binary.to_path_buf(), display_image_path(dest, binary))];
     targets.extend(lib_targets(dest, tree.loader.as_deref(), resolution)?);
-    let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
     for module in extra {
-        if is_shared_object_name(module) && !is_lib(module) {
+        if is_shared_object_name(module) {
             let image = resolution.image_path(module);
             let staged = staged_path(dest, &image, false)?;
             // A link leads to a library counted above.
@@ -1884,6 +1958,9 @@ fn size_targets(
             }
         }
     }
+    // A module can be a library too, and under `--sysroot` one file can replace another in the image.
+    let mut seen = BTreeSet::new();
+    targets.retain(|(staged, _)| seen.insert(staged.clone()));
     Ok(targets)
 }
 
@@ -2476,8 +2553,7 @@ fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Re
         let first = first.map(|first| (first, staged_digest(dest, &image)));
         stage_lib(resolution, dest, lib, loader)?;
         if let Some((first, digest)) = first {
-            // On purpose, this warns too if it cannot compare the two.
-            if digest.is_none() || digest != staged_digest(dest, &image) {
+            if differs(dest, digest, &image) {
                 warnings.push(replaced_library(first, &lib.path, &image));
             }
         }
@@ -2491,6 +2567,12 @@ fn staged_digest(dest: &Path, image: &Path) -> Option<[u8; 32]> {
     Some(crate::resolver::sha256(&bytes))
 }
 
+// Whether the file at `image` is not one with the digest `before`. On purpose, also if it cannot
+// compare the two.
+fn differs(dest: &Path, before: Option<[u8; 32]>, image: &Path) -> bool {
+    before.is_none() || before != staged_digest(dest, image)
+}
+
 fn replaced_library(first: &Path, last: &Path, image: &Path) -> String {
     format!(
         "the image does not have {}: {} has the same path there, {}, and replaced it. A program that \
@@ -2498,6 +2580,17 @@ fn replaced_library(first: &Path, last: &Path, image: &Path) -> String {
         printable(first),
         printable(last),
         printable(image)
+    )
+}
+
+// `replaced_library` for a link that led to `first`, which is still at its own path.
+fn replaced_link(first: &Path, last: &Path, image: &Path) -> String {
+    format!(
+        "in the image, {} is {}, which replaced a link there to {}. A program that needs the library of \
+         that link gets the other one",
+        printable(image),
+        printable(last),
+        printable(first)
     )
 }
 

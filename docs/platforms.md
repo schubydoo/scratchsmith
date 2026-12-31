@@ -66,14 +66,18 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   without `--sysroot`.
 - **Two libraries with one path in the image.** A library outside `DIR`, which a program outside it can
   find through `$ORIGIN`, and one under `DIR` can have the same path in the image. The image then holds
-  only one of them. If they differ, `pack` warns and names both.
+  only one of them. If they differ, `pack` warns and names both. The one under `DIR` can also be an NSS
+  module, such as `libresolv.so.2`, which `pack` adds for name lookups. The module then stays, and the
+  program gets it in place of its own library. [`--nss none`](configure-image.md#trim-the-nss-modules)
+  leaves the modules out.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
   there names the distribution.
   [Packages from the database of the root](#packages-from-the-database-of-the-root) has the rules.
 - **Extras.** With any `--sysroot`, `--ca-certs`, `--tz`, `--locale` and `--init` take their files
-  from the root first. If the root lacks one, the host's file is staged with a warning. The host's
+  from the root first. If the root lacks one, the host's file is staged with a warning. If an I/O error
+  hides one, `pack` takes the next file that it finds, in the root first, and warns. The host's
   `localedef` can also build a locale that both lack. For another architecture, `--init` needs the
   root's tini, as
   [Pack for another architecture](#pack-for-another-architecture) says.

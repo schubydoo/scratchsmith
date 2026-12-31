@@ -31,7 +31,7 @@ pub use self::root::{
 };
 pub(crate) use self::root::{
     entry_under_root, hold_root, lstat_in, meta_of, note_unread, open_dir, open_in, own_meta_of,
-    tell_unread, try_canonical_in, under_root, Unread, NOT_IN_ROOT,
+    real_of, tell_unread, try_canonical_in, under_root, Unread, NOT_IN_ROOT,
 };
 #[cfg(test)]
 pub(crate) use self::root::{FORCE_WALK, META_FAILS_AT, ROOT_OPENS, WALK_FAILS_AT};

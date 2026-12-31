@@ -1783,6 +1783,24 @@ mod tests {
         assert_eq!(link_to_host(None, &root), None);
     }
 
+    // TASK-1165. An I/O error on a file of the root is no link to this host.
+    #[test]
+    fn a_path_that_an_io_error_hides_leads_to_no_host() {
+        use crate::resolver::{note_unread, WALK_FAILS_AT};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        for file in ["var/lib/dpkg/status", "var/lib/rpm/rpmdb.sqlite"] {
+            let at = root.join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, "x").unwrap();
+            WALK_FAILS_AT.set(Some(at.clone()));
+            let (link, unread) = note_unread(|| link_to_host(None, &root));
+            WALK_FAILS_AT.set(None);
+            assert_eq!(link, None, "{file}");
+            assert_eq!(unread.map(|unread| unread.path), Some(at));
+        }
+    }
+
     // An absolute link to a directory that the root has too: what only the host has in its own one is
     // nothing that the root lacks. A link in it still counts, if it leads out of the root.
     #[test]
