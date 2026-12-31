@@ -45,13 +45,24 @@ fn transport_with(
     endpoint: &str,
     limit: Duration,
 ) -> Arc<Transport> {
+    transport_until(client, access, endpoint, limit, silence::END)
+}
+
+// As `transport_with`, and `end` is when the warning names 3.0.
+fn transport_until(
+    client: reqwest::Client,
+    access: Access,
+    endpoint: &str,
+    limit: Duration,
+    end: Duration,
+) -> Arc<Transport> {
     Arc::new(Transport {
         client,
         last_put: LastPut::default(),
         access,
         endpoint: endpoint.to_string(),
         renewal: Renewal::default(),
-        silence: Some(Silence::new(limit)),
+        silence: Some(Silence::new(limit, end)),
     })
 }
 
@@ -2572,6 +2583,10 @@ fn a_silent_registry_is_named_again_after_twice_the_time_and_the_wait_goes_on() 
 // Upload 96 MiB to a server that reads them in equal parts, after each of `pauses` one. Returns the
 // last warning.
 fn upload_slowly(pauses: Vec<Duration>, limit: Duration) -> Option<String> {
+    upload_until(pauses, limit, silence::END)
+}
+
+fn upload_until(pauses: Vec<Duration>, limit: Duration, end: Duration) -> Option<String> {
     use std::io::{Read, Write};
     let size = 96 << 20;
     let (address, server) = one_connection(move |mut conn| {
@@ -2591,7 +2606,7 @@ fn upload_slowly(pauses: Vec<Duration>, limit: Duration) -> Option<String> {
         assert_eq!(got, size);
         conn.write_all(OK_EMPTY).unwrap();
     });
-    let session = transport_with(plain_client(), Access::Push, &address, limit);
+    let session = transport_until(plain_client(), Access::Push, &address, limit, end);
     let request = request_to(&address, "PUT", vec![b'x'; size]);
     let answer = block_on(registry_transport(session.clone(), request)).unwrap();
     assert_eq!(answer.status(), 200);
@@ -2620,6 +2635,89 @@ fn an_upload_that_stops_again_gives_a_warning_after_the_limit_and_not_later() {
     let said = upload_slowly(vec![SECOND * 11 / 5, SECOND * 8 / 5], SECOND);
     let said = said.expect("two stops");
     assert!(said.contains("taken no data for 1 seconds"), "{said}");
+}
+
+// TASK-1126 (decision-292), on the real standard error: a silent upload, a silent answer and an answer
+// that stops in its body each get the line of 3.0 once, between those that come anyway, and succeed.
+// Data starts the time again, so an upload with two such stops gets it twice, and one that moves
+// before it does not, however long it takes.
+#[test]
+fn a_request_with_no_data_until_the_limit_of_3_0_is_told_once_and_goes_on() {
+    use std::io::Write;
+    const NAME: &str =
+        "registry::session::tests::a_request_with_no_data_until_the_limit_of_3_0_is_told_once_and_goes_on";
+    const VAR: &str = "SCRATCHSMITH_TEST_STALLED_REGISTRY";
+    assert_eq!(silence::END, Duration::from_mins(30));
+    let (limit, end, stop) = (SECOND, SECOND * 3, SECOND * 5);
+    if std::env::var_os(VAR).is_none() {
+        let out = crate::test_support::rerun(NAME, [(VAR, "1")]);
+        let out = out.unwrap_or_else(|out| panic!("{out:?}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let mut of_host = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for line in stderr.lines() {
+            if let Some(line) = line.strip_prefix("warning: http://") {
+                let (host, rest) = line.split_once(" has sent and taken no data for ").unwrap();
+                of_host.entry(host).or_default().push(rest);
+            }
+        }
+        let want = [
+            "1 seconds; scratchsmith goes on waiting",
+            "2 seconds; scratchsmith goes on waiting",
+            "3 seconds; scratchsmith goes on waiting. This is deprecated, and 3.0 will end a \
+             request that moves no data for this time, with exit code 1. Check the registry and \
+             the network",
+            "4 seconds; scratchsmith goes on waiting",
+        ];
+        let mut all = vec![
+            want.to_vec(),
+            want.to_vec(),
+            want.to_vec(),
+            [want, want].concat(),
+            [&want[..2], &want[..2]].concat(),
+        ];
+        all.sort_unstable();
+        let mut got: Vec<_> = of_host.into_values().collect();
+        got.sort_unstable();
+        assert_eq!(got, all, "{stderr}");
+        return;
+    }
+    std::thread::scope(|s| {
+        for pauses in [vec![stop], vec![stop; 2], vec![SECOND * 5 / 2; 2]] {
+            s.spawn(move || upload_until(pauses, limit, end));
+        }
+        s.spawn(|| {
+            let said = upload_until(vec![SECOND / 2; 12], limit * 2, end);
+            assert_eq!(said, None);
+        });
+        for in_body in [false, true] {
+            s.spawn(move || {
+                let (address, server) = one_connection(move |mut conn| {
+                    read_head(&mut conn);
+                    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n";
+                    if in_body {
+                        conn.write_all(head).unwrap();
+                    }
+                    std::thread::sleep(stop);
+                    if !in_body {
+                        conn.write_all(head).unwrap();
+                    }
+                    conn.write_all(b"x").unwrap();
+                });
+                let session = transport_until(plain_client(), Access::Pull, &address, limit, end);
+                let request = request_to(&address, "GET", "");
+                block_on(async {
+                    let answer = registry_transport(session, request).await.unwrap();
+                    assert_eq!(answer.status(), 200);
+                    let mut body = answer.into_body();
+                    let frame = std::future::poll_fn(|cx| {
+                        http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)
+                    });
+                    assert_eq!(frame.await.unwrap().unwrap().into_data().unwrap().len(), 1);
+                });
+                server.join().unwrap();
+            });
+        }
+    });
 }
 
 // What oci-client reads of an answer with no end to a GET of `at`: its status, and the size of each

@@ -1,7 +1,7 @@
 //! The warning about a registry that goes quiet while a command waits for it. The wait goes on, and it
-//! has no end: only a person can tell a dead registry from a slow one. A read timeout cannot tell a
-//! slow upload from a silent registry, because reqwest counts the time of the whole upload. So the
-//! upload is handed over in small steps, and each step counts as progress.
+//! has no end until 3.0 (`END`): only a person can tell a dead registry from a slow one. A read
+//! timeout cannot tell a slow upload from a silent registry, because reqwest counts the time of the
+//! whole upload. So the upload is handed over in small steps, and each step counts as progress.
 
 use http_body::{Body, Frame, SizeHint};
 use oci_client::transport;
@@ -18,6 +18,9 @@ use tokio::time::{Instant, Sleep};
 /// so what is still in the socket buffer moves unseen. Shorter in the tests, which wait for it.
 pub(super) const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
+/// How long nothing may move before 3.0 ends the request (decision-292). 2.x only announces it.
+pub(super) const END: Duration = Duration::from_mins(30);
+
 // The most of an upload that is handed over at once.
 const STEP: usize = 64 * 1024;
 
@@ -26,22 +29,30 @@ type Bytes = <reqwest::Body as Body>::Data;
 /// Warns about the requests of one session.
 pub(super) struct Silence {
     limit: Duration,
+    end: Duration,
     // The last warning. Several requests can wait for one registry, as in `index`.
     pub(super) said: Mutex<Option<(String, Instant)>>,
 }
 
 impl Silence {
-    pub(super) fn new(limit: Duration) -> Arc<Self> {
+    pub(super) fn new(limit: Duration, end: Duration) -> Arc<Self> {
         Arc::new(Self {
             limit,
+            end,
             said: Mutex::default(),
         })
     }
 
-    fn say(&self, host: &str, quiet: Duration) {
+    fn say(&self, host: &str, quiet: Duration, ends: bool) {
+        let notice = if ends {
+            ". This is deprecated, and 3.0 will end a request that moves no data for this time, \
+             with exit code 1. Check the registry and the network"
+        } else {
+            ""
+        };
         let text = format!(
             "warning: {host} has sent and taken no data for {} seconds; scratchsmith goes on \
-             waiting",
+             waiting{notice}",
             quiet.as_secs()
         );
         let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
@@ -54,12 +65,15 @@ impl Silence {
 }
 
 // One wait. It warns after `limit`, then each time that the silence is twice as long as at the last
-// warning, so a job that hangs for hours gets a few lines and not hundreds.
+// warning, so a job that hangs for hours gets a few lines and not hundreds. Once in each silence, at
+// `end`, it names 3.0.
 struct Wait {
     silence: Arc<Silence>,
     host: String,
     since: Instant,
     next: Duration,
+    // None once it is said.
+    end: Option<Duration>,
     sleep: Pin<Box<Sleep>>,
 }
 
@@ -71,6 +85,7 @@ impl Wait {
             host,
             since,
             next: silence.limit,
+            end: Some(silence.end),
             sleep: Box::pin(tokio::time::sleep_until(since + silence.limit)),
         }
     }
@@ -81,15 +96,20 @@ impl Wait {
         let limit = self.silence.limit;
         if moved > self.since {
             (self.since, self.next) = (moved, limit);
+            self.end = Some(self.silence.end);
             self.sleep.as_mut().reset(moved + limit);
         }
         while self.sleep.as_mut().poll(cx).is_ready() {
             let now = Instant::now();
             if self.since + self.next <= now {
-                self.silence.say(&self.host, self.next);
+                self.silence.say(&self.host, self.next, false);
                 self.next *= 2;
             }
-            let look = (self.since + self.next).min(now + limit);
+            if let Some(end) = self.end.take_if(|end| self.since + *end <= now) {
+                self.silence.say(&self.host, end, true);
+            }
+            let next = self.end.map_or(self.next, |end| end.min(self.next));
+            let look = (self.since + next).min(now + limit);
             self.sleep.as_mut().reset(look);
         }
     }
