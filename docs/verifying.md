@@ -4,6 +4,8 @@ These commands check a release of scratchsmith. Put the version without its `v` 
 To check an image that you made, see
 [Verifying an image you signed with `pack`](#verifying-an-image-you-signed-with-pack).
 
+Some sections are closed at first. Select the title of a section to open it.
+
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.6.3 or newer, and `gh`
 2.68.0 or newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
 an image that has an attestation and no signature. Unset the `COSIGN_*` variables that you
@@ -190,11 +192,9 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   `^.*@example\.com$`.
 - **A pattern with `|`:** write `^(a|b)$`. Each alternative matches only
   [at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored),
-  and a `$` closes only the alternative where it stands. Use an official build of cosign: for cosign 2, 2.6.4 or
-  newer, and for cosign 3, 3.1.1 or newer. One built with Go before 1.26 (`cosign version` shows `GoVersion`)
-  can get the case of a first letter wrong. `^([Bb]c|B)` can then accept another identity, and `^(B|[Bb]c)`
-  can miss the right one. With such a build, use `--certificate-identity`, or `^(?i)` to ignore case in the
-  whole pattern.
+  and a `$` closes only the alternative where it stands. With such a pattern, some builds of cosign
+  can accept another identity, because they
+  [get the case of a letter wrong](#cosign-and-the-case-of-a-letter-in-a-pattern).
 - **`--sbom`:** add it if you signed with `--sbom --sign`, with the same `--sbom-format` if you set one
   (`cyclonedx-json` is the default). It also checks the SBOM attestation, so it fails for an image
   signed with no SBOM. It is refused for an index.
@@ -218,6 +218,22 @@ regular expression. It exits `2` when the command line is refused for another re
 
 A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### cosign and the case of a letter in a pattern
+
+</summary>
+
+This is only about a pattern with `|`. A cosign that was built with Go before 1.26 can get the case of a first
+letter wrong. `^([Bb]c|B)` can then accept another identity, and `^(B|[Bb]c)` can miss the right one.
+`cosign version` shows `GoVersion`.
+
+Use an official build: for cosign 2, 2.6.4 or newer, and for cosign 3, 3.1.1 or newer. With another build, use
+`--certificate-identity`, or start the pattern with `^(?i)` to ignore case in all of it.
+
+</details>
 
 #### The `verify` JSON report
 

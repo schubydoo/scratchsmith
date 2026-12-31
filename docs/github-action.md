@@ -103,8 +103,20 @@ jobs:
     Give this step the same inputs as the step that pushes, except the push and the signature in `args`.
     Otherwise it tests another image.
 
-- To check the signature, see [With `scratchsmith verify`](verifying.md#with-scratchsmith-verify). The
-  identity there holds the name of your workflow file, here `release.yml`.
+- After the first push, check on GitHub who can see the new package. It can be private.
+- To check the signature, run this on a machine with scratchsmith and cosign. Use the digest that the last step shows. Replace
+  `you/app`, and `v1.0.0` with your tag. `release.yml` is the name of your workflow file. In
+  the identity, keep the capital letters of the repository name, also if the image name is in lowercase. If the package is
+  private, run `docker login ghcr.io` first:
+
+    ```sh
+    scratchsmith verify ghcr.io/you/app@sha256:... \
+      --certificate-identity 'https://github.com/you/app/.github/workflows/release.yml@refs/tags/v1.0.0' \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com
+    ```
+
+    [Verifying releases](verifying.md#verifying-releases) has the versions of cosign that you can use, and [With
+    `scratchsmith verify`](verifying.md#with-scratchsmith-verify) the other options.
 
 ### Push with no signature
 
