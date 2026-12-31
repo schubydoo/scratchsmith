@@ -32,18 +32,20 @@ const CATEGORIES: [&str; 12] = [
     "LC_IDENTIFICATION",
 ];
 
+// The value of `key`, which glibc takes for unset if it is empty. The image keeps the last entry of a name.
+fn value_of<'a>(env: &'a [String], key: &str) -> Option<&'a str> {
+    let mut entries = env.iter().rev().filter_map(|entry| entry.split_once('='));
+    let (_, value) = entries.find(|(name, _)| *name == key)?;
+    (!value.is_empty()).then_some(value)
+}
+
 // The locale that glibc takes for each category: the first of `LC_ALL`, the category's own entry and
-// `LANG` that is set and not empty. The image keeps the last entry of a name.
+// `LANG` that is set.
 fn locales_read(env: &[String]) -> impl Iterator<Item = &str> {
-    let value = |key: &str| {
-        let mut entries = env.iter().rev().filter_map(|entry| entry.split_once('='));
-        let (_, value) = entries.find(|(name, _)| *name == key)?;
-        (!value.is_empty()).then_some(value)
-    };
-    let (all, lang) = (value("LC_ALL"), value("LANG"));
+    let (all, lang) = (value_of(env, "LC_ALL"), value_of(env, "LANG"));
     CATEGORIES
         .into_iter()
-        .filter_map(move |category| all.or_else(|| value(category)).or(lang))
+        .filter_map(move |category| all.or_else(|| value_of(env, category)).or(lang))
 }
 
 // glibc resolves these without any data on disk, so selecting one is never a mismatch.
@@ -68,7 +70,7 @@ pub(super) fn lacks_c_utf8(
         stager::end_of_links(dest, &at).is_some_and(|end| end.exists())
     };
     is_glibc
-        && !env.iter().any(|entry| entry.starts_with("LOCPATH="))
+        && value_of(env, "LOCPATH").is_none()
         && !["C.UTF-8", "C.utf8", "locale-archive"]
             .into_iter()
             .any(is_there)
@@ -269,6 +271,8 @@ mod tests {
         assert!(!lacks_c_utf8(dest, &[], &[], &fixed));
         assert!(lacks_c_utf8(dest, &one, &[], &fixed));
         assert!(!lacks_c_utf8(dest, &[], &["LOCPATH=/opt".into()], &glibc));
+        // Unset for glibc.
+        assert!(lacks_c_utf8(dest, &[], &["LOCPATH=".into()], &glibc));
         for name in ["C.UTF-8", "C.utf8", "locale-archive"] {
             let at = dest.join("usr/lib/locale").join(name);
             std::fs::create_dir_all(&at).unwrap();
