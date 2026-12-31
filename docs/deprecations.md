@@ -10,7 +10,7 @@ version can break that promise, with two exceptions: a
 | You have | Read |
 |---|---|
 | An upgrade from one 2.x release to a newer one | [Upgrade within 2.x](#upgrade-within-2x) |
-| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes), or [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30) if `verify` prints it. [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
+| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes), or [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30) if it says that 3.0 will exit with code 2. [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
 | A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](reference.md#history-of-the-exit-codes) for a wrong exit `0` that became `1`. For a gate such as `--max-size` or `--scan-fail-on`, also the [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md) |
 | An upgrade from 1.x | [Removed in 2.0.0](#removed-in-200), then the upgrade table |
 
@@ -23,8 +23,8 @@ First try the new version once in a branch, without `--push` or with a test tag:
 
 - If the job fails or a gate gives another result, search the table for the command or flag, such as `verify`.
 - Read the standard error. A deprecation warning names an input that 3.0 refuses or reads in
-  another way. [Deprecated input shapes](#deprecated-input-shapes) says what to write instead. For a
-  warning of `verify`, read [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30).
+  another way. [Deprecated input shapes](#deprecated-input-shapes) says what to write instead. If it
+  says that 3.0 will exit with code 2, read [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30).
 
 The table lists the changes that are most likely to stop a job or to change its result. Not each
 of them fails a job, so **also read each row whose version is newer than the one you use
