@@ -76,7 +76,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   there names the distribution.
   [Packages from the database of the root](#packages-from-the-database-of-the-root) has the rules.
 - **Extras.** With any `--sysroot`, `--ca-certs`, `--tz`, `--locale` and `--init` take their files
-  from the root first. If the root lacks one, the host's file is staged with a warning. The host's
+  from the root first. If the root lacks one, or an I/O error hides it, the host's file is staged with a
+  warning. The host's
   `localedef` can also build a locale that both lack. For another architecture, `--init` needs the
   root's tini, as
   [Pack for another architecture](#pack-for-another-architecture) says.

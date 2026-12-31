@@ -445,6 +445,18 @@ pub(super) fn canonical(path: &Path) -> PathBuf {
     real.unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The real path of `path` on this host, or `None`, with `tell_unread`.
+pub(crate) fn real_of(path: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    if fails_at(path) {
+        tell_unread(path, &rustix::io::Errno::IO.into());
+        return None;
+    }
+    std::fs::canonicalize(path)
+        .inspect_err(|e| tell_unread(path, e))
+        .ok()
+}
+
 // `Path::exists`, with `tell_unread`.
 pub(super) fn is_there(path: &Path) -> bool {
     meta_of(path).is_some()
