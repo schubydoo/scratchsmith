@@ -1972,7 +1972,9 @@ that module out with <code>--nss</code>. For the reason, see
 <li>
 <p><strong><code>--strip</code></strong> removes symbols from the program and its libraries. Debuggers and some stack traces then
    show less. It needs <code>strip</code> on the host. A file from <code>--add-binary</code>
-   <a href="#add-a-program-with-its-libraries">can keep its symbols</a>.</p>
+   <a href="#add-a-program-with-its-libraries">can keep its symbols</a>. For a Go program, you then do not need
+   <code>-ldflags='-s -w'</code>. Settings that make the compiler write less code, such as <code>lto</code> and <code>opt-level</code> in a Cargo
+   profile, still help.</p>
 </li>
 <li>
 <p><strong><code>--nss</code></strong> names the <a href="#trim-the-nss-modules">modules for name lookups</a> that stay in the image. The
@@ -2033,7 +2035,8 @@ that. If you do not know, keep the default. For a static program, leave out <cod
 </tr>
 </tbody>
 </table>
-<p>In the two dynamic rows, <code>--nss files</code> saves 74,176 bytes more, or <code>--nss none</code> 88,512.</p>
+<p>In the two dynamic rows, <code>--nss</code> saves little: 74,176 bytes more with <code>files</code>, or 88,512 with <code>none</code>. But the HTTP
+client must keep the default, because it looks up host names.</p>
 <p>These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. In the small
 dynamic Rust program, most of what is left is glibc.</p>
 <p>To stop an image from growing, <a href="#limit-the-size-of-the-image">limit its size</a>.</p>
