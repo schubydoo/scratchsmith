@@ -3210,16 +3210,24 @@ fn a_libc_of_another_byte_order_blames_no_nss_module() {
     let libc = resolution.image_path(&libc_dir(&resolution).join("libc.so.6"));
     let libc = root.join(libc.strip_prefix("/").unwrap());
     let libc = std::fs::canonicalize(libc).unwrap();
-    std::fs::remove_file(&libc).unwrap();
-    std::fs::write(&libc, big_endian(dso_bytes(host_machine(), [], vec![0]))).unwrap();
-    let args = ["--nss", "files", prog.to_str().unwrap()];
-    let out = base.join("out");
-    let named = named_3_0(root.to_str().unwrap(), &out, &args);
-    let is_libc = |line: &String| line.contains("`libc.so.6` resolved to ");
-    assert!(!named.is_empty() && named.iter().all(is_libc), "{named:?}");
-    let module = libc_dir(&resolution).join("libnss_files.so.2");
+    let module = resolution.image_path(&libc_dir(&resolution).join("libnss_files.so.2"));
     let module = module.strip_prefix("/").unwrap();
-    assert!(out.join(module).exists());
+    // The second time, libc and the module are both of another machine too.
+    for (case, machine) in [("order", host_machine()), ("machine", 22)] {
+        let big = big_endian(dso_bytes(machine, [], vec![0]));
+        if case == "machine" {
+            let _ = std::fs::remove_file(root.join(module));
+            std::fs::write(root.join(module), &big).unwrap();
+        }
+        let _ = std::fs::remove_file(&libc);
+        std::fs::write(&libc, &big).unwrap();
+        let args = ["--nss", "files", prog.to_str().unwrap()];
+        let out = base.join(case);
+        let named = named_3_0(root.to_str().unwrap(), &out, &args);
+        let is_libc = |line: &String| line.contains("`libc.so.6` resolved to ");
+        assert!(!named.is_empty() && named.iter().all(is_libc), "{named:?}");
+        assert!(out.join(module).exists());
+    }
 }
 
 // A search path of 1 MiB can expand to gigabytes. Neither the search nor the check of the image holds
@@ -5217,13 +5225,28 @@ fn init_adds_a_library_of_another_byte_order_with_a_warning() {
     );
     assert!(std::fs::read(out.join("opt/own/libown.so.1")).unwrap() == big);
 
-    // A tini of another byte order. No line blames the good libc that it needs.
+    // A tini of another byte order. No line blames the good libc that the dynamic one needs.
     let needs_libc = dso_bytes(host_machine(), [(1, 1)], b"\0libc.so.6\0".to_vec());
-    let tini = with_loader(big_endian(needs_libc), &root.libs[0]);
-    std::fs::write(root.at("usr/bin/tini"), tini).unwrap();
-    let out = root.base.join("tini");
-    assert_eq!(named_3_0(&root.at(""), &out, &args), [""; 0]);
-    assert!(out.join(root.libs[1].trim_start_matches('/')).exists());
+    let dynamic = with_loader(big_endian(needs_libc), &root.libs[0]);
+    for (name, tini) in [("tini", dynamic), ("tini-static", big)] {
+        std::fs::write(root.at(&format!("usr/bin/{name}")), &tini).unwrap();
+        let out = root.base.join(name);
+        let named = named_3_0(&root.at(""), &out, &args);
+        let [said] = &named[..] else {
+            panic!("{name}: {named:?}");
+        };
+        let head = "warning: --init: /tini is a big-endian 64-bit ";
+        assert!(said.starts_with(head), "{said}");
+        let says = format!(
+            " file. {} is little-endian, so the file cannot start in the image. This is deprecated, and \
+             3.0 will refuse the file. Install a little-endian 64-bit ",
+            args[1]
+        );
+        assert!(said.contains(&says), "{said}");
+        assert!(std::fs::read(out.join("tini")).unwrap() == tini);
+        let libc = out.join(root.libs[1].trim_start_matches('/'));
+        assert_eq!(libc.exists(), name == "tini");
+    }
 }
 
 // TASK-706. The warning stays, with the reason, and the pack still works.

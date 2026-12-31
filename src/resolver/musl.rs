@@ -1876,9 +1876,9 @@ impl<'a> MuslWalk<'a> {
         });
     }
 
-    // The warning for each library of another arch or byte order. musl misreads the headers of one of another
-    // class or byte order, and so refuses it. It never reads `e_machine`, so one of the same class can be
-    // refused, crash as it loads, or load and crash when called. Measured with musl 1.2.5 and
+    // The warning for each library of another arch or byte order. musl misreads the headers of one of
+    // another class or byte order, and so refuses it. It never reads `e_machine`, so one of the same class
+    // can be refused, crash as it loads, or load and crash when called. Measured with musl 1.2.5 and
     // 1.2.6 on Alpine 3.21 and 3.25. It says "the program", not "the image", as the root can be an
     // `--add-binary` program.
     fn arch_warnings(&self) -> Vec<Line> {

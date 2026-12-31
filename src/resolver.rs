@@ -4019,7 +4019,15 @@ pub(crate) fn added_misfit(
     })
 }
 
-// `noun` is "library", or "file" for a program. `advice` gets what a copy that fits is.
+/// The warning for a `/tini` of `--init` of another byte order or ARM float type than `binary`.
+pub(crate) fn init_misfit(tini: &ElfInfo, binary: &Path, main: &ElfInfo) -> Option<Line> {
+    misfit("--init: /tini", "file", tini, binary, main, |fitting| {
+        format!("Install a {fitting} tini, or drop --init")
+    })
+}
+
+// `noun` is "library", or "file" for a program. `advice` gets what a copy that fits is. `None` for a file of
+// another class or machine: it has another line, such as the one about libc for a module that fits libc.
 fn misfit(
     what: &str,
     noun: &str,
@@ -4028,14 +4036,14 @@ fn misfit(
     main: &ElfInfo,
     advice: impl Fn(&str) -> String,
 ) -> Option<Line> {
-    let abi = info.abi_misfit(main)?;
+    let abi = info.abi_misfit(main).filter(|_| info.has_arch_of(main))?;
     let effect = match (noun, abi.float) {
         ("library", true) => float_effect("cannot open it"),
         ("library", false) => {
             ", so the loader will not load it and the program cannot open it".into()
         }
         // A static program loads nothing, so its float type matters to no other file.
-        (_, true) if info.interpreter.is_none() => return None,
+        (_, true) if info.interpreter.is_none() || main.interpreter.is_none() => return None,
         (_, true) => {
             ". With the loader of Debian and Ubuntu, the file cannot start in the image. With \
                       another loader, it can get wrong floating-point values"

@@ -814,6 +814,7 @@ fn added_files(
         binaries,
         loadable,
         packed: Packed {
+            path: start.path.clone(),
             info: start.object.info.clone(),
             strip,
         },

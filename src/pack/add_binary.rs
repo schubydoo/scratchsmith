@@ -1420,6 +1420,13 @@ pub(super) mod tests {
         let warning = |added| resolver::added_misfit("/x", &added, Path::new("/app"), &main);
         assert_eq!(warning(arm(0x200, None)), None);
         assert_eq!(warning(main.clone()), None);
+        // A static packed program shares no library with a tini.
+        let alone = resolver::init_misfit(
+            &arm(0x200, loader.clone()),
+            Path::new("/app"),
+            &arm(0x400, None),
+        );
+        assert_eq!(alone, None);
         assert_eq!(
             &*warning(arm(0x200, loader)).unwrap(),
             "--add-binary /x is a soft-float 32-bit ARM file. /app is hard-float. With the loader of \

@@ -23,12 +23,14 @@ const TINI: &str = "/tini";
 
 /// The packed program, as far as tini must fit it.
 pub(super) struct Packed {
+    pub(super) path: PathBuf,
     pub(super) info: ElfInfo,
     /// The strip program of `--strip`.
     pub(super) strip: Option<String>,
 }
 
-/// Add what the tini of `extras` in `dest` loads, if it is a dynamic one.
+/// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. Warn of one that does not fit the
+/// program, also of a static one.
 /// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets that
 /// warning if tini cannot start or `pack` cannot tell. Returns the sizes of the new files.
 pub(super) fn add_init_libs(
@@ -39,6 +41,9 @@ pub(super) fn add_init_libs(
     bundled: &mut Vec<(PathBuf, PathBuf)>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<SizeEntry>> {
+    if extras.tini_image_path.is_some() {
+        warn_of_misfit(dest, packed)?;
+    }
     let Some(warning) = &extras.dynamic_tini else {
         return Ok(Vec::new());
     };
@@ -67,6 +72,18 @@ pub(super) fn add_init_libs(
             Ok(Vec::new())
         }
     }
+}
+
+fn warn_of_misfit(dest: &Path, packed: &Packed) -> Result<()> {
+    let staged = stager::staged_path(dest, Path::new(TINI), false)?;
+    // For a dynamic one, `resolve_tini` gives the error.
+    if let Ok((tini, _)) = resolver::read_start(Path::new("/"), &staged, Path::new(TINI)) {
+        let warning = resolver::init_misfit(&tini.object.info, &packed.path, &packed.info);
+        if let Some(warning) = warning {
+            crate::stderr::once(format_args!("warning: {warning}"));
+        }
+    }
+    Ok(())
 }
 
 // What `add` did and found up to an error.

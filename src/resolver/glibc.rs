@@ -1594,7 +1594,8 @@ impl<'a> GlibcWalk<'a> {
         })
     }
 
-    // A warning when the pick is of another arch, byte order or ARM float type. What that costs waits for the end of the walk (`arch_warnings`).
+    // A warning when the pick is of another arch, byte order or ARM float type. What that costs waits for
+    // the end of the walk (`arch_warnings`).
     fn note_misfit(&mut self, soname: &str, (matched, kept): (bool, bool), hit: Option<&Hit>) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let Some(Hit { real, found: path }) = hit.filter(|_| !matched) else {
@@ -1627,9 +1628,9 @@ impl<'a> GlibcWalk<'a> {
         });
     }
 
-    // The warning for each library of another arch, byte order or ARM float type, which 3.0 refuses. A root with no loader is a
-    // static program, which loads only an `--include` library, or a library that a program opens after
-    // its start, such as an `--add-binary` one. So nothing it needs stops the start.
+    // The warning for each library of another arch, byte order or ARM float type, which 3.0 refuses. A root
+    // with no loader is a static program, which loads only an `--include` library, or a library that a
+    // program opens after its start, such as an `--add-binary` one. So nothing it needs stops the start.
     fn arch_warnings(&self) -> Vec<Line> {
         if self.misfits.is_empty() {
             return Vec::new();

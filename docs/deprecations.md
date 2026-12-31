@@ -157,7 +157,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A library that the program needs to start and that only an `--include` library finds](#start-library-of-an-include) | 2.8.0 | Refused if the program cannot start | A copy in a directory that the loader searches for the object that needs it |
 | [A library that musl's loader can miss](architecture.md#the-search-rules-of-musls-loader), because it reads the search path in another way | 2.8.0 | Fails if musl's own search finds no copy | What the warning says: a short absolute directory in place of `$ORIGIN`, or a shorter path |
 | [A library of another architecture](#library-of-another-architecture) than the program | 2.8.0 | Refused by `pack` and `graph` | A copy for the program's architecture where the warning says |
-| [A library of another byte order, or of the other ARM float type](#library-of-another-byte-order) (hard or soft), than the program | 2.10.0 | Refused by `pack` and `graph` | A copy of the program's byte order and float type where the warning says |
+| [A library of another byte order, or of the other ARM float type](#library-of-another-byte-order) (hard or soft), than the program, or such a program from `--add-binary` or tini from `--init` | 2.10.0 | Refused by `pack` and `graph` | A copy of the program's byte order and float type where the warning says |
 | [A needed name that ends in `/` or `/.` after a file](#needed-name-that-ends-in-a-slash), such as `/opt/lib/libx.so/`, with `--sysroot` | 2.10.0 | Refused by `pack` and `graph` | The name without that end, in the program or library that the warning names |
 | [An image with a layer entry of tar type `7` or of an unknown type](#layer-entry-of-an-unknown-type), in `unpack` | 2.10.0 | Refused | An image that is built again without that entry |
 | [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection and without that symbol, or no such gate |
@@ -478,7 +478,8 @@ floating-point values can be wrong. If the search for a glibc program finds a co
 `graph` take that one and do not warn. In 2.x, they keep the other one only
 [if a library is missing or refused without it](architecture.md#resolve).
 
-`pack` also warns of such a program or library from `--add-binary`, and of such an NSS module beside libc.
+`pack` also warns of such a program or library from `--add-binary`, of such a tini from `--init`, and of
+such an NSS module beside libc.
 
 </details>
 
