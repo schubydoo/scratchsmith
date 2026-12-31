@@ -84,8 +84,10 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
 
 // The identity as cosign gets it. An empty value is refused here, whatever cosign does with it. That is
 // exit 1 and not a `UsageError`, because 1 is what cosign's own refusal gives, and the code is contract.
+// 3.0 exits 2 for each refusal here (decision-296), but not for a pattern that only cosign refuses.
 fn signer_to_match(req: &Request) -> Result<CertificateIdentity> {
     if req.identity.value().is_empty() {
+        announce_exit_2(format_args!("an empty {}", req.identity.flag()));
         bail!(
             "{} is empty. Set it to the identity that the signer must have, such as an email or \
              the URL of a workflow",
@@ -93,12 +95,21 @@ fn signer_to_match(req: &Request) -> Result<CertificateIdentity> {
         );
     }
     if req.issuer.is_empty() {
+        announce_exit_2(format_args!("an empty --certificate-oidc-issuer"));
         bail!(
             "--certificate-oidc-issuer is empty. Set it to the issuer that the signer's \
              certificate must name, such as https://token.actions.githubusercontent.com"
         );
     }
+    // Its only error is the unmatched `)`.
     anchor_whole(&req.identity)
+        .inspect_err(|_| announce_exit_2(format_args!("a pattern with an unmatched )")))
+}
+
+fn announce_exit_2(input: std::fmt::Arguments) {
+    crate::stderr::line(format_args!(
+        "warning: exit code 1 for {input} is deprecated, and 3.0 will exit with code 2"
+    ));
 }
 
 // cosign matches a pattern anywhere in the identity, so one with no leading `^` passes for a
