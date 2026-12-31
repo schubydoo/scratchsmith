@@ -78,12 +78,18 @@ to the job:
 3. Add `--sign` to the `pack` command. The field `signed` in `report.json` then holds the image with
    its digest.
 
-If the signing fails, the tag is already in the registry. To add it only after the signature, use the last
-two commands of [Sign with your own key](#sign-with-your-own-key), without `COSIGN_KEY=cosign.key`. They need `jq`
-and `crane`, which [the Jenkins section](#jenkins-and-others) installs.
+If the signing fails, the tag is already in the registry. To add it only after the signature, replace the
+`pack` line of the job with these two:
 
-To check the signature, name the project, the CI file and the tag. This needs cosign on the machine that
-checks, in [2.6.3 or newer](verifying.md#with-scratchsmith-verify):
+```yaml
+    - scratchsmith pack --push "$CI_REGISTRY_IMAGE" --push-untagged --sign --format json ./app > report.json
+    - crane tag "$(jq -r .signed report.json)" "$CI_COMMIT_TAG"
+```
+
+They need `jq` and `crane`. [The Jenkins section](#jenkins-and-others) has the commands that install both.
+
+To check the signature, name the project, the CI file and the tag. The machine that checks needs cosign 2.6.3 or
+newer, or for cosign 3, [3.1.6 or later](verifying.md#verifying-releases):
 
 ```sh
 scratchsmith verify registry.gitlab.com/you/app@sha256:... \
@@ -93,8 +99,8 @@ scratchsmith verify registry.gitlab.com/you/app@sha256:... \
 
 The two slashes before `.gitlab-ci.yml` are correct.
 
-The signed job was not tested. The token and the identity come from [GitLab's page on
-Sigstore](https://docs.gitlab.com/ci/yaml/signing_examples/), which is for gitlab.com only. The
+The signed job, and the form that adds the tag last, were not tested. The token and the identity come from
+[GitLab's page on Sigstore](https://docs.gitlab.com/ci/yaml/signing_examples/), which is for gitlab.com only. The
 job must be in the CI file of the project itself: GitLab does not support this for Auto DevOps, a CI file
 from another repository or a child pipeline. On your own GitLab server, push without `--sign`, or
 [sign with your own key](#sign-with-your-own-key).
@@ -106,7 +112,8 @@ many systems do not give a job the identity token that signing without a key nee
 no tag, signs it, and adds the tag last. So a failed signature leaves no tag. The script calls `cosign`
 itself. `--sign` with `COSIGN_KEY` works too, as the next section shows.
 
-First install the tools. Debian has no package for `crane`, which adds the tag. As root in `debian:trixie`:
+First install the tools, for example in the Dockerfile of your agent image. Debian has no package for `crane`,
+which adds the tag. As root in `debian:trixie`:
 
 ```sh
 apt-get update
@@ -199,8 +206,9 @@ In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked var
 sets both in the job, so add only `--sign` to the command, with no `COSIGN_KEY=`:
 
 - Protect both variables, so that only protected branches and tags get them. Protect the release tags too. On a
-  tag that is not protected, the job does not get the key. It then pushes the image, and the signing
-  can fail, after a wait of up to 10 minutes.
+  tag that is not protected, the job does not get the key. It then pushes the image, and cosign tries to sign
+  with no key. That needs a login, so in a job with no `id_tokens` entry the signing fails, after a wait of up
+  to 10 minutes. With an `id_tokens` entry, the job can pass, but the signature is not from your key.
 - Every command of the job sees both variables. So do not build code that you do not trust in it.
 - Use scratchsmith v2.7.4 or later. An older `install.sh` also reads `COSIGN_KEY` and can refuse a good release.
 
