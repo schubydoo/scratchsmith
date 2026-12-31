@@ -254,7 +254,9 @@ action-specific:
     - A part with `*`, `?` or `[...]` is a file name pattern. If it matches files, it expands to their
       names, and a relative pattern starts at the workspace. Quotes are part of the pattern: `"*.toml"`
       matches only a name with the quotes in it. The expansion is deprecated since v2.10.0 of the
-      action, which warns about it: 3.0 passes the pattern as written. Write the file names themselves. A pattern that matches nothing is passed as written already.
+      action, which warns about it: 3.0 passes the pattern as written. Write the file names themselves.
+      For a name with a space, use the input of the flag, such as `add-file`. A pattern that matches
+      nothing is passed as written already.
 
 <a id="empty-image"></a>
 

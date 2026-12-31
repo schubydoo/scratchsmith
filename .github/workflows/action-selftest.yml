@@ -644,6 +644,8 @@ jobs:
           mapfile -t inputs < <(sed -nE 's/^        (IN_[A-Z_]+): .*/\1=/p' action.yml)
           cd "$work/files"
           touch -- 'one two.so' $'line\n::error::injected.so' -dash.so ::error::injected.so b1 'q?' .hidden
+          # safe-output: no write here. The script gets a file of its own in place of the runner's.
+          export GITHUB_OUTPUT="$work/output"
           # check <case> <warns|silent> <args> [the arguments that the CLI must get]
           # `opts` holds options for the shell, which must be the same after the script.
           opts=()
@@ -651,7 +653,7 @@ jobs:
             local got out fault=
             rm -f "$work/got" "$work/after"
             out="$(env "${inputs[@]}" IN_BINARY=app IN_ARGS="$3" RUNNER_TEMP="$work" \
-              GITHUB_OUTPUT="$work/output" bash -euo pipefail "${opts[@]}" "$work/pack.sh" 2>&1)" \
+              bash -euo pipefail "${opts[@]}" "$work/pack.sh" 2>&1)" \
               || fault="the script failed"
             case "$out" in
               '{}') got=silent ;;
