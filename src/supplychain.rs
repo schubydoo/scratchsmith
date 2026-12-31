@@ -135,6 +135,26 @@ fn cosign_runs() -> Result<()> {
     run_cosign(&["version".into()], &[], Io::Captured, Reads::Nothing).map(|_| ())
 }
 
+// Far above the few hundred bytes of `cosign version --json`.
+const VERSION_MAX: usize = 64 << 10;
+
+/// What `cosign version --json` prints.
+///
+/// # Errors
+///
+/// Fails when cosign is missing, fails, prints more than `VERSION_MAX`, or runs past `limit`.
+pub(crate) fn cosign_version_json(limit: Duration) -> Result<Vec<u8>> {
+    let tool = Tool::Cosign;
+    let mut command = crate::proc::tool(tool.name());
+    command.args(["version", "--json"]);
+    let (name, hint) = (tool.name(), tool.install_hint());
+    let (out, _) = run_to_end(command, name, &hint, Io::Captured, limit, Reads::Version)?;
+    if out.len() > VERSION_MAX {
+        bail!("{name} printed more than {} KiB", VERSION_MAX >> 10);
+    }
+    Ok(out)
+}
+
 // cosign reads each option that its command line does not set from `COSIGN_<OPTION>`. These would make
 // a check or a signature something else than scratchsmith reports. Settings for roots, logs and
 // registries stay the user's, and for a signature its key too.
@@ -1550,6 +1570,8 @@ enum Reads<'a> {
     Nothing,
     // As `Nothing`, but stdout is one JSON value, which is waited for until it is whole.
     Json,
+    // As `Nothing`, but stdout counts, and the read stops soon after `VERSION_MAX`.
+    Version,
 }
 
 fn run_to_end(
@@ -1650,13 +1672,20 @@ impl Pipes {
     fn drain(child: &mut Child, reads: Reads) -> Self {
         let (printed, said) = (Arc::default(), Arc::default());
         let (pipe, into) = (child.stdout.take(), Arc::clone(&printed));
+        let short = matches!(reads, Reads::Version);
         let stdout = std::thread::spawn(move || {
             let Some(mut pipe) = pipe else { return Ok(()) };
             let mut chunk = vec![0; 1 << 16];
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) => return Ok(()),
-                    Ok(n) => lock(&into).extend_from_slice(&chunk[..n]),
+                    Ok(n) => {
+                        let mut into = lock(&into);
+                        into.extend_from_slice(&chunk[..n]);
+                        if short && into.len() > VERSION_MAX {
+                            return Ok(());
+                        }
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(e) => return Err(e),
                 }
@@ -1664,7 +1693,7 @@ impl Pipes {
         });
         let temp = match reads {
             Reads::Trace(temp) => Some(temp.to_path_buf()),
-            Reads::All | Reads::Nothing | Reads::Json => None,
+            Reads::All | Reads::Nothing | Reads::Json | Reads::Version => None,
         };
         let (pipe, into) = (child.stderr.take(), Arc::clone(&said));
         let stderr = std::thread::spawn(move || {
@@ -1695,7 +1724,7 @@ impl Pipes {
     // The stdout and the stderr of a tool that ended, and if it `worked`. An output that is needed is
     // never cut off: then this waits for the end of the pipe, whatever holds it.
     fn finish(self, reads: Reads, worked: bool) -> std::io::Result<(Vec<u8>, Vec<u8>, Traced)> {
-        let briefly = matches!(reads, Reads::Nothing | Reads::Json);
+        let briefly = matches!(reads, Reads::Nothing | Reads::Json | Reads::Version);
         let give_up = Instant::now() + crate::proc::GRACE;
         let ended = || self.stdout.is_finished() && self.stderr.is_finished();
         while briefly && !ended() && Instant::now() < give_up {
@@ -1704,7 +1733,7 @@ impl Pipes {
         let whole = |out: &[u8]| serde_json::from_slice::<serde::de::IgnoredAny>(out).is_ok();
         let enough = match reads {
             Reads::All | Reads::Trace(_) => false,
-            Reads::Nothing => true,
+            Reads::Nothing | Reads::Version => true,
             Reads::Json => !worked || whole(&lock(&self.printed)),
         };
         if !enough {
@@ -2474,7 +2503,11 @@ mod tests {
             (ran.map(|(out, _)| out), started.elapsed())
         };
         let short = Duration::from_secs(5);
-        for (print, reads) in [("text", Reads::Nothing), ("[1]", Reads::Json)] {
+        for (print, reads) in [
+            ("text", Reads::Nothing),
+            ("[1]", Reads::Json),
+            ("{", Reads::Version),
+        ] {
             let (out, took) = run(&format!("echo '{print}'; sleep 8 &"), reads);
             assert_eq!(out.unwrap(), format!("{print}\n").as_bytes());
             assert!(took < short, "{print}: {took:?}");
