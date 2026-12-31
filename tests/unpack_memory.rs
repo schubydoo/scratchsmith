@@ -375,8 +375,8 @@ fn many_deep_paths_under_the_limits_do_not_multiply_in_memory() {
     }
 }
 
-// TASK-849: `--platform` does not keep the parsed configs. The 32 configs are over 9 MiB of text,
-// and well over the bound once parsed.
+// TASK-849: `--platform` does not keep the parsed configs. The 32 configs are over 12 MiB of text,
+// and well over the bound once parsed, as `unpack` reads their diff IDs.
 #[test]
 fn many_different_configs_are_not_held_in_memory() {
     let tmp = scratch();
@@ -385,19 +385,17 @@ fn many_different_configs_are_not_held_in_memory() {
     let mut blobs = Vec::new();
     let mut listed = Vec::new();
     for n in 0..=32 {
-        let (arch, labels) = if n == 0 {
+        let (arch, more) = if n == 0 {
             ("amd64", 0)
         } else {
-            ("s390x", 23_000)
+            ("s390x", 40_000)
         };
-        let labels: serde_json::Map<_, _> = (0..labels)
-            .map(|label| (format!("{n}-{label}"), "".into()))
-            .collect();
+        let mut diff_ids = vec![format!("sha256:{layer_digest}")];
+        diff_ids.extend((0..more).map(|id| format!("{n}-{id}")));
         let config = json_blob(&serde_json::json!({
             "os": "linux",
             "architecture": arch,
-            "config": { "Labels": labels },
-            "rootfs": { "type": "layers", "diff_ids": [format!("sha256:{layer_digest}")] },
+            "rootfs": { "type": "layers", "diff_ids": diff_ids },
         }));
         let manifest = json_blob(&serde_json::json!({
             "config": { "digest": format!("sha256:{}", config.0) },
@@ -591,8 +589,10 @@ fn many_nested_indexes_or_matches_are_not_held_in_memory() {
         format!(r#"{{"n":{n},"manifests":[{children}{absent}]}}"#)
     };
     let matching = |n: usize, image: &str| {
-        let zeros = "0,".repeat(100_000);
-        format!(r#"{{"n":{n},{image},"zeros":[{zeros}0]}}"#)
+        // More layers, which `unpack` keeps.
+        let image = image.strip_suffix(']').unwrap();
+        let empty = ",{}".repeat(100_000);
+        format!(r#"{{"n":{n},{image}{empty}]}}"#)
     };
     write_large_manifests(&tmp.path().join("nested"), false, nested);
     write_large_manifests(&tmp.path().join("matching"), true, matching);
@@ -609,5 +609,45 @@ fn many_nested_indexes_or_matches_are_not_held_in_memory() {
         assert_eq!(code, want, "{name}: {stderr}");
         assert!(want == 0 || stderr.contains("25 images in the archive match"));
         assert!(rss < RSS_BOUND_KIB, "{name}: peak RSS {rss} KiB");
+    }
+}
+
+// TASK-1139: a config or manifest of almost 4 MiB of tiny objects took over 500 MiB.
+#[test]
+fn json_that_unpack_does_not_read_is_not_held_in_memory() {
+    let tmp = scratch();
+    let layer = layer_of("f", 1, Vec::new());
+    let layer_digest = digest_of(&layer[..]);
+    let blob = |json: String, large: bool| {
+        let bytes = if large {
+            let unread = r#"{"":0},"#.repeat(590_000);
+            let start = json.strip_suffix('}').unwrap();
+            format!(r#"{start},"unread":[{unread}0]}}"#).into_bytes()
+        } else {
+            json.into_bytes()
+        };
+        (digest_of(&bytes[..]), bytes)
+    };
+    for large in ["config", "manifest"] {
+        let config = format!(r#"{{"rootfs":{{"diff_ids":["sha256:{layer_digest}"]}}}}"#);
+        let config = blob(config, large == "config");
+        let media = "application/vnd.oci.image.layer.v1.tar";
+        let layers = format!(r#"[{{"mediaType":"{media}","digest":"sha256:{layer_digest}"}}]"#);
+        let manifest = format!(
+            r#"{{"config":{{"digest":"sha256:{}"}},"layers":{layers}}}"#,
+            config.0
+        );
+        let manifest = blob(manifest, large == "manifest");
+        let index = serde_json::json!({
+            "manifests": [{ "digest": format!("sha256:{}", manifest.0) }]
+        });
+        let archive = tmp.path().join("img.tar");
+        let blobs = [config, manifest, (layer_digest.clone(), layer.clone())];
+        write_archive(&archive, &index, &blobs, None);
+        let dest = tmp.path().join(large);
+        let args = [archive.to_str().unwrap(), dest.to_str().unwrap()];
+        let rss = unpack_peak_rss(&args, tmp.path(), &[]);
+        assert!(dest.join("f").is_file());
+        assert!(rss < RSS_BOUND_KIB, "{large}: peak RSS {rss} KiB");
     }
 }
