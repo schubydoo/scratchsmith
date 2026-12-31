@@ -8315,7 +8315,9 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
                 let selection = packages.map(|value| ["--packages", value]);
                 let extra = [flags, selection.as_ref().map_or(&[], |s| &s[..])].concat();
                 let (stderr, said) = pack(&extra, own_limit);
-                let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+                // On a dpkg host, that database is one more cause.
+                let named = stderr.lines().filter(|l| l.contains("3.0"));
+                let named: Vec<_> = named.filter(|l| !l.contains(DPKG_BESIDE_RPM)).collect();
                 let want: Vec<_> = (announced && announces)
                     .then_some(&*line)
                     .into_iter()
@@ -8336,13 +8338,97 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
                 };
                 let add = format!("{}:{at}/rpmdb.sqlite", program.display());
                 let (stderr, _) = pack(&["--scan", "--add-file", &add], "high");
-                let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+                let named = stderr.lines().filter(|l| l.contains("3.0"));
+                let named: Vec<_> = named.filter(|l| !l.contains(DPKG_BESIDE_RPM)).collect();
                 assert_eq!(named.len(), 2, "{in_root}: {stderr}");
                 assert_eq!(named[0], line);
                 let second = format!("{BLIND_GATE}cannot record packages: {at}/rpmdb.sqlite is ");
                 assert!(named[1].starts_with(&second), "{}", named[1]);
             }
         }
+    }
+}
+
+// decision-294: a limit of grype's own passes what fails `--scan-fail-on`, and names 3.0. What only warns
+// under `--scan-fail-on` gives no notice.
+#[test]
+fn a_limit_of_grype_s_own_names_3_0_if_grype_missed_a_file_of_the_image() {
+    let Some(id) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    // The second try has only the Nix database.
+    let grype = r#"case "$LOST" in
+  jar) echo "[0000] TRACE cataloger returned errors error=unable to copy archive: write \
+$(realpath -ms "$TMPDIR")/syft-1/a.jar: no space left on device location=/app/a" ;;
+  damaged) echo "[0000] TRACE cataloger returned errors cataloger=java-archive-cataloger \
+error=unable to read files from java archive: zip: not a valid zip file location=/x.jar" ;;
+  update) echo "[0000]  WARN error updating db error=unable to update vulnerability database: unable \
+to download db: write $(realpath -ms "$TMPDIR")/getter1/archive: no space left on device" ;;
+  nix) [ "$(ls "${1#dir:}")" != nix ] || { echo 'no way
+not at all'; exit 1; }
+    echo "[0000] DEBUG discovered 0 packages cataloger=nix-cataloger from=syft" ;;
+  # The home is this directory, so a `.grype.yaml` would be the user's own.
+  entry) mkdir -p .grype; : > .grype/config.yaml ;;
+esac >&2
+echo "{\"matches\":[],\"descriptor\":{\"configuration\":{$REPORTED}}}""#;
+    let tools = fake_tools(&base, &[("grype", grype)]);
+    let db = base.join("db");
+    std::fs::write(&db, "x").unwrap();
+    let nix = format!("{}:/nix/var/nix/db/db.sqlite", db.display());
+    let high = r#""fail-on-severity":"high""#;
+    let unset = r#""fail-on-severity":"""#;
+    let usable = base.to_str().unwrap();
+    let missing = base.join("missing");
+    let missing = missing.to_str().unwrap();
+    for (lost, tmpdir, reported, warned, announced) in [
+        ("jar", usable, high, "could not unpack an archive", true),
+        ("jar", usable, unset, "could not unpack an archive", false),
+        // A grype that does not tell.
+        ("jar", usable, "", "could not unpack an archive", false),
+        ("damaged", usable, high, "can be damaged", false),
+        ("update", usable, high, "the update of its", false),
+        ("nix", usable, high, "and a second try failed", true),
+        ("nix", usable, unset, "and a second try failed", false),
+        // The scan can have read a configuration that came during the run.
+        ("entry", usable, high, "an entry came into", true),
+        ("entry", usable, unset, "an entry came into", false),
+        ("", usable, high, "", false),
+        // The log of grype says nothing of its lost copy, and neither does the report.
+        ("", missing, high, "", true),
+        ("", missing, unset, "", false),
+    ] {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.env("PATH", &tools)
+            .env("LOST", lost)
+            .env("REPORTED", reported)
+            .env("TMPDIR", tmpdir);
+        let extra = ["--scan", "--packages", "none", "--add-file", &nix, id];
+        let (stderr, said) = scan_warnings(pack, &extra, "grype");
+        let case = format!("{lost}, {tmpdir}, {reported}: {said:?}: {stderr}");
+        assert_eq!(said.len(), usize::from(!warned.is_empty()), "{case}");
+        assert!(said.iter().all(|w| w.contains(warned)), "{case}");
+        // A missing `TMPDIR` has a deprecation of its own.
+        let named = stderr.lines().filter(|l| l.contains("3.0"));
+        let named: Vec<_> = named.filter(|l| !l.contains("cannot stage")).collect();
+        assert_eq!(named.len(), usize::from(announced), "{case}");
+        let why = said.first().map_or_else(
+            || {
+                format!(
+                    "grype cannot write its copy of the Nix database /nix/var/nix/db/db.sqlite in \
+                     {missing} (no such file or directory), so the scan would miss its packages. Set \
+                     TMPDIR to a writable directory"
+                )
+            },
+            |why| why.replace("\n  | ", " | "),
+        );
+        let want = format!(
+            "warning: grype's own configuration sets fail-on-severity, but the scan can miss a part of \
+             the image: {why}. A pack that goes on like this is deprecated, and 3.0 will fail it"
+        );
+        assert!(named.iter().all(|line| **line == want), "{case}");
     }
 }
 

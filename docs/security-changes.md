@@ -861,7 +861,8 @@ A realm is the token server that a registry names for logins.
     - A redirect of the check if the registry has a blob: `--push` uploads the blob.
 
     Nothing changes for a registry at `localhost`, `127.0.0.1` or `::1`, or for a redirect to another
-    `https` address.
+    `https` address. A redirect of a read by digest, and an `http` address that the registry names for an
+    upload, are [deprecated](deprecations.md#https-registry-http-address) and still work until 3.0.
 
 - **Also hits:** a registry behind a TLS proxy that still advertises `http` in its redirects or as its token
   server. Docker Hub, GHCR and the registry of GitLab.com keep working.

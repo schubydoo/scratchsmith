@@ -764,6 +764,10 @@ address, also not to one on your own host:
   with exit code 1.
 - The check if the registry has a blob: scratchsmith uploads the blob.
 
+In two cases, scratchsmith still uses a plain `http` address of a registry with `https`, with a warning:
+a redirect of a read by digest, and an address that the registry names for an upload.
+[3.0 refuses both](deprecations.md#https-registry-http-address).
+
 A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it can redirect these requests to any
 `http` address. See [Security changes](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address).
 
