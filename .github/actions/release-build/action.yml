@@ -28,7 +28,7 @@ runs:
         # Each CI job that sets up Rust pins this same value, except msrv and the stable canary,
         # so the tests run on the compiler that ships (scripts/check_rust_toolchains.py).
         # Renovate reads the input itself, with no annotation.
-        toolchain: 1.100.1
+        toolchain: 1.101.0
         target: ${{ inputs.target }}
         cache: false
         # build-warnings: warn clears v2's default CARGO_BUILD_WARNINGS=deny, so a stray
