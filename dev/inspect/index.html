@@ -1662,15 +1662,30 @@ error for each one in the final image, with its path and type. It also warns abo
 </ul>
 </li>
 <li>A layer that some or all container runtimes refuse, although <code>unpack</code> reads it. Each warning names the
-  first such entry of the image:<ul>
+  first such entry of the image. In a layer that repeats an entry and a whiteout, that is the entry:<ul>
 <li>an entry of tar type <code>7</code> (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
   <code>unpack</code> writes a plain file.</li>
 <li>a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
   storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
   loads it, and so does rootless Docker 29 with the containerd image store, with the files that <code>unpack</code> shows. The mode and owner of the file's
   other names can differ there.</li>
+<li>two entries for one path, such as <code>a</code> and <code>./a</code>, or a directory or a whiteout twice. Podman refuses the
+  layer, and so does Docker with the classic image store. Docker with the containerd image store can use it,
+  unless a layer above the lowest one holds a whiteout twice that is not opaque. <code>unpack</code> lets the last
+  entry win. A path with a leading <code>/</code> and the same path without it load as two entries. So if the files
+  and directories of a layer have paths of both forms, <code>unpack</code> does not check them for this, and if its
+  whiteouts do, it does not check the opaque ones. It still warns about <code>.wh.a</code> beside <code>/.wh.a</code>: overlay
+  storage cannot make that whiteout twice, and storage without overlay loads the layer.</li>
 </ul>
 </li>
+<li>A directory whose mode is not <code>0755</code>, if a later layer has a file or a whiteout in it and no entry for the
+  directory. Podman, and Docker with the classic image store, then show it with the mode <code>0755</code> on overlay
+  storage. Docker with the containerd image store, and storage without overlay, keep its mode, as <code>unpack</code>
+  does. <code>unpack</code> prints one line for the image, with the first such directory and the number of the others
+  (<code>at least</code> that many if it could not check them all), or a line that the image has more such modes than
+  <a href="#the-limits-of-unpack">it can check</a>. On overlay storage, podman and Docker with the classic image store
+  also make root the owner of a directory that a later layer uses without an entry for it, also if its mode
+  is <code>0755</code>. <code>unpack</code> does not warn about that, because it applies no owners.</li>
 <li>Whiteouts in more absent directories than <a href="#the-limits-of-unpack">the limit</a>. <code>unpack</code> then makes none of
   these directories for that layer, and container runtimes do.</li>
 <li>A whiteout in a directory that the image lacks and the file system cannot hold, such as <code>n/&lt;name&gt;/</code> with a
@@ -1708,8 +1723,8 @@ run a refused image until you know who built it, or that the cause of the refusa
   (see <a href="#an-archive-that-also-holds-a-manifestjson-for-docker-load">An archive that also holds a <code>manifest.json</code> for <code>docker load</code></a>)</li>
 </ul>
 <p><code>unpack</code> applies the limits that <a href="#the-limits-of-unpack">The limits of <code>unpack</code></a> lists. A limit
-also exits <code>1</code>, and its error names the limit. Only the ones for the directories of whiteouts and for
-file capabilities warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
+also exits <code>1</code>, and its error names the limit. Only the ones for the directories of whiteouts, for
+file capabilities and for directory modes warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
 honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over
 2050 MiB, or all layers together are over 16 GiB.</p>
 <details>
@@ -1843,6 +1858,10 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 <td>64 MiB</td>
 </tr>
 <tr>
+<td>The paths of directories with another mode than <code>0755</code>, and 128 bytes for each. Past it, <code>unpack</code> checks no more of them, and can warn</td>
+<td>16 MiB</td>
+</tr>
+<tr>
 <td>The names of the links that the archive itself stores, and 80 bytes for each link, in all</td>
 <td>64 MiB</td>
 </tr>
@@ -1880,7 +1899,8 @@ and can remove the tree that a failed unpack leaves. A finished tree keeps the i
 need <code>chmod -R u+w</code> before <code>rm -rf</code>.</p>
 <p>A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 <code>0755</code> whatever your umask is, as in Docker and podman. The target directory, and a directory that is
-already there, keep their mode.</p>
+already there, keep their mode. <code>unpack</code> warns if a container runtime can show another mode for a directory of a
+lower layer.</p>
 <p>A file, FIFO or device whose tar entry has a blank mode gets the mode <code>0000</code>, as in Docker and podman.
 If you are not root, run <code>chmod -R u+r</code> on the tree before a <code>diff</code> or a scan of it. <code>unpack</code> refuses a
 directory with a blank mode, with exit <code>1</code>. We know of no tool that writes either.</p>
