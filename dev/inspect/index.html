@@ -1917,7 +1917,7 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 </tr>
 <tr>
 <td><code>privileged_paths</code></td>
-<td>The same paths without symlinks, on which the bits have no effect. Each has its <code>path</code>, <code>mode</code> (such as <code>"4755"</code>), <code>uid</code> and <code>gid</code> in the image. An owner is <code>null</code> when <code>unpack</code> cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat <code>null</code> as root. A <code>path</code> that is not UTF-8 is escaped as in the <code>diff</code> report, and a backslash in any other <code>path</code> shows as <code>\\</code>, so a <code>path</code> can differ from its <code>stripped_setid</code> entry</td>
+<td>The same paths, but no symlinks, because the bits have no effect on a symlink. Each has its <code>path</code>, <code>mode</code> (such as <code>"4755"</code>), <code>uid</code> and <code>gid</code> in the image. An owner is <code>null</code> when <code>unpack</code> cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat <code>null</code> as root. A <code>path</code> that is not UTF-8 is escaped as in the <code>diff</code> report, and a backslash in any other <code>path</code> shows as <code>\\</code>, so a <code>path</code> can differ from its <code>stripped_setid</code> entry</td>
 </tr>
 <tr>
 <td><code>file_capabilities</code></td>

@@ -1500,7 +1500,7 @@ the first argument, so <code>--cmd id</code> runs them as <code>id</code>. GNU c
 <h2 id="add-ca-certificates-or-the-time-zone">Add CA certificates or the time zone<a class="headerlink" href="#add-ca-certificates-or-the-time-zone" title="Permanent link">&para;</a></h2>
 <p>Does your program use HTTPS or other TLS connections? Add <code>--ca-certs</code>. Most programs check a server
 against the CA certificates of the system, and a scratch image has none. Without them, the connection
-fails with an error like <code>certificate signed by unknown authority</code>.</p>
+fails with an error like <code>certificate signed by unknown authority</code> or <code>error setting certificate file</code>.</p>
 <p>Does your program show local time? Add <code>--tz</code>. It adds the time zone of the host.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--ca-certs<span class="w"> </span>./app
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--ca-certs<span class="w"> </span>--tz<span class="w"> </span>./app
@@ -1704,8 +1704,8 @@ not a library or an <code>--add-binary</code> program.</p>
 <li>
 <p>Note each <code>.so</code> file that <code>scratchsmith graph ./app</code> does not show. To see only those lines, add
    <code>| grep '\.so'</code> to the last command of step 1. Compare the file names and not the directories, because
-   <code>strace</code> and <code>graph</code> can show the same library under two paths. Leave out <code>libnss_files</code> and
-   <code>libnss_dns</code>, which <code>pack</code> adds by default.</p>
+   <code>strace</code> and <code>graph</code> can show the same library under two paths. Leave out <code>/etc/ld.so.cache</code>, which is not a
+   library, and <code>libnss_files</code> and <code>libnss_dns</code>, which <code>pack</code> adds by default.</p>
 </li>
 <li>
 <p>Note each configuration file and data file that the program needs, mostly below <code>/etc</code> and <code>/usr/share</code>. This
