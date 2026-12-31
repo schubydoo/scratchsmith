@@ -1,7 +1,8 @@
 # libFuzzer dictionary for github_spec: the fixed strings that the `pack github` spec parse
 # branches on, and for the checks of the other options. A NUL splits the input into the spec, the
-# release file, the program in it, the hash, the signer's pattern and the bundle. A spec is
-# "<owner>/<repo>@<tag>", and the tag follows Git's rules for a ref name.
+# release file, the program in it, the hash, the signer's pattern, the bundle and the
+# output of `cosign version --json`. A spec is "<owner>/<repo>@<tag>", and the tag follows Git's rules
+# for a ref name.
 "cli/cli@"
 "@"
 "/"
@@ -36,6 +37,10 @@
 "\\u{41}"
 "{1001}"
 "(?i:"
+"([Bb]c|B)"
+"{\"goVersion\":\"go1.26.0\"}"
+"go1.25.7"
+"cli/cli@v1\x00tool\x00\x00\x00^([Bb]c|B)\x00b\x00{\"goVersion\":\"go1.25.7\"}"
 "[[:alpha:]]"
 ".tar.gz"
 ".tgz"
