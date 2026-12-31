@@ -1873,9 +1873,8 @@ fn size_targets(
 ) -> Result<Vec<(PathBuf, String)>> {
     let mut targets = vec![(binary.to_path_buf(), display_image_path(dest, binary))];
     targets.extend(lib_targets(dest, tree.loader.as_deref(), resolution)?);
-    let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
     for module in extra {
-        if is_shared_object_name(module) && !is_lib(module) {
+        if is_shared_object_name(module) {
             let image = resolution.image_path(module);
             let staged = staged_path(dest, &image, false)?;
             // A link leads to a library counted above.
@@ -1884,6 +1883,9 @@ fn size_targets(
             }
         }
     }
+    // A module can be a library too, and under `--sysroot` one file can replace another in the image.
+    let mut seen = BTreeSet::new();
+    targets.retain(|(staged, _)| seen.insert(staged.clone()));
     Ok(targets)
 }
 

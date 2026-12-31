@@ -4006,6 +4006,86 @@ fn a_module_does_not_link_to_a_library_that_replaced_its_own() {
     }
 }
 
+// Libraries of a root and from outside it, each with its image path, and that of the program. The NSS
+// modules are in the folder `/lib` of the root.
+fn replaced_fixture(base: &Path, libs: &[(bool, &str)], program: &str) -> (Resolution, PathBuf) {
+    let root = base.join("root");
+    let mut found = Vec::new();
+    for (at, (in_root, image)) in libs.iter().enumerate() {
+        let image = under(base, Path::new(image));
+        let path = if *in_root {
+            under(&root, &image)
+        } else {
+            image
+        };
+        let mut bytes = tiny_so(62);
+        bytes.extend(std::iter::repeat_n(b'x', at + 1));
+        found.push(ResolvedLib {
+            soname: path.file_name().unwrap().to_str().unwrap().into(),
+            path: make_file(&path, &bytes),
+        });
+    }
+    let of_root = under(&root, &base.join("lib/libc.so.6"));
+    for name in ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"] {
+        make_file(&of_root.with_file_name(name), &tiny_so(62));
+    }
+    found.push(ResolvedLib {
+        soname: "libc.so.6".into(),
+        path: make_file(&of_root, &tiny_so(62)),
+    });
+    let res = Resolution {
+        sysroot: crate::resolver::Root::new(root),
+        libs: found,
+        ..Resolution::default()
+    };
+    let program = under(base, Path::new(program));
+    if !program.exists() {
+        make_file(&program, &tiny_so(62));
+    }
+    (res, program)
+}
+
+// TASK-1164. The report lists and counts a path once, whichever file replaced another one there.
+#[test]
+fn a_replaced_file_is_listed_and_counted_once() {
+    for (libs, twice) in [
+        (
+            &[(false, "/lib/liba.so"), (true, "/lib/liba.so")][..],
+            "lib/liba.so",
+        ),
+        // Replaced by the NSS module.
+        (&[(false, "/lib/libresolv.so.2")], "lib/libresolv.so.2"),
+        // A library at the place of the program.
+        (&[(true, "/bin/app")], "bin/app"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let (res, program) = replaced_fixture(&base, libs, "/bin/app");
+        let dest = base.join("dest");
+        let tree = stage_files(&program, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let includes = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        let sizes = SizeOptions {
+            extra: &includes.staged,
+            strip: None,
+            upx: false,
+        };
+        let sizes = strip_and_measure_with(&dest, &tree, &res, sizes).unwrap();
+        let mut paths: Vec<_> = sizes.entries.iter().map(|e| e.path.clone()).collect();
+        let twice = base.join(twice).display().to_string();
+        assert_eq!(
+            paths.iter().filter(|p| **p == twice).count(),
+            1,
+            "{paths:?}"
+        );
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), sizes.entries.len());
+        let on_disk = |p: &String| fs::metadata(under(&dest, Path::new(p))).unwrap().len();
+        assert_eq!(sizes.total_after, paths.iter().map(on_disk).sum::<u64>());
+        assert_eq!(sizes.total_before, sizes.total_after);
+    }
+}
+
 // TASK-405. An NSS module that is also a library of the binary (libresolv here) is
 // staged to the same image path as the library, so it copies from the same pin: a
 // same-type file swapped in at the path afterwards does not replace the pinned copy.
