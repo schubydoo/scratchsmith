@@ -18,7 +18,8 @@ pub use crate::error::{is_usage, usage, UsageError};
 enum Target {
     Path(PathBuf),
     Fetch(crate::fetch::SourceSpec, Cgo, Vec<Folder>),
-    Github(Request),
+    /// With what an error of a later check starts with: where the config sets the source, or nothing.
+    Github(Box<Request>, String),
 }
 
 // The flags that belong to one ecosystem: the cgo flags to `go`, the others to `github`.
@@ -188,7 +189,8 @@ fn pack_target(
                 }
                 Ecosystem::Github => {
                     let request = Request::new(&spec, flags.github, NamedIn::CommandLine);
-                    Ok(Target::Github(request.map_err(UsageError)?))
+                    let request = Box::new(request.map_err(UsageError)?);
+                    Ok(Target::Github(request, String::new()))
                 }
             }
         }
@@ -273,9 +275,10 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
                 )));
             }
             let options = flags.github.or(keys);
+            let set_in = format!("`[fetch]` in {at}: ");
             let request = Request::new(&fetch.source, options, NamedIn::Config)
-                .map_err(|e| UsageError(format!("`[fetch]` in {at}: {e}")))?;
-            Ok(Target::Github(request))
+                .map_err(|e| UsageError(format!("{set_in}{e}")))?;
+            Ok(Target::Github(Box::new(request), set_in))
         }
     }
 }
@@ -936,8 +939,9 @@ struct PackRequest {
     format: Format,
 }
 
-// Merge, refuse, pick the sink, then build and deliver. Every flag and config refusal runs before
-// the build and the pre-pack hook, so such a refusal runs nothing. Refusals that read the binary
+// Merge, refuse, pick the sink, then build and deliver. Every flag and config refusal comes before
+// the build and the pre-pack hook. Only the last one, in `deliver`, can run a tool: it asks cosign for
+// its Go version. Refusals that read the binary
 // or files under the sysroot come later, in pack::pack: here `sysroot_dir` only checks that the
 // root is a directory.
 fn run_pack(mut args: PackArgs) -> Result<()> {
@@ -1514,13 +1518,19 @@ fn conflict_message(
 // hook, the pack, the report and the post-pack hook, once or on each change with --watch.
 fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
     let PackRequest {
-        target,
+        mut target,
         hooks,
         mut opts,
         trace: _,
         watch,
         format,
     } = request;
+    // First, because this refusal exits 2 and the next one exits 1.
+    if let Target::Github(request, set_in) = &mut target {
+        request
+            .check_installed_cosign()
+            .map_err(|e| UsageError(format!("{set_in}{e}")))?;
+    }
     crate::pack::check_packages_confine(&opts)?;
     // The checks that read the binary or files under the --sysroot root come after the build.
     let (binary, _fetched) = match target {
@@ -1530,13 +1540,13 @@ fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
             opts.apply_fetched(&fetched);
             (fetched.binary.clone(), Some(fetched))
         }
-        Target::Github(request) => {
+        Target::Github(request, _) => {
             let fetched = crate::fetch::github::fetch(&request)?;
             opts.apply_fetched(&fetched);
             (fetched.binary.clone(), Some(fetched))
         }
     };
-    // After every flag and config refusal, so such a pack runs nothing. The checks
+    // After every flag and config refusal, so such a pack runs no hook. The checks
     // that read the binary come after it, because the hook may write the binary.
     hooks.run(crate::hooks::Stage::PrePack, &binary, None)?;
     let pack_once = || -> Result<()> {

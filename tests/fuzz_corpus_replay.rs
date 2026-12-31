@@ -170,6 +170,7 @@ fn replay_github_spec() {
         let sha256 = parts.next().filter(|hash| !hash.is_empty());
         let pattern = parts.next().filter(|pattern| !pattern.is_empty());
         let bundle = parts.next().unwrap_or("tool.sigstore.json");
+        let version = parts.next().unwrap_or_default();
         let options = Options {
             asset: Some(asset.into()),
             member: member.map(Into::into),
@@ -179,7 +180,9 @@ fn replay_github_spec() {
             bundle: pattern.map(|_| bundle.into()),
             ..Options::default()
         };
-        let _ = Request::new(spec, options, NamedIn::Config);
+        if let Ok(request) = Request::new(spec, options, NamedIn::Config) {
+            let _ = request.check_cosign_version(version.as_bytes());
+        }
     }
 }
 
