@@ -152,7 +152,10 @@ fn resolve_tini(
     if let Some(why) = warnings.chain(gaps.iter().map(|gap| &**gap)).next() {
         bail!("{why}");
     }
-    walk.print_arch_warnings();
+    // Those of a tini that does not fit the program would blame the libraries that do.
+    if info.fits(&main) {
+        walk.print_arch_warnings();
+    }
     Ok((tini, walk))
 }
 

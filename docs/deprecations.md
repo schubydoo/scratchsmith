@@ -458,9 +458,9 @@ No loader loads a library of another byte order. For a 32-bit ARM program, the l
 also refuses a library of the other float type (hard or soft). Another glibc loader can load it, and then
 floating-point values can be wrong. If the search for a glibc program finds a copy that fits, `pack` and
 `graph` take that one and do not warn. In 2.x, they keep the other one only
-[if a library is missing without it](architecture.md#resolve).
+[if a library is missing or refused without it](architecture.md#resolve).
 
-`pack` also warns of such a library from `--add-binary`, and of such an NSS module beside libc.
+`pack` also warns of such a program or library from `--add-binary`, and of such an NSS module beside libc.
 
 </details>
 

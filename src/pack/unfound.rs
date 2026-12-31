@@ -804,8 +804,8 @@ impl<'a> Search<'a> {
     }
 
     // Whether another line says that 3.0 refuses the library at `to`, or `from`, which needs it: one of
-    // another architecture (`Resolution::arch_warnings`), or one in a directory that the image's
-    // ld.so.conf leaves out (`stager::left_out_warnings`).
+    // another architecture, byte order or ARM float type (`Resolution::arch_warnings`), or one in a
+    // directory that the image's ld.so.conf leaves out (`stager::left_out_warnings`).
     fn is_refused(&self, from: &Path, to: &Path, staged: &Path) -> bool {
         let own = self.loads.objects.get(&self.loads.files[0].0);
         let is_foreign = |real: &Path| {

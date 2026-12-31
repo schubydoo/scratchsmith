@@ -597,8 +597,8 @@ struct GlibcWalk<'a> {
     default_dirs: OnceCell<Vec<(PathBuf, Option<std::rc::Rc<Path>>)>>,
 }
 
-// A library of another arch, with its warning less the effect, which waits for the whole walk: a
-// plugin can lead to a library before the program's own needs do.
+// A library of another arch, byte order or ARM float type, with its warning less the effect, which waits
+// for the whole walk: a plugin can lead to a library before the program's own needs do.
 struct GlibcMisfit {
     real: PathBuf,
     // Of the `Mismatch`.
@@ -1594,8 +1594,7 @@ impl<'a> GlibcWalk<'a> {
         })
     }
 
-    // A warning when the pick is of another arch, which the loader will not load. What that costs
-    // waits for the end of the walk (`arch_warnings`).
+    // A warning when the pick is of another arch, byte order or ARM float type. What that costs waits for the end of the walk (`arch_warnings`).
     fn note_misfit(&mut self, soname: &str, (matched, kept): (bool, bool), hit: Option<&Hit>) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let Some(Hit { real, found: path }) = hit.filter(|_| !matched) else {
@@ -1628,7 +1627,7 @@ impl<'a> GlibcWalk<'a> {
         });
     }
 
-    // The warning for each library of another arch, which 3.0 refuses. A root with no loader is a
+    // The warning for each library of another arch, byte order or ARM float type, which 3.0 refuses. A root with no loader is a
     // static program, which loads only an `--include` library, or a library that a program opens after
     // its start, such as an `--add-binary` one. So nothing it needs stops the start.
     fn arch_warnings(&self) -> Vec<Line> {

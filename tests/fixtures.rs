@@ -5994,8 +5994,8 @@ fn a_smoke_run_names_3_0_once_for_one_cause() {
     );
 
     // The search path leads to the library over a link that the image does not have. In the first
-    // two directories the library is of another architecture or byte order. The name of the third one holds a line break,
-    // so the image's list leaves it out.
+    // two directories the library is of another architecture or byte order. The name of the third one holds
+    // a line break, so the image's list leaves it out.
     for (case, real, name, says) in [
         ("arch", "far/y.so", "x.so", "3.0 will refuse the library"),
         ("order", "far/y.so", "x.so", "is a big-endian "),

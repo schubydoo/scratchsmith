@@ -404,7 +404,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
 9. **No skip on class, machine or byte order.** musl opens the first file of the needed name. It misreads one of
    another ELF class or byte order, and so refuses it. It does not check the machine, so there the program can fail
    to start, or crash. Scratchsmith takes that file too, and `pack` and `graph` warn.
-   [3.0 refuses it](deprecations.md#library-of-another-architecture).
+   3.0 refuses a library [of another class or machine](deprecations.md#library-of-another-architecture) and
+   one [of another byte order](deprecations.md#library-of-another-byte-order).
 
 </details>
 

@@ -1254,8 +1254,8 @@ fn walk_musl(
     Ok(walk.finish())
 }
 
-// A library of another arch, with its warning less the effect, which waits for the whole walk: a
-// plugin can lead to a library before the program's own needs do.
+// A library of another arch or byte order, with its warning less the effect, which waits for the whole
+// walk: a plugin can lead to a library before the program's own needs do.
 struct Misfit {
     real: PathBuf,
     // Of the `Mismatch`.
@@ -1876,7 +1876,7 @@ impl<'a> MuslWalk<'a> {
         });
     }
 
-    // The warning for each library of another arch. musl misreads the headers of one of another
+    // The warning for each library of another arch or byte order. musl misreads the headers of one of another
     // class or byte order, and so refuses it. It never reads `e_machine`, so one of the same class can be
     // refused, crash as it loads, or load and crash when called. Measured with musl 1.2.5 and
     // 1.2.6 on Alpine 3.21 and 3.25. It says "the program", not "the image", as the root can be an
@@ -1928,7 +1928,7 @@ impl<'a> MuslWalk<'a> {
         let about = "a library that musl can miss, which 3.0 can refuse,";
         let warnings = misread.map(|held| Line::new(about, held.warning.clone()));
         self.resolution.arch_warnings.extend(warnings);
-        // 3.0 refuses both kinds: a library of another arch, and one that musl does not find.
+        // 3.0 refuses both kinds: a library of another arch or byte order, and one that musl does not find.
         self.resolution
             .deprecated
             .clone_from(&self.resolution.arch_warnings);

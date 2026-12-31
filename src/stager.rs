@@ -1444,6 +1444,20 @@ pub struct IncludeReport {
     pub warnings: Vec<String>,
     /// For the warnings of [`stage_runtime_extras_over`], from [`stage_with_includes`] only.
     pub(crate) starts: Starts,
+    // What the check of each NSS module read.
+    nss_modules: Vec<(String, crate::resolver::ElfInfo)>,
+}
+
+impl IncludeReport {
+    // A warning for each NSS module that does not fit the program `binary`. Not against libc, which can be the
+    // one that does not fit.
+    pub(crate) fn print_nss_misfits(&self, binary: &Path, main: &crate::resolver::ElfInfo) {
+        for (name, module) in &self.nss_modules {
+            if let Some(warning) = crate::resolver::nss_misfit(name, module, binary, main) {
+                crate::stderr::once(format_args!("warning: {warning}"));
+            }
+        }
+    }
 }
 
 // A scratch image has no name-service config, so glibc name lookups fail before they
@@ -1800,9 +1814,7 @@ fn stage_nss_module(
         return Ok(());
     };
     let (checked, info) = check_nss_module(name, &real, &file, libc_info)?;
-    if let Some(warning) = crate::resolver::nss_misfit(name, &info, libc_info) {
-        crate::stderr::once(format_args!("warning: {warning}"));
-    }
+    report.nss_modules.push((name.to_string(), info));
     (hooks.after_check)(&real);
     let image = resolution.image_path(src);
     // Before glibc 2.34, `libresolv.so.2` is a link to `libresolv-2.27.so`. If that is a library of the

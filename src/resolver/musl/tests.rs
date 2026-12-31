@@ -1934,8 +1934,8 @@ fn an_included_fifo_is_not_refused_as_a_declared_name() {
 
 const SEARCHED: &str = "the first file of that name on the search path";
 
-// A library of another class, one of another byte order and one of another machine, each with its arch and what the warning
-// says when it loads at start, and when only a plugin needs it.
+// A library of another class, one of another byte order and one of another machine, each with its arch and
+// what the warning says when it loads at start, and when only a plugin needs it.
 fn misfits() -> [(ElfInfo, &'static str, &'static str, &'static str); 3] {
     let big = ElfInfo {
         big_endian: true,

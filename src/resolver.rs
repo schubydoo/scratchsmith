@@ -809,8 +809,8 @@ impl Resolution {
         }
     }
 
-    /// `arch_warnings` without those of `OTHER_ABI`. Up to 2.9.5 such a library gave no warning, so one must
-    /// not change what ships before 3.0.
+    /// `arch_warnings` without those of `OTHER_ABI`, which 2.9.5 did not have. So they must not change what
+    /// ships before 3.0.
     pub(crate) fn warnings_of_295(&self) -> impl Iterator<Item = &Line> {
         self.arch_warnings.iter().filter(|w| w.about != OTHER_ABI)
     }
@@ -3991,43 +3991,66 @@ fn float_effect(program: &str) -> String {
     )
 }
 
-/// The warning for an NSS module of another byte order or ARM float type than `libc`.
-pub(crate) fn nss_misfit(name: &str, module: &ElfInfo, libc: &ElfInfo) -> Option<Line> {
-    let abi = module.abi_misfit(libc)?;
-    let effect = if abi.float {
-        float_effect("cannot open it")
-    } else {
-        ", so the loader will not load it and the program cannot open it".to_owned()
-    };
-    let warning = format!(
-        "the NSS module `{name}` beside libc is a {} library. libc is {}{effect}. {REFUSED_LIBRARY} Put \
-         glibc's own module there, or leave it out with `--nss`",
-        abi.theirs, abi.ours
-    );
-    Some(Line::new(OTHER_ABI, warning))
+/// The warning for an NSS module of another byte order or ARM float type than the program `binary`.
+pub(crate) fn nss_misfit(
+    name: &str,
+    module: &ElfInfo,
+    binary: &Path,
+    main: &ElfInfo,
+) -> Option<Line> {
+    let what = format!("the NSS module `{name}` beside libc");
+    misfit(&what, "library", module, binary, main, |_| {
+        "Put glibc's own module there, or leave it out with `--nss`".into()
+    })
 }
 
-/// The warning for an added library `shown` of another byte order or ARM float type than `binary`.
+/// The warning for an added file `shown` of another byte order or ARM float type than `binary`.
 pub(crate) fn added_misfit(
     shown: &str,
     added: &ElfInfo,
     binary: &Path,
     main: &ElfInfo,
 ) -> Option<Line> {
-    let abi = added.abi_misfit(main)?;
-    let arch = arch_label(main.is_64, main.machine);
-    let effect = if abi.float {
-        float_effect("cannot open it")
-    } else {
-        ", so the loader will not load it and the program cannot open it".to_owned()
+    let is_library = added.e_type == goblin::elf::header::ET_DYN && !added.pie;
+    let noun = if is_library { "library" } else { "file" };
+    let what = format!("--add-binary {shown}");
+    misfit(&what, noun, added, binary, main, |fitting| {
+        format!("Add a {fitting} build of {shown}")
+    })
+}
+
+// `noun` is "library", or "file" for a program. `advice` gets what a copy that fits is.
+fn misfit(
+    what: &str,
+    noun: &str,
+    info: &ElfInfo,
+    binary: &Path,
+    main: &ElfInfo,
+    advice: impl Fn(&str) -> String,
+) -> Option<Line> {
+    let abi = info.abi_misfit(main)?;
+    let effect = match (noun, abi.float) {
+        ("library", true) => float_effect("cannot open it"),
+        ("library", false) => {
+            ", so the loader will not load it and the program cannot open it".into()
+        }
+        // A static program loads nothing, so its float type matters to no other file.
+        (_, true) if info.interpreter.is_none() => return None,
+        (_, true) => {
+            ". With the loader of Debian and Ubuntu, the file cannot start in the image. With \
+                      another loader, it can get wrong floating-point values"
+                .into()
+        }
+        (_, false) => ", so the file cannot start in the image".into(),
     };
+    let arch = arch_label(main.is_64, main.machine);
     let warning = format!(
-        "--add-binary {shown} is a {} {arch} library. {} is {}{effect}. {REFUSED_LIBRARY} Add a {} \
-         {arch} build of {shown}",
+        "{what} is a {} {arch} {noun}. {} is {}{effect}. This is deprecated, and 3.0 will refuse the \
+         {noun}. {}",
         abi.theirs,
         printable(binary),
         abi.ours,
-        abi.ours,
+        advice(&format!("{} {arch}", abi.ours)),
     );
     Some(Line::new(OTHER_ABI, warning))
 }
@@ -4388,7 +4411,7 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     Some(read)
 }
 
-// In the warning for a library of another arch than the binary (TASK-247).
+// In the warning for a library of another arch, byte order or ARM float type than the binary (TASK-247).
 const REFUSED_LIBRARY: &str = "This is deprecated, and 3.0 will refuse the library.";
 // Of a warning with that text.
 const OTHER_ARCH: &str = "a library of another architecture, which 3.0 will refuse,";

@@ -123,11 +123,11 @@ pub(super) fn add_binary_libs(
     {
         let info = &start.object.info;
         let shown = display::printable(&add.src);
-        let misfit = resolver::added_misfit(&shown, info, binary, main);
-        if let Some(misfit) = misfit.filter(|_| is_openable(info)) {
+        if !info.fits(main) {
             // Its libraries fit the program, and not this file, so their warnings would blame them.
             theirs.keep_warnings_of_295();
-            theirs.arch_warnings.push(misfit);
+            let misfit = resolver::added_misfit(&shown, info, binary, main);
+            theirs.arch_warnings.extend(misfit);
         }
         let real = &start.path;
         let keeps_place = add.dst.parent() == resolution.image_path(real).parent();
@@ -1402,6 +1402,32 @@ pub(super) mod tests {
     use crate::resolver::tests::assert_not_found;
     use crate::test_support::required;
     use std::path::PathBuf;
+
+    // A static program loads no library, so another ARM float type does it no harm.
+    #[test]
+    fn an_added_program_of_another_arm_float_type_warns_unless_it_is_static() {
+        let arm = |arm_float: u32, interpreter: Option<String>| resolver::ElfInfo {
+            machine: goblin::elf::header::EM_ARM,
+            is_64: false,
+            big_endian: false,
+            arm_float,
+            e_type: goblin::elf::header::ET_EXEC,
+            interpreter,
+            ..program("")
+        };
+        let loader = Some("/lib/ld-linux-armhf.so.3".to_string());
+        let main = arm(0x400, loader.clone());
+        let warning = |added| resolver::added_misfit("/x", &added, Path::new("/app"), &main);
+        assert_eq!(warning(arm(0x200, None)), None);
+        assert_eq!(warning(main.clone()), None);
+        assert_eq!(
+            &*warning(arm(0x200, loader)).unwrap(),
+            "--add-binary /x is a soft-float 32-bit ARM file. /app is hard-float. With the loader of \
+             Debian and Ubuntu, the file cannot start in the image. With another loader, it can get wrong \
+             floating-point values. This is deprecated, and 3.0 will refuse the file. Add a hard-float \
+             32-bit ARM build of /x"
+        );
+    }
 
     #[test]
     fn an_added_binary_must_match_the_packed_binarys_loader_and_machine() {

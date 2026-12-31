@@ -3060,6 +3060,29 @@ fn named_3_0(root: &str, out: &Path, args: &[&str]) -> Vec<String> {
     named.map(str::to_string).collect()
 }
 
+// `big`, a file of `big_endian`, as a program that loads through `loader`.
+fn with_loader(mut big: Vec<u8>, loader: &str) -> Vec<u8> {
+    let path = big.len() as u64;
+    big.extend(loader.bytes().chain([0]));
+    big.resize(big.len().next_multiple_of(8), 0);
+    let headers = big.len() as u64;
+    // The two program headers of the file, and a PT_INTERP.
+    big.extend_from_within(64..64 + 2 * 56);
+    big.extend([0, 0, 0, 3, 0, 0, 0, 4]);
+    let size = loader.len() as u64 + 1;
+    for word in [path, path, path, size, size, 1] {
+        big.extend(word.to_be_bytes());
+    }
+    // The PT_LOAD maps the new part too.
+    let (at, total) = (usize::try_from(headers).unwrap(), big.len() as u64);
+    big[at + 32..at + 40].copy_from_slice(&total.to_be_bytes());
+    big[at + 40..at + 48].copy_from_slice(&total.to_be_bytes());
+    big[16..18].copy_from_slice(&2u16.to_be_bytes()); // ET_EXEC
+    big[32..40].copy_from_slice(&headers.to_be_bytes());
+    big[56..58].copy_from_slice(&3u16.to_be_bytes());
+    big
+}
+
 // TASK-1146. The file ships as before, with one warning, whatever brings it.
 #[test]
 fn a_sysroot_pack_announces_a_library_of_another_byte_order() {
@@ -3101,6 +3124,41 @@ fn a_sysroot_pack_announces_a_library_of_another_byte_order() {
     assert!(said.starts_with(&head), "{said}");
     assert!(out.join("srv/plugin.so").exists());
 
+    // A library that no program opens, and a program. Both need the good libc.
+    let loader = resolution.interpreter.as_ref().unwrap();
+    let loader = loader.image_path.to_str().unwrap();
+    let no_open = [(1, 1), (0x6fff_fffb, 0x40)]; // DF_1_NOOPEN
+    let no_open = dso_bytes(host_machine(), no_open, b"\0libc.so.6\0".to_vec());
+    let needs_libc = dso_bytes(host_machine(), [(1, 1)], b"\0libc.so.6\0".to_vec());
+    let program = with_loader(big_endian(needs_libc), loader);
+    for (name, bytes, noun, effect) in [
+        (
+            "no-open",
+            big_endian(no_open),
+            "library",
+            "the loader will not load it",
+        ),
+        (
+            "program",
+            program,
+            "file",
+            "the file cannot start in the image",
+        ),
+    ] {
+        std::fs::write(&plugin, bytes).unwrap();
+        let named = named_3_0(&r, &base.join(name), &["--add-binary", &add, prog]);
+        let [said] = &named[..] else {
+            panic!("{name}: {named:?}");
+        };
+        assert!(said.starts_with(&head), "{said}");
+        let says = format!(" {noun}. {prog} is little-endian, so {effect}");
+        assert!(said.contains(&says), "{said}");
+        assert!(
+            said.contains(&format!("3.0 will refuse the {noun}. ")),
+            "{said}"
+        );
+    }
+
     let modules = resolution.image_path(&libc_dir(&resolution));
     let module = modules.join("libnss_files.so.2").display().to_string();
     let in_root = root.join(module.trim_start_matches('/'));
@@ -3108,11 +3166,17 @@ fn a_sysroot_pack_announces_a_library_of_another_byte_order() {
     std::fs::write(&in_root, &big).unwrap();
     let out = base.join("nss");
     let named = named_3_0(&r, &out, &["--nss", "files", prog]);
-    let want = "warning: the NSS module `libnss_files.so.2` beside libc is a big-endian library. libc is \
-                little-endian, so the loader will not load it and the program cannot open it. This is \
-                deprecated, and 3.0 will refuse the library. Put glibc's own module there, or leave it \
-                out with `--nss`";
-    assert_eq!(named, [want]);
+    let [said] = &named[..] else {
+        panic!("{named:?}");
+    };
+    let head = "warning: the NSS module `libnss_files.so.2` beside libc is a big-endian 64-bit ";
+    assert!(said.starts_with(head), "{said}");
+    let end = format!(
+        " library. {prog} is little-endian, so the loader will not load it and the program cannot open it. \
+         This is deprecated, and 3.0 will refuse the library. Put glibc's own module there, or leave it out \
+         with `--nss`"
+    );
+    assert!(said.ends_with(&end), "{said}");
     ships(&out, &module);
 
     std::fs::write(&lib, &big).unwrap();
@@ -3126,6 +3190,36 @@ fn a_sysroot_pack_announces_a_library_of_another_byte_order() {
                   deprecated, and 3.0 will refuse the library. ";
     assert!(said.contains(effect), "{said}");
     ships(&out, "/opt/libf.so");
+}
+
+// Only libc is wrong, and not the module that fits the program.
+#[test]
+fn a_libc_of_another_byte_order_blames_no_nss_module() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let resolution = mirror_libraries(Path::new(bin), &root);
+    let (prog, lib) = (root.join("opt/prog"), root.join("opt/libf.so"));
+    link_with(&prog, &lib, "libf.so", "-Wl,-rpath,/opt");
+    let libc = resolution.image_path(&libc_dir(&resolution).join("libc.so.6"));
+    let libc = root.join(libc.strip_prefix("/").unwrap());
+    let libc = std::fs::canonicalize(libc).unwrap();
+    std::fs::remove_file(&libc).unwrap();
+    std::fs::write(&libc, big_endian(dso_bytes(host_machine(), [], vec![0]))).unwrap();
+    let args = ["--nss", "files", prog.to_str().unwrap()];
+    let out = base.join("out");
+    let named = named_3_0(root.to_str().unwrap(), &out, &args);
+    let is_libc = |line: &String| line.contains("`libc.so.6` resolved to ");
+    assert!(!named.is_empty() && named.iter().all(is_libc), "{named:?}");
+    let module = libc_dir(&resolution).join("libnss_files.so.2");
+    let module = module.strip_prefix("/").unwrap();
+    assert!(out.join(module).exists());
 }
 
 // A search path of 1 MiB can expand to gigabytes. Neither the search nor the check of the image holds
@@ -5122,6 +5216,14 @@ fn init_adds_a_library_of_another_byte_order_with_a_warning() {
         "{named:?}"
     );
     assert!(std::fs::read(out.join("opt/own/libown.so.1")).unwrap() == big);
+
+    // A tini of another byte order. No line blames the good libc that it needs.
+    let needs_libc = dso_bytes(host_machine(), [(1, 1)], b"\0libc.so.6\0".to_vec());
+    let tini = with_loader(big_endian(needs_libc), &root.libs[0]);
+    std::fs::write(root.at("usr/bin/tini"), tini).unwrap();
+    let out = root.base.join("tini");
+    assert_eq!(named_3_0(&root.at(""), &out, &args), [""; 0]);
+    assert!(out.join(root.libs[1].trim_start_matches('/')).exists());
 }
 
 // TASK-706. The warning stays, with the reason, and the pack still works.
