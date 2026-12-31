@@ -1581,8 +1581,8 @@ trust. In CI, do not pass it a file from a pull request you have not read.</p>
   the pack reads the binary, so a hook can write the binary. A pack refused for its flags or
   its configuration file runs no hook. Some checks run after <code>pre-pack</code>:</p>
 <ul>
-<li>the checks that read the binary or the <code>--sysroot</code> root, such as a musl binary with
-  <code>--nss</code>, or <code>--upx --scan-fail-on</code> on a Go program</li>
+<li>the checks that read the binary or the <code>--sysroot</code> root, such as a dynamic musl binary
+  with <code>--nss</code>, or <code>--upx --scan-fail-on</code> on a Go program</li>
 <li>the check that the <code>-o</code> directory is empty</li>
 </ul>
 <p>So <code>pre-pack</code> has already run when one of them refuses the pack. The check that the

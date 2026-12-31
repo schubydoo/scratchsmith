@@ -1185,7 +1185,7 @@ resolves the libraries by musl's rules, which
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app<span class="w">                      </span><span class="c1"># on Alpine, or with musl's libraries in the host root</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.libc == "musl"'</span>
 </code></pre></div>
-<p>What changes for a musl binary:</p>
+<p>What changes for a dynamic musl binary:</p>
 <ul>
 <li><strong>No loader cache.</strong> musl reads no <code>ld.so.cache</code>, so <code>pack</code> writes none and does not need
   <code>ldconfig</code>. An Alpine host has no glibc <code>ldconfig</code>, and that is fine. When musl's system path
@@ -1248,7 +1248,7 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   <a href="#pack-for-another-architecture">Pack for another architecture</a> says.</li>
 <li><strong>Another architecture.</strong> <a href="#pack-for-another-architecture">Pack for another architecture</a> shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.</li>
-<li><strong>Not yet covered.</strong> With <code>pack</code> and a root other than <code>/</code>, a musl binary exits <code>2</code>, and so does
+<li><strong>Not yet covered.</strong> With <code>pack</code> and a root other than <code>/</code>, a dynamic musl binary exits <code>2</code>, and so does
   a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64.
   <code>graph</code> reads them, except a musl binary that is not x86_64 or whose loader is not
   <code>ld-musl-x86_64.so.1</code>. <code>graph</code> refuses that one with exit <code>1</code>.</li>
@@ -1448,7 +1448,7 @@ to an OCI archive with <a href="https://github.com/containers/skopeo">skopeo</a>
 <p>Scratchsmith resolves against the host's libraries, so without <code>--sysroot</code> it packs a dynamic
 binary for the architecture it runs on. With <a href="#pack-against-a-sysroot"><code>--sysroot</code></a>, a
 dynamic x86_64 or aarch64 glibc binary packs on a host of the other one, from a root of the binary's
-own architecture. A musl binary cannot be packed this way: <code>pack</code> exits <code>2</code>.</p>
+own architecture. A dynamic musl binary cannot be packed this way: <code>pack</code> exits <code>2</code>.</p>
 <p>On Debian or Ubuntu, the <code>gcc-aarch64-linux-gnu</code> package installs an arm64 root at
 <code>/usr/aarch64-linux-gnu</code>, which is enough for a program built with that compiler:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>aarch64-linux-gnu-gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>app.c

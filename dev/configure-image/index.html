@@ -1865,8 +1865,9 @@ that path.</p>
 <h2 id="stage-a-locale">Stage a locale<a class="headerlink" href="#stage-a-locale" title="Permanent link">&para;</a></h2>
 <p>A scratch image carries no locale data, so a glibc program runs in the C locale and <code>setlocale</code>
 fails for any other. <code>--locale</code> stages one compiled locale at <code>/usr/lib/locale/&lt;name&gt;</code>. With no
-<code>LOCPATH</code> set, glibc reads exactly that path. <code>C.UTF-8</code> needs its data too: with only <code>--env LANG=C.UTF-8</code>,
-<code>setlocale</code> fails, so add <code>--locale C.UTF-8</code>. A musl program needs neither.</p>
+<code>LOCPATH</code> set, glibc reads that path, or one with a shorter form of the name, such as <code>C.utf8</code>
+for <code>C.UTF-8</code>. <code>C.UTF-8</code> needs its data too: with only <code>--env LANG=C.UTF-8</code>, <code>setlocale</code> fails, so add
+<code>--locale C.UTF-8</code>, or <code>--locale C.utf8</code> if the host has only that directory. A musl program needs neither.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--locale<span class="w"> </span>en_US.UTF-8<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>en_US.UTF-8<span class="w"> </span>./app
 </code></pre></div>
 <p>Name the locale the way glibc names it, such as <code>en_US.UTF-8</code> or <code>de_DE.UTF-8@euro</code>.
@@ -1886,7 +1887,8 @@ locale and set none of them, the pack warns and the program runs in the C locale
 overrides the others. It gives no warning for <code>C.UTF-8</code> if its data is in the image another way, such as
 by <code>--add-file</code>, or if you set <code>LOCPATH</code>.</p>
 <p>The flag repeats, and the <code>locale</code> key in <code>scratchsmith.toml</code> takes the same list. Locale data counts
-toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> exits <code>2</code> for a musl binary.</p>
+toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> exits <code>2</code> for a dynamic
+musl binary. A static one has no use for it, but <code>pack</code> does not refuse it.</p>
 <p>Give a locale name, not a path. These names exit <code>2</code> before any build or hook runs: an empty
 name, a name that holds <code>/</code>, the names <code>.</code> and <code>..</code>, and a name given more than once.</p>
 <h2 id="trim-the-nss-modules">Trim the NSS modules<a class="headerlink" href="#trim-the-nss-modules" title="Permanent link">&para;</a></h2>
@@ -1945,7 +1947,7 @@ holds less code that can carry a CVE.</p>
   for a Go program, also for a static one.</li>
 <li><strong>What DNS does not cover.</strong> A program that connects to an IP address needs no NSS module. A program
   that reaches a host over TLS also needs <a href="#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a>.</li>
-<li><strong>musl.</strong> musl has no NSS, so <code>--nss</code> exits <code>2</code> for a musl binary (see
+<li><strong>musl.</strong> musl has no NSS, so <code>--nss</code> exits <code>2</code> for a dynamic musl binary (see
   <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a>).</li>
 </ul>
 <p>The modules come from the directory of glibc's <code>libc.so.6</code>, so they match the staged libc. A

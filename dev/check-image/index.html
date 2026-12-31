@@ -1531,11 +1531,11 @@ try the gates with no registry, replace the whole <code>--push ... --sign \</cod
 <td>only <code>no-nx</code>. The program is not PIE and has no RELRO</td>
 </tr>
 <tr>
-<td>Static musl PIE, such as a default Rust musl build</td>
+<td>Static musl PIE, such as a default Rust musl build for x86_64</td>
 <td><code>no-pie</code>, <code>no-nx</code></td>
 </tr>
 <tr>
-<td>Other static musl program</td>
+<td>Other static musl program, such as a default Rust musl build for arm64</td>
 <td>only <code>no-nx</code></td>
 </tr>
 <tr>
@@ -1624,7 +1624,7 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 </code></pre></div>
 <ul>
 <li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>. For a static musl program, leave
-  out <code>--fail-on no-relro</code>.</li>
+  out <code>--fail-on no-relro</code>, and also <code>--fail-on no-pie</code> if it is not PIE.</li>
 <li>The action has no input for <code>lint</code> and does not put scratchsmith on the <code>PATH</code>, so the job installs it for
   that step.</li>
 <li>The shell commands of these steps were tested on their own. The whole workflow was not run.</li>
