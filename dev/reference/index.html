@@ -2268,7 +2268,8 @@ architecture, with a <code>--sysroot</code> other than <code>/</code>.</p>
 Landlock, a <code>strip</code> for another architecture or a compiler that <code>CC</code> names.</p>
 <h2 id="the-tools-that-scratchsmith-runs">The tools that scratchsmith runs<a class="headerlink" href="#the-tools-that-scratchsmith-runs" title="Permanent link">&para;</a></h2>
 <p>syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
-10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
+10 minutes (1 minute for the question for <a href="../pack-go/#check-who-signed-the-file">its Go version</a>), and
+ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For the files of
 <a href="../configure-image/#add-an-init">a dynamic tini</a>, <code>ldconfig</code> past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of <code>verify</code> and <code>pack github</code> (<code>cosign verify</code>,

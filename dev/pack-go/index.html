@@ -1516,13 +1516,17 @@ that same file. You need <a href="https://github.com/sigstore/cosign">cosign</a>
   use <code>--asset-certificate-identity-regexp</code> instead. It must start with <code>^</code>, and it matches only from the
   start of the identity. End it with <code>$</code> if nothing may follow. An invalid pattern, or one without <code>^</code>,
   exits <code>2</code>, and a few valid patterns are not taken, such as one with <code>\Q...\E</code>, <code>\p{L}</code>, a named group
-  or <code>(?i:...)</code>. To ignore case, start the whole pattern with <code>^(?i)</code>.</li>
+  or <code>(?i:...)</code>. To ignore case, start the whole pattern with <code>^(?i)</code>.
+  From 2.10, a pattern such as <code>^([Bb]c|B)$</code>, with one letter in both cases in an alternative, is taken if your
+  cosign was built with a release of Go from 1.26.0 on. Any other cosign, or none, exits <code>2</code>, because an older Go
+  <a href="../verifying/#cosign-and-the-case-of-a-letter-in-a-pattern">may get the case of the letter wrong</a>.</li>
 <li><code>--asset-certificate-oidc-issuer</code> is the issuer that the signer's certificate must name.</li>
 <li><code>--asset-bundle</code> is the release file that holds the signature, by its exact name: a Sigstore bundle, as
   <code>cosign sign-blob --bundle</code> writes it (in cosign 2, with <code>--new-bundle-format</code>).</li>
 </ul>
 <p>These three go together, and <code>--sha256</code> is still required. If one is missing, the pack exits <code>2</code>. If the
-check fails or cannot run, it exits <code>1</code>, and nothing is unpacked or packed.</p>
+check fails or cannot run, it exits <code>1</code>, and nothing is unpacked or packed. The one exception is a pattern that
+needs a cosign built with a newer Go, as above: without such a cosign, it exits <code>2</code>.</p>
 <p>The signature must be of the <code>--asset</code> file itself. A signature of a checksum file, an attestation, such as
 one from GitHub, and the older bundle form of cosign 2 all exit <code>1</code>.</p>
 <p>The check proves who signed these bytes, not who built them or that they are safe. The
