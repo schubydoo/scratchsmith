@@ -5,6 +5,54 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.9.5 (2026-12-31)
+
+### Fixes
+
+#### Warn if the image selects `C.UTF-8` without its data ([#1359](https://github.com/schubydoo/scratchsmith/pull/1359))
+
+glibc needs data on disk for `C.UTF-8`, but `pack` took it for a built-in locale. With `--env LANG=C.UTF-8` or an `LC_` entry like it, `pack` now warns that a glibc program falls back to the C locale, also without any `--locale`. Add `--locale C.UTF-8` to stage the data. A musl program has this locale built in and gets no warning. The exit code is the same.
+
+#### `graph --sysroot` shows the copy that musl loads for a program outside the root ([#1358](https://github.com/schubydoo/scratchsmith/pull/1358))
+
+If a musl program outside the `--sysroot` directory finds a library through `$ORIGIN`, and that directory also has a copy, `graph` showed the copy under the directory. musl's loader takes the one beside the program when `$ORIGIN` comes first, and `graph` now shows that one. If a library is missing or refused in the loader's order and the order of 2.9.4 gives a better result, `graph` keeps that order and warns.
+
+#### Name the I/O error if a file of a flag comes from another place ([#1359](https://github.com/schubydoo/scratchsmith/pull/1359))
+
+If an I/O error, such as one of the disk, hid a file, `pack --init` took another tini and `--ca-certs` another bundle with no message, and `--nss` said that the module was not found. With `--sysroot`, `--ca-certs`, `--tz`, `--init` and `--locale` said that the root has no such file. Now the warning names the path and the error, and what `pack` takes instead: another file, or for `--locale` one that `localedef` compiles. An NSS module is left out, as before, and the exit codes stay the same.
+
+#### Warn if another file replaces the program in the image ([#1364](https://github.com/schubydoo/scratchsmith/pull/1364))
+
+With `--sysroot`, a library of the root can have the same path in the image as the packed program. If it replaces the program and the two differ, the program does not start from there, and `pack` now warns and names both. The same warning comes for the loader, for the link with the name that you gave, and for a program that tini of `--init` replaces. What the image holds does not change, and the exit code stays `0`.
+
+#### Warn if an NSS module replaces a library in the image ([#1359](https://github.com/schubydoo/scratchsmith/pull/1359))
+
+With `--sysroot`, a library outside the root can have the same path in the image as an NSS module of the root, such as `libresolv.so.2`. The module replaces the library, and the program can then fail to start. If the two differ, `pack` now names both. What the image holds does not change, and the exit code stays `0`.
+
+#### List and count a replaced file once in the size report ([#1359](https://github.com/schubydoo/scratchsmith/pull/1359))
+
+With `--sysroot`, a file from outside the root and one in it can have the same path in the image, which holds only one of them. The report of `pack` listed that path twice, and its totals counted the file twice. Now it lists and counts the path once. `--max-size` was right already, and what the image holds does not change.
+
+#### `pack` warns past a library of another architecture ([#1358](https://github.com/schubydoo/scratchsmith/pull/1358))
+
+glibc's loader skips a library of another architecture on the search path and looks further. The check for libraries that the image's loader does not find, or takes from another place, stopped at such a file, for example one from `--add-file`, so its warning was missing. It now goes on as the loader does, and the `--add-file` that it advises names a free place, if there is one. The exit code stays the same.
+
+#### `unpack` uses less memory for a large image config or manifest ([#1361](https://github.com/schubydoo/scratchsmith/pull/1361))
+
+`unpack` now keeps only the fields that it reads from `index.json`, `manifest.json`, an image manifest or an image config, not the whole file. A crafted 4 MiB config took over 500 MB of memory before, and now takes about 10 MB. A crafted list of many images or layers still takes more, up to about 270 MB in our tests. What `unpack` accepts and refuses does not change.
+
+#### `unpack` warns about a layer that holds one path twice ([#1361](https://github.com/schubydoo/scratchsmith/pull/1361))
+
+Podman, and Docker with the classic image store, refuse a layer with two entries for one path. `unpack` still lets the last entry win, and now warns about it. The files and the exit code stay as they were.
+
+#### `unpack` warns about a directory mode that some container runtimes reset ([#1361](https://github.com/schubydoo/scratchsmith/pull/1361))
+
+A later layer can hold a file or a whiteout in a directory of a lower layer and have no entry for that directory. Podman and Docker with the classic image store then show the directory with the mode `0755` on overlay storage, whatever mode the lower layer gives it. `unpack` keeps the mode of the lower layer, as before, and now prints one warning line. The exit code stays as it was.
+
+#### Do not name a link if an I/O error hides a package database ([#1359](https://github.com/schubydoo/scratchsmith/pull/1359))
+
+If an I/O error, such as one of the disk, hid a file of the package database in a `--sysroot` root, `pack` warned about the error. It also said that the path leads through a link to itself, and there is no such link. Now it names only the error. The exit code is the same.
+
 ## 2.9.4 (2026-12-29)
 
 ### Fixes
