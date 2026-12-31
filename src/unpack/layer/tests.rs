@@ -2392,7 +2392,12 @@ fn an_origin_that_names_another_path_of_the_image_gets_one_warning() {
             one("b/f"),
         ]
     };
-    let warnings = |upper: Vec<_>| report_of(vec![low(), upper]).warnings;
+    let warnings = |upper: Vec<_>| {
+        let mut warnings = report_of(vec![low(), upper]).warnings;
+        // An entry in a closed directory that the layer does not list gets this warning too.
+        warnings.retain(|warning| !warning.contains(" reset the mode "));
+        warnings
+    };
     let warns = warns_of_origin;
     for (origin, entry, image) in [
         ("y", one("x"), "/x"),
@@ -2455,7 +2460,8 @@ fn an_origin_counts_for_every_hard_link_of_its_file() {
     assert_eq!(warnings(vec![by_link.clone()]), [warns("/n", "y")]);
     // The name whose entry had the origin is replaced or removed. The file has another one.
     let replaced = [by_link.clone(), vec![symlink("n", "y")]].concat();
-    assert_eq!(warnings(vec![replaced]), [warns("/x", "y")]);
+    // Besides, that layer holds `n` twice, which gets a warning of its own.
+    assert_eq!(warnings(vec![replaced])[..1], [warns("/x", "y")]);
     let gone = vec![one(".wh.n")];
     assert_eq!(warnings(vec![by_link, gone]), [warns("/x", "y")]);
     assert_eq!(
@@ -3329,4 +3335,187 @@ fn a_symlink_with_no_target_is_refused_before_a_deletion() {
     // It names the image root, which unpack leaves alone.
     let (err, _) = over_lower_files(vec![blank_mode(".", Symlink, "", *b"0000777\0")]);
     assert_eq!(err, None);
+}
+
+fn directory(name: &str, mode: u32) -> (tar::Header, Vec<u8>) {
+    let mut entry = raw_name(name.as_bytes(), b"");
+    entry.0.set_entry_type(tar::EntryType::Directory);
+    entry.0.set_mode(mode);
+    entry
+}
+
+// TASK-1141, as measured with overlay storage of Docker 24 and 28 and of podman 5.4. Docker 29 with the
+// containerd image store, and storage without overlay, keep the mode as unpack does.
+#[test]
+fn a_directory_mode_that_overlay_storage_resets_gets_a_warning() {
+    let reset = |dir: &str, mode: &str, more: &str| {
+        format!(
+            "some container runtimes reset the mode of the directory \"{dir}\" from {mode} to 0755, \
+             because a later layer uses it and has no entry for it{more}"
+        )
+    };
+    let one = |name: &str| file(name, b"");
+    let low = || vec![one("keep"), directory("p/", 0o700), one("p/old")];
+    let warnings = |upper: Vec<Vec<_>>| report_of([vec![low()], upper].concat()).warnings;
+    let warns = || [reset("/p", "0700", "")];
+    for upper in [
+        vec![one("p/new")],
+        vec![one("p/.wh.old")],
+        vec![one("p/.wh..wh..opq")],
+        vec![directory("p/x/", 0o755)],
+        // Other paths come before and after it.
+        vec![one("a"), one("p-"), one("p/x/y/z"), one("p0/x")],
+        vec![one(".wh.keep"), one("p/.wh.old"), one("p0/.wh.x")],
+    ] {
+        let names: Vec<_> = upper.iter().map(|(h, _)| h.path().unwrap()).collect();
+        assert_eq!(warnings(vec![upper.clone()]), warns(), "{names:?}");
+        // A later layer that does not use it changes nothing. One that lists, deletes or replaces it does.
+        assert_eq!(warnings(vec![upper.clone(), vec![one("keep")]]), warns());
+        for last in [directory("p/", 0o711), one(".wh.p"), one("p")] {
+            assert_eq!(warnings(vec![upper.clone(), vec![last]]), [""; 0]);
+        }
+    }
+    for upper in [
+        // With an entry for it, before or after what it holds.
+        vec![directory("p/", 0o700), one("p/new")],
+        vec![one("p/new"), directory("p/", 0o700)],
+        vec![directory("p/", 0o700), one("p/.wh.old")],
+        // Not in it.
+        vec![one("keep"), one("p-/x"), one("p0/x"), one("q/p/x")],
+        vec![one(".wh.keep")],
+    ] {
+        assert_eq!(warnings(vec![upper]), [""; 0]);
+    }
+    // Once deleted, the directory that a later file makes is a new one.
+    let again = vec![vec![one(".wh.p")], vec![one("p/new")]];
+    assert_eq!(warnings(again), [""; 0]);
+    // The mode 0755 is what overlay storage gives.
+    let plain = vec![vec![directory("p/", 0o755)], vec![one("p/new")]];
+    assert_eq!(report_of(plain).warnings, [""; 0]);
+    // One line for the image, also with the bits that unpack clears.
+    for (n, more) in [
+        (2, ". The same goes for 1 more directory"),
+        (3, ". The same goes for 2 more directories"),
+    ] {
+        let names = ["a", "b", "c"].into_iter().take(n);
+        let dirs = names.clone().map(|name| directory(name, 0o2775)).collect();
+        let files = names.map(|name| one(&format!("{name}/f"))).collect();
+        let report = report_of(vec![dirs, files]);
+        assert_eq!(report.warnings, [reset("/a", "2775", more)]);
+    }
+    let evil = report_of(vec![
+        vec![directory(EVIL, 0o700)],
+        vec![raw_name(format!("{EVIL}/f").as_bytes(), b"")],
+    ]);
+    assert_escaped(&anyhow::anyhow!(evil.warnings.concat()));
+}
+
+// Past the limit, unpack says that it cannot check, and what a whiteout deletes makes room again.
+#[test]
+fn the_record_of_directory_modes_is_bounded() {
+    let mut applied = Applied::default();
+    let long = "x".repeat(4096);
+    let most = MAX_ODD_MODE_BYTES / (4096 + 6 + ODD_MODE_COST);
+    let path = |at: usize| PathBuf::from(format!("/{at:04}/{long}"));
+    for at in 0..most {
+        applied.mark_mode(&path(at), 0o700);
+        applied.mark_mode(&path(at), 0o711);
+    }
+    assert_eq!(applied.mode_warning(), None);
+    applied.mark_mode(&path(most), 0o700);
+    assert_eq!(applied.odd_modes.len(), most);
+    let warning = applied.mode_warning().unwrap();
+    assert!(warning.contains("than unpack can check"), "{warning}");
+    // It cannot know how many more there are.
+    for (at, more) in [
+        ". The same can go for directories that unpack did not check",
+        ". The same goes for at least 1 more directory",
+        ". The same goes for at least 2 more directories",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        applied.odd_modes.get_mut(&path(at)).unwrap().reset = true;
+        let warning = applied.mode_warning().unwrap();
+        assert!(warning.ends_with(more), "{warning}");
+    }
+    applied.mark_mode(&path(0), 0o755);
+    forget_under(&mut applied, Path::new("/"), true);
+    assert_eq!((applied.odd_modes.len(), applied.odd_mode_bytes), (0, 0));
+}
+
+// TASK-1141, as measured with Docker 28 and podman 5.4, with overlay and with vfs storage. Docker 29 with the
+// containerd image store takes each of these, but not a plain whiteout twice above the lowest layer.
+#[test]
+fn a_layer_that_holds_a_path_twice_gets_a_warning() {
+    let refused = |path: &str| {
+        format!(
+            "some container runtimes cannot use a layer of the image: it holds \"{path}\" more than once"
+        )
+    };
+    let raw = |name: &str| raw_name(name.as_bytes(), b"");
+    let link = |name: &str| link_as("a", name, tar::EntryType::Link);
+    for (layer, path) in [
+        (vec![raw("a"), raw("a")], "a"),
+        (vec![raw("a"), raw("./a")], "a"),
+        (vec![raw("/a"), raw("/a")], "a"),
+        (
+            vec![directory("p/", 0o755), raw("p/x"), directory("p", 0o755)],
+            "p",
+        ),
+        (vec![raw("p"), directory("p/", 0o755)], "p"),
+        (vec![raw("a"), link("b"), link("b")], "b"),
+        (
+            vec![directory("./", 0o755), raw("a"), directory("./", 0o755)],
+            "./",
+        ),
+        (vec![raw(".wh.a"), raw("./.wh.a")], ".wh.a"),
+        // Both are one whiteout to overlay storage, which cannot make it twice. Other storage loads this one.
+        (vec![raw(".wh.a"), raw("/.wh.a")], ".wh.a"),
+        (
+            vec![raw("p/.wh..wh..opq"), raw("p/.wh..wh..opq")],
+            "p/.wh..wh..opq",
+        ),
+        // The opaque ones differ, but not the plain ones after them.
+        (
+            vec![
+                raw("p/.wh..wh..opq"),
+                raw("/p/.wh..wh..opq"),
+                raw(".wh.a"),
+                raw(".wh.a"),
+            ],
+            ".wh.a",
+        ),
+        // The whiteout has the other form than the entries.
+        (vec![raw("a"), raw("a"), raw("/.wh.b")], "a"),
+        // The first in the tar that repeats one.
+        (vec![raw("b"), raw("c"), raw("c"), raw("b"), raw("b")], "c"),
+        (
+            vec![raw(".wh.b"), raw(".wh.c"), raw(".wh.c"), raw(".wh.b")],
+            ".wh.c",
+        ),
+    ] {
+        let report = report_of(vec![layer.clone()]);
+        assert_eq!(report.warnings, [refused(path)]);
+        // One line for the image, also if a later layer deletes the path.
+        let later = vec![raw("z"), raw("z"), raw(".wh.a"), raw(".wh.p")];
+        assert_eq!(report_of(vec![layer, later]).warnings, [refused(path)]);
+    }
+    for layers in [
+        vec![vec![raw("a")], vec![raw("a")]],
+        vec![vec![
+            raw("a"),
+            raw("a-"),
+            raw("b/a"),
+            raw(".wh.c"),
+            raw("b/.wh.c"),
+        ]],
+        // Two paths to those runtimes, and an opaque whiteout is no file that overlay storage makes.
+        vec![vec![raw("a"), raw("/a")]],
+        vec![vec![raw("p/.wh..wh..opq"), raw("/p/.wh..wh..opq")]],
+    ] {
+        assert_eq!(report_of(layers).warnings, [""; 0]);
+    }
+    let evil = report_of(vec![vec![raw(EVIL), raw(EVIL)]]);
+    assert_escaped(&anyhow::anyhow!(evil.warnings.concat()));
 }

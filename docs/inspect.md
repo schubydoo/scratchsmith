@@ -383,13 +383,28 @@ error for each one in the final image, with its path and type. It also warns abo
     - a whiteout in a directory that an earlier whiteout of the layer deletes, such as `d/n/.wh.q` after
       `.wh.d`. The unpacked tree has no such directory, and some container runtimes show it, empty.
 - A layer that some or all container runtimes refuse, although `unpack` reads it. Each warning names the
-  first such entry of the image:
+  first such entry of the image. In a layer that repeats an entry and a whiteout, that is the entry:
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
       storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
       loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's
       other names can differ there.
+    - two entries for one path, such as `a` and `./a`, or a directory or a whiteout twice. Podman refuses the
+      layer, and so does Docker with the classic image store. Docker with the containerd image store can use it,
+      unless a layer above the lowest one holds a whiteout twice that is not opaque. `unpack` lets the last
+      entry win. A path with a leading `/` and the same path without it load as two entries. So if the files
+      and directories of a layer have paths of both forms, `unpack` does not check them for this, and if its
+      whiteouts do, it does not check the opaque ones. It still warns about `.wh.a` beside `/.wh.a`: overlay
+      storage cannot make that whiteout twice, and storage without overlay loads the layer.
+- A directory whose mode is not `0755`, if a later layer has a file or a whiteout in it and no entry for the
+  directory. Podman, and Docker with the classic image store, then show it with the mode `0755` on overlay
+  storage. Docker with the containerd image store, and storage without overlay, keep its mode, as `unpack`
+  does. `unpack` prints one line for the image, with the first such directory and the number of the others
+  (`at least` that many if it could not check them all), or a line that the image has more such modes than
+  [it can check](#the-limits-of-unpack). On overlay storage, podman and Docker with the classic image store
+  also make root the owner of a directory that a later layer uses without an entry for it, also if its mode
+  is `0755`. `unpack` does not warn about that, because it applies no owners.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
@@ -428,8 +443,8 @@ run a refused image until you know who built it, or that the cause of the refusa
   (see [An archive that also holds a `manifest.json` for `docker load`](#an-archive-that-also-holds-a-manifestjson-for-docker-load))
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
-also exits `1`, and its error names the limit. Only the ones for the directories of whiteouts and for
-file capabilities warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
+also exits `1`, and its error names the limit. Only the ones for the directories of whiteouts, for
+file capabilities and for directory modes warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
 honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over
 2050 MiB, or all layers together are over 16 GiB.
 
@@ -534,6 +549,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
 | The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
 | The paths of files with capabilities, 128 bytes for each, and 32 for each capability | 64 MiB |
+| The paths of directories with another mode than `0755`, and 128 bytes for each. Past it, `unpack` checks no more of them, and can warn | 16 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
@@ -561,7 +577,8 @@ need `chmod -R u+w` before `rm -rf`.
 
 A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 `0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
-already there, keep their mode.
+already there, keep their mode. `unpack` warns if a container runtime can show another mode for a directory of a
+lower layer.
 
 A file, FIFO or device whose tar entry has a blank mode gets the mode `0000`, as in Docker and podman.
 If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it. `unpack` refuses a

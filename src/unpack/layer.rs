@@ -9,7 +9,8 @@ use super::limits::{
 };
 use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, is_opaque,
-    read_paths_two_ways, scan_layer, still_absent, Entries, HeaderDir, LayerPlan, MarkerDir,
+    markers_by_path, read_paths_two_ways, scan_layer, still_absent, Entries, HeaderDir, LayerPlan,
+    MarkerDir,
 };
 use super::sorted::{ends_above, ends_part, shared_len};
 use super::tar_guard::Described;
@@ -119,6 +120,18 @@ fn capability_cost(image: &Path, capability: Capability) -> u64 {
     image.as_os_str().len() as u64 + CAPABILITY_COST + CAPABILITY_NAME_COST * u64::from(names)
 }
 
+// A directory whose entry gives it another mode than 0755.
+struct OddMode {
+    mode: u32,
+    // A later layer uses the directory without an entry for it. Overlay storage, but for that of
+    // containerd, then shows the directory that it made in that layer, with the mode 0755 (TASK-1141).
+    reset: bool,
+}
+
+// About what a directory takes in `Applied::odd_modes` beside its path, and the most that all may take.
+const ODD_MODE_COST: usize = 128;
+const MAX_ODD_MODE_BYTES: usize = 16 << 20;
+
 // What the last entry of a hard-linked file gave it, for storage that unpacks over the layers below.
 struct Linked {
     setid: Option<SetId>,
@@ -154,6 +167,11 @@ pub(super) struct Applied {
     // Directory modes without owner rwx, held back until the last layer so that a user who is
     // not root can still write into the directory. The setuid and setgid bits are masked.
     pub(super) dir_modes: std::collections::BTreeMap<PathBuf, u32>,
+    // The directories of the final image with another mode than 0755, and about how many bytes they
+    // take here. Past MAX_ODD_MODE_BYTES no more are added, and `odd_modes_lost` is set.
+    odd_modes: std::collections::BTreeMap<PathBuf, OddMode>,
+    odd_mode_bytes: usize,
+    odd_modes_lost: bool,
     // The devices and FIFOs of the final image.
     nodes: std::collections::BTreeMap<PathBuf, Node>,
     // The PAX global headers for which some runtimes make a directory that a layer lacks, each with
@@ -213,6 +231,8 @@ pub(super) struct Applied {
     // link whose layer overlay storage cannot load.
     refused_type: Option<String>,
     lower_target: Option<String>,
+    // The warning about the first layer that holds one path twice.
+    repeated: Option<String>,
 }
 
 // The most AUFS directories that the warning about them names.
@@ -299,6 +319,18 @@ fn aufs_warning(dest: &Path) -> Option<String> {
     Some(aufs_line(&names))
 }
 
+// The warning about a layer that holds `path` twice (TASK-1141). Podman, and Docker without the
+// containerd image store, keep a list of a layer's paths, which takes each once. `.wh.a` and `/.wh.a` are
+// two paths there, but overlay storage cannot make the same whiteout twice.
+fn repeated_line(path: &Path) -> String {
+    let root = path.as_os_str().is_empty();
+    let path = if root { Path::new("./") } else { path };
+    format!(
+        "some container runtimes cannot use a layer of the image: it holds {} more than once",
+        shown(path.display(), SHOWN_MAX)
+    )
+}
+
 fn aufs_line(names: &str) -> String {
     format!(
         "some container runtimes leave out whatever lies under these directories of the old AUFS \
@@ -335,6 +367,61 @@ impl Applied {
             self.record(image)?;
         }
         Ok(())
+    }
+
+    // Record the mode that an entry gives the directory at `image`.
+    fn mark_mode(&mut self, image: &Path, mode: u32) {
+        if self.odd_modes.remove(image).is_some() {
+            self.odd_mode_bytes -= image.as_os_str().len() + ODD_MODE_COST;
+        }
+        if mode == 0o755 {
+            return;
+        }
+        let bytes = self.odd_mode_bytes + image.as_os_str().len() + ODD_MODE_COST;
+        if bytes > MAX_ODD_MODE_BYTES {
+            self.odd_modes_lost = true;
+            return;
+        }
+        self.odd_mode_bytes = bytes;
+        let reset = false;
+        self.odd_modes
+            .insert(image.to_path_buf(), OddMode { mode, reset });
+    }
+
+    // Note the directories that a layer of these `entries` and `markers` uses. An entry for one of them
+    // comes to `mark_mode` later, or replaces it, and either takes the note away.
+    fn reset_modes(&mut self, entries: &Entries, markers: &[(&Path, usize)]) {
+        for (image, odd) in &mut self.odd_modes {
+            odd.reset |= entries.beneath(&image.as_os_str().as_bytes()[1..], markers);
+        }
+    }
+
+    // One line, however many directories there are.
+    fn mode_warning(&self) -> Option<String> {
+        let mut reset = self.odd_modes.iter().filter(|(_, odd)| odd.reset);
+        let Some((image, odd)) = reset.next() else {
+            return self.odd_modes_lost.then(|| {
+                "some container runtimes reset the mode of a directory to 0755 if a later layer uses \
+                 it and has no entry for it, and the image has more directories of another mode than \
+                 unpack can check"
+                    .to_owned()
+            });
+        };
+        let least = if self.odd_modes_lost { "at least " } else { "" };
+        let more = match reset.count() {
+            0 if self.odd_modes_lost => {
+                ". The same can go for directories that unpack did not check".to_owned()
+            }
+            0 => String::new(),
+            1 => format!(". The same goes for {least}1 more directory"),
+            more => format!(". The same goes for {least}{more} more directories"),
+        };
+        Some(format!(
+            "some container runtimes reset the mode of the directory {} from {:04o} to 0755, \
+             because a later layer uses it and has no entry for it{more}",
+            shown(image.display(), SHOWN_MAX),
+            odd.mode
+        ))
     }
 
     // Record whether `image` is a device or FIFO.
@@ -578,6 +665,8 @@ impl Applied {
             .chain(refused)
             .chain(self.refused_type.clone())
             .chain(self.lower_target.clone())
+            .chain(self.repeated.clone())
+            .chain(self.mode_warning())
             .chain(self.setid_warning())
             .chain(self.capability_warnings()))
     }
@@ -636,6 +725,9 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
     drop_under(&mut applied.dir_modes, path, keep_self);
     drop_under(&mut applied.nodes, path, keep_self);
     drop_under(&mut applied.origins, path, keep_self);
+    for (path, _) in drop_under(&mut applied.odd_modes, path, keep_self) {
+        applied.odd_mode_bytes -= path.as_os_str().len() + ODD_MODE_COST;
+    }
     for (path, capability) in drop_under(&mut applied.capabilities, path, keep_self) {
         applied.capability_bytes -= capability_cost(&path, capability);
     }
@@ -664,6 +756,12 @@ pub(super) fn apply_layer<R: Read + Seek>(
     // Refuse a layer that holds more entries than the image may make before it changes
     // anything. The walks below count the parent directories that entries make too.
     applied.check_room(scan.entries.len() as u64)?;
+    // As `Entries::repeated` says, but only for an opaque one: overlay storage cannot make the
+    // whiteout of `.wh.a` and that of `/.wh.a`.
+    let mixed = scan
+        .markers
+        .windows(2)
+        .any(|two| two[0].has_root() != two[1].has_root());
     let markers = std::mem::take(&mut scan.markers)
         .into_iter()
         .map(|p| clean_marker_path(&p))
@@ -698,6 +796,18 @@ pub(super) fn apply_layer<R: Read + Seek>(
     apply_whiteouts(dest, &plain, applied)?;
     applied.differs = applied.differs.take().or(differs);
     applied.refused_type = applied.refused_type.take().or(scan.refused_type);
+    let by_path = markers_by_path(&markers);
+    if applied.repeated.is_none() {
+        let same = by_path.windows(2).filter(|two| two[0].0 == two[1].0);
+        let marker = same
+            .map(|two| two[1])
+            .filter(|(path, _)| !(mixed && is_opaque(path)))
+            .min_by_key(|(_, at)| *at)
+            .map(|(path, _)| path);
+        applied.repeated = scan.entries.repeated().or(marker).map(repeated_line);
+    }
+    // After the whiteouts, which can delete a directory, and before the entries, which can make one.
+    applied.reset_modes(&scan.entries, &by_path);
     applied.layer += 1;
 
     // Pass 2: real files (skip the whiteout markers themselves).
@@ -1483,6 +1593,7 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     #[cfg(test)]
     tests::step();
     set_dir_mode(at.parent, &fd, new == 1, open, image)?;
+    applied.mark_mode(image, mode & 0o7777);
     if wanted & 0o700 == 0o700 {
         applied.dir_modes.remove(image);
     } else if applied
