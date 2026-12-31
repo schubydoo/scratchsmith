@@ -3444,14 +3444,13 @@ fn the_record_of_directory_modes_is_bounded() {
     assert_eq!((applied.odd_modes.len(), applied.odd_mode_bytes), (0, 0));
 }
 
-// TASK-1141, as measured with Docker 24 and 28 and podman 5.4, with overlay and with vfs storage. Docker 29
-// with the containerd image store takes each of these but the plain whiteouts.
+// TASK-1141, as measured with Docker 28 and podman 5.4, with overlay and with vfs storage. Docker 29 with the
+// containerd image store takes each of these, but not a plain whiteout twice above the lowest layer.
 #[test]
 fn a_layer_that_holds_a_path_twice_gets_a_warning() {
     let refused = |path: &str| {
         format!(
-            "podman, and Docker without the containerd image store, refuse a layer of the image: it \
-             holds \"{path}\" more than once"
+            "some container runtimes cannot use a layer of the image: it holds \"{path}\" more than once"
         )
     };
     let raw = |name: &str| raw_name(name.as_bytes(), b"");

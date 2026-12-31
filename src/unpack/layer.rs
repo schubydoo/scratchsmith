@@ -319,14 +319,14 @@ fn aufs_warning(dest: &Path) -> Option<String> {
     Some(aufs_line(&names))
 }
 
-// The warning about a layer that holds `path` twice. The store of Docker without containerd and that of
-// podman keep a list of a layer's paths, which takes each once (TASK-1141).
+// The warning about a layer that holds `path` twice (TASK-1141). Podman, and Docker without the
+// containerd image store, keep a list of a layer's paths, which takes each once. `.wh.a` and `/.wh.a` are
+// two paths there, but overlay storage cannot make the same whiteout twice.
 fn repeated_line(path: &Path) -> String {
     let root = path.as_os_str().is_empty();
     let path = if root { Path::new("./") } else { path };
     format!(
-        "podman, and Docker without the containerd image store, refuse a layer of the image: it holds \
-         {} more than once",
+        "some container runtimes cannot use a layer of the image: it holds {} more than once",
         shown(path.display(), SHOWN_MAX)
     )
 }

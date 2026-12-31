@@ -239,8 +239,8 @@ impl Entries {
     }
 
     // Whether the layer has an entry or one of its `markers`, sorted by path, beneath `dir`. With no
-    // entry for `dir`, overlay storage then makes a new directory there, with the mode 0755. It can say
-    // no for a `dir` that has an entry.
+    // entry for `dir`, overlay storage, but for that of containerd, then shows a new directory there, with
+    // the mode 0755. It can say no for a `dir` that has an entry.
     pub(super) fn beneath(&self, dir: &[u8], markers: &[(&Path, usize)]) -> bool {
         // What lies beneath a path comes right after it.
         let before = |path: &[u8]| path_order(path, dir).is_lt();
@@ -382,7 +382,8 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
                 let first = entries.len() == 0 && whiteouts.is_empty();
                 let names = if first { &mut leading } else { &mut globals };
                 // Podman, and Docker without the containerd image store, refuse a layer with two of one
-                // name. No warning (TASK-1141): it is no path of the image, and no known tool writes one.
+                // name. No warning (TASK-1141): it is no path of the image, and an ordinary layer has no
+                // two. One joined from several tars can, such as by `tar -A` from two of `git archive`.
                 names.insert(global_name(&name)?);
             }
             continue;

@@ -1739,8 +1739,6 @@ fn about_a_layer(warning: &str) -> bool {
         || warning.starts_with("some container runtimes ")
         || warning.starts_with("container runtimes can disagree about the mode ")
         || warning.starts_with("overlay storage, ")
-        || warning
-            .starts_with("podman, and Docker without the containerd image store, refuse a layer ")
         || about_a_type(warning)
         || left_out(warning)
         || about_capabilities(warning)
