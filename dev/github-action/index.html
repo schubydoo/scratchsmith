@@ -1332,7 +1332,12 @@ action-specific:</p>
   <a href="#push-to-ghcr-and-sign">Push to GHCR and sign</a>. The action handles <code>args</code> this way:<ul>
 <li>It splits the value on whitespace and appends the parts to the command.</li>
 <li>Quotes are not honoured, so a value cannot hold a space.</li>
-<li>An unquoted <code>*</code> or <code>?</code> expands against the workspace.</li>
+<li>A part with <code>*</code>, <code>?</code> or <code>[...]</code> is a file name pattern. If it matches files, it expands to their
+  names, and a relative pattern starts at the workspace. Quotes are part of the pattern: <code>"*.toml"</code>
+  matches only a name with the quotes in it. The expansion is deprecated since v2.10.0 of the
+  action, which warns about it: 3.0 passes the pattern as written. Write the file names themselves.
+  For a name with a space, use the input of the flag, such as <code>add-file</code>. A pattern that matches
+  nothing is passed as written already.</li>
 </ul>
 </li>
 </ul>
@@ -1547,7 +1552,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>args</code></td>
 <td></td>
-<td>Extra raw <code>pack</code> flags, split on whitespace (no quoting) and appended. See <a href="#args">the rules</a>. A <code>--config</code> file passed here runs its <code>[hooks]</code> commands on the runner.</td>
+<td>Extra raw <code>pack</code> flags, split on whitespace (no quoting) and appended. A file name pattern that expands is deprecated. See <a href="#args">the rules</a>. A <code>--config</code> file passed here runs its <code>[hooks]</code> commands on the runner.</td>
 </tr>
 </tbody>
 </table>

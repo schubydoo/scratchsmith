@@ -2157,6 +2157,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>No such gate, or a link that is dynamic or with glibc 2.31 or later. For <code>partial-relro</code>, also <code>-z now</code>, and a static PIE if static</td>
 </tr>
 <tr>
+<td><a href="../github-action/#args">A file name pattern in the <code>args</code> input of the GitHub Action</a> that matches files on the runner, such as <code>--config *.toml</code></td>
+<td>2.10.0</td>
+<td>Passed as written, not as the file names</td>
+<td>The file names themselves</td>
+</tr>
+<tr>
 <td><a id="packages-confine-default"></a><code>--sysroot</code> with no <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> (or <code>packages-confine</code> key)</td>
 <td>Not warned, because <code>auto</code> only warns where the limit is not possible</td>
 <td>The default becomes <code>auto</code>, not <code>off</code>. A package tool that is a script can fail under it</td>
