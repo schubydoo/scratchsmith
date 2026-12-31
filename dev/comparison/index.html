@@ -780,6 +780,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#a-multi-stage-build-or-scratchsmith" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A multi-stage build or Scratchsmith
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-distroless-base-image-or-scratchsmith" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -994,6 +1005,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#a-multi-stage-build-or-scratchsmith" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A multi-stage build or Scratchsmith
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-distroless-base-image-or-scratchsmith" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1106,7 +1128,7 @@
 </tr>
 <tr>
 <td>Docker multi-stage build</td>
-<td>a Dockerfile and source</td>
+<td>a Dockerfile, and source or a prebuilt program</td>
 <td>❌</td>
 <td>✅ you find and copy the libraries</td>
 <td>SBOM with <code>docker buildx build --sbom=true</code>, no lint</td>
@@ -1146,10 +1168,17 @@
 </tr>
 </tbody>
 </table>
-<p>A multi-stage build can hold a prebuilt dynamic program too, and slim can shrink its image. With
-Scratchsmith, you give only the program, and it finds the loader and the libraries itself.</p>
 <p>One pack makes an image for one architecture. To put two under one tag, push both and combine them with
 <a href="../platforms/#multi-arch-images"><code>index</code></a>.</p>
+<h3 id="a-multi-stage-build-or-scratchsmith">A multi-stage build or Scratchsmith<a class="headerlink" href="#a-multi-stage-build-or-scratchsmith" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Keep the multi-stage build if your program is static, or if your Dockerfile already copies the right libraries.
+  slim can shrink its image.</li>
+<li>Use Scratchsmith if you do not want to find and copy the loader and the libraries yourself.</li>
+</ul>
+<p>If a builder image compiles your program, run <code>pack</code> in a container of that image, because <code>pack</code> copies the
+libraries from where it runs. With <code>--push</code> or <code>--oci-archive</code>, it needs no container engine there. The
+<a href="../ci/#gitlab-ci">GitLab job</a> works this way.</p>
 <h3 id="a-distroless-base-image-or-scratchsmith">A distroless base image or Scratchsmith<a class="headerlink" href="#a-distroless-base-image-or-scratchsmith" title="Permanent link">&para;</a></h3>
 <p>A distroless base image has no shell and no package manager. The distroless project publishes and
 updates it. Its <code>base</code> image has glibc, libssl, CA certificates and time zone data.</p>
@@ -1161,14 +1190,18 @@ updates it. Its <code>base</code> image has glibc, libssl, CA certificates and t
 <ul>
 <li><strong>Your own Go code without cgo:</strong> use ko. It builds from your source tree, pushes the image, and makes an
   SBOM by default.</li>
-<li><strong>Your own Go code with cgo:</strong> run <code>go build</code>, and <a href="../pack-go/#pack-your-own-go-code">pack the file</a> with
-  <code>pack</code>. It adds the libc of the build host and the other libraries that the program needs. The alternative is
-  distroless <code>base</code>. It has glibc and libssl. Both must be as new as your program needs, which is sure only
-  if they are at least as new as on your build host. You also add each library that <code>base</code> lacks.
-  Distroless <code>static</code> has no libc, so it cannot run such a program.</li>
-<li><strong>A published Go module:</strong> <code>pack go</code> builds it at an exact version. The image is non-root and can have an
+<li>
+<p><strong>Your own Go code with cgo:</strong> run <code>go build</code>, and <a href="../pack-go/#pack-your-own-go-code">pack the file</a> with
+  <code>pack</code>. It adds the libc of the build host and the other libraries that the program needs.</p>
+<p>The alternative is distroless <code>base</code>, which has glibc and libssl. They are new enough if they are at least as
+new as those on your build host. If they are older, the program may not start. You also add each library that
+<code>base</code> lacks. Distroless <code>static</code> has no libc, so it cannot run such a program.</p>
+</li>
+<li>
+<p><strong>A published Go module:</strong> <code>pack go</code> builds it at an exact version. The image is non-root and can have an
   SBOM and a scan, as with any other pack. With <code>--cgo</code>, <code>pack go</code> links the program against the host's
-  libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.</li>
+  libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.</p>
+</li>
 </ul>
 <p><sub><em>Snapshot as of 2026-12, from each project's own documentation. The other tools evolve, so read their docs for current behavior. Only Scratchsmith's row is kept current here.</em></sub></p>
 <h2 id="where-the-libraries-come-from">Where the libraries come from<a class="headerlink" href="#where-the-libraries-come-from" title="Permanent link">&para;</a></h2>
