@@ -85,6 +85,35 @@ fn arm_float(machine: u16, flags: u32) -> u32 {
     }
 }
 
+fn floats_fit(file: u32, program: u32) -> bool {
+    file | program != ARM_FLOAT
+}
+
+/// Whether glibc's loader passes over `file` in a search for a library of `program` and looks further,
+/// by its header alone: the rule of `ElfInfo::has_arch_of` and `ElfInfo::has_abi_of`. It stops at a file
+/// that is no ELF or is too short. `false` too for a read that fails.
+pub(crate) fn passed_over(file: impl std::io::Read, program: &ElfInfo) -> bool {
+    use goblin::elf::header::{EI_CLASS, EI_DATA, ELFCLASS64, ELFDATA2MSB, ELFMAG};
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let length = if program.is_64 { 64 } else { 52 };
+    let read = file.take(64).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() < length || !bytes.starts_with(ELFMAG) {
+        return false;
+    }
+    if (bytes[EI_CLASS] == ELFCLASS64) != program.is_64 {
+        return true;
+    }
+    // This refuses any other byte order.
+    let Ok(header) = goblin::elf::Elf::parse_header(&bytes) else {
+        return false;
+    };
+    let float = arm_float(header.e_machine, header.e_flags);
+    header.e_machine != program.machine
+        || (header.e_ident[EI_DATA] == ELFDATA2MSB) != program.big_endian
+        || !floats_fit(float, program.arm_float)
+}
+
 /// A C library, as the musl backend tells one from another. The JSON reports name it
 /// `"glibc"` or `"musl"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -133,7 +162,7 @@ impl ElfInfo {
     // Debian's and Ubuntu's loader skips a file that differs, and upstream's stops there. A file with
     // neither float flag fits both types (`VALID_FLOAT_ABI`).
     pub(super) fn has_abi_of(&self, program: &ElfInfo) -> bool {
-        self.big_endian == program.big_endian && self.arm_float | program.arm_float != ARM_FLOAT
+        self.big_endian == program.big_endian && floats_fit(self.arm_float, program.arm_float)
     }
 
     // The name by which the loader knows itself.
