@@ -407,10 +407,14 @@ impl Applied {
                     .to_owned()
             });
         };
+        let least = if self.odd_modes_lost { "at least " } else { "" };
         let more = match reset.count() {
+            0 if self.odd_modes_lost => {
+                ". The same can go for directories that unpack did not check".to_owned()
+            }
             0 => String::new(),
-            1 => ". The same goes for 1 more directory".to_owned(),
-            more => format!(". The same goes for {more} more directories"),
+            1 => format!(". The same goes for {least}1 more directory"),
+            more => format!(". The same goes for {least}{more} more directories"),
         };
         Some(format!(
             "some container runtimes reset the mode of the directory {} from {:04o} to 0755, \
@@ -752,7 +756,8 @@ pub(super) fn apply_layer<R: Read + Seek>(
     // Refuse a layer that holds more entries than the image may make before it changes
     // anything. The walks below count the parent directories that entries make too.
     applied.check_room(scan.entries.len() as u64)?;
-    // As `Entries::repeated` says.
+    // As `Entries::repeated` says, but only for an opaque one: overlay storage cannot make the
+    // whiteout of `.wh.a` and that of `/.wh.a`.
     let mixed = scan
         .markers
         .windows(2)
@@ -794,8 +799,11 @@ pub(super) fn apply_layer<R: Read + Seek>(
     let by_path = markers_by_path(&markers);
     if applied.repeated.is_none() {
         let same = by_path.windows(2).filter(|two| two[0].0 == two[1].0);
-        let marker = same.map(|two| two[1]).min_by_key(|(_, at)| *at);
-        let marker = marker.filter(|_| !mixed).map(|(path, _)| path);
+        let marker = same
+            .map(|two| two[1])
+            .filter(|(path, _)| !(mixed && is_opaque(path)))
+            .min_by_key(|(_, at)| *at)
+            .map(|(path, _)| path);
         applied.repeated = scan.entries.repeated().or(marker).map(repeated_line);
     }
     // After the whiteouts, which can delete a directory, and before the entries, which can make one.

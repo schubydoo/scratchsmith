@@ -385,14 +385,18 @@ error for each one in the final image, with its path and type. It also warns abo
       loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's
       other names can differ there.
     - two entries for one path, such as `a` and `./a`, or a directory or a whiteout twice. Podman refuses the
-      layer, and so does Docker with the classic image store. Docker with the containerd image store loads it,
-      but for a whiteout twice. `unpack` lets the last entry win. If a layer writes some paths with a leading
-      `/` and some without, `unpack` does not check this.
+      layer, and so does Docker with the classic image store. Docker with the containerd image store can use it,
+      unless a whiteout other than an opaque one is there twice. `unpack` lets the last entry win. A path with a
+      leading `/` and the same path without it load as two entries. So if the files and directories of a layer
+      have paths of both forms, `unpack` does not check them for this, and if its whiteouts do, it does not
+      check the opaque ones. It still warns about `.wh.a` beside `/.wh.a`, which overlay storage refuses.
 - A directory whose mode is not `0755`, if a later layer has a file or a whiteout in it and no entry for the
   directory. Podman, and Docker with the classic image store, then show it with the mode `0755` on overlay
   storage. Docker with the containerd image store, and storage without overlay, keep its mode, as `unpack`
-  does. `unpack` prints one line for the image, with the first such directory and the number of the others,
-  or a line that the image has more such modes than it can check.
+  does. `unpack` prints one line for the image, with the first such directory and the number of the others
+  (`at least` that many if it could not check them all), or a line that the image has more such modes than it
+  can check. In the same case, those runtimes also make root the owner of the directory. `unpack` does not
+  warn about that, because it applies no owners.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a

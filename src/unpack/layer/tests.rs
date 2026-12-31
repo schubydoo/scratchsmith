@@ -3426,13 +3426,26 @@ fn the_record_of_directory_modes_is_bounded() {
     assert_eq!(applied.odd_modes.len(), most);
     let warning = applied.mode_warning().unwrap();
     assert!(warning.contains("than unpack can check"), "{warning}");
+    // It cannot know how many more there are.
+    for (at, more) in [
+        ". The same can go for directories that unpack did not check",
+        ". The same goes for at least 1 more directory",
+        ". The same goes for at least 2 more directories",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        applied.odd_modes.get_mut(&path(at)).unwrap().reset = true;
+        let warning = applied.mode_warning().unwrap();
+        assert!(warning.ends_with(more), "{warning}");
+    }
     applied.mark_mode(&path(0), 0o755);
     forget_under(&mut applied, Path::new("/"), true);
     assert_eq!((applied.odd_modes.len(), applied.odd_mode_bytes), (0, 0));
 }
 
 // TASK-1141, as measured with Docker 24 and 28 and podman 5.4, with overlay and with vfs storage. Docker 29
-// with the containerd image store loads each of these but the whiteouts.
+// with the containerd image store takes each of these but the plain whiteouts.
 #[test]
 fn a_layer_that_holds_a_path_twice_gets_a_warning() {
     let refused = |path: &str| {
@@ -3458,6 +3471,24 @@ fn a_layer_that_holds_a_path_twice_gets_a_warning() {
             "./",
         ),
         (vec![raw(".wh.a"), raw("./.wh.a")], ".wh.a"),
+        // Overlay storage makes one whiteout of both. Storage without overlay loads this one.
+        (vec![raw(".wh.a"), raw("/.wh.a")], ".wh.a"),
+        (
+            vec![raw("p/.wh..wh..opq"), raw("p/.wh..wh..opq")],
+            "p/.wh..wh..opq",
+        ),
+        // The opaque ones differ, but not the plain ones after them.
+        (
+            vec![
+                raw("p/.wh..wh..opq"),
+                raw("/p/.wh..wh..opq"),
+                raw(".wh.a"),
+                raw(".wh.a"),
+            ],
+            ".wh.a",
+        ),
+        // The whiteout has the other form than the entries.
+        (vec![raw("a"), raw("a"), raw("/.wh.b")], "a"),
         // The first in the tar that repeats one.
         (vec![raw("b"), raw("c"), raw("c"), raw("b"), raw("b")], "c"),
         (
@@ -3480,9 +3511,9 @@ fn a_layer_that_holds_a_path_twice_gets_a_warning() {
             raw(".wh.c"),
             raw("b/.wh.c"),
         ]],
-        // Two paths to those runtimes.
+        // Two paths to those runtimes, and an opaque whiteout is no file that overlay storage makes.
         vec![vec![raw("a"), raw("/a")]],
-        vec![vec![raw(".wh.a"), raw("/.wh.a")]],
+        vec![vec![raw("p/.wh..wh..opq"), raw("/p/.wh..wh..opq")]],
     ] {
         assert_eq!(report_of(layers).warnings, [""; 0]);
     }

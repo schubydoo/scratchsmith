@@ -231,7 +231,8 @@ impl Entries {
     }
 
     // The path of the first entry that repeats one. `a` and `/a` are two paths to the runtimes that
-    // refuse such a layer, so `None` for a layer that writes paths in both ways.
+    // refuse such a layer, so `None` if the entries have paths of both forms. Whiteouts are no entries
+    // here: `apply_layer` checks them on their own.
     pub(super) fn repeated(&self) -> Option<&Path> {
         let (_, start, len) = self.repeated.filter(|_| !(self.rooted && self.plain))?;
         Some(as_path(&self.bytes[start as usize..][..len as usize]))
@@ -380,6 +381,8 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
                 charge_path(&name, &mut path_bytes)?;
                 let first = entries.len() == 0 && whiteouts.is_empty();
                 let names = if first { &mut leading } else { &mut globals };
+                // Podman, and Docker without the containerd image store, refuse a layer with two of one
+                // name. No warning (TASK-1141): it is no path of the image, and no known tool writes one.
                 names.insert(global_name(&name)?);
             }
             continue;
