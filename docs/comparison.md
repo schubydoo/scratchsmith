@@ -83,7 +83,7 @@ also does the static build, with cgo off.
 | Limit | What you can do |
 |---|---|
 | **A dynamic musl program packs on x86_64 only**, from the host's libraries. On another architecture, `pack` stops with a clear error before it stages anything. | Build it static. A static program of either libc packs. |
-| **musl has no NSS and reads no glibc locales.** `--nss` and `--locale` are refused for a musl program. | Leave them out. See [Pack a musl binary](platforms.md#pack-a-musl-binary). |
+| **musl has no NSS and reads no glibc locales.** `--nss` and `--locale` are refused for a dynamic musl program. | Leave them out. See [Pack a musl binary](platforms.md#pack-a-musl-binary). |
 | **A dynamic glibc program needs libraries of its own architecture.** | For x86_64 or aarch64 on a host of the other one, [name a root with `--sysroot`](platforms.md#pack-for-another-architecture). |
 | **`pack` cannot see which libraries a program opens with `dlopen`.** It warns if the program's symbol table names `dlopen`. So not every program works at the first try. | Name each library with [`--include`](configure-image.md#add-a-library-loaded-with-dlopen). |
 | **The default delivery needs a container engine**: Docker, or podman or nerdctl with `--runtime`. | Use `--push`, `--oci-archive` or `--no-build --output`. See [Choose where the image goes](usage.md#choose-where-the-image-goes). |

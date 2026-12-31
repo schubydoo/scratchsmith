@@ -17,7 +17,7 @@ Scratchsmith deliberately targets prebuilt **dynamic** binaries: glibc, and musl
 x86_64. With `--sysroot`, it packs an x86_64 or aarch64 glibc binary on a host of the other
 architecture, from a root of the binary's own. `pack go` also builds a Go program from its
 module, with cgo off (on with `--cgo`), and packs it, and `pack github` packs a GitHub
-release file. It does **not** pack musl binaries for other architectures or from a `--sysroot`,
+release file. It does **not** pack dynamic musl binaries for other architectures or from a `--sysroot`,
 or build programs from source beyond that one Go path. Please check a proposal against that scope.
 
 ## Development setup
@@ -185,7 +185,7 @@ maintainer for a run of `arm64.yml`.
 
 A change that breaks one of these is wrong, even with every test green:
 
-- **Fail loud, never silently.** A missing library/loader, a musl binary on an architecture
+- **Fail loud, never silently.** A missing library/loader, a dynamic musl binary on an architecture
   other than x86_64, glibc and musl mixed in one image, or a missing external tool exits
   non-zero with a fix hint. It is never a silent skip that ships a broken image.
 - **Determinism over host-trust.** Resolution emulates the binary's loader, glibc's `ld.so` or

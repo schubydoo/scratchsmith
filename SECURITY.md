@@ -115,7 +115,7 @@ after the pack. Treat a `--config` file like a script: pass only a file you trus
 not one from a pull request you have not read. Report a hook that runs without `--config`, runs
 after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that was
 refused for its flags or its configuration file. The checks that read the binary or the
-`--sysroot` root, such as `--nss` for a musl binary or `--upx --scan-fail-on` for a Go program,
+`--sysroot` root, such as `--nss` for a dynamic musl binary or `--upx --scan-fail-on` for a Go program,
 and the check that the `-o` directory is
 empty come after `pre-pack` by design (see
 [CI and automation](docs/ci.md#run-your-own-steps-before-and-after-a-pack)).
