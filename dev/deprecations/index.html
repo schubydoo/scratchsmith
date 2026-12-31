@@ -760,6 +760,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-registry-request-that-moves-no-data-for-30-minutes-the-command-waits-without-end" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry request that moves no data for 30 minutes: the command waits without end
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-empty-uid-in-user-the-image-runs-as-root-or-does-not-start" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1401,6 +1412,17 @@
     <span class="md-ellipsis">
       
         An index --sign source named by a tag: the signature may vouch for a swapped image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-registry-request-that-moves-no-data-for-30-minutes-the-command-waits-without-end" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry request that moves no data for 30 minutes: the command waits without end
       
     </span>
   </a>
@@ -2198,6 +2220,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>The source by digest, such as <code>ghcr.io/owner/app@sha256:…</code>, which <code>pack --push --sign</code> reports as <code>signed</code>, or as <code>pushed</code> with <code>--push-untagged</code></td>
 </tr>
 <tr>
+<td><a href="#stalled-registry-request">A registry request that moves no data for 30 minutes</a>, in <code>--push</code>, <code>index</code> or <code>verify</code></td>
+<td>2.10.0</td>
+<td>The request ends, and the command exits <code>1</code>. 2.x goes on waiting</td>
+<td>A registry, proxy or network that answers in time. The earlier warnings alone, such as after 60 seconds, need no change</td>
+</tr>
+<tr>
 <td><a href="#user-empty-uid">An empty uid in <code>--user</code></a> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code></td>
 <td>2.6.0, 2.7.6 (with <code>--no-build</code>)</td>
 <td>Refused</td>
@@ -2396,6 +2424,19 @@ tag source, that is whatever image the tag named at that moment, so <code>index 
 image that someone with push access to the tag may have swapped in after you pushed it. A source by
 digest names the image itself. The warning names the digest each tag resolved to, so you can
 compare it with the one your <code>pack --push</code> reported.</p>
+</details>
+<details id="stalled-registry-request">
+<summary>
+<h3 id="a-registry-request-that-moves-no-data-for-30-minutes-the-command-waits-without-end">A registry request that moves no data for 30 minutes: the command waits without end<a class="headerlink" href="#a-registry-request-that-moves-no-data-for-30-minutes-the-command-waits-without-end" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A registry or a proxy can keep a connection open and never answer. Then <code>--push</code>, <code>index</code> or <code>verify</code>
+can hang until someone stops it, and in CI that can be the time limit of the job. With a stored login, the
+command fails after 60 seconds if the registry does not answer the first request, so it hangs only if the
+registry goes silent later.</p>
+<p>The 30 minutes count for one request, not for the whole push. They start again when the system takes more
+of the upload, or when a part of the answer comes. scratchsmith does not see what the system still has to
+send. 2.x prints the warning at 30 minutes and goes on waiting.
+<a href="../reference/#registry-connections">Registry connections</a> has the earlier warnings and the other time limits.</p>
 </details>
 <details id="user-empty-uid">
 <summary>
