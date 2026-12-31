@@ -500,21 +500,9 @@ pub(crate) fn note_unread<T>(read: impl FnOnce() -> T) -> (T, Option<Unread>) {
 // not say that it is missing, such as one of the disk, so the first one of a kind gets a warning. A path
 // that is closed to this user, too long or a loop is an ordinary find in a search.
 pub(crate) fn tell_unread(path: &Path, error: &std::io::Error) {
-    use rustix::io::Errno;
-    let Some(errno) = Errno::from_io_error(error) else {
+    let Some(errno) = hiding_errno(error) else {
         return;
     };
-    if matches!(
-        errno,
-        Errno::NOENT
-            | Errno::NOTDIR
-            | Errno::ACCESS
-            | Errno::PERM
-            | Errno::NAMETOOLONG
-            | Errno::LOOP
-    ) {
-        return;
-    }
     let shown = escape_for_display(&cut_for_display(path));
     UNREAD.with_borrow_mut(|unread| {
         unread.get_or_insert_with(|| Unread {
@@ -529,6 +517,22 @@ pub(crate) fn tell_unread(path: &Path, error: &std::io::Error) {
              Scratchsmith gives no warning for other paths with this error"
         ),
     );
+}
+
+// The code of an error that does not say that the path is missing (see `tell_unread`).
+fn hiding_errno(error: &std::io::Error) -> Option<rustix::io::Errno> {
+    use rustix::io::Errno;
+    Errno::from_io_error(error).filter(|errno| {
+        !matches!(
+            *errno,
+            Errno::NOENT
+                | Errno::NOTDIR
+                | Errno::ACCESS
+                | Errno::PERM
+                | Errno::NAMETOOLONG
+                | Errno::LOOP
+        )
+    })
 }
 
 #[cfg(test)]
@@ -706,7 +710,8 @@ fn try_walk_links(
 /// to nothing in the root. Both walks start at the last directory of `path` that the root has, so a link
 /// before it does not count: the host can have more in its own directory there than the root. A relative
 /// link with no absolute one before it counts only if this host's own walk finds something: a root
-/// without its rpm database can keep the link `var/lib/rpm` to another directory of the root.
+/// without its rpm database can keep the link `var/lib/rpm` to another directory of the root. If the root
+/// can have `path`, but an error hides it, that is `None` too.
 #[doc(hidden)]
 #[must_use]
 pub fn only_on_host(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -717,9 +722,13 @@ pub fn only_on_host(root: &Path, path: &Path) -> Option<PathBuf> {
     let mut at = root.to_path_buf();
     loop {
         at.push(parts.next()?);
-        match canonical_in(root, &at) {
-            Some(real) => at = real,
-            None => break,
+        match try_canonical_in(root, &at) {
+            Ok(Some(real)) => at = real,
+            Err(e) if hiding_errno(&e).is_some() => {
+                tell_unread(&at, &e);
+                return None;
+            }
+            Ok(None) | Err(_) => break,
         }
     }
     at.extend(parts);

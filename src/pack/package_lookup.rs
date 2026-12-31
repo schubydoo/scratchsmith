@@ -739,6 +739,9 @@ esac"#;
                 // This host can have a dpkg database too, which nothing reads here.
                 let why = format!("--packages: {why}");
                 assert!(warnings.iter().any(|w| w.starts_with(&why)), "{warnings:?}");
+                // TASK-1165
+                let link = warnings.iter().any(|w| w.contains("leads through a link"));
+                assert!(!link, "{warnings:?}");
             }
         };
         // No tool, so no database.
