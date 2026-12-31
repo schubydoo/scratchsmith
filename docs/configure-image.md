@@ -35,9 +35,10 @@ With `--nss none` or `--nss dns`, the image has no such file.
 empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
 refuses it. See [Deprecations](deprecations.md#user-empty-uid).
 
-`--workdir` sets the directory in which the program starts. Give an absolute path. `pack` does not check that,
-and Docker does not start a container with a relative one. `pack` only writes the path into the
-image. It does not make the directory, so a `--no-build` tree does not have it. If the directory is
+`--workdir` sets the directory in which the program starts. Give an absolute path. A relative
+one is deprecated, and 3.0 refuses it, because many container runtimes do not start such an image. See
+[Deprecations](deprecations.md#relative-workdir). `pack` only writes the path into the image. It does not
+make the directory, so a `--no-build` tree does not have it. If the directory is
 missing, Docker makes it when the container starts. root then owns it, so the default user cannot
 write there. If the program writes to its working directory, mount one that the user can write to:
 
