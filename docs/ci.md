@@ -314,8 +314,8 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 - **When.** `pre-pack` runs after every check of the flags and the configuration file, before
   the pack reads the binary, so a hook can write the binary. A pack refused for its flags or
   its configuration file runs no hook. Some checks run after `pre-pack`:
-    - the checks that read the binary or the `--sysroot` root, such as a musl binary with
-      `--nss`, or `--upx --scan-fail-on` on a Go program
+    - the checks that read the binary or the `--sysroot` root, such as a dynamic musl binary
+      with `--nss`, or `--upx --scan-fail-on` on a Go program
     - the check that the `-o` directory is empty
 
     So `pre-pack` has already run when one of them refuses the pack. The check that the

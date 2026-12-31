@@ -29,9 +29,9 @@ Style, naming, and refactoring suggestions are **Nit at most**, always.
 Scratchsmith's reason-for-existing constraints. A change that breaks one is wrong even
 if tests pass — flag it Important:
 
-1. **Fail loud, never silently.** A missing library, missing loader, musl binary on an
+1. **Fail loud, never silently.** A missing library, missing loader, dynamic musl binary on an
    architecture other than x86_64, glibc and musl mixed in one image, a `--sysroot` pack it
-   cannot finish (a musl binary, an unsupported foreign arch, no target strip, no tini in the
+   cannot finish (a dynamic musl binary, an unsupported foreign arch, no target strip, no tini in the
    root, no emulator for `--smoke`), or a missing external
    tool (`ldconfig`/`syft`/`cosign`/`strip`/`upx`) must exit non-zero with a fix hint —
    never a silent skip that ships a broken image. A silently-skipped step is the worst

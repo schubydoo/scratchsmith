@@ -17,7 +17,7 @@ scratchsmith pack ./app                      # on Alpine, or with musl's librari
 scratchsmith pack --format json ./app | jq -e '.libc == "musl"'
 ```
 
-What changes for a musl binary:
+What changes for a dynamic musl binary:
 
 - **No loader cache.** musl reads no `ld.so.cache`, so `pack` writes none and does not need
   `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When musl's system path

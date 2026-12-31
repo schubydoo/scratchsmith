@@ -23,7 +23,7 @@ multi-stage builds, and the rest). Say why they fall short here.
 
 Scratchsmith targets **prebuilt dynamic Linux binaries**: glibc, and musl/Alpine
 on x86_64. With `--sysroot` it packs an x86_64 or aarch64 glibc binary on a host
-of the other architecture. It deliberately does not: pack musl binaries for other
+of the other architecture. It deliberately does not: pack dynamic musl binaries for other
 architectures or from a `--sysroot`, or replace static linking for binaries you
 can rebuild static. Does your request fit that scope?
 
