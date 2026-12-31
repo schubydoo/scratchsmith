@@ -513,7 +513,8 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 `lint`, `graph`, `diff`, `unpack`, and `index` without `--sign` need none of these.
 
 If the tool for `--sbom`, `--scan`, `--scan-fail-on`, `--sign`, `--strip` or `--upx` is missing, the pack fails
-with exit `1`. With `--sign`, nothing is pushed then.
+with exit `1`. With `--sign`, nothing is pushed then. One case exits `2`: `--strip` for a program of another
+architecture, with a `--sysroot` other than `/`.
 
 `scratchsmith doctor` shows which of these programs your host has. It does not check the emulator,
 Landlock, a `strip` for another architecture or a compiler that `CC` names.
@@ -694,7 +695,7 @@ certificates, so scratchsmith does not use the built-in ones there.
 is not set. For a registry on plain `http`, which is one [on your own
 machine](usage.md#a-registry-on-your-own-machine), `HTTP_PROXY` or `ALL_PROXY` counts. So a local test registry
 can fail when one of them is set. To reach a host without the proxy, put it in `NO_PROXY`, such as
-`NO_PROXY=localhost,127.0.0.1`. A `socks5://` proxy does not work.
+`NO_PROXY=localhost,127.0.0.1`. The names in lowercase work too. A `socks5://` proxy does not work.
 
 <details markdown="1">
 <summary markdown="block">
