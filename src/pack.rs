@@ -39,7 +39,8 @@ use crate::stager::{
     self, AddFile, NssSelection, RuntimeExtras, SizeEntry, SizeReport, StagedTree,
 };
 use crate::supplychain::{
-    self, Loss, Nix, NixDatabases, OwnLimit, SbomRequest, ScanRequest, ScanSummary, Tool, Unwritten,
+    self, Loss, Nix, NixDatabase, NixDatabases, OwnLimit, SbomRequest, ScanRequest, ScanSummary,
+    Tool, Unwritten,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
@@ -83,7 +84,7 @@ fn maybe_sbom(
 // of its database that it could not write is only a warning, if grype can go on without it.
 // Only grype's report tells of a limit in grype's own configuration. So a pack whose package records
 // have no place in the image (`Readers::blocked`) fails here for one, and `readers` says only here what
-// it held back.
+// it held back. For what grype did not see, such a limit gets a deprecation.
 fn maybe_scan(
     rootfs: &Path,
     databases: &NixDatabases,
@@ -97,31 +98,24 @@ fn maybe_scan(
     // TASK-790: low room alone never fails, but here grype would miss each Nix package unseen.
     let without_copy = req.gate().and_then(|_| databases.without_copy());
     if let Some(database) = without_copy {
-        let (dir, path) = (output::shown_temp_dir(), display::printable(&database.path));
-        let size = crate::report::human_size(database.size);
-        let Some((reason, hint)) = database.unwritable else {
-            bail!(
-                "--scan-fail-on cannot pass this pack: {dir} has too little room for grype's copy of \
-                 the Nix database {path} ({size}), so the scan would miss its packages. Set TMPDIR to \
-                 a writable directory with more room"
-            );
-        };
         bail!(
-            "--scan-fail-on cannot pass this pack: grype cannot write its copy of the Nix database \
-             {path} in {dir} ({reason}), so the scan would miss its packages{hint}"
+            "--scan-fail-on cannot pass this pack: {}",
+            no_copy(&database)
         );
     }
-    if let Some((path, error)) = databases.unread() {
+    let unread = databases.unread().map(|(path, error)| {
         let (path, place) = (display::printable(&path), output::shown_place(rootfs));
-        let why = format!(
+        format!(
             "{path} in the image cannot be read ({error}), so the scan can miss the packages of a Nix \
              database. The files of the image are in {place}: check the disk or the network share \
              there, or use another directory"
-        );
+        )
+    });
+    if let Some(why) = &unread {
         if req.gate().is_some() {
             bail!("--scan-fail-on cannot pass this pack: {why}");
         }
-        warnings.push(why);
+        warnings.push(why.clone());
     }
     let (summary, own_limit, loss) = supplychain::run_grype(rootfs)?;
     if let Some(why) = readers
@@ -151,17 +145,44 @@ fn maybe_scan(
         }
     }
     let loss = databases.second_look(Tool::Grype, loss);
-    let gated = req.gate().is_some() && loss.as_ref().is_some_and(Loss::fails_a_gate);
+    let missed = loss.as_ref().is_some_and(Loss::fails_a_gate);
     let warning = loss.map(|loss| loss_warning("grype", "scan", loss));
-    if let Some(why) = warning.as_ref().filter(|_| gated) {
+    let missed = warning.clone().filter(|_| missed);
+    if let Some(why) = missed.as_ref().filter(|_| req.gate().is_some()) {
         bail!("--scan-fail-on cannot pass this pack: {why}");
     }
     // Not for a grype that does not report its limit: most users of one have none.
     if own_limit == OwnLimit::Set {
         readers.warn_of_own_limit(warnings);
+        // What fails `--scan-fail-on` above (decision-294).
+        let missed = missed.or_else(|| databases.without_copy().map(|database| no_copy(&database)));
+        for why in unread.into_iter().chain(missed) {
+            crate::stderr::once(format_args!(
+                "warning: grype's own configuration sets fail-on-severity, but the scan can miss a part \
+                 of the image: {}. {WILL_FAIL}",
+                // One line, also with the quote of a tool.
+                why.replace("\n  | ", " | ").trim_end_matches('.')
+            ));
+        }
     }
     warnings.extend(warning);
     Ok(Some(summary))
+}
+
+// Why grype gets no copy of `database`, and misses its packages without a word.
+fn no_copy(database: &NixDatabase) -> String {
+    let (dir, path) = (output::shown_temp_dir(), display::printable(&database.path));
+    let size = crate::report::human_size(database.size);
+    match database.unwritable {
+        None => format!(
+            "{dir} has too little room for grype's copy of the Nix database {path} ({size}), so the \
+             scan would miss its packages. Set TMPDIR to a writable directory with more room"
+        ),
+        Some((reason, hint)) => format!(
+            "grype cannot write its copy of the Nix database {path} in {dir} ({reason}), so the scan \
+             would miss its packages{hint}"
+        ),
+    }
 }
 
 fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
@@ -3126,12 +3147,25 @@ mod tests {
         let tree = dir.join("tree");
         std::fs::create_dir_all(tree.join("nix/var/nix/db")).unwrap();
         std::fs::write(tree.join("nix/var/nix/db/db.sqlite"), "x").unwrap();
-        let script = "#!/bin/sh\necho '{\"matches\":[]}'\n";
-        crate::test_support::write_program(&dir.join("grype"), script);
         let test =
             "pack::tests::a_gate_does_not_pass_a_tree_where_an_io_error_can_hide_a_nix_database";
-        crate::test_support::rerun(test, [(CHILD, tree), ("PATH", dir)])
-            .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        // decision-294: a limit that grype reports as its own gets the notice of 3.0.
+        for (limit, announced) in [(r#""high""#, 1), (r#""""#, 0), ("null", 0)] {
+            let report = format!(
+                r#"{{"matches":[],"descriptor":{{"configuration":{{"fail-on-severity":{limit}}}}}}}"#
+            );
+            let script = format!("#!/bin/sh\necho '{report}'\n");
+            crate::test_support::write_program(&dir.join("grype"), script);
+            let ran = crate::test_support::rerun(test, [(CHILD, &tree), ("PATH", &dir)])
+                .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+            let said = String::from_utf8_lossy(&ran.stderr);
+            let named: Vec<_> = said.lines().filter(|l| l.contains("3.0")).collect();
+            assert_eq!(named.len(), announced, "{limit}: {said}");
+            let start = "warning: grype's own configuration sets fail-on-severity, but the scan can \
+                         miss a part of the image: /nix/var/nix/db/db.sqlite in the image cannot be read (";
+            let notice = |l: &&str| l.starts_with(start) && l.ends_with(WILL_FAIL);
+            assert!(named.iter().all(notice), "{limit}: {said}");
+        }
     }
 
     #[test]

@@ -285,15 +285,17 @@ impl OddAnswers {
     }
 }
 
+/// Whether `path` is where a distribution keeps the C library.
+pub(crate) fn is_c_library(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    (path.starts_with("/usr") || path.starts_with("/lib") || path.starts_with("/lib64"))
+        && (name == "libc.so.6" || name.starts_with("libc-2."))
+}
+
 // An rpm distribution always owns its C library, so "not owned" for that one too is a sign of a
 // damaged index, and not of files that no package brought.
 fn no_owner_warning(files: &[(PathBuf, PathBuf)]) -> Option<String> {
-    let c_library = |path: &Path| {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        (path.starts_with("/usr") || path.starts_with("/lib") || path.starts_with("/lib64"))
-            && (name == "libc.so.6" || name.starts_with("libc-2."))
-    };
-    files.iter().any(|(host, _)| c_library(host)).then(|| {
+    files.iter().any(|(host, _)| is_c_library(host)).then(|| {
         "--packages: rpm finds no owner for any bundled file, not even the C library, so the \
          packages can be missing. The database can be damaged"
             .to_string()

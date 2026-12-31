@@ -511,7 +511,7 @@ enum Database {
 }
 
 // Fakes of dpkg-query, or rpm and rpmdb, that name the package `a` and log the bytes of the database
-// that they were given.
+// that they were given. With a file `unowned` in `base`, rpm finds no owner.
 fn database_tools(base: &Path, tool: &str) -> PathBuf {
     let (log, headers) = (base.join("read"), base.join("headers"));
     let (log, headers) = (log.display(), headers.display());
@@ -530,8 +530,10 @@ esac"#
 /bin/cat "$2/var/lib/rpm/rpmdb.sqlite" >> '{log}' || exit 1
 case "$*" in
   *"--whatprovides rpm") echo rpm ;;
-  *" -qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
-esac"#
+  *" -qf "*) [ ! -e '{unowned}' ] || {{ echo 'x is not owned by any package'; exit 1; }}
+    printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
+esac"#,
+        unowned = base.join("unowned").display()
     );
     let rpmdb = format!(
         r#"case "$*" in
@@ -686,7 +688,7 @@ fn a_package_database_behind_a_link_is_read_only_from_the_root() {
                 let explicit = args == explicit;
                 let code = i32::from(explicit && expected != Read);
                 assert_eq!(out.status.code(), Some(code), "{case}");
-                let blind = !explicit && matches!(expected, Refused | Failed);
+                let blind = !explicit && (to_host || matches!(expected, Refused | Failed));
                 let warned = said.contains("the scan gate does not see the packages");
                 assert_eq!(warned, blind, "{case}");
                 if expected == Read {
@@ -758,6 +760,111 @@ fn a_lookup_names_the_database_that_it_leaves_out() {
                 let times = usize::from(expected == Some(part));
                 assert_eq!(said.matches(part).count(), times, "{part}: {case}");
             }
+        }
+    }
+}
+
+// decision-293: with a database that is not read beside an rpm one that is, the gate is blind only if rpm
+// does not even name the package of the C library.
+#[test]
+fn a_scan_gate_names_3_0_if_rpm_names_no_package_beside_an_unread_database() {
+    const LIBC: &str = "usr/lib64/libc.so.6";
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let rpm = ("var/lib/rpm/rpmdb.sqlite", "x");
+    let (root, app) = root_with(&base, &[rpm, (LIBC, "x")]);
+    put(&base.join("host/status"), "x");
+    database_tools(&base, "rpm");
+    let status = root.join("var/lib/dpkg/status");
+    std::fs::create_dir_all(status.parent().unwrap()).unwrap();
+    let libc = format!("{}:/{LIBC}", root.join(LIBC).display());
+    let libc = ["--add-file", &*libc];
+    let gate = "--scan-fail-on=critical";
+    let no_tool = format!(
+        "--sysroot {} has a dpkg database beside the rpm one, but no `dpkg-query` here reads it",
+        root.display()
+    );
+    let link = format!(
+        "{} leads through a link to {}, which is on this host and not in the root",
+        status.display(),
+        base.join("host/status").display()
+    );
+    for why in [&no_tool, &link] {
+        let _ = std::fs::remove_file(&status);
+        if *why == no_tool {
+            put(&status, "x");
+        } else {
+            symlink("/srv/one", &status).unwrap();
+            std::fs::create_dir_all(root.join("srv")).unwrap();
+            symlink(base.join("host/status"), root.join("srv/one")).unwrap();
+        }
+        for (owned, libc, args, announced) in [
+            (false, &libc[..], &[gate][..], true),
+            (false, &libc, &[gate, "--packages=sbom"], true),
+            (false, &libc, &[gate, "--packages=image"], true),
+            (false, &libc, &[gate, "--packages=report"], false),
+            (false, &libc, &["--scan"], false),
+            // A leftover database beside one that works.
+            (true, &libc, &[gate], false),
+            // No package has to own any of the files.
+            (false, &[], &[gate], false),
+        ] {
+            let _ = std::fs::remove_dir_all(base.join("rootfs"));
+            let _ = std::fs::remove_file(base.join("unowned"));
+            if !owned {
+                put(&base.join("unowned"), "");
+            }
+            let args = [&["--format", "json"], libc, args].concat();
+            let out = pack(&base, &root, &app, &args);
+            let case = format!("{owned}, {args:?}: {}", text(&out));
+            assert_eq!(out.status.code(), Some(0), "{case}");
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(report["warnings"].to_string().contains(&**why), "{case}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+            let want = format!(
+                "warning: the scan gate does not see the packages: {why}, and rpm names no package, not \
+                 even for the C library. A pack that goes on like this is deprecated, and 3.0 will fail \
+                 it. Fix the cause, or set --packages report to scan without them"
+            );
+            assert_eq!(named, Vec::from_iter(announced.then_some(&*want)), "{case}");
+        }
+    }
+}
+
+// decision-293: the only database is behind a link out of the root. An empty rpm directory beside it is no
+// database, also if this host has no rpm.
+#[test]
+fn a_scan_gate_names_3_0_if_the_only_database_is_behind_a_link_out_of_the_root() {
+    for (tool, empty) in [("rpm", false), ("dpkg-query", false), ("dpkg-query", true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (root, app) = root_with(&base, &[]);
+        put_database(&base, "var/lib/dpkg", "status", "chain to the host");
+        if empty {
+            std::fs::create_dir_all(root.join("var/lib/rpm")).unwrap();
+        }
+        database_tools(&base, tool);
+        for (args, announced) in [
+            (&["--scan-fail-on=low"][..], true),
+            (&["--scan-fail-on=low", "--packages=report"], false),
+            (&["--scan-fail-on=low", "--packages=none"], false),
+            (&["--scan"], false),
+        ] {
+            let _ = std::fs::remove_dir_all(base.join("rootfs"));
+            let out = pack(&base, &root, &app, args);
+            let case = format!("{tool}, {empty}, {args:?}: {}", text(&out));
+            assert_eq!(out.status.code(), Some(0), "{case}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+            let want = format!(
+                "warning: the scan gate does not see the packages: {} leads through a link to {}, which \
+                 is on this host and not in the root. A pack that goes on like this is deprecated, and \
+                 3.0 will fail it. Fix the cause, or set --packages report to scan without them",
+                root.join("var/lib/dpkg/status").display(),
+                base.join("host/status").display()
+            );
+            assert_eq!(named, Vec::from_iter(announced.then_some(&*want)), "{case}");
         }
     }
 }
