@@ -116,7 +116,8 @@ The command then prints one line on standard error for each decision, each start
 - the loader that the program names, and the default directories that it searches
 - the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes. For a musl program outside the `--sysroot` root, also the paths under the
-  root that `graph` searches last for its `$ORIGIN` entries, again at most 64
+  root that `graph` searches last for its `$ORIGIN` entries, or those beside the program if the search
+  starts again, again at most 64
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
 - with `--sysroot`: that a file outside the root is not taken

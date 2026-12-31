@@ -110,8 +110,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
   as a file in `DIR/usr/local/bin`. For a musl program outside `DIR`, `graph` also searches that
-  path under `DIR`, after the system directories. If its libraries cannot all be found in this order,
-  `graph` searches under `DIR` first and beside the program last, as 2.9.4 did, with a warning. For a file under `DIR`, `$ORIGIN`
+  path under `DIR`, after the system directories. If a library is missing or refused in this order,
+  `graph` tries the order of 2.9.4: under `DIR` first, and beside the program last. It keeps that
+  result, with a warning, only if it is better. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So for a glibc program, a file at the top of
   `DIR` reads `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a musl program at the
   top of `DIR`, or a library there that is needed as `/liba.so`, `$ORIGIN` is empty. So `$ORIGIN-x`
