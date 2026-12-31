@@ -390,7 +390,8 @@ The file is not a compiled Linux program. It is often a script. Run `file -L ./a
 
 A library is not found: the program needs it, and `pack` does not see it. The program can still run on your
 host, because `pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`. `--include` does not
-help here. It is for a library that the program opens later.
+help here. It is for a library that the program opens later. If the missing name is the value of your own
+`--include`, give the absolute path of that library instead.
 
 If you build the program yourself, link it again with a search path. For a library beside the program:
 
@@ -425,10 +426,13 @@ If you did not build the program:
     taken from there. Use that directory if the program needs its own copy.
 
 - **A plugin that you added with `--include` needs the library.** A second `--include` for that library gives
-  the same error. For a glibc program, write the directory of that library into a copy of the program, as
-  above. This does not help if the plugin has a `RUNPATH` of its own: `graph` on the changed copy, with the same
-  `--include`, then prints a note with `has RUNPATH`. In that case, copy the library into a default directory, as
-  for a program that checks its own file.
+  the same error. For a glibc program:
+    1. Write the directory of that library into a copy of the program, as above.
+    2. Run `graph` on the copy, with the same `--include`. If the library is no longer `(missing)`, pack the copy.
+    3. If `graph` prints a note with `has RUNPATH`, the plugin has a search path of its own, and the copy does
+       not help. Pack the original program in a container that you use only for the pack, and copy the library
+       into a default directory there, such as `/usr/lib`. On Debian or Ubuntu, read the note on the multiarch
+       directory in the bullet above.
 
 - **You have a root directory with the library.** Pack a glibc program against it, with
   [`--sysroot`](platforms.md#pack-against-a-sysroot).
@@ -471,7 +475,8 @@ the file that needs the library, with links followed, and not at the current dir
 
 <a id="push-401"></a>**A push fails with `401` or `403`**
 
-1. Run `docker login` for the exact registry host in the reference, with its port if it has one.
+1. Run [`docker login`](#push-to-a-registry) for the exact registry host in the reference, with its port if it
+   has one.
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
    valid JSON. A file that `pack` cannot read or parse counts as no login, with a warning.
@@ -553,9 +558,7 @@ Otherwise the program probably opens the library while it runs. See
 **A host name is not found: `Name or service not known`, `Temporary failure in name resolution`,
 `Name does not resolve`, `Could not resolve host` or `no such host`**
 
-The image may have no module for DNS, or the container cannot reach a DNS server. A musl program uses no such
-module, so for it only the second point counts. A Go program built without cgo needs no module either, but it
-reads the file that `--nss` writes, so check both points.
+The image may have no module for DNS, or the container cannot reach a DNS server.
 
 - Check `--nss`, and the key `nss` in `scratchsmith.toml`. They choose the
   [modules for name lookups](configure-image.md#trim-the-nss-modules). The value `files` leaves DNS
@@ -564,6 +567,9 @@ reads the file that `--nss` writes, so check both points.
 - If `--nss` is not the cause, check the host name, and the network and the DNS server of the container. To
   test them without your image, run `docker run --rm busybox nslookup example.com`, with the same
   `--network` and `--dns` options.
+
+A musl program uses no module for DNS, so skip the check of `--nss` for it. A Go program built without cgo needs
+none either, but it reads the file that `--nss` writes, so do both checks.
 
 **A certificate error, such as `curl: (77) error setting certificate file` or `x509: certificate
 signed by unknown authority`**
