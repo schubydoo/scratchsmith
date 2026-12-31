@@ -150,7 +150,8 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
 | [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
-| [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for a damaged rpm database also with `sbom` or `image`. A limit in a project's grype file or in [grype's own configuration](check-image.md#the-configuration-of-syft-and-grype) counts too | 2.8.0 | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
+| [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for an rpm database that is damaged or beside an unread dpkg one, and names no package, also with `sbom` or `image`. A limit in a project's grype file or in [grype's own configuration](check-image.md#the-configuration-of-syft-and-grype) counts too | 2.8.0, 2.10.0 (a database that an I/O error hides, the only one if it is behind a link out of the `--sysroot` root, or an unread dpkg one beside an rpm one that names no package) | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
+| [A severity limit in grype's own configuration when grype could not read a file of the image](#own-limit-missed-file), such as `GRYPE_FAIL_ON_SEVERITY` with `--scan` | 2.10.0 | Fails the pack, as `--scan-fail-on` does already | Fix the cause that the warning names, such as a `TMPDIR` with too little room |
 | [`--sbom` or `--scan` with a file that `pack` cannot make readable](check-image.md#files-without-owner-read-access). The SBOM leaves the file out | 2.8.0 | Fails the pack, as a scan gate does already | Give the owner read access to the source file |
 | [`--sbom` or `--scan` with a kept link, when `pack` cannot make the tree that syft and grype read](check-image.md#links-in-the-sbom-and-the-scan) | 2.8.0 | Fails the pack | A shorter path for the file that the warning names, `TMPDIR` set to a writable directory with room for two copies of the image, or no kept link |
 | [A library directory whose name holds a line break](security-changes.md#library-directory-with-a-line-break), which `pack` leaves out of the image's list | 2.8.0 | Refused, but not for an image of another architecture | A directory name without a line break, also in the `RPATH` or `RUNPATH` that names it |
@@ -428,11 +429,37 @@ for a dpkg or rpm database if:
 - `rpm` finds a package in a damaged database but names none for the bundled files, also with an
   explicit `sbom` or `image`. Restore the database, or pack on another host.
   [Other damage](check-image.md#hosts-with-no-package-database) can give no such warning.
+- An I/O error, such as one of the disk, hides the database. Check the disk or the network share.
+- A link in a `--sysroot` root leads to the database on this host, `pack` reads no other one, and the root
+  has no apk database. Put the real file or directory in place of the link.
+- `pack` reads an rpm database and leaves out a dpkg one, which needs `dpkg-query` or is behind such a link,
+  and `rpm` names no package, not even for the C library. This also counts with an explicit `sbom` or
+  `image`. Install `dpkg-query`, or replace the link. If `rpm` names a package, 3.0 does not fail the pack
+  for the dpkg database.
 - An `--add-file` or a kept link is at the path of the records. Give it another path in the image. At a
   directory that leads to them, it [fails most of these packs](check-image.md#when-the-package-records-cannot-be-written)
   already.
 
 The warning names any other cause.
+
+</details>
+
+<details markdown="1" id="own-limit-missed-file">
+<summary markdown="block">
+
+### A limit of grype's own and a file that grype could not read: the pack passes without it
+
+</summary>
+
+With `--scan-fail-on`, a pack fails if grype
+[could not unpack or copy a file of the image](check-image.md#files-that-syft-and-grype-copy-to-tmpdir), or can
+miss a Nix database. It also fails if an entry that grype can read as its configuration, or in place of the
+image, [came into the directory](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image)
+where you run `pack` during the scan. With a limit such as `GRYPE_FAIL_ON_SEVERITY`, the pack goes on. In 3.0,
+both fail.
+
+The warning comes only if grype reports its limit. A damaged file fails neither of the two, also in 3.0.
+Nor does a failed update of grype's database if grype can go on with the one that it has.
 
 </details>
 
