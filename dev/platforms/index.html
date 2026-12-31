@@ -1231,14 +1231,18 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   without <code>--sysroot</code>.</li>
 <li><strong>Two libraries with one path in the image.</strong> A library outside <code>DIR</code>, which a program outside it can
   find through <code>$ORIGIN</code>, and one under <code>DIR</code> can have the same path in the image. The image then holds
-  only one of them. If they differ, <code>pack</code> warns and names both.</li>
+  only one of them. If they differ, <code>pack</code> warns and names both. The one under <code>DIR</code> can also be an NSS
+  module, such as <code>libresolv.so.2</code>, which <code>pack</code> adds for name lookups. The module then stays, and the
+  program gets it in place of its own library. <a href="../configure-image/#trim-the-nss-modules"><code>--nss none</code></a>
+  leaves the modules out.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
   there names the distribution.
   <a href="#packages-from-the-database-of-the-root">Packages from the database of the root</a> has the rules.</li>
 <li><strong>Extras.</strong> With any <code>--sysroot</code>, <code>--ca-certs</code>, <code>--tz</code>, <code>--locale</code> and <code>--init</code> take their files
-  from the root first. If the root lacks one, the host's file is staged with a warning. The host's
+  from the root first. If the root lacks one, the host's file is staged with a warning. If an I/O error
+  hides one, <code>pack</code> takes the next file that it finds, in the root first, and warns. The host's
   <code>localedef</code> can also build a locale that both lack. For another architecture, <code>--init</code> needs the
   root's tini, as
   <a href="#pack-for-another-architecture">Pack for another architecture</a> says.</li>
