@@ -4562,6 +4562,22 @@ fn a_tini_that_replaces_the_program_is_named() {
         let replaced = report["warnings"].to_string().contains(" replaced ");
         assert_eq!(replaced, warns, "{report:#}");
     }
+
+    // The files count as they are before the strip, which tini does not get.
+    let fixed = root.at("usr/bin/tini-static");
+    let other = root.source("other.c", "int main(void){return 8;}");
+    for (name, same) in [("same", true), ("differs", false)] {
+        if same {
+            std::fs::copy(root.at("tini"), &fixed).unwrap();
+        } else {
+            cc(&["-static", "-o", &fixed, &other]);
+        }
+        let (staged, report, _) = root.rootfs(name, "tini", &["--init", "--strip"]);
+        let in_image = std::fs::read(staged.join("tini")).unwrap();
+        assert!(in_image == std::fs::read(&fixed).unwrap(), "{name}");
+        let replaced = report["warnings"].to_string().contains(" replaced ");
+        assert_eq!(replaced, !same, "{report:#}");
+    }
 }
 
 // TASK-706. The loader finds `libown.so` by tini's RUNPATH, and libc in a default directory.

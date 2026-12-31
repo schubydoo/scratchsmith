@@ -64,14 +64,14 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   library, `pack` warns and names the `--add-file` to add. If the loader finds the copy of another
   program in the image instead, `pack` warns too. For a glibc program, it also gives both warnings
   without `--sysroot`.
-- **Two libraries with one path in the image.** A library outside `DIR`, which a program outside it can
+- **Two files with one path in the image.** A library outside `DIR`, which a program outside it can
   find through `$ORIGIN`, and one under `DIR` can have the same path in the image. The image then holds
   only one of them. If they differ, `pack` warns and names both. The one under `DIR` can also be an NSS
   module, such as `libresolv.so.2`, which `pack` adds for name lookups. The module then stays, and the
   program gets it in place of its own library. [`--nss none`](configure-image.md#trim-the-nss-modules)
-  leaves the modules out. The program or its loader can lose its path in the image in the same way, such
-  as to a library. If the two files differ, `pack` warns and names both. The program can then fail to
-  start.
+  leaves the modules out. The program, its loader and the link with the name that you gave `pack` can
+  lose their path in the image in the same way, such as to a library. If another file with other content
+  has the path in the end, `pack` warns and names both. The program can then fail to start.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release

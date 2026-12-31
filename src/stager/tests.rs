@@ -4358,8 +4358,8 @@ fn replaced_start(last: &Path, what: &str, first: &Path, image: &Path) -> String
     )
 }
 
-// TASK-1157. A library, the loader or an NSS module of the root at the image path of the program, or of the
-// loader, replaces it.
+// TASK-1157. A library, the loader or an NSS module of the root replaces a program from outside it at one
+// image path, and a library from outside the root replaces the loader of the root.
 #[test]
 fn a_file_that_replaces_the_program_or_the_loader_is_named() {
     let app = "/lib/app";
@@ -4376,7 +4376,7 @@ fn a_file_that_replaces_the_program_or_the_loader_is_named() {
             let tmp = tempfile::tempdir().unwrap();
             let base = fs::canonicalize(tmp.path()).unwrap();
             let image = under(&base, Path::new(at));
-            // Only the program is in the root if the loader is replaced, by a library from outside it.
+            // The library is in the root if it replaces the program, and outside if it replaces the loader.
             let libs = [(first == "program", at)];
             let libs = if last == "library" { &libs[..] } else { &[] };
             let program = if first == "program" { at } else { app };
@@ -4387,6 +4387,15 @@ fn a_file_that_replaces_the_program_or_the_loader_is_named() {
                 res.interpreter = with_interp(image.to_str().unwrap(), &in_root).interpreter;
                 make_file(&in_root, b"loader");
             }
+            // The module is a link, and the warning names the file.
+            let in_root = if last == "module" {
+                let real = in_root.with_file_name("libresolv-2.27.so");
+                fs::rename(&in_root, &real).unwrap();
+                std::os::unix::fs::symlink("libresolv-2.27.so", &in_root).unwrap();
+                real
+            } else {
+                in_root
+            };
             let (replaced, by) = if first == "program" {
                 (&outside, &in_root)
             } else {
@@ -4401,12 +4410,12 @@ fn a_file_that_replaces_the_program_or_the_loader_is_named() {
                 at: None,
                 named: None,
             };
-            let (_, mut warnings, mut starts) =
-                stage_files_at(&outside, &res, &dest, place).unwrap();
+            let (_, mut warnings, starts) = stage_files_at(&outside, &res, &dest, place).unwrap();
             let nss = NssSelection::default();
             let mut hooks = NssHooks::none();
-            let report = stage_default_includes_with(&res, &dest, nss, &mut starts, &mut hooks);
-            warnings.extend(report.unwrap().warnings);
+            let report = stage_default_includes_with(&res, &dest, nss, starts, &mut hooks).unwrap();
+            warnings.extend(report.warnings);
+            warnings.extend(report.starts.warnings());
             let staged = fs::read(under(&dest, &image)).unwrap();
             assert_eq!(staged, fs::read(by).unwrap(), "{last} over the {first}");
             let told = replaced_start(by, first, replaced, &image);
@@ -4431,7 +4440,8 @@ fn a_file_that_replaces_the_link_to_the_program_is_named() {
             at: None,
             named: Some(&link),
         };
-        let (_, warnings, _) = stage_files_at(&program, &res, &dest, place).unwrap();
+        let (_, mut warnings, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+        warnings.extend(starts.warnings());
         let library = &res.libs[0].path;
         let read = |at: &Path| fs::read(under(&dest, at)).unwrap();
         assert_eq!(read(&link), fs::read(library).unwrap());
@@ -4444,6 +4454,35 @@ fn a_file_that_replaces_the_link_to_the_program_is_named() {
             vec![told]
         };
         assert_eq!(warnings, expected);
+    }
+}
+
+// A later copy can put the program or the loader back, or be another file again.
+#[test]
+fn only_the_last_file_at_the_path_counts() {
+    let app = "/bin/app";
+    for (libs, back) in [
+        (&[(true, app), (false, app)][..], true),
+        (&[(false, app), (true, app)], false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        // The library outside the root is the program itself.
+        let (res, program) = replaced_fixture(&base, libs, app);
+        let dest = base.join("dest");
+        let place = Placement {
+            symlinks: SymlinkMode::CopyAll,
+            at: None,
+            named: None,
+        };
+        let (_, _, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+        let in_root = under(res.root(), &program);
+        let last = if back { &program } else { &in_root };
+        let staged = fs::read(under(&dest, &program)).unwrap();
+        assert_eq!(staged, fs::read(last).unwrap());
+        let told = replaced_start(&in_root, "program", &program, &program);
+        let expected = if back { vec![] } else { vec![told] };
+        assert_eq!(starts.warnings().collect::<Vec<_>>(), expected);
     }
 }
 
@@ -4551,7 +4590,7 @@ fn an_nss_module_the_resolver_pinned_truncated_after_its_check_is_refused() {
         &res,
         &dest,
         NssSelection::default(),
-        &mut Starts::default(),
+        Starts::default(),
         &mut hooks,
     );
     let msg = format!("{:#}", result.unwrap_err());
@@ -4590,7 +4629,7 @@ fn an_unlinked_nss_module_swapped_after_its_check_stages_what_it_checked() {
         &res,
         &dest,
         NssSelection::default(),
-        &mut Starts::default(),
+        Starts::default(),
         &mut hooks,
     );
     result.unwrap();
@@ -4623,7 +4662,7 @@ fn an_unlinked_nss_module_written_in_place_after_its_check_is_refused() {
         &res,
         &dest,
         NssSelection::default(),
-        &mut Starts::default(),
+        Starts::default(),
         &mut hooks,
     );
     let msg = format!("{:#}", result.unwrap_err());
@@ -4677,7 +4716,7 @@ fn an_nss_dir_swapped_for_a_host_link_after_the_walk_reads_no_host_byte() {
             &res,
             &dest,
             NssSelection::default(),
-            &mut Starts::default(),
+            Starts::default(),
             &mut hooks,
         );
         crate::resolver::FORCE_WALK.with(|force| force.set(false));

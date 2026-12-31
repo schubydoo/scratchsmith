@@ -37,11 +37,21 @@ pub struct StagedTree {
     pub named_linked: bool,
 }
 
-/// The program, the link by the name that the user gave, and the loader, by their image paths. An entry
-/// goes when another file replaces it in the image. Each comes with the file on the host that it is from,
-/// or that the link leads to.
+/// The paths in the image of the program, of the link by the name that the user gave, and of the loader,
+/// with the last file that took each one.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Starts(BTreeMap<PathBuf, (Start, PathBuf)>);
+pub(crate) struct Starts(Vec<Watched>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Watched {
+    what: Start,
+    image: PathBuf,
+    // The file on the host that it is from, or that the link leads to, and its digest before any strip.
+    source: PathBuf,
+    digest: Option<[u8; 32]>,
+    // The last file with other content than the one before it there, and its digest.
+    taken: Option<(PathBuf, Option<[u8; 32]>)>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Start {
@@ -51,42 +61,71 @@ enum Start {
 }
 
 impl Starts {
-    // Run `copy`, which puts `last` at `image`. Also returns the warning if that replaced one of these with
-    // another file.
+    // Call it right after the copy of `source` to `image`, or the link there.
+    fn watch(&mut self, dest: &Path, what: Start, source: &Path, image: &Path) {
+        // The extras come after the strip, so only here the staged file still is the source.
+        let is_place = [TINI, LOCALTIME, CA_BUNDLE].map(Path::new).contains(&image);
+        self.0.push(Watched {
+            what,
+            image: image.to_path_buf(),
+            source: source.to_path_buf(),
+            digest: is_place.then(|| staged_digest(dest, image)).flatten(),
+            taken: None,
+        });
+    }
+
+    // Run `copy`, which puts `last` at `image`.
     fn replace<T>(
         &mut self,
         dest: &Path,
         last: &Path,
         image: &Path,
         copy: impl FnOnce() -> Result<T>,
-    ) -> Result<(T, Option<String>)> {
-        let Some((start, first)) = self.0.get(image).filter(|(_, first)| first != last) else {
-            return Ok((copy()?, None));
-        };
+    ) -> Result<T> {
+        if !self.0.iter().any(|watched| watched.image == image) {
+            return copy();
+        }
         let before = staged_digest(dest, image);
         let copied = copy()?;
-        if !differs(dest, before, image) {
-            return Ok((copied, None));
+        if differs(dest, before, image) {
+            let after = staged_digest(dest, image);
+            for watched in self.0.iter_mut().filter(|watched| watched.image == image) {
+                if watched.taken.is_none() {
+                    watched.digest = watched.digest.or(before);
+                }
+                watched.taken = Some((last.to_path_buf(), after));
+            }
         }
-        let (what, then) = match start {
-            Start::Program => ("program", "Running that path does not start the program"),
-            Start::ProgramLink => (
-                "link to the program",
-                "Running that path does not start the program",
-            ),
-            Start::Loader => (
-                "loader",
-                "A program with that path as its loader does not get that loader",
-            ),
-        };
-        let warning = format!(
-            "{} replaced the {what} {} in the image, because both have the path {} there. {then}",
-            printable(last),
-            printable(first),
-            printable(image)
-        );
-        self.0.remove(image);
-        Ok((copied, Some(warning)))
+        Ok(copied)
+    }
+
+    // A warning for each of them that another file has replaced for good. For use after the last copy, as a
+    // later one can put the first file back.
+    fn warnings(&self) -> impl Iterator<Item = String> + '_ {
+        self.0.iter().filter_map(|watched| {
+            let (last, digest) = watched.taken.as_ref()?;
+            let is_back = *last == watched.source
+                || watched.digest.is_some() && watched.digest == *digest;
+            let (what, then) = match watched.what {
+                Start::Program => ("program", "Running that path does not start the program"),
+                Start::ProgramLink => (
+                    "link to the program",
+                    "Running that path does not start the program",
+                ),
+                Start::Loader => (
+                    "loader",
+                    "A program with that path as its loader does not get that loader",
+                ),
+            };
+            (!is_back).then(|| {
+                format!(
+                    "{} replaced the {what} {} in the image, because both have the path {} there. {then}",
+                    printable(last),
+                    printable(&watched.source),
+                    printable(&watched.image)
+                )
+            })
+        })
     }
 }
 
@@ -187,6 +226,10 @@ fn is_regular(path: &Path) -> bool {
 /// Where `--ca-certs` stages the CA bundle, and the first path it is read from.
 pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
+// Where `--tz` and `--init` stage their files.
+const LOCALTIME: &str = "/etc/localtime";
+const TINI: &str = "/tini";
+
 // Where `--ca-certs` looks for the bundle, in order: the Debian path, the RHEL family's, then
 // openSUSE's.
 const CA_BUNDLE_SOURCES: [&str; 4] = [
@@ -285,14 +328,17 @@ pub fn stage_runtime_extras_in(
     stage_runtime_extras_over(dest, *extras, from, &mut Starts::default())
 }
 
-/// [`stage_runtime_extras_in`], with a warning for each of `starts` that an extra replaces.
+/// [`stage_runtime_extras_in`], with a warning for each of `starts` that an extra or an earlier copy replaced.
+/// No later step replaces one of them.
 pub(crate) fn stage_runtime_extras_over(
     dest: &Path,
     extras: RuntimeExtras,
     from: ExtrasFrom,
     starts: &mut Starts,
 ) -> Result<RuntimeResult> {
-    stage_runtime_extras_with(dest, extras, from, starts, &mut |_: &Path| {})
+    let mut result = stage_runtime_extras_with(dest, extras, from, starts, &mut |_: &Path| {})?;
+    result.warnings.extend(starts.warnings());
+    Ok(result)
 }
 
 // `after_walk` runs where the race tests swap an extra found in the root (TASK-563). Every
@@ -306,33 +352,32 @@ fn stage_runtime_extras_with(
 ) -> Result<RuntimeResult> {
     let mut result = RuntimeResult::default();
     let mut copy = |src: &Path, image: &Path| {
-        let copied = starts.replace(dest, src, image, || copy_into(src, from.root, dest, image));
-        copied.map(|(_, replaced)| replaced)
+        starts.replace(dest, src, image, || copy_into(src, from.root, dest, image))
     };
 
     if extras.ca_certs {
         let (src, warning) = find_ca_bundle(from, Path::new("/"), after_walk)?;
         result.warnings.extend(warning);
-        result.warnings.extend(copy(&src, Path::new(CA_BUNDLE))?);
+        copy(&src, Path::new(CA_BUNDLE))?;
         result.ca_source = Some(src);
     }
 
     if extras.tz {
         // /etc/localtime is usually a symlink into the zoneinfo DB; copy the resolved
         // zone file so the container's local time is correct without the whole DB.
-        let localtime = Path::new("/etc/localtime");
-        let (in_root, unread) = note_unread(|| from.file("/etc/localtime", after_walk));
+        let localtime = Path::new(LOCALTIME);
+        let (in_root, unread) = note_unread(|| from.file(LOCALTIME, after_walk));
         let real = if let Some(real) = in_root {
             real
         } else {
             let real = std::fs::canonicalize(localtime).context("resolving /etc/localtime")?;
             result.warnings.extend(match unread {
                 Some(unread) => Some(from.unread_note("--tz", &unread, &real)),
-                None => from.host_note("--tz", "/etc/localtime"),
+                None => from.host_note("--tz", LOCALTIME),
             });
             real
         };
-        result.warnings.extend(copy(&real, localtime)?);
+        copy(&real, localtime)?;
         result.copied.push((real, localtime.to_path_buf()));
     }
 
@@ -340,9 +385,9 @@ fn stage_runtime_extras_with(
         let (tini, note, dynamic) = find_tini_in(from, after_walk)?;
         result.warnings.extend(note);
         result.dynamic_tini = dynamic;
-        result.warnings.extend(copy(&tini, Path::new("/tini"))?);
-        result.tini_image_path = Some("/tini".to_string());
-        result.copied.push((tini, PathBuf::from("/tini")));
+        copy(&tini, Path::new(TINI))?;
+        result.tini_image_path = Some(TINI.to_string());
+        result.copied.push((tini, PathBuf::from(TINI)));
     }
 
     if extras.tmp {
@@ -1392,7 +1437,7 @@ pub struct IncludeReport {
     pub staged: Vec<PathBuf>,
     /// Best-effort items that were absent on the host — surfaced, never silently skipped.
     pub warnings: Vec<String>,
-    /// What an extra can still replace, from [`stage_with_includes`] only.
+    /// For the warnings of [`stage_runtime_extras_over`], from [`stage_with_includes`] only.
     pub(crate) starts: Starts,
 }
 
@@ -1590,11 +1635,10 @@ pub fn stage_with_includes(
     dest: &Path,
     opts: StageOptions,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let (tree, replaced, mut starts) = stage_files_at(binary, resolution, dest, opts.place)?;
+    let (tree, replaced, starts) = stage_files_at(binary, resolution, dest, opts.place)?;
     let mut hooks = NssHooks::none();
     let mut includes =
-        stage_default_includes_with(resolution, dest, *opts.nss, &mut starts, &mut hooks)?;
-    includes.starts = starts;
+        stage_default_includes_with(resolution, dest, *opts.nss, starts, &mut hooks)?;
     includes.warnings.splice(0..0, replaced);
     let unlisted = configure_loader(dest, resolution)?;
     includes.warnings.extend(unlisted);
@@ -1617,7 +1661,7 @@ pub fn stage_default_includes(
     nss: &NssSelection,
 ) -> Result<IncludeReport> {
     let mut hooks = NssHooks::none();
-    stage_default_includes_with(resolution, dest, *nss, &mut Starts::default(), &mut hooks)
+    stage_default_includes_with(resolution, dest, *nss, Starts::default(), &mut hooks)
 }
 
 // Where the race tests swap or rewrite an NSS module (TASK-410, TASK-562). Non-test callers
@@ -1642,10 +1686,13 @@ fn stage_default_includes_with(
     resolution: &Resolution,
     dest: &Path,
     nss: NssSelection,
-    starts: &mut Starts,
+    starts: Starts,
     hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<IncludeReport> {
-    let mut report = IncludeReport::default();
+    let mut report = IncludeReport {
+        starts,
+        ..IncludeReport::default()
+    };
 
     // musl has no NSS and reads passwd and group itself, so a musl image gets the two files
     // and nothing else here, whatever `nss` selects.
@@ -1665,10 +1712,7 @@ fn stage_default_includes_with(
     let modules = nss.modules();
     if !modules.is_empty() {
         match glibc(resolution) {
-            Some(libc) => {
-                let modules = (libc, &modules[..]);
-                stage_nss_modules(resolution, dest, modules, starts, &mut report, hooks)?;
-            }
+            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report, hooks)?,
             // Said plainly, not as a fault: a default `pack go` program is static.
             None => report.warnings.push(
                 "no NSS modules staged: the binary links no libc, as a static program such as a \
@@ -1689,24 +1733,27 @@ fn stage_default_includes_with(
     Ok(report)
 }
 
-// The NSS modules of these names, from the directory of this libc.
+// The NSS modules `modules`, from libc's directory.
 fn stage_nss_modules(
     resolution: &Resolution,
     dest: &Path,
-    (libc, modules): (&ResolvedLib, &[&str]),
-    starts: &mut Starts,
+    libc: &ResolvedLib,
+    modules: &[&str],
     report: &mut IncludeReport,
     hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let dir = libc.path.parent().unwrap_or(Path::new("/"));
     let libc_info = resolved_info(resolution, &libc.path)?;
     for name in modules {
-        let src = dir.join(name);
-        let image = resolution.image_path(&src);
-        let ((), replaced) = starts.replace(dest, &src, &image, || {
-            stage_nss_module(resolution, dest, &src, name, &libc_info, report, hooks)
-        })?;
-        report.warnings.extend(replaced);
+        stage_nss_module(
+            resolution,
+            dest,
+            &dir.join(name),
+            name,
+            &libc_info,
+            report,
+            hooks,
+        )?;
     }
     Ok(())
 }
@@ -1777,10 +1824,11 @@ fn stage_nss_module(
     // (TASK-405). Any other copies from the file just checked, never opened
     // again by name.
     let pin = resolution.pins.get(&real);
-    let staged = match pin {
-        Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image)?,
-        None => copy_from_handle(&real, &file, None, dest, &image)?,
-    };
+    let starts = &mut report.starts;
+    let staged = starts.replace(dest, &real, &image, || match pin {
+        Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image),
+        None => copy_from_handle(&real, &file, None, dest, &image),
+    })?;
     // A write in place can still change the file after its check, so the copy
     // must be the bytes just checked (TASK-410). A held module's copy is refused
     // by its stamp in `copy_from_handle` instead (TASK-574).
@@ -2327,7 +2375,7 @@ fn stage_files(
     stage_files_at(binary, resolution, dest, place).map(|(tree, ..)| tree)
 }
 
-// With the warnings of `stage_loader_and_libs`, and what a later copy can still replace.
+// With the warnings of `stage_libs`, and what this and a later copy can replace.
 fn stage_files_at(
     binary: &Path,
     resolution: &Resolution,
@@ -2368,12 +2416,10 @@ fn stage_files_at(
     let named_linked = named.is_some() && symlinks != SymlinkMode::CopyAll;
     if let Some(named) = named.as_ref().filter(|_| named_linked) {
         if stage_name_link(dest, named, &binary_real)? {
-            let link = (Start::ProgramLink, binary_host.clone());
-            starts.0.insert(named.clone(), link);
+            starts.watch(dest, Start::ProgramLink, &binary_host, named);
         }
     }
-    let program = (Start::Program, binary_host);
-    starts.0.insert(binary_real.clone(), program);
+    starts.watch(dest, Start::Program, &binary_host, &binary_real);
 
     let (loader, replaced) = stage_loader_and_libs(resolution, dest, &mut starts)?;
 
@@ -2393,15 +2439,14 @@ fn stage_files_at(
 }
 
 // The loader, the libraries and the paths that the loader opens them by. Returns where the loader is, and
-// a warning for each file that one of them replaced. `starts` gets the loader.
+// the warnings of `stage_libs`. `starts` gets the loader.
 fn stage_loader_and_libs(
     resolution: &Resolution,
     dest: &Path,
     starts: &mut Starts,
 ) -> Result<(Option<PathBuf>, Vec<String>)> {
-    let (loader, over_program) = stage_loader(resolution, dest, starts)?;
-    let mut replaced = stage_libs(resolution, dest, loader.as_deref(), starts)?;
-    replaced.splice(0..0, over_program);
+    let loader = stage_loader(resolution, dest, starts)?;
+    let replaced = stage_libs(resolution, dest, loader.as_deref(), starts)?;
     for (edge, at, real) in resolution.opened_paths() {
         let at = resolution.image_path(&at);
         link_found_path(dest, &at, &resolution.image_path(real))
@@ -2604,17 +2649,17 @@ fn stage_name_link(dest: &Path, named: &Path, binary_real: &Path) -> Result<bool
 }
 
 // The kernel execs PT_INTERP verbatim, so the loader must live where that path resolves.
-// Returns where it was staged, and the warning if it replaced one of `starts`, which gets it.
+// Returns where it was staged. `starts` gets it too.
 fn stage_loader(
     resolution: &Resolution,
     dest: &Path,
     starts: &mut Starts,
-) -> Result<(Option<PathBuf>, Option<String>)> {
+) -> Result<Option<PathBuf>> {
     let loader = match &resolution.interpreter {
         Some(interp) => {
             let target = interp_target(dest, &interp.image_path)?;
             let pin = resolution.pins.get(&interp.source);
-            let (staged, replaced) = starts.replace(dest, &interp.source, &target, || {
+            let staged = starts.replace(dest, &interp.source, &target, || {
                 copy_pinned(&interp.source, pin, resolution.root(), dest, &target)
             })?;
             let digest = resolution.pins.digest(&interp.source);
@@ -2630,11 +2675,10 @@ fn stage_loader(
                     interp.source.display()
                 )
             });
-            let loader = (Start::Loader, interp.source.clone());
-            starts.0.insert(target.clone(), loader);
-            (Some(target), replaced)
+            starts.watch(dest, Start::Loader, &interp.source, &target);
+            Some(target)
         }
-        None => (None, None),
+        None => None,
     };
     Ok(loader)
 }
@@ -2643,7 +2687,7 @@ fn stage_loader(
 // looks up when the real file name differs (the versioned-soname case). `libs` keeps one name
 // per file, so `stage_files_at` links the paths that every other name opens. Under `--sysroot`, a
 // library of the root and one outside it can have one path in the image. The last one stays, and a
-// warning names both if they differ. The same holds for a library and one of `starts`.
+// warning names both if they differ. `starts` notes a library that takes the path of one of them.
 fn stage_libs(
     resolution: &Resolution,
     dest: &Path,
@@ -2655,10 +2699,9 @@ fn stage_libs(
         let image = resolution.image_path(&lib.path);
         let first = placed.insert(image.clone(), &lib.path);
         let first = first.map(|first| (first, staged_digest(dest, &image)));
-        let ((), replaced) = starts.replace(dest, &lib.path, &image, || {
+        starts.replace(dest, &lib.path, &image, || {
             stage_lib(resolution, dest, lib, loader)
         })?;
-        warnings.extend(replaced);
         if let Some((first, digest)) = first {
             if differs(dest, digest, &image) {
                 warnings.push(replaced_library(first, &lib.path, &image));
