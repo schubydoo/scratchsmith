@@ -70,8 +70,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   module, such as `libresolv.so.2`, which `pack` adds for name lookups. The module then stays, and the
   program gets it in place of its own library. [`--nss none`](configure-image.md#trim-the-nss-modules)
   leaves the modules out. The program, its loader and the link with the name that you gave `pack` can
-  lose their path in the image in the same way, such as to a library. If another file with other content
-  has the path in the end, `pack` warns and names both. The program can then fail to start.
+  lose their path in the image in the same way, such as to a library. If another file that `pack` copied
+  has the path in the end, and the two differ, `pack` warns and names both. The program can then fail to
+  start.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release

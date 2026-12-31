@@ -46,10 +46,11 @@ pub(crate) struct Starts(Vec<Watched>);
 struct Watched {
     what: Start,
     image: PathBuf,
-    // The file on the host that it is from, or that the link leads to, and its digest before any strip.
+    // The file on the host that it is from, or that the link leads to.
     source: PathBuf,
+    // The digest of `source`, before any strip. If `watch` does not need it, the first other file sets it.
     digest: Option<[u8; 32]>,
-    // The last file with other content than the one before it there, and its digest.
+    // The last file that changed what the path has, and its digest.
     taken: Option<(PathBuf, Option<[u8; 32]>)>,
 }
 
@@ -63,13 +64,15 @@ enum Start {
 impl Starts {
     // Call it right after the copy of `source` to `image`, or the link there.
     fn watch(&mut self, dest: &Path, what: Start, source: &Path, image: &Path) {
-        // The extras come after the strip, so only here the staged file still is the source.
+        // The extras come after the strip, and another file can replace the program that a link leads to. So
+        // only here the image surely has the source at these paths.
         let is_place = [TINI, LOCALTIME, CA_BUNDLE].map(Path::new).contains(&image);
+        let reads_now = is_place || what == Start::ProgramLink;
         self.0.push(Watched {
             what,
             image: image.to_path_buf(),
             source: source.to_path_buf(),
-            digest: is_place.then(|| staged_digest(dest, image)).flatten(),
+            digest: reads_now.then(|| staged_digest(dest, image)).flatten(),
             taken: None,
         });
     }
@@ -87,9 +90,12 @@ impl Starts {
         }
         let before = staged_digest(dest, image);
         let copied = copy()?;
-        if differs(dest, before, image) {
-            let after = staged_digest(dest, image);
-            for watched in self.0.iter_mut().filter(|watched| watched.image == image) {
+        let is_other = differs(dest, before, image);
+        let after = staged_digest(dest, image);
+        for watched in self.0.iter_mut().filter(|watched| watched.image == image) {
+            // The first copy replaces the link also if that led to the same content.
+            let is_link = watched.what == Start::ProgramLink && watched.taken.is_none();
+            if is_other || is_link {
                 if watched.taken.is_none() {
                     watched.digest = watched.digest.or(before);
                 }
@@ -104,8 +110,7 @@ impl Starts {
     fn warnings(&self) -> impl Iterator<Item = String> + '_ {
         self.0.iter().filter_map(|watched| {
             let (last, digest) = watched.taken.as_ref()?;
-            let is_back = *last == watched.source
-                || watched.digest.is_some() && watched.digest == *digest;
+            let is_back = watched.digest.is_some() && watched.digest == *digest;
             let (what, then) = match watched.what {
                 Start::Program => ("program", "Running that path does not start the program"),
                 Start::ProgramLink => (

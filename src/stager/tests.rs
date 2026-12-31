@@ -4486,6 +4486,61 @@ fn only_the_last_file_at_the_path_counts() {
     }
 }
 
+// Another file with the content of the program puts it back too.
+#[test]
+fn a_copy_of_the_program_puts_it_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let (mut res, program) = replaced_fixture(&base, &[(true, "/bin/app")], "/bin/app");
+    fs::copy(&program, &res.libs[0].path).unwrap();
+    // The loader takes the path first, and then the library.
+    let loader = make_file(&under(res.root(), Path::new("/lib/ld.so")), b"loader");
+    res.interpreter = with_interp(program.to_str().unwrap(), &loader).interpreter;
+    let dest = base.join("dest");
+    let place = Placement {
+        symlinks: SymlinkMode::CopyAll,
+        at: None,
+        named: None,
+    };
+    let (_, _, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+    let staged = fs::read(under(&dest, &program)).unwrap();
+    assert_eq!(staged, fs::read(&program).unwrap());
+    let told = replaced_start(&res.libs[0].path, "loader", &loader, &program);
+    assert_eq!(starts.warnings().collect::<Vec<_>>(), [told]);
+}
+
+// The link counts as the program that it led to, also if a library replaced that program before.
+#[test]
+fn a_replaced_link_is_compared_with_the_program_itself() {
+    for has_program in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let libs = [(true, "/bin/app"), (true, "/bin/name")];
+        let (res, program) = replaced_fixture(&base, &libs, "/bin/app");
+        let link = base.join("bin/name");
+        std::os::unix::fs::symlink("app", &link).unwrap();
+        let [over_program, over_link] = [0, 1].map(|at| &res.libs[at].path);
+        let same = if has_program { &program } else { over_program };
+        fs::copy(same, over_link).unwrap();
+        let dest = base.join("dest");
+        let place = Placement {
+            symlinks: SymlinkMode::Preserve,
+            at: None,
+            named: Some(&link),
+        };
+        let (_, _, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+        let staged = under(&dest, &link);
+        assert!(!staged.is_symlink());
+        assert_eq!(fs::read(&staged).unwrap(), fs::read(same).unwrap());
+        let mut expected = vec![replaced_start(over_program, "program", &program, &program)];
+        if !has_program {
+            let told = replaced_start(over_link, "link to the program", &program, &link);
+            expected.insert(0, told);
+        }
+        assert_eq!(starts.warnings().collect::<Vec<_>>(), expected);
+    }
+}
+
 // The files of --init, --tz and --ca-certs have fixed places, which can be that of the program.
 #[test]
 fn an_extra_that_replaces_the_program_is_named() {
