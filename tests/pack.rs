@@ -3070,7 +3070,7 @@ fn a_relative_workdir_is_deprecated_and_still_packs() {
                 assert!(out.status.success(), "{case}: {stderr}");
                 assert_eq!(stderr.matches(line).count(), lines, "{case}: {stderr}");
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                assert!(!stdout.contains("3.0"), "{case}: {stdout}");
+                assert!(!stdout.contains("relative --workdir"), "{case}: {stdout}");
                 if sink == "--oci-archive" {
                     let (blobs, manifest) = common::read_oci_archive(&to);
                     let config = common::oci_blob(&blobs, &manifest["config"]["digest"]);
