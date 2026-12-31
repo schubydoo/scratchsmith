@@ -4086,6 +4086,69 @@ fn a_replaced_file_is_listed_and_counted_once() {
     }
 }
 
+// TASK-1157. An NSS module of the root replaces a library from outside it.
+#[test]
+fn an_nss_module_that_replaces_another_library_is_named() {
+    let name = "libresolv.so.2";
+    for same in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let libs = [(false, "/lib/libresolv.so.2")];
+        let (res, program) = replaced_fixture(&base, &libs, "/bin/app");
+        let (library, dest) = (&res.libs[0].path, base.join("dest"));
+        let module = under(res.root(), library);
+        if same {
+            fs::copy(library, &module).unwrap();
+        }
+        stage_files(&program, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let staged = under(&dest, library);
+        assert_eq!(fs::read(&staged).unwrap(), fs::read(library).unwrap());
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), fs::read(&module).unwrap());
+        let told = format!(
+            "the image does not have {}: {} has the same path there, {}, and replaced it. A program \
+             that needs the first one gets the other one",
+            base.join("lib").join(name).display(),
+            module.display(),
+            library.display(),
+        );
+        let expected = if same { vec![] } else { vec![told] };
+        assert_eq!(report.warnings, expected);
+    }
+}
+
+// The same if only a link to the library has the path of the module.
+#[test]
+fn an_nss_module_that_replaces_a_link_to_a_library_is_named() {
+    let name = "libresolv.so.2";
+    for same in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let libs = [(false, "/lib/libresolv-9.so")];
+        let (mut res, program) = replaced_fixture(&base, &libs, "/bin/app");
+        res.libs[0].soname = name.into();
+        let (library, dest) = (&res.libs[0].path, base.join("dest"));
+        let image = library.with_file_name(name);
+        let module = under(res.root(), &image);
+        if same {
+            fs::copy(library, &module).unwrap();
+        }
+        stage_files(&program, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        assert!(under(&dest, &image).is_symlink());
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert!(!under(&dest, &image).is_symlink());
+        let told = format!(
+            "in the image, {} is {}, which replaced a link there to {}. A program that needs the \
+             library of that link gets the other one",
+            image.display(),
+            module.display(),
+            library.display(),
+        );
+        let expected = if same { vec![] } else { vec![told] };
+        assert_eq!(report.warnings, expected);
+    }
+}
+
 // TASK-405. An NSS module that is also a library of the binary (libresolv here) is
 // staged to the same image path as the library, so it copies from the same pin: a
 // same-type file swapped in at the path afterwards does not replace the pinned copy.

@@ -1631,6 +1631,18 @@ fn stage_nss_module(
     // copies from the same pin, or this copy would replace the pinned one
     // (TASK-405). Any other copies from the file just checked, never opened
     // again by name.
+    // Opened by a soname link too, which the copy then replaces.
+    let opened = opened_file(dest, &image);
+    let is_opened = |lib: &&ResolvedLib| {
+        let staged = staged_path(dest, &resolution.image_path(&lib.path), false);
+        opened.is_some() && staged.ok() == opened
+    };
+    let replaced = resolution.libs.iter().rev().find(is_opened);
+    let replaced = replaced.filter(|lib| lib.path != real).map(|lib| {
+        let at = resolution.image_path(&lib.path);
+        let digest = staged_digest(dest, &at);
+        (lib.path.as_path(), at == image, digest)
+    });
     let pin = resolution.pins.get(&real);
     let staged = match pin {
         Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image)?,
@@ -1646,6 +1658,16 @@ fn stage_nss_module(
     // The same check on the copy, so a link swapped in after the first
     // read does not ship (TASK-370).
     check_staged_nss(name, &real, &staged, libc_info)?;
+    if let Some((library, same_place, digest)) = replaced {
+        if differs(dest, digest, &image) {
+            let tell = if same_place {
+                replaced_library
+            } else {
+                replaced_link
+            };
+            report.warnings.push(tell(library, &real, &image));
+        }
+    }
     crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
     report.staged.push(src.to_path_buf());
     Ok(())
@@ -2478,8 +2500,7 @@ fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Re
         let first = first.map(|first| (first, staged_digest(dest, &image)));
         stage_lib(resolution, dest, lib, loader)?;
         if let Some((first, digest)) = first {
-            // On purpose, this warns too if it cannot compare the two.
-            if digest.is_none() || digest != staged_digest(dest, &image) {
+            if differs(dest, digest, &image) {
                 warnings.push(replaced_library(first, &lib.path, &image));
             }
         }
@@ -2493,6 +2514,12 @@ fn staged_digest(dest: &Path, image: &Path) -> Option<[u8; 32]> {
     Some(crate::resolver::sha256(&bytes))
 }
 
+// Whether the file at `image` is not one with the digest `before`. On purpose, also if it cannot
+// compare the two.
+fn differs(dest: &Path, before: Option<[u8; 32]>, image: &Path) -> bool {
+    before.is_none() || before != staged_digest(dest, image)
+}
+
 fn replaced_library(first: &Path, last: &Path, image: &Path) -> String {
     format!(
         "the image does not have {}: {} has the same path there, {}, and replaced it. A program that \
@@ -2500,6 +2527,17 @@ fn replaced_library(first: &Path, last: &Path, image: &Path) -> String {
         printable(first),
         printable(last),
         printable(image)
+    )
+}
+
+// `replaced_library` for a link that led to `first`, which is still at its own path.
+fn replaced_link(first: &Path, last: &Path, image: &Path) -> String {
+    format!(
+        "in the image, {} is {}, which replaced a link there to {}. A program that needs the library of \
+         that link gets the other one",
+        printable(image),
+        printable(last),
+        printable(first)
     )
 }
 
