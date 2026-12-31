@@ -1455,9 +1455,10 @@ With <code>--nss none</code> or <code>--nss dns</code>, the image has no such fi
 <p><code>--user</code> warns when the image runs as root: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an
 empty uid such as <code>:1000</code>. An empty uid, or one of only whitespace, is deprecated, and 3.0
 refuses it. See <a href="../deprecations/#user-empty-uid">Deprecations</a>.</p>
-<p><code>--workdir</code> sets the directory in which the program starts. Give an absolute path. <code>pack</code> does not check that,
-and Docker does not start a container with a relative one. <code>pack</code> only writes the path into the
-image. It does not make the directory, so a <code>--no-build</code> tree does not have it. If the directory is
+<p><code>--workdir</code> sets the directory in which the program starts. Give an absolute path. A relative
+one is deprecated, and 3.0 refuses it, because many container runtimes do not start such an image. See
+<a href="../deprecations/#relative-workdir">Deprecations</a>. <code>pack</code> only writes the path into the image. It does not
+make the directory, so a <code>--no-build</code> tree does not have it. If the directory is
 missing, Docker makes it when the container starts. root then owns it, so the default user cannot
 write there. If the program writes to its working directory, mount one that the user can write to:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--tmpfs<span class="w"> </span>/data:mode<span class="o">=</span><span class="m">1777</span><span class="w"> </span>scratchsmith/app:packed<span class="w">   </span><span class="c1"># empty, and gone after the run</span>
