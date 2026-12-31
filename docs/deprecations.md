@@ -10,7 +10,7 @@ version can break that promise, with two exceptions: a
 | You have | Read |
 |---|---|
 | An upgrade from one 2.x release to a newer one | [Upgrade within 2.x](#upgrade-within-2x) |
-| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes). [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
+| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes), or [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30) if the warning names an exit code. [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
 | A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](reference.md#history-of-the-exit-codes) for a wrong exit `0` that became `1`. For a gate such as `--max-size` or `--scan-fail-on`, also the [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md) |
 | An upgrade from 1.x | [Removed in 2.0.0](#removed-in-200), then the upgrade table |
 
@@ -470,6 +470,19 @@ In 3.0, `hardening.relro` in the JSON report becomes `"none"`. A static glibc pr
 `partial-relro` only as a static PIE: link it with `-static-pie -Wl,-z,relro,-z,now`.
 
 </details>
+
+## An exit code that changes in 3.0
+
+`verify` already refuses the input below and exits `1`, the same code as for an image that is not signed.
+Since 2.10.0 it also prints a warning. 3.0 exits `2`, before any request to the registry.
+
+| Input of `verify` | Write this instead |
+|---|---|
+| An empty `--certificate-identity` or `--certificate-oidc-issuer`, such as from a variable that is not set | [Both values](verifying.md#with-scratchsmith-verify) |
+| A `--certificate-identity-regexp` pattern with a `)` that closes no group, such as `^a)` | `\)` for the character itself, or the missing `(` |
+
+If a script reads the exit code, let it also take `2` as a failure. A pattern that only cosign refuses,
+such as `^a(`, still exits `1` in 3.0.
 
 <a id="tolerances-ending-in-20"></a>
 
