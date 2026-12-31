@@ -139,8 +139,8 @@ deprecation cycle:
 3. It stays for a real window: **at minimum the rest of the current major line.**
 4. It is removed only in the **next major version**, called out in the migration notes.
 
-**Why stderr, never stdout:** stdout is the machine contract (`--format json`, the piped pack
-report). So warnings go to stderr.
+**Why stderr, never stdout:** scripts read stdout (`--format json`, or an archive). So warnings go to
+stderr.
 
 **Defaults are special:** a default value cannot be cleanly "deprecated". **A changed default
 is always a major change.** A notice can come first, but the change still waits for the next major.
@@ -173,8 +173,9 @@ hand what no check sees.
 
 ## Reporting a compatibility regression
 
-If an upgrade within a major version breaks a documented CLI flag, config key, JSON field, Action
-input or output, or exit code, that is a bug. Please
+If an upgrade within a major version breaks anything in
+[the list of stable contracts](#what-is-a-stable-contract-frozen-within-a-major-version), that is a
+bug. Please
 [open an issue](https://github.com/schubydoo/scratchsmith/issues) with the failing invocation
 and the versions involved.
 
