@@ -1365,6 +1365,9 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
   No loader opens such a path.</li>
 <li>For a musl program: a library that its loader can miss. The loader reads <code>$ORIGIN</code> as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.</li>
+<li>For a musl program outside the <code>--sysroot</code> root: that <code>graph</code> searched
+  <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">beside the program last</a>. This comes only if a
+  library of the program is missing or refused in the order in which the loader searches.</li>
 </ul>
 <p>A line that names 3.0 is a <a href="../deprecations/#deprecated-input-shapes">deprecation</a>, and <code>graph</code> prints it on
 standard error too.</p>
@@ -1414,8 +1417,9 @@ or after the subcommand:</p>
 <ul>
 <li>the loader that the program names, and the default directories that it searches</li>
 <li>the directories that an object searches, at most the first 64, and only the start of a path of
-  more than 4,096 bytes. For a musl program outside the <code>--sysroot</code> root, also those beside it that
-  <code>graph</code> searches last, again at most 64</li>
+  more than 4,096 bytes. For a musl program outside the <code>--sysroot</code> root, also the paths under the
+  root that <code>graph</code> searches last for its <code>$ORIGIN</code> entries, or those beside the program if the search
+  starts again, again at most 64</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded</li>
 <li>with <code>--sysroot</code>: that a file outside the root is not taken</li>
@@ -1423,6 +1427,8 @@ or after the subcommand:</p>
   takes the <code>--include</code> libraries together with the program</li>
 <li>for a glibc program: that a library is missing or refused, so that the search starts again with
   <a href="../architecture/#resolve">the copies that an older release took</a></li>
+<li>for a musl program outside the <code>--sysroot</code> root: that a library is missing or refused, so that the search
+  starts again in <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">the order of 2.9.4</a></li>
 <li>for <code>pack</code>: the binary, interpreter, libraries and name-service files it stages</li>
 <li>for <code>pack</code> with <code>--add-binary</code>: that a search for a library as one program opens it starts. The
   image does not always get what such a search finds.</li>
