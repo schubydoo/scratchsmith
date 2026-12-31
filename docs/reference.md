@@ -668,17 +668,18 @@ anonymous access and the plain HTTP rule.
 - Token exchange: if the token host sends nothing for 60 seconds, the token exchange for a login
   fails. So does the request for an anonymous token at a token server on another host, except at Docker
   Hub.
-- Registry requests: there is no limit in 2.x. A slow upload of a large layer is not cut off. A registry
-  that accepts the connection and then sends nothing keeps the command waiting. The one exception is
+- Registry requests: 2.x has no limit on the time of a whole request, so a large layer can take long. A
+  registry that takes a request and never answers keeps the command waiting. The one exception is
   the first request with a stored login: after 60 seconds without an answer, the command fails.
 - Silent registry: except for that first request with a stored login and the token exchanges above, when a
   request has moved no data in either direction for 60 seconds, a warning names the server that is
   silent. The command goes on waiting, and its exit code does not change. If the same request stays
   silent, the warning comes again after 2, 4 and 8 minutes, and so on. After 30 minutes, one more warning
   says that [3.0 ends such a request](deprecations.md#stalled-registry-request) with exit code `1`. To stop,
-  press Ctrl-C. Any data starts the time again, so a slow transfer that still moves gives no warning. On a
-  very slow connection, the end of an upload can give one, because scratchsmith does not see the data that
-  the system still has to send.
+  press Ctrl-C. The time starts again when the system takes more of the upload, or when a part of the
+  answer comes. scratchsmith does not see what the system still has to send, and a layer goes up in many
+  requests of 4 MiB. So on a slow connection, an upload that still moves can give the 60-second warning
+  several times.
 
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
 config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.
