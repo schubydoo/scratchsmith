@@ -8,15 +8,15 @@
 #![allow(clippy::disallowed_methods)]
 
 use scratchsmith::pack::PackOptions;
-use scratchsmith::resolver::{read_elf_info, resolve, Sysroot};
+use scratchsmith::resolver::{host_machine, read_elf_info, resolve, Sysroot};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
-    cc, cc_available, fake_tools, glibc_fixture, musl_gcc, pack_rootfs, skip_optional,
-    skip_required, tool_available, walk_contains, write_program,
+    big_endian, cc, cc_available, dso_bytes, fake_tools, glibc_fixture, musl_gcc, pack_rootfs,
+    skip_optional, skip_required, tool_available, walk_contains, write_program,
 };
 
 // Build `dir/<lib>` with `foo()`, and `dir/<app>`, which needs it and exits 0 when `foo()` returns
@@ -5891,6 +5891,45 @@ fn a_smoke_run_names_3_0_for_a_program_that_cannot_start() {
     }
 }
 
+// TASK-1146. The second program leads the added library to a copy of another byte order. Up to 2.9.5 both
+// copies ship with no warning, and the notice takes none away.
+#[test]
+fn a_musl_image_keeps_a_library_of_another_byte_order_that_a_second_program_finds() {
+    if !can_build_for("musl") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().canonicalize().unwrap();
+    let main = "int main(void){return 0;}";
+    let at = |sub: &str| format!("{}/{sub}", dir.display());
+    build_object("musl", dir, "p/libz9.so", "int z(void){return 0;}", &[], "");
+    let calls_z = "int z(void);int l(void){return z();}";
+    build_object("musl", dir, "libl.so", calls_z, &["p/libz9.so"], "");
+    let source = at("main.c");
+    std::fs::write(&source, main).unwrap();
+    for (name, search) in [("one", "p"), ("two", "q")] {
+        let rpath = format!("-Wl,--disable-new-dtags,-rpath,{}", at(search));
+        build_for("musl", &["-o", &at(name), &source, &rpath]);
+    }
+    let big = big_endian(dso_bytes(host_machine(), [], vec![0]));
+    std::fs::create_dir_all(dir.join("q")).unwrap();
+    std::fs::write(dir.join("q/libz9.so"), &big).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let (two, lib) = (format!("{}:/two", at("two")), at("libl.so"));
+    let args = ["-n", "-o", "out", "--add-binary", &two];
+    let args = [&args[..], &["--add-binary", &lib, "one"]].concat();
+    let (_, named) = reported_and_named_3_0(dir, &path, &args);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(
+        named[0].contains("so musl will not load it and the program cannot open it"),
+        "{named:?}"
+    );
+    let out = dir.join("out");
+    let in_image = |sub: &str| out.join(at(sub).trim_start_matches('/'));
+    assert!(std::fs::read(in_image("q/libz9.so")).unwrap() == big);
+    assert!(in_image("p/libz9.so").exists());
+}
+
 // TASK-950. 3.0 refuses each of these packs for a reason that has its own line. The report also says that
 // the program cannot start, and the smoke-run adds no second line for that.
 #[test]
@@ -5955,10 +5994,11 @@ fn a_smoke_run_names_3_0_once_for_one_cause() {
     );
 
     // The search path leads to the library over a link that the image does not have. In the first
-    // directory the library is of another architecture. The name of the second one holds a line break,
+    // two directories the library is of another architecture or byte order. The name of the third one holds a line break,
     // so the image's list leaves it out.
     for (case, real, name, says) in [
         ("arch", "far/y.so", "x.so", "3.0 will refuse the library"),
+        ("order", "far/y.so", "x.so", "is a big-endian "),
         (
             "break",
             "a\nb/libx.so",
@@ -5978,6 +6018,9 @@ fn a_smoke_run_names_3_0_once_for_one_cause() {
             // e_machine is the little-endian u16 at offset 18 of the ELF header.
             bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
             std::fs::write(&real, bytes).unwrap();
+        }
+        if case == "order" {
+            std::fs::write(&real, big_endian(dso_bytes(host_machine(), [], vec![0]))).unwrap();
         }
         let app = dir.join("app");
         check(&["--smoke", app.to_str().unwrap()], says);

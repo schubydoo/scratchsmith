@@ -4,13 +4,13 @@
 
 use super::glibc::not_all_found;
 use super::{
-    arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
-    load_interpreter, loaded_at_start, locate, lookups_max, names_of, names_token, open_dir,
-    open_flags_in, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
-    slash_warnings, started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo, Folders,
-    GoblinSource, Hit, Libc, Line, LinkInfoSource, OnceSource, Order, RealDir, Resolution,
-    ResolvedLib, RpathView, StartFile, Sysroot, WalkItem, Way, OTHER_ARCH, REFUSED_LIBRARY,
+    arch_label, build_include_hint, canonical_in, dirs_for_display, exists_in, find_lib,
+    from_build, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
+    load_interpreter, loaded_at_start, locate, lookups_max, mismatch, names_of, names_token,
+    note_slashes, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
+    refuse_unless_regular, reroot, started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo,
+    Folders, GoblinSource, Hit, Libc, Line, LinkInfoSource, OnceSource, Order, RealDir, Resolution,
+    ResolvedLib, RpathView, StartFile, Sysroot, WalkItem, Way, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -1258,7 +1258,10 @@ fn walk_musl(
 // plugin can lead to a library before the program's own needs do.
 struct Misfit {
     real: PathBuf,
-    same_class: bool,
+    // Of the `Mismatch`.
+    about: &'static str,
+    // Whether musl reads the headers right: one class and one byte order.
+    same_layout: bool,
     found: String,
     advice: String,
 }
@@ -1575,7 +1578,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // musl opens the first file of that name and does not skip one of another class or
-    // machine (see `arch_warnings`).
+    // machine, or of another byte order (see `arch_warnings`).
     fn find<'o>(&self, object: &'o MuslObject, name: &str) -> Option<(PathBuf, Via<'o>)> {
         let root = self.root();
         if !is_bare(name) {
@@ -1841,9 +1844,12 @@ impl<'a> MuslWalk<'a> {
 
     fn note_misfit(&mut self, name: &str, hit: &Hit, child: Option<&ElfInfo>) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
-        if self.taken.contains(&hit.real) || arch_fits(source, root, &hit.real, root_info) {
+        if self.taken.contains(&hit.real) {
             return;
         }
+        let Some(other) = mismatch(source, root, &hit.real, root_info) else {
+            return;
+        };
         let (how, place) = if is_bare(name) {
             (
                 "the first file of that name on the search path",
@@ -1852,23 +1858,26 @@ impl<'a> MuslWalk<'a> {
         } else {
             ("named by path", "at that path")
         };
-        let ours = arch_label(root_info.is_64, root_info.machine);
+        let same_layout =
+            |c: &ElfInfo| (c.is_64, c.big_endian) == (root_info.is_64, root_info.big_endian);
         self.misfits.push(Misfit {
             real: hit.real.clone(),
-            same_class: child.is_some_and(|c| c.is_64 == root_info.is_64),
+            about: other.about,
+            same_layout: child.is_some_and(same_layout),
             found: format!(
-                "`{}` resolved to {}, {how}, which is a {} library. {} is {ours}",
+                "`{}` resolved to {}, {how}, which is a {} library. {} is {}",
                 escape_for_display(name),
                 printable(&hit.found),
-                arch_of(source, root, &hit.real),
+                other.theirs,
                 printable(self.root_path),
+                other.ours,
             ),
-            advice: format!("Put a {ours} copy {place}."),
+            advice: format!("Put a {} copy {place}.", other.fitting),
         });
     }
 
     // The warning for each library of another arch. musl misreads the headers of one of another
-    // class, and so refuses it. It never reads `e_machine`, so one of the same class can be
+    // class or byte order, and so refuses it. It never reads `e_machine`, so one of the same class can be
     // refused, crash as it loads, or load and crash when called. Measured with musl 1.2.5 and
     // 1.2.6 on Alpine 3.21 and 3.25. It says "the program", not "the image", as the root can be an
     // `--add-binary` program.
@@ -1885,7 +1894,7 @@ impl<'a> MuslWalk<'a> {
         };
         let warning = |misfit: &Misfit| {
             let at_start = at_start.contains(misfit.real.as_path());
-            let effect = match (misfit.same_class, at_start) {
+            let effect = match (misfit.same_layout, at_start) {
                 (false, true) => ", so musl will not load it and the program cannot start",
                 (false, false) => ", so musl will not load it and the program cannot open it",
                 (true, true) => {
@@ -1897,13 +1906,13 @@ impl<'a> MuslWalk<'a> {
                      open it, or crash"
                 }
             };
-            format!(
+            let text = format!(
                 "{}{effect}. {REFUSED_LIBRARY} {}",
                 misfit.found, misfit.advice
-            )
+            );
+            Line::new(misfit.about, text)
         };
-        let warnings = self.misfits.iter().map(warning);
-        warnings.map(|text| Line::new(OTHER_ARCH, text)).collect()
+        self.misfits.iter().map(warning).collect()
     }
 
     fn finish(mut self) -> (Resolution, MuslLoaded) {
@@ -1923,8 +1932,7 @@ impl<'a> MuslWalk<'a> {
         self.resolution
             .deprecated
             .clone_from(&self.resolution.arch_warnings);
-        let warnings = slash_warnings(&self.resolution);
-        self.resolution.arch_warnings.extend(warnings);
+        note_slashes(&mut self.resolution);
         self.resolution.musl = Some(self.search);
         (self.resolution, self.loaded)
     }

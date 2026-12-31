@@ -148,10 +148,11 @@ fn resolve_tini(
         bail!("{} not found", walk.missing_for_display());
     }
     let gaps = symbol_version_warnings(&[(Path::new(TINI), &tini)], &walk);
-    let warnings = walk.arch_warnings.iter().map(|warning| &**warning);
+    let warnings = walk.warnings_of_295().map(|warning| &**warning);
     if let Some(why) = warnings.chain(gaps.iter().map(|gap| &**gap)).next() {
         bail!("{why}");
     }
+    walk.print_arch_warnings();
     Ok((tini, walk))
 }
 

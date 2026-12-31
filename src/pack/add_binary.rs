@@ -121,6 +121,14 @@ pub(super) fn add_binary_libs(
     let mut starts = Vec::new();
     for ((add, (start, _)), ((needs_host_dir, mut theirs), _)) in added.iter().zip(files).zip(walks)
     {
+        let info = &start.object.info;
+        let shown = display::printable(&add.src);
+        let misfit = resolver::added_misfit(&shown, info, binary, main);
+        if let Some(misfit) = misfit.filter(|_| is_openable(info)) {
+            // Its libraries fit the program, and not this file, so their warnings would blame them.
+            theirs.keep_warnings_of_295();
+            theirs.arch_warnings.push(misfit);
+        }
         let real = &start.path;
         let keeps_place = add.dst.parent() == resolution.image_path(real).parent();
         for edge in &mut theirs.edges {
@@ -874,7 +882,8 @@ impl<'a> Openers<'a> {
         });
         let others: Vec<_> = others.collect();
         // A walk with a warning is one that the program can fail to load.
-        let usable = others.iter().filter(|walk| walk.arch_warnings.is_empty());
+        let usable = others.iter();
+        let usable = usable.filter(|walk| walk.warnings_of_295().next().is_none());
         let mut usable = usable.filter_map(|walk| accept(walk.clone()).ok());
         match first {
             Ok(first) if is_complete => Ok(join(first, usable)),

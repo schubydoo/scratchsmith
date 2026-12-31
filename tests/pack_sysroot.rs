@@ -8,7 +8,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use scratchsmith::pack::PackOptions;
-use scratchsmith::resolver::{resolve, Root, Sysroot};
+use scratchsmith::resolver::{host_machine, resolve, Root, Sysroot};
 use scratchsmith::stager::{AddFile, SymlinkMode};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,9 +16,10 @@ use std::process::Command;
 mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, glibc_fixture, landlock_available,
-    musl_gcc, refuse_system_call, skip_optional, skip_required, small_fixture, small_program,
-    static_cc_available, strip_available, tool_available, with_small_tmpdir, FAKE_SYFT,
+    big_endian, cc, cc_available, dso_bytes, fake_rpm, fake_tools, fake_tools_dir, glibc_fixture,
+    landlock_available, musl_gcc, refuse_system_call, skip_optional, skip_required, small_fixture,
+    small_program, static_cc_available, strip_available, tool_available, with_small_tmpdir,
+    FAKE_SYFT,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -3045,6 +3046,88 @@ fn a_sysroot_pack_warns_past_a_library_of_another_architecture() {
     }
 }
 
+// The lines of standard error that name 3.0 of a pack of `args` against `root`, into `out`.
+fn named_3_0(root: &str, out: &Path, args: &[&str]) -> Vec<String> {
+    let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "--packages", "none", "--sysroot", root, "-o"])
+        .arg(out)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{args:?}: {}", text(&run));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let named = stderr.lines().filter(|line| line.contains("3.0"));
+    named.map(str::to_string).collect()
+}
+
+// TASK-1146. The file ships as before, with one warning, whatever brings it.
+#[test]
+fn a_sysroot_pack_announces_a_library_of_another_byte_order() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let resolution = mirror_libraries(Path::new(bin), &root);
+    let r = root.display().to_string();
+    let (prog, lib) = (root.join("opt/prog"), root.join("opt/libf.so"));
+    link_with(&prog, &lib, "libf.so", "-Wl,-rpath,/opt");
+    let prog = prog.to_str().unwrap();
+    let big = big_endian(dso_bytes(host_machine(), [], vec![0]));
+    let ships = |out: &Path, at: &str| {
+        let staged = std::fs::read(out.join(at.trim_start_matches('/'))).unwrap();
+        assert!(staged == big, "{at}");
+    };
+
+    let out = base.join("added");
+    let plugin = root.join("srv/plugin.so");
+    std::fs::create_dir_all(root.join("srv")).unwrap();
+    // It needs libc, which fits the program and not the plugin. No line blames libc.
+    let needs_libc = dso_bytes(host_machine(), [(1, 1)], b"\0libc.so.6\0".to_vec());
+    std::fs::write(&plugin, big_endian(needs_libc)).unwrap();
+    let add = format!("{}:/srv/plugin.so", plugin.display());
+    let named = named_3_0(&r, &out, &["--add-binary", &add, prog]);
+    let [said] = &named[..] else {
+        panic!("{named:?}");
+    };
+    let head = format!(
+        "warning: --add-binary {} is a big-endian 64-bit ",
+        plugin.display()
+    );
+    assert!(said.starts_with(&head), "{said}");
+    assert!(out.join("srv/plugin.so").exists());
+
+    let modules = resolution.image_path(&libc_dir(&resolution));
+    let module = modules.join("libnss_files.so.2").display().to_string();
+    let in_root = root.join(module.trim_start_matches('/'));
+    let _ = std::fs::remove_file(&in_root);
+    std::fs::write(&in_root, &big).unwrap();
+    let out = base.join("nss");
+    let named = named_3_0(&r, &out, &["--nss", "files", prog]);
+    let want = "warning: the NSS module `libnss_files.so.2` beside libc is a big-endian library. libc is \
+                little-endian, so the loader will not load it and the program cannot open it. This is \
+                deprecated, and 3.0 will refuse the library. Put glibc's own module there, or leave it \
+                out with `--nss`";
+    assert_eq!(named, [want]);
+    ships(&out, &module);
+
+    std::fs::write(&lib, &big).unwrap();
+    let out = base.join("needed");
+    let named = named_3_0(&r, &out, &["--nss", "none", prog]);
+    let [said] = &named[..] else {
+        panic!("{named:?}");
+    };
+    let effect =
+        "is little-endian, so the loader will not load it and the program cannot start. This is \
+                  deprecated, and 3.0 will refuse the library. ";
+    assert!(said.contains(effect), "{said}");
+    ships(&out, "/opt/libf.so");
+}
+
 // A search path of 1 MiB can expand to gigabytes. Neither the search nor the check of the image holds
 // more than a little of that.
 #[test]
@@ -5020,6 +5103,25 @@ fn init_names_an_unusable_tmpdir() {
         "{said}"
     );
     assert!(!root.base.join("out/opt").exists());
+}
+
+// TASK-1146. Up to 2.9.5 `pack` added such a library with no warning.
+#[test]
+fn init_adds_a_library_of_another_byte_order_with_a_warning() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let big = big_endian(dso_bytes(host_machine(), [], vec![0]));
+    std::fs::write(root.at("opt/own/libown.so.1"), &big).unwrap();
+    let out = root.base.join("out");
+    let args = ["--init", &root.at("app/prog")];
+    let named = named_3_0(&root.at(""), &out, &args);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(
+        named[0].contains("which is a big-endian 64-bit "),
+        "{named:?}"
+    );
+    assert!(std::fs::read(out.join("opt/own/libown.so.1")).unwrap() == big);
 }
 
 // TASK-706. The warning stays, with the reason, and the pack still works.

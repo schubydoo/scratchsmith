@@ -1799,7 +1799,10 @@ fn stage_nss_module(
         ));
         return Ok(());
     };
-    let checked = check_nss_module(name, &real, &file, libc_info)?;
+    let (checked, info) = check_nss_module(name, &real, &file, libc_info)?;
+    if let Some(warning) = crate::resolver::nss_misfit(name, &info, libc_info) {
+        crate::stderr::once(format_args!("warning: {warning}"));
+    }
     (hooks.after_check)(&real);
     let image = resolution.image_path(src);
     // Before glibc 2.34, `libresolv.so.2` is a link to `libresolv-2.27.so`. If that is a library of the
@@ -2308,14 +2311,14 @@ fn nss_changed(real: &Path) -> String {
 // The module must be a regular file and a shared object of libc's class and machine, the
 // only file glibc's `dlopen` loads there.
 // Returns the SHA-256 of the bytes it checked, which the copy must match when the resolver did
-// not hold the module open.
+// not hold the module open, and what it read.
 // `file` is `real`, open. Nothing here opens a path.
 fn check_nss_module(
     name: &str,
     real: &Path,
     file: &std::fs::File,
     libc: &crate::resolver::ElfInfo,
-) -> Result<[u8; 32]> {
+) -> Result<([u8; 32], crate::resolver::ElfInfo)> {
     use std::io::Read;
     let refuse = |what: &str| {
         anyhow::anyhow!(
@@ -2361,7 +2364,7 @@ fn check_nss_module(
             "that file is built for another ELF class or machine than libc",
         ));
     }
-    Ok(crate::resolver::sha256(&bytes))
+    Ok((crate::resolver::sha256(&bytes), info))
 }
 
 // File placement only — no ld.so.cache — so the copy and symlink logic is testable

@@ -807,15 +807,14 @@ impl<'a> Search<'a> {
     // another architecture (`Resolution::arch_warnings`), or one in a directory that the image's
     // ld.so.conf leaves out (`stager::left_out_warnings`).
     fn is_refused(&self, from: &Path, to: &Path, staged: &Path) -> bool {
-        let arch = |real: &Path| {
-            let info = self.loads.objects.get(real)?;
-            Some((info.is_64, info.machine))
+        let own = self.loads.objects.get(&self.loads.files[0].0);
+        let is_foreign = |real: &Path| {
+            let info = self.loads.objects.get(real);
+            info.is_some_and(|info| own.is_none_or(|own| !info.fits(own)))
         };
-        let own = arch(&self.loads.files[0].0);
-        let is_foreign = |real| arch(real).is_some_and(|arch| Some(arch) != own);
         let dir = staged.parent().unwrap_or(staged).as_os_str();
         let left_out = dir.as_bytes().contains(&b'\n')
-            && own.is_some_and(|(_, machine)| machine == resolver::host_machine());
+            && own.is_some_and(|own| own.machine == resolver::host_machine());
         left_out || is_foreign(from) || is_foreign(to)
     }
 
