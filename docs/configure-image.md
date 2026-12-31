@@ -518,8 +518,9 @@ that path.
 
 A scratch image carries no locale data, so a glibc program runs in the C locale and `setlocale`
 fails for any other. `--locale` stages one compiled locale at `/usr/lib/locale/<name>`. With no
-`LOCPATH` set, glibc reads exactly that path. `C.UTF-8` needs its data too: with only `--env LANG=C.UTF-8`,
-`setlocale` fails, so add `--locale C.UTF-8`. A musl program needs neither.
+`LOCPATH` set, glibc reads that path, or the one with the short form of the character map, such as `C.utf8`
+for `C.UTF-8`. `C.UTF-8` needs its data too: with only `--env LANG=C.UTF-8`, `setlocale` fails, so add
+`--locale C.UTF-8`, or `--locale C.utf8` if the host has only that directory. A musl program needs neither.
 
 ```sh
 scratchsmith pack --locale en_US.UTF-8 --env LANG=en_US.UTF-8 ./app
@@ -545,7 +546,8 @@ overrides the others. It gives no warning for `C.UTF-8` if its data is in the im
 by `--add-file`, or if you set `LOCPATH`.
 
 The flag repeats, and the `locale` key in `scratchsmith.toml` takes the same list. Locale data counts
-toward `--max-size`. musl does not read these locales, so `--locale` exits `2` for a musl binary.
+toward `--max-size`. musl does not read these locales, so `--locale` exits `2` for a dynamic
+musl binary. A static one has no use for it, but `pack` does not refuse it.
 
 Give a locale name, not a path. These names exit `2` before any build or hook runs: an empty
 name, a name that holds `/`, the names `.` and `..`, and a name given more than once.
@@ -581,7 +583,7 @@ The table shows which lookups work in the image:
   for a Go program, also for a static one.
 - **What DNS does not cover.** A program that connects to an IP address needs no NSS module. A program
   that reaches a host over TLS also needs [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
-- **musl.** musl has no NSS, so `--nss` exits `2` for a musl binary (see
+- **musl.** musl has no NSS, so `--nss` exits `2` for a dynamic musl binary (see
   [Pack a musl binary](platforms.md#pack-a-musl-binary)).
 
 The modules come from the directory of glibc's `libc.so.6`, so they match the staged libc. A

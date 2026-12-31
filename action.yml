@@ -103,7 +103,7 @@ inputs:
       `en_US.UTF-8`). A name, never a path. Needs a prebuilt directory on the runner, or
       `localedef` plus the glibc sources at `/usr/share/i18n`. Staging a locale does not select
       it, so also set `LANG` through `env`. The host `locale-archive` is never copied. glibc
-      only: set for a musl binary, it fails the pack.
+      only: set for a dynamic musl binary, it fails the pack.
     required: false
     default: ""
   symlinks:
@@ -136,7 +136,7 @@ inputs:
     description: >-
       NSS modules to stage for glibc lookups, comma-separated (`files,dns`, or `none`). Fewer
       modules trim CVE surface. Empty keeps the default (`files,dns`). glibc only: set for a
-      musl binary, it fails the pack. A module whose file beside glibc's `libc.so.6` is not a
+      dynamic musl binary, it fails the pack. A module whose file beside glibc's `libc.so.6` is not a
       shared object of libc's ELF class and machine, such as a link to a host file, fails the pack
       with exit `1`. Leave that module out of this list.
     required: false

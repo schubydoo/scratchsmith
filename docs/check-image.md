@@ -102,8 +102,8 @@ Which `lint` gates to use depends on the program:
 | Dynamic, but not Go | `no-pie`, `no-relro`, `no-nx` |
 | Go with cgo | only `no-nx`. Built with `-buildmode=pie`: also `no-pie` and `no-relro` |
 | Go, built with `CGO_ENABLED=0 go build` | only `no-nx`. The program is not PIE and has no RELRO |
-| Static musl PIE, such as a default Rust musl build | `no-pie`, `no-nx` |
-| Other static musl program | only `no-nx` |
+| Static musl PIE, such as a default Rust musl build for x86_64 | `no-pie`, `no-nx` |
+| Other static musl program, such as a default Rust musl build for arm64 | only `no-nx` |
 | Static glibc PIE | `no-pie`, `no-relro`, `no-nx` |
 | Other static glibc program | `no-relro`, `no-nx` |
 
@@ -201,7 +201,7 @@ scratchsmith step. For the gates alone, leave out the `args` line:
 ```
 
 - For a Go program built with `CGO_ENABLED=0`, use only `--fail-on no-nx`. For a static musl program, leave
-  out `--fail-on no-relro`.
+  out `--fail-on no-relro`, and also `--fail-on no-pie` if it is not PIE.
 - The action has no input for `lint` and does not put scratchsmith on the `PATH`, so the job installs it for
   that step.
 - The shell commands of these steps were tested on their own. The whole workflow was not run.
