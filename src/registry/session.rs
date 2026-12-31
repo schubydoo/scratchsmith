@@ -1663,7 +1663,8 @@ fn registry_clients(endpoint: &str, access: Access) -> Result<Clients> {
             access,
             endpoint: endpoint.to_string(),
             renewal: renewal.clone(),
-            silence: (access != Access::PullImage).then(|| Silence::new(silence::LIMIT)),
+            silence: (access != Access::PullImage)
+                .then(|| Silence::new(silence::LIMIT, silence::END)),
         });
         let config = ClientConfig {
             protocol: registry_protocol(endpoint),
