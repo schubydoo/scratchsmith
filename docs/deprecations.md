@@ -479,8 +479,8 @@ floating-point values can be wrong. If the search for a glibc program finds a co
 [if a library is missing or refused without it](architecture.md#resolve).
 
 `pack` also warns of such a program or library from `--add-binary`, of such a tini from `--init`, and of
-such an NSS module beside libc. A static program or tini loads no library, so its float type does not count,
-and neither does that of an added program or tini if the packed program is static.
+such an NSS module beside libc. For an added program or a tini, the float type
+counts only if both it and the packed program are dynamic.
 
 </details>
 

@@ -248,8 +248,9 @@ One image has one loader. The pack fails when the added file:
 - is a shared library that loads the other libc
 - is not an ELF. Add such a file with `--add-file`.
 
-For a file of [another byte order or, unless one of the two is a static program, ARM float
-type](deprecations.md#library-of-another-byte-order), `pack` only warns, and 3.0 refuses it.
+If `pack` warns that the file has
+[another byte order or ARM float type](deprecations.md#library-of-another-byte-order) than the program, 3.0
+refuses it.
 
 A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
 
