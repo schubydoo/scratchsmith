@@ -621,7 +621,8 @@ jobs:
           echo "args input wired"
       # Until 3.0, the split of args expands file name patterns, with a warning. A later step cannot
       # read the log of a `uses:` step, so this runs the script of the Pack step, with a stand-in for the CLI
-      # that records its arguments. So it does not depend on the released CLI.
+      # that records its arguments. So it does not depend on the released CLI. The script writes its outputs
+      # to this step, which has no `id`, so nothing reads them.
       - name: Warn when args expands a file name pattern
         run: |
           set -euo pipefail
@@ -644,8 +645,6 @@ jobs:
           mapfile -t inputs < <(sed -nE 's/^        (IN_[A-Z_]+): .*/\1=/p' action.yml)
           cd "$work/files"
           touch -- 'one two.so' $'line\n::error::injected.so' -dash.so ::error::injected.so b1 'q?' .hidden
-          # safe-output: no write here. The script gets a file of its own in place of the runner's.
-          export GITHUB_OUTPUT="$work/output"
           # check <case> <warns|silent> <args> [the arguments that the CLI must get]
           # `opts` holds options for the shell, which must be the same after the script.
           opts=()
