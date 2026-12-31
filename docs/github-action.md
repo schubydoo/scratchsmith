@@ -251,7 +251,12 @@ action-specific:
   [Push to GHCR and sign](#push-to-ghcr-and-sign). The action handles `args` this way:
     - It splits the value on whitespace and appends the parts to the command.
     - Quotes are not honoured, so a value cannot hold a space.
-    - An unquoted `*` or `?` expands against the workspace.
+    - A part with `*`, `?` or `[...]` is a file name pattern. If it matches files, it expands to their
+      names, and a relative pattern starts at the workspace. Quotes are part of the pattern: `"*.toml"`
+      matches only a name with the quotes in it. The expansion is deprecated since v2.10.0 of the
+      action, which warns about it: 3.0 passes the pattern as written. Write the file names themselves.
+      For a name with a space, use the input of the flag, such as `add-file`. A pattern that matches
+      nothing is passed as written already.
 
 <a id="empty-image"></a>
 
@@ -321,7 +326,7 @@ the `packages` input to `none`.
 | `deny` | | If a listed library ships, the pack fails. One per line. See [Check the image](check-image.md#gate-on-libraries). A match on the file name and each soname of a library, and on a library that you add with `add-binary` itself, needs scratchsmith v2.6.0 or later. |
 | `require` | | If a listed library does not ship, the pack fails. One per line. See [Check the image](check-image.md#gate-on-libraries). |
 | `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not with `output`. See [the rules](#push). |
-| `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended. See [the rules](#args). A `--config` file passed here runs its `[hooks]` commands on the runner. |
+| `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended. A file name pattern that expands is deprecated. See [the rules](#args). A `--config` file passed here runs its `[hooks]` commands on the runner. |
 
 Only if you use your own Sigstore mirror:
 
