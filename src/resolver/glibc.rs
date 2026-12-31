@@ -16,15 +16,15 @@
 #[cfg(test)]
 use super::tests;
 use super::{
-    arch_fits, arch_label, arch_of, at_origin, build_include_hint, canonical_in, cpu_copy_hints,
-    cpu_copy_note, cut_for_display, dirs_for_display, exists_in, expand_tokens, expanded_names,
-    find_fitting, find_lib, from_build, hwcaps_hints, hwcaps_note, is_bare, is_dso, is_host,
-    keep_new, last_list, lib_values, load_interpreter, loaded_at_start, loader_takes,
-    names_platform, names_token, push_unique, real_in, refuse_unless_library,
-    refuse_unless_regular, search_entries, slash_warnings, surely_lacks, walk_real, DepEdge,
-    ElfInfo, Entries, Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line,
-    LinkInfoSource, Order, Origin, Resolution, ResolvedLib, RpathLink, RpathView, SearchDir,
-    SearchPath, Sysroot, WalkItem, Way, Which, GLIBC_HWCAPS, OTHER_ARCH, PATH_MAX, REFUSED_LIBRARY,
+    arch_fits, at_origin, build_include_hint, canonical_in, cpu_copy_hints, cpu_copy_note,
+    cut_for_display, dirs_for_display, exists_in, expand_tokens, expanded_names, find_fitting,
+    find_lib, float_effect, from_build, hwcaps_hints, hwcaps_note, is_bare, is_dso, is_host,
+    keep_new, last_list, lib_values, load_interpreter, loaded_at_start, loader_takes, mismatch,
+    names_platform, names_token, note_slashes, push_unique, real_in, refuse_unless_library,
+    refuse_unless_regular, search_entries, surely_lacks, walk_real, DepEdge, ElfInfo, Entries,
+    Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line, LinkInfoSource, Order,
+    Origin, Resolution, ResolvedLib, RpathLink, RpathView, SearchDir, SearchPath, Sysroot,
+    WalkItem, Way, Which, GLIBC_HWCAPS, PATH_MAX, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use crate::ldcache::cached_name;
@@ -597,10 +597,13 @@ struct GlibcWalk<'a> {
     default_dirs: OnceCell<Vec<(PathBuf, Option<std::rc::Rc<Path>>)>>,
 }
 
-// A library of another arch, with its warning less the effect, which waits for the whole walk: a
-// plugin can lead to a library before the program's own needs do.
+// A library of another arch, byte order or ARM float type, with its warning less the effect, which waits
+// for the whole walk: a plugin can lead to a library before the program's own needs do.
 struct GlibcMisfit {
     real: PathBuf,
+    // Of the `Mismatch`.
+    about: &'static str,
+    float: bool,
     found: String,
     advice: String,
 }
@@ -1321,8 +1324,7 @@ impl<'a> GlibcWalk<'a> {
         // open_verify), so a 32-bit copy early on the path does not hide the right one.
         // When every copy is of another arch, the first stays the pick, as before, and a
         // warning says the image cannot load it: refusing would fail a pack that passes.
-        // A copy of another byte order or ARM float type is skipped too, but with no warning unless
-        // `Rules::Of293` or `Rules::Of292` keeps it.
+        // A copy of another byte order or ARM float type is skipped too.
         let has_arch = |path: &Path| arch_fits(source, root, path, root_info);
         let fits = |path: &Path| {
             if rules >= Rules::Of292 {
@@ -1592,13 +1594,14 @@ impl<'a> GlibcWalk<'a> {
         })
     }
 
-    // A warning when the pick is of another arch, which the loader will not load. What that costs
-    // waits for the end of the walk (`arch_warnings`).
+    // A warning when the pick is of another arch, byte order or ARM float type. What that costs waits for
+    // the end of the walk (`arch_warnings`).
     fn note_misfit(&mut self, soname: &str, (matched, kept): (bool, bool), hit: Option<&Hit>) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
-        let Some(Hit { real, found: path }) =
-            hit.filter(|hit| !matched && !arch_fits(source, root, &hit.real, root_info))
-        else {
+        let Some(Hit { real, found: path }) = hit.filter(|_| !matched) else {
+            return;
+        };
+        let Some(other) = mismatch(source, root, real, root_info) else {
             return;
         };
         // ld.so searches for no copy of a name with a slash.
@@ -1609,23 +1612,25 @@ impl<'a> GlibcWalk<'a> {
         } else {
             ("named by path", "at that path")
         };
-        let ours = arch_label(root_info.is_64, root_info.machine);
         self.misfits.push(GlibcMisfit {
             real: real.clone(),
+            about: other.about,
+            float: other.float,
             found: format!(
-                "`{}` resolved to {}, {how}, which is a {} library. {} is {ours}",
+                "`{}` resolved to {}, {how}, which is a {} library. {} is {}",
                 escape_for_display(soname),
                 printable(path),
-                arch_of(source, root, real),
+                other.theirs,
                 printable(self.root_path),
+                other.ours,
             ),
-            advice: format!("Put a {ours} copy {place}."),
+            advice: format!("Put a {} copy {place}.", other.fitting),
         });
     }
 
-    // The warning for each library of another arch, which 3.0 refuses. A root with no loader is a
-    // static program, which loads only an `--include` library, or a library that a program opens after
-    // its start, such as an `--add-binary` one. So nothing it needs stops the start.
+    // The warning for each library of another arch, byte order or ARM float type, which 3.0 refuses. A root
+    // with no loader is a static program, which loads only an `--include` library, or a library that a
+    // program opens after its start, such as an `--add-binary` one. So nothing it needs stops the start.
     fn arch_warnings(&self) -> Vec<Line> {
         if self.misfits.is_empty() {
             return Vec::new();
@@ -1642,11 +1647,16 @@ impl<'a> GlibcWalk<'a> {
             } else {
                 "cannot open it"
             };
+            let effect = if misfit.float {
+                float_effect(effect)
+            } else {
+                format!(", so the loader will not load it and the program {effect}")
+            };
             let warning = format!(
-                "{}, so the loader will not load it and the program {effect}. {REFUSED_LIBRARY} {}",
+                "{}{effect}. {REFUSED_LIBRARY} {}",
                 misfit.found, misfit.advice
             );
-            push_unique(&mut warnings, Line::new(OTHER_ARCH, warning));
+            push_unique(&mut warnings, Line::new(misfit.about, warning));
         }
         warnings
     }
@@ -1949,8 +1959,8 @@ impl<'a> GlibcWalk<'a> {
         let mut resolution = self.resolution;
         keep_new(&mut resolution.missing, 0, &mut HashSet::new());
         resolution.deprecated = deprecated;
-        arch_warnings.extend(slash_warnings(&resolution));
         resolution.arch_warnings = arch_warnings;
+        note_slashes(&mut resolution);
         resolution.needs_host_dir = self.gaps.iter().any(|(gap, libs)| {
             gap.kind == GapKind::HostOrigin
                 && gap.owner == self.root_path

@@ -98,7 +98,8 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   warn that the loader will not load it. [3.0 refuses the file](deprecations.md#library-of-another-architecture).
   The search also skips a library of the other byte order or, for a 32-bit ARM binary, of the other float
   type (hard or soft), as the `ld.so` of Debian does. An ARM library that names no float type fits both. If
-  there is no better copy, the skipped file stages with no warning.
+  there is no better copy, the skipped file stages, and `pack` and `graph` warn.
+  [3.0 refuses it](deprecations.md#library-of-another-byte-order).
 
     This choice must not fail a program that an older release packed. So if a library of the binary is missing or
     refused with the better copies, the search starts again with the files that older releases took. The files of
@@ -400,10 +401,11 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
 8. **A glibc libc is not loaded.** musl takes a library that defines `__libc_start_main` and
    `stdin` for its own libc. Scratchsmith fails the pack on a glibc libc in a musl graph, and
    maps a copy of musl's libc to the loader.
-9. **No skip on class or machine.** musl opens the first file of the needed name. It misreads one of
-   another ELF class, and so refuses it. It does not check the machine, so there the program can fail
+9. **No skip on class, machine or byte order.** musl opens the first file of the needed name. It misreads one of
+   another ELF class or byte order, and so refuses it. It does not check the machine, so there the program can fail
    to start, or crash. Scratchsmith takes that file too, and `pack` and `graph` warn.
-   [3.0 refuses it](deprecations.md#library-of-another-architecture).
+   3.0 refuses a library [of another class or machine](deprecations.md#library-of-another-architecture) and
+   one [of another byte order](deprecations.md#library-of-another-byte-order).
 
 </details>
 

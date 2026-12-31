@@ -2410,7 +2410,8 @@ fn the_arch_and_cache_checks_read_through_the_root() {
     let why = cache_miss("libfoo.so.1", &lib, &spy, &root);
     assert!(why.is_some_and(|w| w.contains("libbar.so.1")));
     let spy = RootSpy::new(&root, &[(lib.clone(), elf_32())]);
-    assert_eq!(arch_of(&spy, &root, &lib), "32-bit 386");
+    let other = mismatch(&spy, &root, &lib, &elf(&[], &[], &[], None)).unwrap();
+    assert_eq!(other.theirs, "32-bit 386");
 }
 
 // TASK-563. A cached copy is found and read inside the root, through a link that climbs out.
@@ -6855,7 +6856,7 @@ fn arm(arm_float: u32) -> ElfInfo {
 }
 
 // TASK-1106. Debian's loader skips such a copy, so a good one later on the path loads. With no good
-// one, the pick is the one of 2.9.2, with no warning.
+// one, the pick is the one of 2.9.2, with a warning (TASK-1146).
 #[test]
 fn a_library_of_another_byte_order_or_float_type_is_the_last_choice() {
     const SOFT: u32 = 0x200;
@@ -6865,23 +6866,43 @@ fn a_library_of_another_byte_order_or_float_type_is_the_last_choice() {
         big_endian: true,
         ..x86.clone()
     };
-    for (program, first, second, taken) in [
-        (&x86, &big, Some(&x86), "a"),
-        (&x86, &big, None, "b"),
-        (&x86, &big, Some(&big), "b"),
+    let order = Some(("big-endian 64-bit X86_64", "little-endian"));
+    let soft = Some(("soft-float 32-bit ARM", "hard-float"));
+    let hard = Some(("hard-float 32-bit ARM", "soft-float"));
+    for (program, first, second, taken, warned) in [
+        (&x86, &big, Some(&x86), "a", None),
+        (&x86, &big, None, "b", order),
+        (&x86, &big, Some(&big), "b", order),
         // The first copy of the right machine, as before.
-        (&x86, &elf_32(), Some(&big), "a"),
-        (&arm(HARD), &arm(SOFT), Some(&arm(HARD)), "a"),
-        (&arm(SOFT), &arm(HARD), Some(&arm(SOFT)), "a"),
-        (&arm(HARD), &arm(SOFT), None, "b"),
-        (&arm(HARD), &arm(0), Some(&arm(HARD)), "b"),
-        (&arm(SOFT), &arm(0), Some(&arm(SOFT)), "b"),
-        (&arm(0), &arm(SOFT), Some(&arm(HARD)), "b"),
+        (&x86, &elf_32(), Some(&big), "a", order),
+        (&arm(HARD), &arm(SOFT), Some(&arm(HARD)), "a", None),
+        (&arm(SOFT), &arm(HARD), Some(&arm(SOFT)), "a", None),
+        (&arm(HARD), &arm(SOFT), None, "b", soft),
+        (&arm(SOFT), &arm(HARD), None, "b", hard),
+        (&arm(HARD), &arm(0), Some(&arm(HARD)), "b", None),
+        (&arm(SOFT), &arm(0), Some(&arm(SOFT)), "b", None),
+        (&arm(0), &arm(SOFT), Some(&arm(HARD)), "b", None),
     ] {
         let mut copies = vec![("b", first.clone())];
         copies.extend(second.map(|info| ("a", info.clone())));
-        let got = copy_taken(program, &["/b:/a"], &copies);
-        assert_eq!(got, (taken.into(), vec![]), "{first:?} {second:?}");
+        let (got, warnings) = copy_taken(program, &["/b:/a"], &copies);
+        assert_eq!(got, taken, "{first:?} {second:?}");
+        assert_eq!(
+            warnings.len(),
+            usize::from(warned.is_some()),
+            "{warnings:?}"
+        );
+        for (warning, (theirs, ours)) in warnings.iter().zip(warned) {
+            let is = format!("which is a {theirs} library. ");
+            assert!(warning.contains(&is), "{warning}");
+            assert!(warning.contains(&format!(" is {ours}")), "{warning}");
+            let float = warning.contains(
+                ". The loader of Debian and Ubuntu will not load it, and the program cannot open it. \
+                 Another loader can load it, and then the program can get wrong floating-point values. \
+                 This is deprecated, and 3.0 will refuse the library. Put a ",
+            );
+            assert_eq!(float, ours.ends_with("float"), "{warning}");
+        }
     }
 }
 
@@ -6961,10 +6982,11 @@ fn the_copy_of_292_stays_if_the_fitting_one_lacks_a_library() {
         let copies = [(first, skipped.clone()), (second, fitting.clone())];
         let (taken, warnings) = copy_taken(&x86, runpaths, &copies);
         assert_eq!(taken, first, "{warnings:?}");
-        // The one of another CPU has its deprecation warning, as in 2.9.2.
+        // Each kind has its deprecation warning.
         let (old, kept): (Vec<_>, Vec<_>) = warnings.iter().partition(|w| w.contains("3.0"));
-        assert_eq!(old.len(), usize::from(cpu), "{warnings:?}");
-        assert!(old.iter().all(|w| w.contains("a copy on the search path")));
+        assert_eq!(old.len(), 1, "{warnings:?}");
+        assert!(old[0].contains("a copy on the search path"));
+        assert_eq!(old[0].contains("big-endian"), !cpu, "{warnings:?}");
         let [kept] = &kept[..] else {
             panic!("{warnings:?}");
         };
@@ -7019,7 +7041,9 @@ fn one_warning_names_each_copy_of_292_that_stays() {
         exe.display(),
         copies.join(", "),
     );
-    assert_eq!(res.arch_warnings, [expected]);
+    let (named, kept) = res.arch_warnings.split_at(2);
+    assert_eq!(named, res.deprecated);
+    assert_eq!(kept, [expected]);
 }
 
 // TASK-1153. A crafted program can have any number of both.
@@ -7048,9 +7072,10 @@ fn the_warning_about_kept_copies_names_a_few() {
             touch(file);
         }
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
-        let [warning] = &res.arch_warnings[..] else {
-            panic!("{:?}", res.arch_warnings);
-        };
+        // After those that name 3.0.
+        let (warning, misfits) = res.arch_warnings.split_last().unwrap();
+        assert_eq!(misfits.len(), count);
+        assert_eq!(misfits, res.deprecated);
         assert_eq!(
             warning.matches("the loader goes on to").count(),
             PASSED_SHOWN
@@ -7318,14 +7343,18 @@ fn a_name_that_ends_in_a_slash_warns_in_a_root() {
             "the loader path `/lib/ld.so/` ends in `/` after a file, so the kernel cannot open it and \
              the program cannot start"
         } else {
-            "after a file, so the loader cannot open the library"
+            "after a file, so the loader cannot open the library. This is deprecated, and 3.0 will \
+             refuse such a name. Link it with"
         };
         assert!(warning.contains(effect), "{warning}");
-        // Not a deprecation.
-        assert!(
-            res.deprecated.is_empty() && !warning.contains("3.0"),
-            "{res:?}"
-        );
+        // The loader path is no deprecation (TASK-1094).
+        let deprecated: &[Line] = if loader_warns {
+            &[]
+        } else {
+            &res.arch_warnings
+        };
+        assert_eq!(res.deprecated, deprecated);
+        assert_eq!(warning.contains("3.0"), !loader_warns, "{warning}");
     }
     for interp in ["/lib/ld.so", musl] {
         let res = warnings_for_slashes(interp, &["/opt/libx.so"]);
@@ -7529,7 +7558,17 @@ const WRONG_ARCH_CASES: [WrongArchCase; 9] = [
 #[test]
 fn a_wrong_arch_library_warns_by_who_needs_it_and_how_it_is_named() {
     for case in WRONG_ARCH_CASES {
-        for (info, arch) in [(elf_32(), "32-bit 386"), (elf_aarch64(), "64-bit AARCH64")] {
+        let big = ElfInfo {
+            big_endian: true,
+            ..elf(&[], &[], &[], None)
+        };
+        let ours = "64-bit X86_64";
+        let little = "little-endian 64-bit X86_64";
+        for (info, arch, ours, fitting) in [
+            (elf_32(), "32-bit 386", ours, ours),
+            (elf_aarch64(), "64-bit AARCH64", ours, ours),
+            (big, "big-endian 64-bit X86_64", "little-endian", little),
+        ] {
             let tmp = tempfile::tempdir().unwrap();
             let root = &canonical(tmp.path());
             let at = |path: &str| root.join(path.trim_start_matches('/'));
@@ -7558,9 +7597,9 @@ fn a_wrong_arch_library_warns_by_who_needs_it_and_how_it_is_named() {
                 ("the only copy found", "on the search path")
             };
             let want = format!(
-                "`{}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit X86_64, so \
+                "`{}` resolved to {}, {how}, which is a {arch} library. {} is {ours}, so \
                  the loader will not load it and the program {}. This is deprecated, and 3.0 will \
-                 refuse the library. Put a 64-bit X86_64 copy {place}.",
+                 refuse the library. Put a {fitting} copy {place}.",
                 case.name,
                 dep.display(),
                 exe.display(),

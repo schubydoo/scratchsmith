@@ -158,6 +158,9 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A library that the program needs to start and that only an `--include` library finds](#start-library-of-an-include) | 2.8.0 | Refused if the program cannot start | A copy in a directory that the loader searches for the object that needs it |
 | [A library that musl's loader can miss](architecture.md#the-search-rules-of-musls-loader), because it reads the search path in another way | 2.8.0 | Fails if musl's own search finds no copy | What the warning says: a short absolute directory in place of `$ORIGIN`, or a shorter path |
 | [A library of another architecture](#library-of-another-architecture) than the program | 2.8.0 | Refused by `pack` and `graph` | A copy for the program's architecture where the warning says |
+| [A library of another byte order, or of the other ARM float type](#library-of-another-byte-order) (hard or soft), than the program. Also a program from `--add-binary` or a tini from `--init` of another byte order or, if it and the program are dynamic, of the other float type | 2.10.0 | Refused by `pack` and `graph` | A copy of the program's byte order and float type where the warning says |
+| [A needed name that ends in `/` or `/.` after a file](#needed-name-that-ends-in-a-slash), such as `/opt/lib/libx.so/`, with `--sysroot` | 2.10.0 | Refused by `pack` and `graph` | The name without that end, in the program or library that the warning names |
+| [An image with a layer entry of tar type `7` or of an unknown type](#layer-entry-of-an-unknown-type), in `unpack` | 2.10.0 | Refused | An image that is built again without that entry |
 | [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection and without that symbol, or no such gate |
 | [A `lint` RELRO gate that a static program without glibc or Android's libc passes](#lint-gate-static-relro), such as a musl one, with `--fail-on no-relro` or `partial-relro` | 2.8.0 | The gate fails | No such gate, or a link that is dynamic or with glibc 2.31 or later. For `partial-relro`, also `-z now`, and a static PIE if static |
 | [An upload to a plain `http` address](#https-registry-http-address) that a registry with `https` names, with `--push` | 2.10.0 | Refused | A registry, or a proxy before it, that names `https` addresses |
@@ -486,6 +489,51 @@ still packs a program that starts, as when the image's `/etc/ld.so.cache` leads 
 The glibc loader does not load such a file. musl can refuse it, crash as it loads it, or load it, and then
 the program crashes when it uses the library. This is also true for a library that only an `--include`
 library or an added file needs. If the program works without that one, you can leave it out.
+
+</details>
+
+<details markdown="1" id="library-of-another-byte-order">
+<summary markdown="block">
+
+### A library of another byte order or ARM float type: the program can fail to start or get wrong values
+
+</summary>
+
+No loader loads a library of another byte order. For a 32-bit ARM program, the loader of Debian and Ubuntu
+also refuses a library of the other float type (hard or soft). Another glibc loader can load it, and then
+floating-point values can be wrong. If the search for a glibc program finds a copy that fits, `pack` and
+`graph` take that one and do not warn. In 2.x, they keep the other one only
+[if a library is missing or refused without it](architecture.md#resolve).
+
+`pack` also warns of such a program or library from `--add-binary`, of such a tini from `--init`, and of
+such an NSS module beside libc. For an added program or a tini, the float type
+counts only if both it and the packed program are dynamic.
+
+</details>
+
+<details markdown="1" id="needed-name-that-ends-in-a-slash">
+<summary markdown="block">
+
+### A needed name that ends in `/` after a file: the loader cannot open the library
+
+</summary>
+
+The kernel opens a path with that end only if it is a directory. With `--sysroot`, `pack` and `graph` find
+the file, so the image holds a library that the program cannot load. Without `--sysroot`, the library is
+already missing.
+
+</details>
+
+<details markdown="1" id="layer-entry-of-an-unknown-type">
+<summary markdown="block">
+
+### A layer entry of an unknown tar type: Docker and podman refuse the image
+
+</summary>
+
+`unpack` writes a plain file for an entry of tar type `7` (a contiguous file) or of an unknown type, so it
+shows an image that Docker and podman do not load. The warning names the first such entry. A whiteout of
+such a type gives no warning, because runtimes read it by its name.
 
 </details>
 

@@ -85,6 +85,14 @@ fn arm_float(machine: u16, flags: u32) -> u32 {
     }
 }
 
+/// How a library differs from a program of the same class and machine.
+pub(super) struct AbiMisfit {
+    pub(super) theirs: &'static str,
+    pub(super) ours: &'static str,
+    /// The ARM float type differs, and not the byte order.
+    pub(super) float: bool,
+}
+
 fn floats_fit(file: u32, program: u32) -> bool {
     file | program != ARM_FLOAT
 }
@@ -163,6 +171,32 @@ impl ElfInfo {
     // neither float flag fits both types (`VALID_FLOAT_ABI`).
     pub(super) fn has_abi_of(&self, program: &ElfInfo) -> bool {
         self.big_endian == program.big_endian && floats_fit(self.arm_float, program.arm_float)
+    }
+
+    /// Both of these: whether glibc's loader takes this library for `program`.
+    pub(crate) fn fits(&self, program: &ElfInfo) -> bool {
+        self.has_arch_of(program) && self.has_abi_of(program)
+    }
+
+    // What differs if not `has_abi_of`.
+    pub(super) fn abi_misfit(&self, program: &ElfInfo) -> Option<AbiMisfit> {
+        if self.has_abi_of(program) {
+            return None;
+        }
+        let float = self.big_endian == program.big_endian;
+        let label = |info: &ElfInfo| match (float, info.big_endian, info.arm_float) {
+            (false, true, _) => "big-endian",
+            (false, false, _) => "little-endian",
+            (true, _, 0x200) => "soft-float",
+            (true, _, 0x400) => "hard-float",
+            // Only a crafted file has both flags.
+            (true, ..) => "mixed-float",
+        };
+        Some(AbiMisfit {
+            theirs: label(self),
+            ours: label(program),
+            float,
+        })
     }
 
     // The name by which the loader knows itself.

@@ -537,7 +537,7 @@ fn a_path_file_in_a_root_over_its_limit_is_an_error() {
     assert_eq!(musl_system_dirs(host, &at).unwrap(), dirs);
 }
 
-// TASK-1106. musl checks neither, so the first copy stays the pick.
+// TASK-1106. musl searches no further, so the first copy stays the pick, with a warning (TASK-1146).
 #[test]
 fn a_library_of_another_byte_order_or_float_type_stays_the_pick() {
     let tmp = tempfile::tempdir().unwrap();
@@ -558,7 +558,11 @@ fn a_library_of_another_byte_order_or_float_type_stays_the_pick() {
     let infos = HashMap::from([(exe.clone(), program), (first.clone(), big)]);
     let res = resolve(&exe, root, infos);
     assert_eq!(path_of(&res, "libx.so"), first);
-    assert!(res.arch_warnings.is_empty(), "{res:?}");
+    let [warning] = &res.arch_warnings[..] else {
+        panic!("{res:?}");
+    };
+    assert!(warning.contains("a big-endian 64-bit X86_64"), "{warning}");
+    assert_eq!(res.deprecated, res.arch_warnings);
 }
 
 #[test]
@@ -1930,10 +1934,20 @@ fn an_included_fifo_is_not_refused_as_a_declared_name() {
 
 const SEARCHED: &str = "the first file of that name on the search path";
 
-// A library of another class and one of another machine, each with its arch and what the warning
-// says when it loads at start, and when only a plugin needs it.
-fn misfits() -> [(ElfInfo, &'static str, &'static str, &'static str); 2] {
+// A library of another class, one of another byte order and one of another machine, each with its arch and
+// what the warning says when it loads at start, and when only a plugin needs it.
+fn misfits() -> [(ElfInfo, &'static str, &'static str, &'static str); 3] {
+    let big = ElfInfo {
+        big_endian: true,
+        ..elf(&[], &[], &[], None)
+    };
     [
+        (
+            big,
+            "big-endian 64-bit X86_64",
+            ", so musl will not load it and the program cannot start",
+            ", so musl will not load it and the program cannot open it",
+        ),
         (
             elf_32(),
             "32-bit 386",
@@ -1964,9 +1978,14 @@ fn arch_warning(
     } else {
         "at that path"
     };
+    let (ours, order) = if arch.starts_with("big-endian") {
+        ("little-endian", "little-endian ")
+    } else {
+        ("64-bit X86_64", "")
+    };
     format!(
-        "`{name}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit X86_64{effect}. \
-         This is deprecated, and 3.0 will refuse the library. Put a 64-bit X86_64 copy {place}.",
+        "`{name}` resolved to {}, {how}, which is a {arch} library. {} is {ours}{effect}. This is \
+         deprecated, and 3.0 will refuse the library. Put a {order}64-bit X86_64 copy {place}.",
         file.display(),
         exe.display()
     )
