@@ -383,7 +383,7 @@ error for each one in the final image, with its path and type. It also warns abo
     - a whiteout in a directory that an earlier whiteout of the layer deletes, such as `d/n/.wh.q` after
       `.wh.d`. The unpacked tree has no such directory, and some container runtimes show it, empty.
 - A layer that some or all container runtimes refuse, although `unpack` reads it. Each warning names the
-  first such entry of the image:
+  first such entry of the image. In a layer that repeats an entry and a whiteout, that is the entry:
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
@@ -401,9 +401,10 @@ error for each one in the final image, with its path and type. It also warns abo
   directory. Podman, and Docker with the classic image store, then show it with the mode `0755` on overlay
   storage. Docker with the containerd image store, and storage without overlay, keep its mode, as `unpack`
   does. `unpack` prints one line for the image, with the first such directory and the number of the others
-  (`at least` that many if it could not check them all), or a line that the image has more such modes than it
-  can check. On overlay storage, those runtimes also make root the owner of such a directory, whatever its
-  mode is, also `0755`. `unpack` does not warn about that, because it applies no owners.
+  (`at least` that many if it could not check them all), or a line that the image has more such modes than
+  [it can check](#the-limits-of-unpack). On overlay storage, podman and Docker with the classic image store
+  also make root the owner of a directory that a later layer uses without an entry for it, also if its mode
+  is `0755`. `unpack` does not warn about that, because it applies no owners.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
@@ -442,8 +443,8 @@ run a refused image until you know who built it, or that the cause of the refusa
   (see [An archive that also holds a `manifest.json` for `docker load`](#an-archive-that-also-holds-a-manifestjson-for-docker-load))
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
-also exits `1`, and its error names the limit. Only the ones for the directories of whiteouts and for
-file capabilities warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
+also exits `1`, and its error names the limit. Only the ones for the directories of whiteouts, for
+file capabilities and for directory modes warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
 honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over
 2050 MiB, or all layers together are over 16 GiB.
 
@@ -548,6 +549,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
 | The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
 | The paths of files with capabilities, 128 bytes for each, and 32 for each capability | 64 MiB |
+| The paths of directories with another mode than `0755`, and 128 bytes for each. Past it, `unpack` checks no more of them, and can warn | 16 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |

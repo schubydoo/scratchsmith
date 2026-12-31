@@ -3470,7 +3470,7 @@ fn a_layer_that_holds_a_path_twice_gets_a_warning() {
             "./",
         ),
         (vec![raw(".wh.a"), raw("./.wh.a")], ".wh.a"),
-        // Overlay storage makes one whiteout of both. Storage without overlay loads this one.
+        // Both are one whiteout to overlay storage, which cannot make it twice. Other storage loads this one.
         (vec![raw(".wh.a"), raw("/.wh.a")], ".wh.a"),
         (
             vec![raw("p/.wh..wh..opq"), raw("p/.wh..wh..opq")],
