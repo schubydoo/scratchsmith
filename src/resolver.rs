@@ -20,7 +20,7 @@ pub use self::elf_info::{
     read_in_root, symbol_versions, CopyLimit, ElfInfo, Libc, Linking, OtherLoads, SymbolVersions,
     OTHER_LOADS_MAX,
 };
-pub(crate) use self::elf_info::{read_elf, release_after, TwoReadings};
+pub(crate) use self::elf_info::{passed_over, read_elf, release_after, TwoReadings};
 pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,

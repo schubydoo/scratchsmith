@@ -2950,6 +2950,101 @@ fn a_sysroot_pack_warns_of_a_program_that_gets_the_copy_of_another_one() {
     }
 }
 
+// A copy of the library `lib` for another machine, at `to`.
+fn for_another_machine(lib: &Path, to: &Path) {
+    let mut bytes = std::fs::read(lib).unwrap();
+    // `e_machine`: x86-64, or AArch64 if this host is one of x86-64.
+    let other = if bytes[18] == 62 { 183 } else { 62 };
+    bytes[18] = other;
+    std::fs::write(to, bytes).unwrap();
+}
+
+// TASK-1159. ld.so passes over a library for another machine and searches on, so the warnings go on past it
+// too. The user puts one first on the search path of the program.
+#[test]
+fn a_sysroot_pack_warns_past_a_library_of_another_architecture() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    let r = root.display().to_string();
+    let link = |search: &str| format!("-Wl,--enable-new-dtags,-rpath,{search}");
+    let foreign = base.join("foreign.so");
+    let add = |dst: &str| format!("{}:{dst}", foreign.display());
+    let machine_of = |lib: &Path| std::fs::read(lib).unwrap()[18];
+
+    // The loader misses the library, and the advised place is one where it looks and finds nothing.
+    let (prog, lib) = (root.join("opt/entry/prog"), root.join("opt/entry/f.so"));
+    link_with(&prog, &lib, "f.so", &link(&format!("/opt/x:{r}/opt/entry")));
+    for_another_machine(&lib, &foreign);
+    assert_ne!(machine_of(&foreign), machine_of(&lib));
+    let at = "/opt/entry/prog";
+    let mut args = vec![
+        prog.display().to_string(),
+        "--add-file".into(),
+        add("/opt/x/f.so"),
+    ];
+    let advised = format!("{0}:{0}", lib.display());
+    let effect = format!("{at} cannot start");
+    let warning = unfound_warning(at, "f.so", "/opt/entry/f.so", &effect, &advised);
+    assert_eq!(unfound(&base, &args, at), (vec![warning], Some(127)));
+    args.extend(["--add-file".into(), advised]);
+    assert_eq!(unfound(&base, &args, at), (vec![], Some(7)));
+
+    // `pack` found no other copy, and says that in another warning.
+    let only = root.join("opt/only/prog");
+    let only_lib = root.join("opt/only/libo.so");
+    link_with(&only, &only_lib, "libo.so", &link("/opt/only"));
+    for_another_machine(&only_lib, &only_lib);
+    let args = [only.display().to_string()];
+    assert_eq!(unfound(&base, &args, "/opt/only/prog"), (vec![], Some(127)));
+
+    // The second program gets the copy of the first one from the cache. Its own one gives 9.
+    let nine = base.join("nine.c");
+    std::fs::write(&nine, "int f(void){return 9;}").unwrap();
+    let (first, host) = (root.join("opt/a/prog"), root.join("opt/b/prog"));
+    let own = root.join("opt/b/libf.so");
+    let (a, b) = (format!("{r}/opt/a"), format!("{r}/opt/b"));
+    for (search, code) in [
+        (format!("/opt/x:{b}"), 7),
+        (format!("/opt/x:{b}:/opt/b"), 9),
+    ] {
+        link_with(&first, &root.join("opt/a/libf.so"), "libf.so", &link(&a));
+        link_with(&host, &own, "libf.so", &link(&search));
+        let so = ["-shared", "-fPIC", "-Wl,-soname,libf.so", "-o"].map(Path::new);
+        cc(&[&so[..], &[&own, &nine]].concat());
+        for_another_machine(&own, &foreign);
+        let out = base.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--sysroot", &r, "-o"])
+            .args([&out, &first])
+            .args(["--add-binary", &format!("{}:/opt/b/prog", host.display())])
+            .args(["--add-file", &add("/opt/x/libf.so")])
+            .output()
+            .unwrap();
+        let said = text(&packed);
+        assert_eq!(packed.status.code(), Some(0), "{said}");
+        let warning = "in the image, /opt/b/prog loads /opt/a/libf.so for `libf.so`, not \
+                       /opt/b/libf.so, which `pack` found for it, because the programs there share \
+                       one loader cache";
+        assert_eq!(said.contains(warning), code == 7, "{search}: {said}");
+        assert!(!said.contains("does not look"), "{search}: {said}");
+        std::fs::create_dir_all(out.join("proc")).unwrap();
+        let ran = in_rootfs(&out, Path::new("/opt/b/prog")).output().unwrap();
+        assert_eq!(ran.status.code(), Some(code), "{search}: {}", text(&ran));
+    }
+}
+
 // A search path of 1 MiB can expand to gigabytes. Neither the search nor the check of the image holds
 // more than a little of that.
 #[test]
