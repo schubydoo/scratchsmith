@@ -4060,7 +4060,8 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 <li>A redirect of the check if the registry has a blob: <code>--push</code> uploads the blob.</li>
 </ul>
 <p>Nothing changes for a registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>, or for a redirect to another
-<code>https</code> address.</p>
+<code>https</code> address. A redirect of a read by digest, and an <code>http</code> address that the registry names for an
+upload, are <a href="../deprecations/#https-registry-http-address">deprecated</a> and still work until 3.0.</p>
 </li>
 <li>
 <p><strong>Also hits:</strong> a registry behind a TLS proxy that still advertises <code>http</code> in its redirects or as its token

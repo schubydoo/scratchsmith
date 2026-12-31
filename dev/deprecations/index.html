@@ -935,6 +935,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-https-registry-that-leads-to-plain-http-others-can-read-what-is-sent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An https registry that leads to plain http: others can read what is sent
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1522,6 +1533,17 @@
     <span class="md-ellipsis">
       
         A RELRO gate and a static musl program: it passes without the protection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-https-registry-that-leads-to-plain-http-others-can-read-what-is-sent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An https registry that leads to plain http: others can read what is sent
       
     </span>
   </a>
@@ -2208,6 +2230,18 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>No such gate, or a link that is dynamic or with glibc 2.31 or later. For <code>partial-relro</code>, also <code>-z now</code>, and a static PIE if static</td>
 </tr>
 <tr>
+<td><a href="#https-registry-http-address">An upload to a plain <code>http</code> address</a> that a registry with <code>https</code> names, with <code>--push</code></td>
+<td>2.10.0</td>
+<td>Refused</td>
+<td>A registry, or a proxy before it, that names <code>https</code> addresses</td>
+</tr>
+<tr>
+<td><a href="#https-registry-http-address">A read by digest that is redirected to plain <code>http</code></a> from a registry with <code>https</code>: by <code>index</code>, or by <code>verify</code> of an image given by digest</td>
+<td>2.10.0</td>
+<td>Refused</td>
+<td>A registry, or a proxy before it, that redirects to <code>https</code></td>
+</tr>
+<tr>
 <td><a href="../github-action/#args">A file name pattern in the <code>args</code> input of the GitHub Action</a> that matches files on the runner, such as <code>--config *.toml</code></td>
 <td>2.10.0</td>
 <td>Passed as written, not as the file names</td>
@@ -2444,6 +2478,24 @@ checked there.</p>
 <p>The loader makes the RELRO range read-only. A static program has none, and musl's start code does not do it.
 In 3.0, <code>hardening.relro</code> in the JSON report becomes <code>"none"</code>. A static glibc program passes
 <code>partial-relro</code> only as a static PIE: link it with <code>-static-pie -Wl,-z,relro,-z,now</code>.</p>
+</details>
+<details id="https-registry-http-address">
+<summary>
+<h3 id="an-https-registry-that-leads-to-plain-http-others-can-read-what-is-sent">An <code>https</code> registry that leads to plain <code>http</code>: others can read what is sent<a class="headerlink" href="#an-https-registry-that-leads-to-plain-http-others-can-read-what-is-sent" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Anyone on the network path can read what goes over plain <code>http</code>. This happens in two cases:</p>
+<ul>
+<li><strong>An upload:</strong> the registry answers the start or a later step of an upload with the address for the next
+  step. If that address has <code>http</code>, the layer or the end of the upload goes there. A registry behind a TLS
+  proxy can do this if it does not know that its clients use <code>https</code>.</li>
+<li><strong>A read by digest:</strong> the registry redirects the read of a manifest by its digest, or of the image config
+  that <code>index</code> reads. scratchsmith compares the bytes with the digest, so nobody can swap them unseen.</li>
+</ul>
+<p>The login does not go to such an address. The warning names the first address of each case, without its
+query. Many registries name <code>https</code> addresses if the proxy sends the header <code>X-Forwarded-Proto: https</code>.
+A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> has <code>http</code> itself, so it gives no warning, and 3.0 changes
+nothing for it. scratchsmith <a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">already refuses</a>
+the other redirects to plain <code>http</code>.</p>
 </details>
 <h2 id="an-exit-code-that-changes-in-30">An exit code that changes in 3.0<a class="headerlink" href="#an-exit-code-that-changes-in-30" title="Permanent link">&para;</a></h2>
 <p><code>verify</code> already refuses the input below and exits <code>1</code>, the same code as for an image that is not signed.

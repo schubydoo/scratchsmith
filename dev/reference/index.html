@@ -2467,6 +2467,9 @@ address, also not to one on your own host:</p>
   with exit code 1.</li>
 <li>The check if the registry has a blob: scratchsmith uploads the blob.</li>
 </ul>
+<p>In two cases, scratchsmith still uses a plain <code>http</code> address of a registry with <code>https</code>, with a warning:
+a redirect of a read by digest, and an address that the registry names for an upload.
+<a href="../deprecations/#https-registry-http-address">3.0 refuses both</a>.</p>
 <p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> has <code>http</code> itself, so it can redirect these requests to any
 <code>http</code> address. See <a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">Security changes</a>.</p>
 <p>Without a login, for a registry other than Docker Hub, scratchsmith asks <code>/v2/</code> for the token server too. If
