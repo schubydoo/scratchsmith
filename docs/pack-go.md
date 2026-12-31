@@ -409,14 +409,15 @@ scratchsmith pack github sigstore/gitsign@v0.18.0 \
   exits `2`, and a few valid patterns are not taken, such as one with `\Q...\E`, `\p{L}`, a named group
   or `(?i:...)`. To ignore case, start the whole pattern with `^(?i)`.
   From 2.10, a pattern such as `^([Bb]c|B)$`, with one letter in both cases in an alternative, is taken if your
-  cosign was built with Go 1.26.0 or later. Any other cosign, or none, exits `2`, because an older Go
-  [can get the case of the letter wrong](verifying.md#cosign-and-the-case-of-a-letter-in-a-pattern).
+  cosign was built with a release of Go from 1.26.0 on. Any other cosign, or none, exits `2`, because an older Go
+  [may get the case of the letter wrong](verifying.md#cosign-and-the-case-of-a-letter-in-a-pattern).
 - `--asset-certificate-oidc-issuer` is the issuer that the signer's certificate must name.
 - `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
   `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`).
 
 These three go together, and `--sha256` is still required. If one is missing, the pack exits `2`. If the
-check fails or cannot run, it exits `1`, and nothing is unpacked or packed.
+check fails or cannot run, it exits `1`, and nothing is unpacked or packed. The one exception is a pattern that
+needs a cosign built with a newer Go, as above: without such a cosign, it exits `2`.
 
 The signature must be of the `--asset` file itself. A signature of a checksum file, an attestation, such as
 one from GitHub, and the older bundle form of cosign 2 all exit `1`.

@@ -18,7 +18,7 @@ const MAX_REPEAT: u32 = 1000;
 /// many bytes stays below that.
 const MAX_LENGTH: usize = 1000;
 
-/// Check that Go takes `pattern`, which starts with `^`, that it splits the pattern into the same
+/// Check that Go takes `pattern`, which starts with `^`, and that it splits the pattern into the same
 /// parts as the Rust parser here. `Some` is a part that Go before 1.26 can misread by its fault with
 /// alternations, and nothing else is wrong then: see [`reads_alternations`]. The classes can still
 /// differ from Rust's: Go's `\d`, `\s`, `\w` and `\b` know only ASCII, and its `\s` has no

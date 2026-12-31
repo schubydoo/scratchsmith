@@ -172,7 +172,7 @@ fn a_pattern_that_an_older_go_misreads_needs_a_cosign_with_a_newer_one() {
     let go = |version: &str| format!(r#"echo '{{"goVersion":"{version}"}}'"#);
     let only =
         "error: --asset-certificate-identity-regexp takes the pattern ^([Bb]c|B)$ only with a \
-                cosign built with a release of Go from 1.26.0 on, because an older Go can match \
+                cosign built with a release of Go from 1.26.0 on, because an older Go may match \
                 something else with [Bb] there. ";
     for (cosign, says) in [
         (
@@ -185,23 +185,23 @@ fn a_pattern_that_an_older_go_misreads_needs_a_cosign_with_a_newer_one() {
         ),
         (
             Some("echo '{}'".into()),
-            "`cosign version --json` does not name its Go version\n",
+            "`cosign version --json` names no Go version that scratchsmith can read\n",
         ),
         (
             Some("echo 'GoVersion: go1.27.3'".into()),
-            "`cosign version --json` does not name its Go version\n",
+            "`cosign version --json` names no Go version that scratchsmith can read\n",
         ),
         (
             Some("echo 'unknown flag: --json' >&2; exit 1".into()),
-            "`cosign version --json` gave no answer: cosign failed: unknown flag: --json\n",
+            "`cosign version --json` gave no usable answer: cosign failed: unknown flag: --json\n",
         ),
         (
             Some("while :; do echo x; done".into()),
-            "`cosign version --json` gave no answer: cosign ",
+            "`cosign version --json` gave no usable answer: cosign ",
         ),
         (
             None,
-            "`cosign version --json` gave no answer: cosign not found; install cosign: ",
+            "`cosign version --json` gave no usable answer: cosign not found; install cosign: ",
         ),
     ] {
         let (out, _) = with_cosign(cosign.as_deref(), MISREAD, &hash);
@@ -257,6 +257,32 @@ fn a_pattern_that_an_older_go_misreads_needs_a_cosign_with_a_newer_one() {
             "{stderr}"
         );
     }
+}
+
+#[test]
+fn a_refused_pattern_from_the_config_names_the_file_and_the_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("c.toml");
+    let table = format!(
+        "[profile.p.fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nasset = \"t\"\n\
+         sha256 = \"{HASH}\"\nasset-bundle = \"b\"\nasset-certificate-oidc-issuer = \"i\"\n\
+         asset-certificate-identity-regexp = \"{MISREAD}\"\n"
+    );
+    std::fs::write(&config, table).unwrap();
+    let out = scratchsmith()
+        .env("PATH", tmp.path())
+        .args(["pack", "--profile", "p", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    let start = format!(
+        "error: `[fetch]` in {} with [profile.p]: --asset-certificate-identity-regexp (or \
+         `asset-certificate-identity-regexp` in [fetch]) takes the pattern ",
+        config.display()
+    );
+    assert!(said.starts_with(&start), "{said}");
 }
 
 #[test]

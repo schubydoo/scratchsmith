@@ -116,7 +116,7 @@ impl Check {
             needs_newer_go = misread.map(|part| {
                 format!(
                     "{} takes the pattern {shown} only with a cosign built with a release of Go \
-                     from 1.26.0 on, because an older Go can match something else with {} there",
+                     from 1.26.0 on, because an older Go may match something else with {} there",
                     named(REGEXP),
                     escape_if_line_breaking(part)
                 )
@@ -140,8 +140,9 @@ impl Check {
         limit: Duration,
     ) -> std::result::Result<(), String> {
         if let Some(needs) = &self.needs_newer_go {
-            let json = crate::supplychain::cosign_version_json(limit)
-                .map_err(|e| format!("{needs}. `cosign version --json` gave no answer: {e:#}"))?;
+            let json = crate::supplychain::cosign_version_json(limit).map_err(|e| {
+                format!("{needs}. `cosign version --json` gave no usable answer: {e:#}")
+            })?;
             self.check_cosign_version(&json)?;
             self.needs_newer_go = None;
         }
@@ -160,7 +161,7 @@ impl Check {
                 quoted(&go)
             )),
             None => Err(format!(
-                "{needs}. `cosign version --json` does not name its Go version"
+                "{needs}. `cosign version --json` names no Go version that scratchsmith can read"
             )),
         }
     }

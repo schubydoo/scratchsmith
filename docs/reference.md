@@ -522,7 +522,8 @@ Landlock, a `strip` for another architecture or a compiler that `CC` names.
 ## The tools that scratchsmith runs
 
 syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
-10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
+10 minutes (1 minute for the question for [its Go version](pack-go.md#check-who-signed-the-file)), and
+ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For the files of
 [a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,

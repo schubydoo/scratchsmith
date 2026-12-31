@@ -1542,7 +1542,10 @@ fn a_pattern_that_an_older_go_misreads_needs_an_answer_from_cosign() {
         ),
         ("printf '%070000d' 0", "printed more than 64 KiB"),
         ("echo no >&2; exit 3", "cosign failed: no"),
-        ("echo '{}'", "does not name its Go version"),
+        (
+            "echo '{}'",
+            "names no Go version that scratchsmith can read",
+        ),
     ] {
         let (asked, request) = ask(script);
         let err = asked.unwrap_err();
