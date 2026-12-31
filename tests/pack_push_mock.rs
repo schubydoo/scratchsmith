@@ -2071,18 +2071,29 @@ fn a_read_by_digest_that_is_redirected_to_plain_http_goes_on_with_one_warning() 
 fn an_upload_address_at_plain_http_is_used_with_one_warning() {
     // TASK-1124. The answer to the start of an upload names the address of the PATCH, and the answer to
     // the PATCH that of the PUT. After a 200 to the PATCH, oci-client starts again with a single PUT.
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
-        return;
-    };
-    let bin = bin.to_str().unwrap();
+    // oci-client sends a layer in one PATCH for each 4 MiB, so the programs have a known size and need no
+    // library of the host. The noise is there because the layer is compressed.
+    let tmp = tempfile::tempdir().unwrap();
+    let (small, large) = (tmp.path().join("small"), tmp.path().join("large"));
+    let mut program = common::tiny_static_elf();
+    std::fs::write(&small, &program).unwrap();
+    let noise = std::iter::successors(Some(1u64), |n| {
+        let n = n ^ (n << 13);
+        let n = n ^ (n >> 7);
+        Some(n ^ (n << 17))
+    });
+    program.extend(noise.take(5 << 17).flat_map(u64::to_le_bytes));
+    std::fs::write(&large, &program).unwrap();
     let start = "/v2/app/blobs/uploads/";
-    for (verb, at, again, sent) in [
-        ("POST", start, false, ["PATCH", "PATCH"]),
-        ("PATCH", "/upload", false, ["PUT", "PUT"]),
+    for (verb, at, again, bin, sent) in [
+        ("POST", start, false, &small, ["PATCH", "PATCH"]),
+        ("PATCH", "/upload", false, &small, ["PUT", "PUT"]),
+        // The answer to the first PATCH of the layer names the address of the second.
+        ("PATCH", "/upload", false, &large, ["PATCH", "PUT"]),
         // Only the layer starts again, and its second start names the address.
-        ("POST", start, true, ["PUT", "PATCH"]),
+        ("POST", start, true, &small, ["PUT", "PATCH"]),
     ] {
+        let bin = bin.to_str().unwrap();
         // Whether the registry has https, whether the address has plain http, and the login that the
         // registry asks for.
         for (tls, to_plain, login) in [
@@ -2128,7 +2139,7 @@ fn an_upload_address_at_plain_http_is_used_with_one_warning() {
             };
             let stored = login.map_or(NO_LOGIN, |_| PASSWORD);
             let (code, stderr) = https.run_at(host, "push", stored, bin);
-            let what = format!("{verb}, again {again}, {tls} {to_plain} {login:?}");
+            let what = format!("{verb} {bin}, again {again}, {tls} {to_plain} {login:?}");
             assert_eq!(code, Some(0), "{what}: {stderr}");
             // The registry gets the login with each upload, and the other address none.
             let auth = |r: &wiremock::Request| {
