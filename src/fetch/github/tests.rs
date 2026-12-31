@@ -1405,27 +1405,15 @@ fn only_a_pattern_that_cosign_can_read_is_taken() {
         ("^[^]-a]", "[^]-a]"), // Go: a range
         ("^(?P<n.m>a)", "(?P<n.m>a)"),
         ("^(?<n>a)", "(?<n>a)"), // Go: from 1.22 on
-        // Go: `b` matches the first four, and not the fifth.
+        // Go before 1.26: `b` matches the first, and not the second.
         ("^(?:(?i:b)c|B)", "(?i:b)"),
-        ("^(?:[Bb]c|B)", "[Bb]"),
-        (r"^(?:[\x62B]c|B)", r"[\x62B]"),
-        ("^(?:(?:b|B)c|B)", "(?:b|B)"),
         (r"^(?:B\d|(?i)b)", "(?i)"),
         // More of these forms. Go is not wrong for each of them.
         ("^a(?i)b", "(?i)"),
         ("^(?i)(?s)a", "(?s)"),
         ("^(?-i:a)", "(?-i:a)"),
-        ("^(?-i)([Bb]{2}c|B{2})", "[Bb]"),
-        ("^(?:[A-Aa]c|A)", "[A-Aa]"),
-        ("^(?:[BbB]c|B)", "[BbB]"),
-        ("^(?:[Ā-ā]c|Ā)", "[Ā-ā]"),
-        ("^(?:[éÉ]a|É)", "[éÉ]"),
-        (
-            r"^(?:[^\x00-AC-ac-\x{10FFFF}]c|B)",
-            r"[^\x00-AC-ac-\x{10FFFF}]",
-        ),
-        (r"^(?:[^\Wac-zAC-Z\d_]c|B)", r"[^\Wac-zAC-Z\d_]"),
-        ("^(?:[^[:^alpha:]ac-zAC-Z]c|B)", "[^[:^alpha:]ac-zAC-Z]"),
+        // Not the class, which a newer Go reads.
+        (r"^([Bb]c|B)\pL", r"\pL"),
     ] {
         let want = format!("cosign may refuse {part} there, or match something else with it");
         let err = checked(pattern).unwrap_err();
@@ -1447,8 +1435,131 @@ fn only_a_pattern_that_cosign_can_read_is_taken() {
         "^()||a",
     ] {
         // `check_anchored` wants a `^` first, which is not the subject here.
-        super::pattern::check(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        assert_eq!(super::pattern::check(pattern), Ok(None), "{pattern}");
     }
+    // Go before 1.26: `b` matches the first three. It is not wrong for each of the others.
+    for (pattern, part) in [
+        ("^(?:[Bb]c|B)", "[Bb]"),
+        (r"^(?:[\x62B]c|B)", r"[\x62B]"),
+        ("^(?:(?:b|B)c|B)", "(?:b|B)"),
+        ("^(?-i)([Bb]{2}c|B{2})", "[Bb]"),
+        ("^(?:[A-Aa]c|A)", "[A-Aa]"),
+        ("^(?:[BbB]c|B)", "[BbB]"),
+        ("^(?:[Ā-ā]c|Ā)", "[Ā-ā]"),
+        ("^(?:[éÉ]a|É)", "[éÉ]"),
+        (
+            r"^(?:[^\x00-AC-ac-\x{10FFFF}]c|B)",
+            r"[^\x00-AC-ac-\x{10FFFF}]",
+        ),
+        (r"^(?:[^\Wac-zAC-Z\d_]c|B)", r"[^\Wac-zAC-Z\d_]"),
+        ("^(?:[^[:^alpha:]ac-zAC-Z]c|B)", "[^[:^alpha:]ac-zAC-Z]"),
+    ] {
+        assert_eq!(super::pattern::check(pattern), Ok(Some(part)), "{pattern}");
+        checked(pattern).unwrap();
+    }
+}
+
+#[test]
+fn only_a_release_of_go_1_26_or_later_reads_each_alternation() {
+    for (go, reads) in [
+        ("go1.26.0", true),
+        ("go1.26.10", true),
+        ("go1.27.3", true),
+        ("go2.0.0", true),
+        ("go1.26.1 X:nodwarf5", true),
+        ("go1.25.7", false),
+        ("go1.25.7 X:boringcrypto", false),
+        ("go1.3.26", false),
+        ("go0.27.0", false),
+        ("go1.26", false),
+        ("go1.26rc1", false),
+        ("go1.26.0rc1", false),
+        ("go1.27-devel_ab12 Tue Jan 6", false),
+        ("devel go1.27-ab12 Tue Jan 6", false),
+        ("go1.+26.0", false),
+        ("go1.26.", false),
+        ("go1.26.0.1", false),
+        ("go1.99999999999.0", false),
+        ("1.26.0", false),
+        ("unknown", false),
+        ("", false),
+    ] {
+        assert_eq!(super::pattern::reads_alternations(go), reads, "{go}");
+    }
+    let version = super::pattern::go_version;
+    let real = br#"{"gitVersion":"v3.1.7","goVersion":"go1.27.3","compiler":"gc"}"#;
+    assert_eq!(version(real).as_deref(), Some("go1.27.3"));
+    let long = format!(r#"{{"goVersion":"go1.26.0 {}"}}"#, "x".repeat(100));
+    for json in [
+        r#"{"gitVersion":"v3.1.7"}"#,
+        r#"{"goVersion":""}"#,
+        r#"{"goVersion":1.26}"#,
+        r#"{"goVersion":"go1.25.7","goVersion":"go1.26.0"}"#,
+        "GitVersion: v3.1.7\nGoVersion: go1.27.3\n",
+        &long,
+        "",
+    ] {
+        assert_eq!(version(json.as_bytes()), None, "{json}");
+    }
+}
+
+// The child has the fake cosign first in its `PATH`, and writes a new one for each case.
+#[test]
+fn a_pattern_that_an_older_go_misreads_needs_an_answer_from_cosign() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_GITHUB_GO_VERSION";
+    const NAME: &str =
+        "fetch::github::tests::a_pattern_that_an_older_go_misreads_needs_an_answer_from_cosign";
+    let Some(bin) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().as_os_str();
+        let mut path = bin.to_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        crate::test_support::rerun(NAME, [(CHILD, bin), ("PATH", &path)]).unwrap();
+        return;
+    };
+    let options = Options {
+        certificate_identity: None,
+        certificate_identity_regexp: Some("^([Bb]c|B)$".into()),
+        ..signed_options()
+    };
+    let fresh = Request::new("o/r@v1.0.0", options, NamedIn::CommandLine).unwrap();
+    let ask = |script: &str| {
+        let cosign = format!("#!/bin/sh\n{script}\n");
+        crate::test_support::write_program(&Path::new(&bin).join("cosign"), cosign);
+        let mut request = fresh.clone();
+        let check = request.signature.as_mut().unwrap();
+        let asked = check.check_installed_cosign(Duration::from_secs(2));
+        (asked, request)
+    };
+    let started = Instant::now();
+    for (script, says) in [
+        ("exec /bin/sleep 60", "did not finish within 2 seconds"),
+        // This one gets no end of file and no SIGPIPE.
+        (
+            "trap '' PIPE; while :; do echo x; done 2>/dev/null",
+            "did not finish within 2 seconds",
+        ),
+        ("printf '%070000d' 0", "printed more than 64 KiB"),
+        ("echo no >&2; exit 3", "cosign failed: no"),
+        ("echo '{}'", "does not name its Go version"),
+    ] {
+        let (asked, request) = ask(script);
+        let err = asked.unwrap_err();
+        assert!(err.contains(says), "{script}: {err}");
+        // A caller that goes on gets no download.
+        let fake = signed_release(PROGRAM, &bundle().to_string());
+        let err = fake.fetch(&request).map(|_| ()).unwrap_err();
+        assert!(crate::error::is_usage(&err), "{err:#}");
+        assert_eq!(sent(&fake.api).len(), 0);
+    }
+    assert!(started.elapsed() < Duration::from_secs(40));
+
+    let (asked, request) = ask(r#"echo '{"goVersion":"go1.26.0"}'"#);
+    asked.unwrap();
+    // This cosign passes each file.
+    let fake = signed_release(PROGRAM, &bundle().to_string());
+    fake.fetch(&request).unwrap();
 }
 
 const PROGRAM_TAKEN: &str = "SCRATCHSMITH_TEST_GITHUB_PROGRAM_TAKEN";

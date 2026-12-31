@@ -1513,13 +1513,17 @@ fn conflict_message(
 // hook, the pack, the report and the post-pack hook, once or on each change with --watch.
 fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
     let PackRequest {
-        target,
+        mut target,
         hooks,
         mut opts,
         trace: _,
         watch,
         format,
     } = request;
+    // First, because this refusal exits 2 and the next one exits 1.
+    if let Target::Github(request) = &mut target {
+        request.check_installed_cosign().map_err(UsageError)?;
+    }
     crate::pack::check_packages_confine(&opts)?;
     // The checks that read the binary or files under the --sysroot root come after the build.
     let (binary, _fetched) = match target {

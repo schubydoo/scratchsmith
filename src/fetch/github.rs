@@ -269,6 +269,29 @@ impl Request {
             signature,
         })
     }
+
+    /// Ask the installed cosign for its Go version, if an older Go can misread the pattern for the
+    /// signer. No other pattern starts cosign here. Call it before [`fetch`].
+    ///
+    /// # Errors
+    ///
+    /// The error is the message to show, when that cosign is not known to read the pattern.
+    pub fn check_installed_cosign(&mut self) -> std::result::Result<(), String> {
+        self.signature.as_mut().map_or(Ok(()), |check| {
+            check.check_installed_cosign(signature::VERSION_LIMIT)
+        })
+    }
+
+    /// As [`Request::check_installed_cosign`], for a cosign whose `version --json` prints `json`.
+    /// Public for the `github_spec` fuzz target.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn check_cosign_version(&self, json: &[u8]) -> std::result::Result<(), String> {
+        let check = self.signature.as_ref();
+        check.map_or(Ok(()), |check| check.check_cosign_version(json))
+    }
 }
 
 fn is_archive(asset: &str) -> bool {
@@ -408,7 +431,8 @@ fn is_asset_host(url: &Url) -> bool {
 ///
 /// # Errors
 ///
-/// Fails when the release or the file is missing, when a limit is passed, when the hash is not the
+/// Fails when [`Request::check_installed_cosign`] did not pass yet for a pattern that needs it, when
+/// the release or the file is missing, when a limit is passed, when the hash is not the
 /// one in `request`, when the file has no signature by the signer in `request`, and when it holds
 /// no program that can be picked. Nothing stays on disk.
 pub fn fetch(request: &Request) -> Result<Fetched> {
@@ -422,7 +446,10 @@ fn fetch_from(
 ) -> Result<Fetched> {
     let started = Instant::now();
     let Request { spec, asset, .. } = request;
-    if request.signature.is_some() {
+    if let Some(check) = &request.signature {
+        if let Some(needs) = &check.needs_newer_go {
+            bail!(crate::error::UsageError(needs.clone()));
+        }
         crate::supplychain::check_cosign_to_verify_a_file()?;
     }
     let (token, warnings) = token(var)?;

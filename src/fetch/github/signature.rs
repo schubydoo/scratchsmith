@@ -8,6 +8,10 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::fs::File;
 use std::io::Seek;
+use std::time::Duration;
+
+/// How long `cosign version --json` may take. It normally takes under a second.
+pub(super) const VERSION_LIMIT: Duration = Duration::from_mins(1);
 
 /// The signer that a release file had to have, as the user named it. cosign does not report the
 /// identity that a pattern matched.
@@ -30,6 +34,8 @@ pub(super) struct Check {
     signer: Signer,
     /// What cosign gets: a pattern is anchored as a whole.
     identity: CertificateIdentity,
+    /// Why the pattern needs a cosign built with a newer Go, until `check_installed_cosign` found one.
+    pub(super) needs_newer_go: Option<String>,
 }
 
 impl Check {
@@ -97,15 +103,24 @@ impl Check {
         }
         crate::verify::check_anchored(&given, REGEXP).map_err(|e| e.to_string())?;
         let identity = crate::verify::anchor_whole(&given).map_err(|e| e.to_string())?;
+        let mut needs_newer_go = None;
         if let CertificateIdentity::Regexp(pattern) = &given {
-            if let Err(reason) = super::pattern::check(pattern) {
-                return Err(format!(
-                    "{} does not take the pattern {}: {}",
+            let shown = escape_if_line_breaking(pattern);
+            let misread = super::pattern::check(pattern).map_err(|reason| {
+                format!(
+                    "{} does not take the pattern {shown}: {}",
                     named(REGEXP),
-                    escape_if_line_breaking(pattern),
                     escape_if_line_breaking(&reason)
-                ));
-            }
+                )
+            })?;
+            needs_newer_go = misread.map(|part| {
+                format!(
+                    "{} takes the pattern {shown} only with a cosign built with a release of Go \
+                     from 1.26.0 on, because an older Go can match something else with {} there",
+                    named(REGEXP),
+                    escape_if_line_breaking(part)
+                )
+            });
         }
         Ok(Some(Self {
             bundle,
@@ -115,7 +130,39 @@ impl Check {
                 issuer,
             },
             identity,
+            needs_newer_go,
         }))
+    }
+
+    /// See [`super::Request::check_installed_cosign`].
+    pub(super) fn check_installed_cosign(
+        &mut self,
+        limit: Duration,
+    ) -> std::result::Result<(), String> {
+        if let Some(needs) = &self.needs_newer_go {
+            let json = crate::supplychain::cosign_version_json(limit)
+                .map_err(|e| format!("{needs}. `cosign version --json` gave no answer: {e:#}"))?;
+            self.check_cosign_version(&json)?;
+            self.needs_newer_go = None;
+        }
+        Ok(())
+    }
+
+    /// See [`super::Request::check_cosign_version`].
+    pub(super) fn check_cosign_version(&self, json: &[u8]) -> std::result::Result<(), String> {
+        let Some(needs) = &self.needs_newer_go else {
+            return Ok(());
+        };
+        match super::pattern::go_version(json) {
+            Some(go) if super::pattern::reads_alternations(&go) => Ok(()),
+            Some(go) => Err(format!(
+                "{needs}. The installed cosign was built with {}",
+                quoted(&go)
+            )),
+            None => Err(format!(
+                "{needs}. `cosign version --json` does not name its Go version"
+            )),
+        }
     }
 
     /// Have cosign check that the signer signed the content of `file`, which is the release file

@@ -10,6 +10,7 @@ use regex_syntax::ast::{
     AssertionKind, Ast, ClassBracketed, ClassSet, ClassSetItem, Flag, FlagsItemKind, GroupKind,
     HexLiteralKind, Literal, LiteralKind, RepetitionKind, RepetitionRange, Span,
 };
+use serde::Deserialize;
 
 /// Go allows a repeat of up to 1000, which is also the limit for the product of nested repeats.
 const MAX_REPEAT: u32 = 1000;
@@ -18,11 +19,12 @@ const MAX_REPEAT: u32 = 1000;
 const MAX_LENGTH: usize = 1000;
 
 /// Check that Go takes `pattern`, which starts with `^`, that it splits the pattern into the same
-/// parts as the Rust parser here, and that its fault with alternations does not apply. The classes
-/// can still differ from Rust's: Go's `\d`, `\s`, `\w` and `\b` know only ASCII, and its `\s` has no
+/// parts as the Rust parser here. `Some` is a part that Go before 1.26 can misread by its fault with
+/// alternations, and nothing else is wrong then: see [`reads_alternations`]. The classes can still
+/// differ from Rust's: Go's `\d`, `\s`, `\w` and `\b` know only ASCII, and its `\s` has no
 /// vertical tab. This refuses what it is not sure of, so a few good patterns too, such as one with
 /// `\Q`, `\pL`, `(?P<name>a)` or `(?i:a)`. The error is the reason to show, not escaped.
-pub(super) fn check(pattern: &str) -> Result<(), String> {
+pub(super) fn check(pattern: &str) -> Result<Option<&str>, String> {
     if pattern.len() > MAX_LENGTH {
         return Err(format!("it is longer than {MAX_LENGTH} bytes"));
     }
@@ -31,16 +33,45 @@ pub(super) fn check(pattern: &str) -> Result<(), String> {
         .map_err(|e| e.kind().to_string())?;
     let flags = pattern.strip_prefix("^(?").unwrap_or_default();
     let mut set = flags.chars().take_while(char::is_ascii_alphabetic);
-    let walker = Walker {
-        pattern,
-        ignores_case: set.any(|flag| flag == 'i'),
+    let ignores_case = set.any(|flag| flag == 'i');
+    let walk = |any_case| Walker { pattern, any_case }.walk(&ast, MAX_REPEAT, false);
+    let Err(first) = walk(ignores_case) else {
+        return Ok(None);
     };
-    walker.walk(&ast, MAX_REPEAT, false).map_err(|span| {
-        format!(
+    match walk(true) {
+        Ok(()) => Ok(Some(text(pattern, &first))),
+        Err(span) => Err(format!(
             "cosign may refuse {} there, or match something else with it",
             text(pattern, &span)
-        )
-    })
+        )),
+    }
+}
+
+/// The Go version in the output of `cosign version --json`.
+pub(super) fn go_version(json: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Version {
+        #[serde(rename = "goVersion")]
+        go: String,
+    }
+    let version: Version = serde_json::from_slice(json).ok()?;
+    // A real one is short, and a message quotes it.
+    Some(version.go).filter(|go| !go.is_empty() && go.len() <= 100)
+}
+
+/// Whether `go` is a release of Go without the fault with alternations: 1.26.0 or later. A
+/// development version or a release candidate can be older than the fix, and has no third number.
+pub(super) fn reads_alternations(go: &str) -> bool {
+    // Some builds add to it, as in `go1.26.1 X:nodwarf5`.
+    let release = go.split(' ').next().and_then(|go| go.strip_prefix("go"));
+    let numbers: Option<Vec<u32>> = release.and_then(|release| {
+        let number = |part: &str| {
+            let digits = part.bytes().all(|b| b.is_ascii_digit());
+            digits.then(|| part.parse().ok()).flatten()
+        };
+        release.split('.').map(number).collect()
+    });
+    matches!(numbers.as_deref(), Some([major, minor, _]) if (*major, *minor) >= (1, 26))
 }
 
 fn text<'p>(pattern: &'p str, span: &Span) -> &'p str {
@@ -49,8 +80,9 @@ fn text<'p>(pattern: &'p str, span: &Span) -> &'p str {
 
 struct Walker<'p> {
     pattern: &'p str,
-    /// Whether the pattern starts with `^(?i)`, so the whole of it ignores case.
-    ignores_case: bool,
+    /// Take one letter in both cases in an alternation: the whole pattern ignores case (`^(?i)`), or
+    /// Go has no fault with it.
+    any_case: bool,
 }
 
 impl Walker<'_> {
@@ -58,7 +90,7 @@ impl Walker<'_> {
     // of `MAX_REPEAT`, and `in_branch` is whether an alternation is around it. The parser limits the
     // depth.
     fn walk(&self, ast: &Ast, repeats: u32, in_branch: bool) -> Result<(), Span> {
-        if in_branch && !self.ignores_case && is_one_letter_in_both_cases(ast) {
+        if in_branch && !self.any_case && is_one_letter_in_both_cases(ast) {
             return Err(*ast.span());
         }
         let known = match ast {

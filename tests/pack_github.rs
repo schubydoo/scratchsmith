@@ -9,6 +9,8 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Output};
 
+mod common;
+
 const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn scratchsmith() -> Command {
@@ -135,6 +137,125 @@ fn refusals_exit_2_before_any_request() {
         let out = scratchsmith().arg("pack").args(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
         assert!(stderr(&out).contains(says), "{args:?}: {}", stderr(&out));
+    }
+}
+
+// Go before 1.26 can misread `[Bb]` in this pattern.
+const MISREAD: &str = "^([Bb]c|B)$";
+
+// `pack github` with `pattern` for the signer, with only the fake `cosign` in `PATH`. The flag is true
+// if that cosign ran.
+fn with_cosign(cosign: Option<&str>, pattern: &str, more: &[&str]) -> (Output, bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let ran = tmp.path().join("ran");
+    let cosign = cosign.map(|body| format!("echo \"$*\" >> \"$RAN\"\n{body}"));
+    let tools: Vec<_> = cosign
+        .iter()
+        .map(|body| ("cosign", body.as_str()))
+        .collect();
+    let out = scratchsmith()
+        .env("PATH", common::fake_tools_dir(tmp.path(), &tools))
+        .env("RAN", &ran)
+        .args(["pack", "github", "o/r@v1", "--asset", "tool"])
+        .args(["--asset-bundle", "tool.sigstore.json"])
+        .args(["--asset-certificate-oidc-issuer", "https://i.example"])
+        .args(["--asset-certificate-identity-regexp", pattern])
+        .args(more)
+        .output()
+        .unwrap();
+    (out, ran.exists())
+}
+
+#[test]
+fn a_pattern_that_an_older_go_misreads_needs_a_cosign_with_a_newer_one() {
+    let hash = ["--sha256", HASH];
+    let go = |version: &str| format!(r#"echo '{{"goVersion":"{version}"}}'"#);
+    let only =
+        "error: --asset-certificate-identity-regexp takes the pattern ^([Bb]c|B)$ only with a \
+                cosign built with a release of Go from 1.26.0 on, because an older Go can match \
+                something else with [Bb] there. ";
+    for (cosign, says) in [
+        (
+            Some(go("go1.25.7")),
+            "The installed cosign was built with \"go1.25.7\"\n",
+        ),
+        (
+            Some(go("go1.27-devel_ab12")),
+            "The installed cosign was built with \"go1.27-devel_ab12\"\n",
+        ),
+        (
+            Some("echo '{}'".into()),
+            "`cosign version --json` does not name its Go version\n",
+        ),
+        (
+            Some("echo 'GoVersion: go1.27.3'".into()),
+            "`cosign version --json` does not name its Go version\n",
+        ),
+        (
+            Some("echo 'unknown flag: --json' >&2; exit 1".into()),
+            "`cosign version --json` gave no answer: cosign failed: unknown flag: --json\n",
+        ),
+        (
+            Some("while :; do echo x; done".into()),
+            "`cosign version --json` gave no answer: cosign ",
+        ),
+        (
+            None,
+            "`cosign version --json` gave no answer: cosign not found; install cosign: ",
+        ),
+    ] {
+        let (out, _) = with_cosign(cosign.as_deref(), MISREAD, &hash);
+        let stderr = stderr(&out);
+        assert_eq!(out.status.code(), Some(2), "{cosign:?}: {stderr}");
+        assert!(
+            stderr.starts_with(&format!("{only}{says}")),
+            "{cosign:?}: {stderr}"
+        );
+    }
+    for version in ["go1.26.0", "go1.27.3"] {
+        let (out, _) = with_cosign(Some(&go(version)), MISREAD, &hash);
+        let stderr = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{version}: {stderr}");
+        assert!(stderr.contains("connecting to api.github.com"), "{stderr}");
+    }
+
+    // With another fault, cosign is not asked.
+    let new = go("go1.27.3");
+    for (pattern, more, says) in [
+        (r"^([Bb]c|B)\pL", &hash[..], r"cosign may refuse \pL there"),
+        (MISREAD, &[], "--sha256 <HEX>"),
+        (
+            MISREAD,
+            &["--sha256", HASH, "--sign"],
+            "--sign needs a push target",
+        ),
+    ] {
+        let (out, ran) = with_cosign(Some(&new), pattern, more);
+        let stderr = stderr(&out);
+        assert_eq!(out.status.code(), Some(2), "{pattern}: {stderr}");
+        assert!(stderr.contains(says) && !ran, "{pattern}: {stderr}");
+    }
+    // This refusal comes before one that exits 1. The preload makes the confinement impossible.
+    let confined = ["--sysroot", "/usr", "--packages-confine", "on"];
+    let confined = [&hash[..], &confined, &["--format", "json"]].concat();
+    for (pattern, code) in [(MISREAD, 2), ("^me@", 1)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = scratchsmith()
+            .env("PATH", tmp.path())
+            .env("LD_PRELOAD", " ")
+            .args(["pack", "github", "o/r@v1", "--asset", "tool"])
+            .args(["--asset-bundle", "b", "--asset-certificate-oidc-issuer"])
+            .args(["i", "--asset-certificate-identity-regexp", pattern])
+            .args(&confined)
+            .output()
+            .unwrap();
+        let stderr = stderr(&out);
+        assert_eq!(out.status.code(), Some(code), "{stderr}");
+        assert_eq!(
+            stderr.contains("--packages-confine on"),
+            code == 1,
+            "{stderr}"
+        );
     }
 }
 

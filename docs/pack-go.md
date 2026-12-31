@@ -408,6 +408,9 @@ scratchsmith pack github sigstore/gitsign@v0.18.0 \
   start of the identity. End it with `$` if nothing may follow. An invalid pattern, or one without `^`,
   exits `2`, and a few valid patterns are not taken, such as one with `\Q...\E`, `\p{L}`, a named group
   or `(?i:...)`. To ignore case, start the whole pattern with `^(?i)`.
+  From 2.10, a pattern such as `^([Bb]c|B)$`, with one letter in both cases in an alternative, is taken if your
+  cosign was built with Go 1.26.0 or later. Any other cosign, or none, exits `2`, because an older Go
+  [can get the case of the letter wrong](verifying.md#cosign-and-the-case-of-a-letter-in-a-pattern).
 - `--asset-certificate-oidc-issuer` is the issuer that the signer's certificate must name.
 - `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
   `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`).
