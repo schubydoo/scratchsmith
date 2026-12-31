@@ -214,7 +214,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 
 It exits `0` when every check passed. It exits `1` when a check failed or could not run (for example
 the image is not found), when the identity or issuer is empty, or when the pattern is not a valid
-regular expression. It exits `2` when the command line is refused for another reason.
+regular expression. It exits `2` when the command line is refused for another reason. In 3.0, an empty
+value and a pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
 A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.

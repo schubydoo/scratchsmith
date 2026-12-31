@@ -29,7 +29,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `entrypoint` | `--entrypoint` | Image `ENTRYPOINT`. Default: the packed binary's real path, after symlinks. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). Words after the image name in `docker run` replace this list. |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
-| `workdir` | `--workdir` | Image `WORKDIR`. |
+| `workdir` | `--workdir` | Image `WORKDIR`, as an absolute path. A relative one is [deprecated](deprecations.md#relative-workdir). |
 | `user` | `--user` | Image user `UID[:GID]`. Default: the non-root `65532:65532`. With `1000` alone, the group is `0` (root). A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). A program from a source also gets [two labels](pack-go.md#fetch-and-pack-a-go-module) that name it. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |

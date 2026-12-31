@@ -403,7 +403,8 @@ pub struct PackArgs {
     /// Environment entry `KEY=VALUE`; repeatable.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = crate::smoke::env_pair)]
     pub env: Vec<String>,
-    /// Working directory inside the image.
+    /// Working directory inside the image, as an absolute path. A relative one is deprecated,
+    /// and 3.0 refuses it.
     #[arg(long, value_name = "DIR")]
     pub workdir: Option<String>,
     /// Image user `UID[:GID]` (defaults to a non-root user). Root warns. An empty or
