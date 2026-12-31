@@ -1411,12 +1411,12 @@
 or on the size:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>--strip<span class="w"> </span>--smoke<span class="w"> </span>./app<span class="w">        </span><span class="c1"># SBOM + stripped + auto smoke-run</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>--sbom-format<span class="w"> </span>spdx-json<span class="w"> </span>--sbom-file<span class="w"> </span>bom.spdx.json<span class="w"> </span>./app<span class="w">   </span><span class="c1"># SPDX SBOM, custom path</span>
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app<span class="w">    </span><span class="c1"># grype vuln scan; fail the build on a high+ CVE</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--packages<span class="w"> </span>sbom<span class="w"> </span>--scan<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app<span class="w">   </span><span class="c1"># grype vuln scan; fail the build on a high+ CVE</span>
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--max-size<span class="w"> </span>8MB<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail the build if the staged image exceeds 8 MB</span>
 </code></pre></div>
-<p>To set up all gates for a CI job, see <a href="#security-gates-in-ci">Security gates in CI</a>. For a scan gate, add
-<code>--packages sbom</code>, or it can pass <a href="#what-the-scan-gate-can-miss">without a check of the libc</a>. That needs a
-dpkg or rpm database, on the host or in the <code>--sysroot</code> root.
+<p>To set up all gates for a CI job, see <a href="#security-gates-in-ci">Security gates in CI</a>. In the scan recipe,
+<code>--packages sbom</code> needs a dpkg or rpm database, on the host or in the <code>--sysroot</code> root. Without this flag, the
+gate can pass <a href="#what-the-scan-gate-can-miss">without a check of the libc</a>.
 <a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a> has the units of <code>--max-size</code>.</p>
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
 <p>Other sections hold the related rules:</p>
@@ -1505,16 +1505,53 @@ try the gates with no registry, replace the whole <code>--push ... --sign \</cod
   or if the lookup fails. Without it, the scan gate can pass without a check of the libc. The flag does not
   catch every damaged rpm database. See <a href="#what-the-scan-gate-can-miss">What the scan gate can miss</a>. With
   <code>--format json</code>, write <code>--packages report,sbom</code> to keep the list <code>packages</code> in the report.</li>
-<li><strong>Leave it out for a static program on a host with no such database.</strong> The pack fails there too, although
-  the image has no library.</li>
+<li><strong>The exception is a static program on a host with no dpkg or rpm database.</strong> Leave out <code>--packages sbom</code>
+  there. The image has no library to look up, but the pack would still fail.</li>
 <li><strong><code>no-relro</code> accepts partial RELRO.</strong> To require full RELRO, use <code>--fail-on partial-relro</code>.</li>
 </ul>
-<p>A Go program built with <code>CGO_ENABLED=0 go build</code> is not PIE and has no RELRO, so it fails <code>no-pie</code> and
-<code>no-relro</code>. For it, use only <code>--fail-on no-nx</code>.</p>
-<p>A static musl program, such as a default Rust musl build, has no working RELRO, whatever the linker flags are.
-Use only <code>no-nx</code>, and <code>no-pie</code> for a static PIE: the RELRO gates
-<a href="../deprecations/#lint-gate-static-relro">will fail in 3.0</a>. For RELRO, link dynamically, or statically with
-glibc 2.31 or later. For <code>partial-relro</code>, also link with <code>-z now</code>, and a static program as a static PIE.</p>
+<p>Which <code>lint</code> gates to use depends on the program:</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th>Values of <code>--fail-on</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dynamic, but not Go</td>
+<td><code>no-pie</code>, <code>no-relro</code>, <code>no-nx</code></td>
+</tr>
+<tr>
+<td>Go with cgo</td>
+<td>only <code>no-nx</code>. Built with <code>-buildmode=pie</code>: also <code>no-pie</code> and <code>no-relro</code></td>
+</tr>
+<tr>
+<td>Go, built with <code>CGO_ENABLED=0 go build</code></td>
+<td>only <code>no-nx</code>. The program is not PIE and has no RELRO</td>
+</tr>
+<tr>
+<td>Static musl PIE, such as a default Rust musl build for x86_64</td>
+<td><code>no-pie</code>, <code>no-nx</code></td>
+</tr>
+<tr>
+<td>Other static musl program, such as a default Rust musl build for arm64</td>
+<td>only <code>no-nx</code></td>
+</tr>
+<tr>
+<td>Static glibc PIE</td>
+<td><code>no-pie</code>, <code>no-relro</code>, <code>no-nx</code></td>
+</tr>
+<tr>
+<td>Other static glibc program</td>
+<td><code>no-relro</code>, <code>no-nx</code></td>
+</tr>
+</tbody>
+</table>
+<p>Do not use a RELRO gate for a static musl program. It can pass today, but nothing protects the program, whatever
+the linker flags are, and the gate <a href="../deprecations/#lint-gate-static-relro">will fail in 3.0</a>. For RELRO, link
+dynamically, or statically with glibc 2.31 or later. For full RELRO (<code>partial-relro</code>), also link with <code>-z now</code>, and a
+static glibc program as a static PIE.</p>
 <ul>
 <li><strong>A failed gate exits <code>1</code>.</strong> The gates of <code>pack</code>, except <code>--smoke</code>, run before the delivery. So a pack
   that fails one of them loads, writes and pushes no image. <code>--smoke</code> runs after the load, so the image
@@ -1587,7 +1624,7 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 </code></pre></div>
 <ul>
 <li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>. For a static musl program, leave
-  out <code>--fail-on no-relro</code>.</li>
+  out <code>--fail-on no-relro</code>, and also <code>--fail-on no-pie</code> if it is not PIE.</li>
 <li>The action has no input for <code>lint</code> and does not put scratchsmith on the <code>PATH</code>, so the job installs it for
   that step.</li>
 <li>The shell commands of these steps were tested on their own. The whole workflow was not run.</li>

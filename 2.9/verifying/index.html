@@ -842,6 +842,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#cosign-and-the-case-of-a-letter-in-a-pattern" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cosign and the case of a letter in a pattern
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-verify-json-report" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1155,6 +1166,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#cosign-and-the-case-of-a-letter-in-a-pattern" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cosign and the case of a letter in a pattern
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-verify-json-report" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1221,6 +1243,7 @@
 <p>These commands check a release of scratchsmith. Put the version without its <code>v</code> in place of <code>&lt;ver&gt;</code>.
 To check an image that you made, see
 <a href="#verifying-an-image-you-signed-with-pack">Verifying an image you signed with <code>pack</code></a>.</p>
+<p>Some sections are closed at first. Select the title of a section to open it.</p>
 <p>You need <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 2.6.3 or newer, and <code>gh</code>
 2.68.0 or newer, signed in (<code>gh auth login</code>). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit <code>0</code> for
 an image that has an attestation and no signature. Unset the <code>COSIGN_*</code> variables that you
@@ -1403,11 +1426,9 @@ names for the identity and issuer flags:</p>
   <code>^.*@example\.com$</code>.</li>
 <li><strong>A pattern with <code>|</code>:</strong> write <code>^(a|b)$</code>. Each alternative matches only
   <a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">at the start of the identity</a>,
-  and a <code>$</code> closes only the alternative where it stands. Use an official build of cosign: for cosign 2, 2.6.4 or
-  newer, and for cosign 3, 3.1.1 or newer. One built with Go before 1.26 (<code>cosign version</code> shows <code>GoVersion</code>)
-  can get the case of a first letter wrong. <code>^([Bb]c|B)</code> can then accept another identity, and <code>^(B|[Bb]c)</code>
-  can miss the right one. With such a build, use <code>--certificate-identity</code>, or <code>^(?i)</code> to ignore case in the
-  whole pattern.</li>
+  and a <code>$</code> closes only the alternative where it stands. With such a pattern, some builds of cosign
+  can accept another identity, because they
+  <a href="#cosign-and-the-case-of-a-letter-in-a-pattern">get the case of a letter wrong</a>.</li>
 <li><strong><code>--sbom</code>:</strong> add it if you signed with <code>--sbom --sign</code>, with the same <code>--sbom-format</code> if you set one
   (<code>cyclonedx-json</code> is the default). It also checks the SBOM attestation, so it fails for an image
   signed with no SBOM. It is refused for an index.</li>
@@ -1430,6 +1451,16 @@ the image is not found), when the identity or issuer is empty, or when the patte
 regular expression. It exits <code>2</code> when the command line is refused for another reason.</p>
 <p>A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.</p>
+<details>
+<summary>
+<h4 id="cosign-and-the-case-of-a-letter-in-a-pattern">cosign and the case of a letter in a pattern<a class="headerlink" href="#cosign-and-the-case-of-a-letter-in-a-pattern" title="Permanent link">&para;</a></h4>
+</summary>
+<p>This is only about a pattern with <code>|</code>. A cosign that was built with Go before 1.26 can get the case of a first
+letter wrong. <code>^([Bb]c|B)</code> can then accept another identity, and <code>^(B|[Bb]c)</code> can miss the right one.
+<code>cosign version</code> shows <code>GoVersion</code>.</p>
+<p>Use an official build: for cosign 2, 2.6.4 or newer, and for cosign 3, 3.1.1 or newer. With another build, use
+<code>--certificate-identity</code>, or start the pattern with <code>^(?i)</code> to ignore case in all of it.</p>
+</details>
 <h4 id="the-verify-json-report">The <code>verify</code> JSON report<a class="headerlink" href="#the-verify-json-report" title="Permanent link">&para;</a></h4>
 <p><code>scratchsmith verify --format json</code> prints one object if every check passed. A failure prints no report.</p>
 <table>

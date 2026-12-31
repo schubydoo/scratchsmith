@@ -1908,7 +1908,8 @@ without Docker, <a href="#write-an-oci-archive">write an OCI archive</a> or
 <p><a id="unresolved-dependencies"></a><strong><code>cannot pack: unresolved dependencies:</code></strong></p>
 <p>A library is not found: the program needs it, and <code>pack</code> does not see it. The program can still run on your
 host, because <code>pack</code> does not read <code>LD_LIBRARY_PATH</code> or the host's <code>/etc/ld.so.cache</code>. <code>--include</code> does not
-help here. It is for a library that the program opens later.</p>
+help here. It is for a library that the program opens later. If the missing name is the value of your own
+<code>--include</code>, give the absolute path of that library instead.</p>
 <p>If you build the program yourself, link it again with a search path. For a library beside the program:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>main.o<span class="w"> </span>-L.<span class="w"> </span>-lfoo<span class="w"> </span>-Wl,-rpath,<span class="s1">'$ORIGIN'</span>
 </code></pre></div>
@@ -1937,10 +1938,15 @@ taken from there. Use that directory if the program needs its own copy.</p>
 </li>
 <li>
 <p><strong>A plugin that you added with <code>--include</code> needs the library.</strong> A second <code>--include</code> for that library gives
-  the same error. For a glibc program, write the directory of that library into a copy of the program, as
-  above. This does not help if the plugin has a <code>RUNPATH</code> of its own: <code>graph</code> on the changed copy, with the same
-  <code>--include</code>, then prints a note with <code>has RUNPATH</code>. In that case, copy the library into a default directory, as
-  for a program that checks its own file.</p>
+  the same error. For a glibc program:</p>
+<ol>
+<li>Write the directory of that library into a copy of the program, as above.</li>
+<li>Run <code>graph</code> on the copy, with the same <code>--include</code>. If the library is no longer <code>(missing)</code>, pack the copy.</li>
+<li>If <code>graph</code> prints a note with <code>has RUNPATH</code>, the plugin has a search path of its own, and the copy does
+   not help. Pack the original program in a container that you use only for the pack, and copy the library
+   into a default directory there, such as <code>/usr/lib</code>. On Debian or Ubuntu, read the note on the multiarch
+   directory in the bullet above.</li>
+</ol>
 </li>
 <li>
 <p><strong>You have a root directory with the library.</strong> Pack a glibc program against it, with
@@ -1976,7 +1982,8 @@ the file that needs the library, with links followed, and not at the current dir
 </details>
 <p><a id="push-401"></a><strong>A push fails with <code>401</code> or <code>403</code></strong></p>
 <ol>
-<li>Run <code>docker login</code> for the exact registry host in the reference, with its port if it has one.</li>
+<li>Run <a href="#push-to-a-registry"><code>docker login</code></a> for the exact registry host in the reference, with its port if it
+   has one.</li>
 <li>Check that the token may write. GHCR needs <code>write:packages</code>.</li>
 <li>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
    valid JSON. A file that <code>pack</code> cannot read or parse counts as no login, with a warning.</li>
@@ -2045,9 +2052,7 @@ succeeded</strong></p>
 <a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</p>
 <p><strong>A host name is not found: <code>Name or service not known</code>, <code>Temporary failure in name resolution</code>,
 <code>Name does not resolve</code>, <code>Could not resolve host</code> or <code>no such host</code></strong></p>
-<p>The image may have no module for DNS, or the container cannot reach a DNS server. A musl program uses no such
-module, so for it only the second point counts. A Go program built without cgo needs no module either, but it
-reads the file that <code>--nss</code> writes, so check both points.</p>
+<p>The image may have no module for DNS, or the container cannot reach a DNS server.</p>
 <ul>
 <li>Check <code>--nss</code>, and the key <code>nss</code> in <code>scratchsmith.toml</code>. They choose the
   <a href="../configure-image/#trim-the-nss-modules">modules for name lookups</a>. The value <code>files</code> leaves DNS
@@ -2057,6 +2062,8 @@ reads the file that <code>--nss</code> writes, so check both points.</p>
   test them without your image, run <code>docker run --rm busybox nslookup example.com</code>, with the same
   <code>--network</code> and <code>--dns</code> options.</li>
 </ul>
+<p>A musl program uses no module for DNS, so skip the check of <code>--nss</code> for it. A Go program built without cgo needs
+none either, but it reads the file that <code>--nss</code> writes, so do both checks.</p>
 <p><strong>A certificate error, such as <code>curl: (77) error setting certificate file</code> or <code>x509: certificate
 signed by unknown authority</code></strong></p>
 <p>The image has no CA certificates by default. Add

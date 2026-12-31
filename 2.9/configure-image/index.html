@@ -1500,7 +1500,7 @@ the first argument, so <code>--cmd id</code> runs them as <code>id</code>. GNU c
 <h2 id="add-ca-certificates-or-the-time-zone">Add CA certificates or the time zone<a class="headerlink" href="#add-ca-certificates-or-the-time-zone" title="Permanent link">&para;</a></h2>
 <p>Does your program use HTTPS or other TLS connections? Add <code>--ca-certs</code>. Most programs check a server
 against the CA certificates of the system, and a scratch image has none. Without them, the connection
-fails with an error like <code>certificate signed by unknown authority</code>.</p>
+fails with an error like <code>certificate signed by unknown authority</code> or <code>error setting certificate file</code>.</p>
 <p>Does your program show local time? Add <code>--tz</code>. It adds the time zone of the host.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--ca-certs<span class="w"> </span>./app
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--ca-certs<span class="w"> </span>--tz<span class="w"> </span>./app
@@ -1553,11 +1553,12 @@ written to <code>/tmp</code> live in the container's writable layer, so mount a 
 the container runs with <code>--read-only</code>.</p>
 <h2 id="add-an-init">Add an init<a class="headerlink" href="#add-an-init" title="Permanent link">&para;</a></h2>
 <p><code>--init</code> copies tini to <code>/tini</code> in the image and sets the ENTRYPOINT to <code>/tini -- &lt;entrypoint&gt;</code>,
-so tini runs as pid 1. <code>pack</code> looks only at <code>/usr/bin/tini-static</code>, <code>/sbin/tini-static</code>, <code>/usr/bin/tini</code>,
+so tini runs as pid 1. If the program itself has the path <code>/tini</code> in the image, tini replaces it, and
+<code>pack</code> warns if the two differ. <code>pack</code> looks only at <code>/usr/bin/tini-static</code>, <code>/sbin/tini-static</code>, <code>/usr/bin/tini</code>,
 <code>/sbin/tini</code> and <code>/bin/tini</code>, in this order, and not on your <code>PATH</code>. It takes the first static one, or
 else the first one that it finds. For a dynamic <code>tini</code>, <code>pack</code> also stages its loader and libraries if
-the image lacks them, and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. No file that
-the image already has changes. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason. The warning
+the image lacks them, and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. This loader
+and these libraries change no file that the image already has. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason. The warning
 also comes if the image has another file with the name of one of the libraries, and gives its path.
 That tini may not start. With <code>--sysroot</code>, tini comes from the root,
 as <a href="../platforms/#pack-against-a-sysroot">Pack against a sysroot</a> explains.</p>
@@ -1704,8 +1705,8 @@ not a library or an <code>--add-binary</code> program.</p>
 <li>
 <p>Note each <code>.so</code> file that <code>scratchsmith graph ./app</code> does not show. To see only those lines, add
    <code>| grep '\.so'</code> to the last command of step 1. Compare the file names and not the directories, because
-   <code>strace</code> and <code>graph</code> can show the same library under two paths. Leave out <code>libnss_files</code> and
-   <code>libnss_dns</code>, which <code>pack</code> adds by default.</p>
+   <code>strace</code> and <code>graph</code> can show the same library under two paths. Leave out <code>/etc/ld.so.cache</code>, which is not a
+   library, and <code>libnss_files</code> and <code>libnss_dns</code>, which <code>pack</code> adds by default.</p>
 </li>
 <li>
 <p>Note each configuration file and data file that the program needs, mostly below <code>/etc</code> and <code>/usr/share</code>. This
@@ -1865,8 +1866,9 @@ that path.</p>
 <h2 id="stage-a-locale">Stage a locale<a class="headerlink" href="#stage-a-locale" title="Permanent link">&para;</a></h2>
 <p>A scratch image carries no locale data, so a glibc program runs in the C locale and <code>setlocale</code>
 fails for any other. <code>--locale</code> stages one compiled locale at <code>/usr/lib/locale/&lt;name&gt;</code>. With no
-<code>LOCPATH</code> set, glibc reads exactly that path. <code>C.UTF-8</code> needs its data too: with only <code>--env LANG=C.UTF-8</code>,
-<code>setlocale</code> fails, so add <code>--locale C.UTF-8</code>. A musl program needs neither.</p>
+<code>LOCPATH</code> set, glibc reads that path, or one with a shorter form of the name, such as <code>C.utf8</code>
+for <code>C.UTF-8</code>. <code>C.UTF-8</code> needs its data too: with only <code>--env LANG=C.UTF-8</code>, <code>setlocale</code> fails, so add
+<code>--locale C.UTF-8</code>, or <code>--locale C.utf8</code> if the host has only that directory. A musl program needs neither.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--locale<span class="w"> </span>en_US.UTF-8<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>en_US.UTF-8<span class="w"> </span>./app
 </code></pre></div>
 <p>Name the locale the way glibc names it, such as <code>en_US.UTF-8</code> or <code>de_DE.UTF-8@euro</code>.
@@ -1880,11 +1882,14 @@ locale costs about 3 MB, and most of that is the collation table <code>LC_COLLAT
 <p>Staging the data does not select it. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category entry such as
 <code>LC_TIME</code> with <code>--env</code>, because the environment is what glibc reads at startup. If you stage a
 locale and set none of them, the pack warns and the program runs in the C locale. With
-<code>--locale</code>, the pack also warns if a selector names a locale that it did not stage, except for <code>C</code>, <code>POSIX</code>
-and <code>C.UTF-8</code>. Without <code>--locale</code>, it does not warn. glibc falls back to the C locale
-for that category. The flag repeats, and the <code>locale</code> key in <code>scratchsmith.toml</code> takes the same
-list. Locale data counts toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> exits
-<code>2</code> for a musl binary.</p>
+<code>--locale</code>, the pack also warns if a selector names a locale that it did not stage, except for <code>C</code> and
+<code>POSIX</code>. glibc falls back to the C locale for that category. Without <code>--locale</code>, the pack warns only for
+<code>C.UTF-8</code>, only if the program uses glibc's loader, and only for an entry that glibc reads: <code>LC_ALL</code>
+overrides the others. It gives no warning for <code>C.UTF-8</code> if its data is in the image another way, such as
+by <code>--add-file</code>, or if you set <code>LOCPATH</code>.</p>
+<p>The flag repeats, and the <code>locale</code> key in <code>scratchsmith.toml</code> takes the same list. Locale data counts
+toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> exits <code>2</code> for a dynamic
+musl binary. A static one has no use for it, but <code>pack</code> does not refuse it.</p>
 <p>Give a locale name, not a path. These names exit <code>2</code> before any build or hook runs: an empty
 name, a name that holds <code>/</code>, the names <code>.</code> and <code>..</code>, and a name given more than once.</p>
 <h2 id="trim-the-nss-modules">Trim the NSS modules<a class="headerlink" href="#trim-the-nss-modules" title="Permanent link">&para;</a></h2>
@@ -1943,7 +1948,7 @@ holds less code that can carry a CVE.</p>
   for a Go program, also for a static one.</li>
 <li><strong>What DNS does not cover.</strong> A program that connects to an IP address needs no NSS module. A program
   that reaches a host over TLS also needs <a href="#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a>.</li>
-<li><strong>musl.</strong> musl has no NSS, so <code>--nss</code> exits <code>2</code> for a musl binary (see
+<li><strong>musl.</strong> musl has no NSS, so <code>--nss</code> exits <code>2</code> for a dynamic musl binary (see
   <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a>).</li>
 </ul>
 <p>The modules come from the directory of glibc's <code>libc.so.6</code>, so they match the staged libc. A
@@ -1972,7 +1977,9 @@ that module out with <code>--nss</code>. For the reason, see
 <li>
 <p><strong><code>--strip</code></strong> removes symbols from the program and its libraries. Debuggers and some stack traces then
    show less. It needs <code>strip</code> on the host. A file from <code>--add-binary</code>
-   <a href="#add-a-program-with-its-libraries">can keep its symbols</a>.</p>
+   <a href="#add-a-program-with-its-libraries">can keep its symbols</a>. For a Go program, you then do not need
+   <code>-ldflags='-s -w'</code>. Settings that make the compiler write less code, such as <code>lto</code> and <code>opt-level</code> in a Cargo
+   profile, still help.</p>
 </li>
 <li>
 <p><strong><code>--nss</code></strong> names the <a href="#trim-the-nss-modules">modules for name lookups</a> that stay in the image. The
@@ -2033,7 +2040,8 @@ that. If you do not know, keep the default. For a static program, leave out <cod
 </tr>
 </tbody>
 </table>
-<p>In the two dynamic rows, <code>--nss files</code> saves 74,176 bytes more, or <code>--nss none</code> 88,512.</p>
+<p>In the two dynamic rows, <code>--nss</code> saves little: 74,176 bytes more with <code>files</code>, or 88,512 with <code>none</code>. But the HTTP
+client must keep the default, because it looks up host names.</p>
 <p>These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. In the small
 dynamic Rust program, most of what is left is glibc.</p>
 <p>To stop an image from growing, <a href="#limit-the-size-of-the-image">limit its size</a>.</p>

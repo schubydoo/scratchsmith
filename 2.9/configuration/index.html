@@ -1108,7 +1108,7 @@ and the error lists the valid keys. For a small file to start from, see <a href=
 <tr>
 <td><code>cmd</code></td>
 <td><code>--cmd</code></td>
-<td>Default arguments appended to the entrypoint (list, and <code>--cmd</code> is repeatable).</td>
+<td>Default arguments appended to the entrypoint (list, and <code>--cmd</code> is repeatable). Words after the image name in <code>docker run</code> replace this list.</td>
 </tr>
 <tr>
 <td><code>env</code></td>
@@ -1432,8 +1432,8 @@ command-line flag. Each kind of value layers in its own way:</p>
   but no <code>cgo-confine</code> builds unconfined, even if the base sets the key. No flag turns off a
   <code>cgo = true</code>, but a path or a source on the command line replaces the whole table.</li>
 <li><code>binary</code> and <code>[fetch]</code>: a profile cannot swap one for the other. The two together fail the
-  pack with exit code 2, even with a path on the command line. So keep the one a profile swaps
-  in out of the base.</li>
+  pack with exit code 2, even with a path on the command line. So if a profile sets one of them, do not
+  set the other one in the base config.</li>
 </ul>
 <p>A <code>[profile.&lt;name&gt;.hooks]</code> table layers key by key. A non-empty <code>pre-pack</code> or <code>post-pack</code>
 replaces the base's list, and an empty <code>[]</code> keeps it, so a profile cannot drop one stage

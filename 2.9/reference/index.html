@@ -2260,6 +2260,9 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 </tbody>
 </table>
 <p><code>lint</code>, <code>graph</code>, <code>diff</code>, <code>unpack</code>, and <code>index</code> without <code>--sign</code> need none of these.</p>
+<p>If the tool for <code>--sbom</code>, <code>--scan</code>, <code>--scan-fail-on</code>, <code>--sign</code>, <code>--strip</code> or <code>--upx</code> is missing, the pack fails
+with exit <code>1</code>. With <code>--sign</code>, nothing is pushed then. One case exits <code>2</code>: <code>--strip</code> for a program of another
+architecture, with a <code>--sysroot</code> other than <code>/</code>.</p>
 <p><code>scratchsmith doctor</code> shows which of these programs your host has. It does not check the emulator,
 Landlock, a <code>strip</code> for another architecture or a compiler that <code>CC</code> names.</p>
 <h2 id="the-tools-that-scratchsmith-runs">The tools that scratchsmith runs<a class="headerlink" href="#the-tools-that-scratchsmith-runs" title="Permanent link">&para;</a></h2>
@@ -2404,6 +2407,11 @@ warning when they do. To use your own certificates, set <code>SSL_CERT_FILE</cod
 same rules. The
 <a href="../ci/#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a> sets <code>SSL_CERT_FILE</code> to its own
 certificates, so scratchsmith does not use the built-in ones there.</p>
+<p><code>--push</code>, <code>index</code>, <code>verify</code> and <code>pack github</code> use the proxy that <code>HTTPS_PROXY</code> names, or <code>ALL_PROXY</code> if that
+is not set. For a registry on plain <code>http</code>, which is one <a href="../usage/#a-registry-on-your-own-machine">on your own
+machine</a>, <code>HTTP_PROXY</code> or <code>ALL_PROXY</code> counts. So a local test registry
+can fail when one of them is set. To reach a host without the proxy, put it in <code>NO_PROXY</code>, such as
+<code>NO_PROXY=localhost,127.0.0.1</code>. The names in lowercase work too. A <code>socks5://</code> proxy does not work.</p>
 <details>
 <summary>
 <h3 id="logins-and-token-servers">Logins and token servers<a class="headerlink" href="#logins-and-token-servers" title="Permanent link">&para;</a></h3>
