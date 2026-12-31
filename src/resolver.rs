@@ -4027,7 +4027,7 @@ pub(crate) fn init_misfit(tini: &ElfInfo, binary: &Path, main: &ElfInfo) -> Opti
 }
 
 // `noun` is "library", or "file" for a program. `advice` gets what a copy that fits is. `None` for a file of
-// another class or machine: it has another line, such as the one about libc for a module that fits libc.
+// another class or machine, which this notice does not cover.
 fn misfit(
     what: &str,
     noun: &str,

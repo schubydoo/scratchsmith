@@ -29,10 +29,10 @@ pub(super) struct Packed {
     pub(super) strip: Option<String>,
 }
 
-/// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. Warn of one that does not fit the
-/// program, also of a static one.
-/// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets that
-/// warning if tini cannot start or `pack` cannot tell. Returns the sizes of the new files.
+/// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. A line on standard error tells of
+/// one that does not fit the program, also of a static one.
+/// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets the one
+/// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell. Returns the sizes of the new files.
 pub(super) fn add_init_libs(
     dest: &Path,
     opts: &PackOptions,
