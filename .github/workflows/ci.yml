@@ -127,7 +127,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         if: needs.changes.outputs.code == 'true'
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
           rustflags: ""
       - name: Format
@@ -205,7 +205,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           rustflags: ""
           cache-shared-key: test # repo-file-tests restores it
           cache-save-if: ${{ matrix.part == 1 }} # both parts build the same
@@ -305,7 +305,7 @@ jobs:
       # This job never runs on main, so it has no cache of its own there. It reads the test job's.
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           rustflags: ""
           cache-shared-key: test
           cache-save-if: false
@@ -344,7 +344,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: llvm-tools-preview
           rustflags: ""
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
@@ -669,7 +669,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           rustflags: ""
       - name: Install zsh and fish
         uses: $/.github/actions/apt-install
@@ -716,7 +716,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           target: x86_64-unknown-linux-musl
           rustflags: ""
       # The release's own pin, checked by sha256.
@@ -846,7 +846,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: clippy
           rustflags: ""
       # -D warnings fails the harness on any rustc or clippy warning: catches warning-only drift
@@ -1048,7 +1048,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           cache: false # the action below keeps its own rustdoc cache
           rustflags: ""
           build-warnings: warn
@@ -1076,7 +1076,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           rustflags: ""
       - name: Build scratchsmith
         run: cargo build --bin scratchsmith
