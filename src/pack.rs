@@ -498,6 +498,7 @@ fn build_rootfs(
         },
     )?;
     tree.machine = Some(info.machine);
+    default_includes.print_nss_misfits(binary, info);
     added.starts = default_includes.starts;
     warnings.extend(default_includes.warnings);
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
@@ -834,6 +835,7 @@ fn added_files(
         binaries,
         loadable,
         packed: Packed {
+            path: start.path.clone(),
             info: start.object.info.clone(),
             strip,
         },

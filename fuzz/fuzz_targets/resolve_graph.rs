@@ -927,9 +927,10 @@ fn before_the_first_run() {
         non_elf: false,
         no_facts: false,
     });
-    let [kept] = &check(kept)[..] else {
-        panic!("not one warning for the copy that the loader skips");
+    let [misfit, kept] = &check(kept)[..] else {
+        panic!("not two warnings for the copy that the loader skips");
     };
+    assert!(misfit.contains("a big-endian 64-bit"), "{misfit}");
     assert!(kept.contains("which the loader skips"), "{kept}");
 }
 

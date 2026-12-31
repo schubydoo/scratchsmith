@@ -175,7 +175,9 @@ else the first one that it finds. For a dynamic `tini`, `pack` also stages its l
 the image lacks them, and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. This loader
 and these libraries change no file that the image already has. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason. The warning
 also comes if the image has another file with the name of one of the libraries, and gives its path.
-That tini may not start. With `--sysroot`, tini comes from the root,
+That tini may not start. `pack` also warns of a tini that does not fit the program in
+[byte order or, if both are dynamic, ARM float type](deprecations.md#library-of-another-byte-order). 3.0
+refuses it. With `--sysroot`, tini comes from the root,
 as [Pack against a sysroot](platforms.md#pack-against-a-sysroot) explains.
 
 ## Add a host file
@@ -245,6 +247,10 @@ One image has one loader. The pack fails when the added file:
 - is a program that uses the other libc
 - is a shared library that loads the other libc
 - is not an ELF. Add such a file with `--add-file`.
+
+If `pack` warns that the file has
+[another byte order or ARM float type](deprecations.md#library-of-another-byte-order) than the program, 3.0
+refuses it.
 
 A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
 

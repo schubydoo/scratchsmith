@@ -53,7 +53,8 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
 
 `warnings` can hold a line for each of these:
 
-- A library of another ELF class or machine than the binary.
+- A library of another ELF class or machine than the binary, and from 2.10 also one of another byte order or
+  ARM float type.
 - A library that [the loader can fail to find](configure-image.md#library-only-an-include-finds), for each object
   that needs it, or the file that Scratchsmith refuses. This comes only if `graph` finds every library only with
   one search for the program and all `--include` libraries together.
@@ -69,7 +70,7 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
   of the program is missing or refused with the copies that the loader takes. A line of the same kind says that
   Scratchsmith keeps an older value for `$LIB`.
 - With `--sysroot`: a needed name, or the loader path of a glibc program, that ends in `/` or `/.` after a file.
-  No loader opens such a path.
+  No loader opens such a path. [3.0 refuses the needed name](deprecations.md#needed-name-that-ends-in-a-slash).
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.
 - For a musl program outside the `--sysroot` root: that `graph` searched
@@ -385,7 +386,7 @@ error for each one in the final image, with its path and type. It also warns abo
 - A layer that some or all container runtimes refuse, although `unpack` reads it. Each warning names the
   first such entry of the image. In a layer that repeats an entry and a whiteout, that is the entry:
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
-      `unpack` writes a plain file.
+      `unpack` writes a plain file. [3.0 refuses it](deprecations.md#layer-entry-of-an-unknown-type).
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
       storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
       loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's

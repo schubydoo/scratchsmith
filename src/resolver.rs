@@ -329,7 +329,8 @@ pub struct Resolution {
     /// (`GapKind::ThroughFile`) that leads to a library, and one line for all copies that ld.so skips but
     /// the walk keeps, or for the old value of `$LIB`, because a library is missing or refused with those
     /// that ld.so takes (`Rules::Of293`, `Rules::Of292`). With a `--sysroot` root, also each needed name
-    /// or loader path that ends in `/` or `/.` after a file.
+    /// or loader path that ends in `/` or `/.` after a file. A library of another byte order or ARM float
+    /// type gets a line as one of another machine does.
     pub arch_warnings: Vec<Line>,
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
     /// standard error too.
@@ -806,6 +807,17 @@ impl Resolution {
         for w in capped(&self.arch_warnings, "warnings about") {
             crate::stderr::once(format_args!("warning: {w}"));
         }
+    }
+
+    /// `arch_warnings` without those of `OTHER_ABI`, which 2.9.5 did not have. So they must not change what
+    /// ships before 3.0.
+    pub(crate) fn warnings_of_295(&self) -> impl Iterator<Item = &Line> {
+        self.arch_warnings.iter().filter(|w| w.about != OTHER_ABI)
+    }
+
+    /// Drop the lines of `OTHER_ABI`.
+    pub(crate) fn keep_warnings_of_295(&mut self) {
+        self.arch_warnings.retain(|w| w.about != OTHER_ABI);
     }
 
     /// Print each of `deprecated` as one stderr line, for `graph`.
@@ -3901,13 +3913,9 @@ fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &Elf
     has_arch(source, root, path, |info| info.has_arch_of(binary))
 }
 
-// `arch_fits`, and glibc's loader takes the byte order and the ARM float type too. Only for the choice
-// between copies: a misfit in these two gets no warning, unless `Rules::Of293` or `Rules::Of292` keeps
-// it.
+// `arch_fits`, and glibc's loader takes the byte order and the ARM float type too.
 fn loader_takes(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
-    has_arch(source, root, path, |info| {
-        info.has_arch_of(binary) && info.has_abi_of(binary)
-    })
+    has_arch(source, root, path, |info| info.fits(binary))
 }
 
 fn has_arch(
@@ -3927,14 +3935,132 @@ fn has_arch(
     }
 }
 
-// Only called on a path that `arch_fits` read and refused, so it is a regular file.
-fn arch_of(source: &dyn LinkInfoSource, root: &Path, path: &Path) -> String {
+// How a library differs from the program, for the warning about it.
+struct Mismatch {
+    // `OTHER_ARCH` or `OTHER_ABI`.
+    about: &'static str,
+    theirs: String,
+    ours: String,
+    // What a copy that fits is.
+    fitting: String,
+    // Whether only the ARM float type differs.
+    float: bool,
+}
+
+// `None` if `loader_takes` the library.
+fn mismatch(
+    source: &dyn LinkInfoSource,
+    root: &Path,
+    path: &Path,
+    binary: &ElfInfo,
+) -> Option<Mismatch> {
+    if loader_takes(source, root, path, binary) {
+        return None;
+    }
     #[cfg(test)]
     let _swapped = tests::swap_before("arch_of");
-    match source.read_regular_in(root, path) {
-        Ok(Some(info)) => arch_label(info.is_64, info.machine),
-        _ => "different".into(),
-    }
+    // `loader_takes` read and refused it, so it is a regular file.
+    let info = source.read_regular_in(root, path).ok().flatten();
+    let ours = arch_label(binary.is_64, binary.machine);
+    let label = |info: &ElfInfo| arch_label(info.is_64, info.machine);
+    let theirs = info.as_ref().map_or("different".into(), label);
+    let abi = info.filter(|info| info.has_arch_of(binary));
+    Some(match abi.and_then(|info| info.abi_misfit(binary)) {
+        Some(abi) => Mismatch {
+            about: OTHER_ABI,
+            theirs: format!("{} {theirs}", abi.theirs),
+            ours: abi.ours.into(),
+            fitting: format!("{} {ours}", abi.ours),
+            float: abi.float,
+        },
+        None => Mismatch {
+            about: OTHER_ARCH,
+            theirs,
+            fitting: ours.clone(),
+            ours,
+            float: false,
+        },
+    })
+}
+
+// What the loader does with a library of the other ARM float type. Upstream's does not look at it.
+fn float_effect(program: &str) -> String {
+    format!(
+        ". The loader of Debian and Ubuntu will not load it, and the program {program}. Another loader \
+         can load it, and then the program can get wrong floating-point values"
+    )
+}
+
+/// The warning for an NSS module of another byte order or ARM float type than the program `binary`.
+pub(crate) fn nss_misfit(
+    name: &str,
+    module: &ElfInfo,
+    binary: &Path,
+    main: &ElfInfo,
+) -> Option<Line> {
+    let what = format!("the NSS module `{name}` beside libc");
+    misfit(&what, "library", module, binary, main, |_| {
+        "Put glibc's own module there, or leave it out with `--nss`".into()
+    })
+}
+
+/// The warning for an added file `shown` of another byte order or ARM float type than `binary`.
+pub(crate) fn added_misfit(
+    shown: &str,
+    added: &ElfInfo,
+    binary: &Path,
+    main: &ElfInfo,
+) -> Option<Line> {
+    let is_library = added.e_type == goblin::elf::header::ET_DYN && !added.pie;
+    let noun = if is_library { "library" } else { "file" };
+    let what = format!("--add-binary {shown}");
+    misfit(&what, noun, added, binary, main, |fitting| {
+        format!("Add a {fitting} build of {shown}")
+    })
+}
+
+/// The warning for a `/tini` of `--init` of another byte order or ARM float type than `binary`.
+pub(crate) fn init_misfit(tini: &ElfInfo, binary: &Path, main: &ElfInfo) -> Option<Line> {
+    misfit("--init: /tini", "file", tini, binary, main, |fitting| {
+        format!("Install a {fitting} tini, or drop --init")
+    })
+}
+
+// `noun` is "library", or "file" for a program. `advice` gets what a copy that fits is. `None` for a file of
+// another class or machine, which this notice does not cover.
+fn misfit(
+    what: &str,
+    noun: &str,
+    info: &ElfInfo,
+    binary: &Path,
+    main: &ElfInfo,
+    advice: impl Fn(&str) -> String,
+) -> Option<Line> {
+    let abi = info.abi_misfit(main).filter(|_| info.has_arch_of(main))?;
+    let effect = match (noun, abi.float) {
+        ("library", true) => float_effect("cannot open it"),
+        ("library", false) => {
+            ", so the loader will not load it and the program cannot open it".into()
+        }
+        // A static program loads nothing, so its float type matters to no other file.
+        (_, true) if info.interpreter.is_none() || main.interpreter.is_none() => return None,
+        (_, true) => {
+            ". With the loader of Debian and Ubuntu, the file cannot start in the image. With \
+                      another loader, it can get wrong floating-point values"
+                .into()
+        }
+        (_, false) => ", so the file cannot start in the image".into(),
+    };
+    let arch = arch_label(main.is_64, main.machine);
+    let warning = format!(
+        "{what} is a {} {arch} {noun}. {} is {}{effect}. This is deprecated, and 3.0 will refuse the \
+         {noun}. {}",
+        abi.theirs,
+        printable(binary),
+        abi.ours,
+        advice(&format!("{} {arch}", abi.ours)),
+    );
+    Some(Line::new(OTHER_ABI, warning))
 }
 
 fn arch_label(is_64: bool, machine: u16) -> String {
@@ -3945,12 +4071,12 @@ fn arch_label(is_64: bool, machine: u16) -> String {
     )
 }
 
-// A warning for each name in `resolution` that ends in `/` or `/.` after a file. No loader opens such a
+// Add a warning for each name in `resolution` that ends in `/` or `/.` after a file. No loader opens such a
 // path, nor does the kernel, but the walks find the file in a `--sysroot` root. On the host they do not.
-fn slash_warnings(resolution: &Resolution) -> Vec<Line> {
-    let mut warnings = Vec::new();
+// 3.0 refuses a needed name. The loader path is a plain warning.
+fn note_slashes(resolution: &mut Resolution) {
     if resolution.sysroot.is_host() {
-        return warnings;
+        return;
     }
     let end = |name: &str| ["/", "/."].into_iter().find(|end| name.ends_with(end));
     let interp = resolution.interpreter.as_ref();
@@ -3961,24 +4087,30 @@ fn slash_warnings(resolution: &Resolution) -> Vec<Line> {
              program cannot start. Link the program with a loader path without that end",
             escape_for_display(&interp)
         );
-        warnings.push(Line::new("a loader path that no loader opens", warning));
+        let warning = Line::new("a loader path that no loader opens", warning);
+        resolution.arch_warnings.push(warning);
     }
+    let mut warnings = Vec::new();
     for edge in &resolution.edges {
         let Some(end) = end(&edge.soname).filter(|_| edge.declared && edge.to.is_some()) else {
             continue;
         };
         let warning = format!(
             "{} needs `{}`, which ends in `{end}` after a file, so the loader cannot open the library. \
-             Link it with a name without that end",
+             This is deprecated, and 3.0 will refuse such a name. Link it with a name without that end",
             printable(&edge.from),
             escape_for_display(&edge.soname)
         );
         push_unique(
             &mut warnings,
-            Line::new("a needed name that no loader opens", warning),
+            Line::new(
+                "a needed name that no loader opens, which 3.0 will refuse,",
+                warning,
+            ),
         );
     }
-    warnings
+    resolution.deprecated.extend(warnings.iter().cloned());
+    resolution.arch_warnings.extend(warnings);
 }
 
 // Reroot an absolute path inside the sysroot. Paths already under the root (e.g.
@@ -4287,10 +4419,11 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     Some(read)
 }
 
-// In the warning for a library of another arch than the binary (TASK-247).
+// In the warning for a library of another arch, byte order or ARM float type than the binary (TASK-247).
 const REFUSED_LIBRARY: &str = "This is deprecated, and 3.0 will refuse the library.";
 // Of a warning with that text.
 const OTHER_ARCH: &str = "a library of another architecture, which 3.0 will refuse,";
+const OTHER_ABI: &str = "a library of another byte order or ARM float type, which 3.0 will refuse,";
 
 /// Append `item` to `v` unless already present.
 pub(crate) fn push_unique<T: PartialEq>(v: &mut Vec<T>, item: T) {

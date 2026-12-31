@@ -3069,7 +3069,8 @@ fn an_entry_of_a_type_that_runtimes_refuse_gets_a_warning_and_its_records() {
     let warning = |name: &str, kind: &str| {
         format!(
             "Docker and podman refuse a layer of the image: its entry \"{name}\" has the tar type \
-             \"{kind}\", which they do not unpack"
+             \"{kind}\", which they do not unpack. This is deprecated, and 3.0 will refuse the layer. \
+             Build the image again without that entry"
         )
     };
     for (kind, text) in [(b'7', "7"), (b'V', "V"), (b'"', "\\\""), (0xff, "\\xff")] {

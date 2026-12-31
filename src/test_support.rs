@@ -274,6 +274,30 @@ pub fn dso_bytes(
     b
 }
 
+/// The big-endian form of the file that `dso_bytes` made.
+pub fn big_endian(mut dso: Vec<u8>) -> Vec<u8> {
+    const DYNAMIC: usize = 64 + 2 * 56;
+    let words = |count: usize| std::iter::repeat_n(8, count);
+    // The DT_STRTAB, the first entry, gives the end of the dynamic table.
+    let end = u64::from_le_bytes(dso[DYNAMIC + 8..DYNAMIC + 16].try_into().unwrap());
+    let end = usize::try_from(end).unwrap();
+    // The fields of the header from e_type on, then two program headers and the dynamic table.
+    let mut sizes = vec![2, 2, 4, 8, 8, 8, 4, 2, 2, 2, 2, 2, 2];
+    for _ in 0..2 {
+        sizes.extend([4, 4]);
+        sizes.extend(words(6));
+    }
+    sizes.extend(words((end - DYNAMIC) / 8));
+    let mut at = 16;
+    for size in sizes {
+        dso[at..at + size].reverse();
+        at += size;
+    }
+    assert_eq!(at, end);
+    dso[5] = 2;
+    dso
+}
+
 /// The same as a 32-bit library: an ELF32 `ET_DYN` for `machine` with `soname`.
 pub fn dso32_bytes(machine: u16, soname: &str) -> Vec<u8> {
     let dyn_off = 52 + 2 * 32;

@@ -426,14 +426,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             }
             // Runtimes look at the type of a marker only after its name, so one of these is no such entry.
             if is_refused_type(kind) {
-                refused_type.get_or_insert_with(|| {
-                    format!(
-                        "Docker and podman refuse a layer of the image: its entry {} has the tar type \
-                         \"{}\", which they do not unpack",
-                        shown(path.display(), SHOWN_MAX),
-                        kind.as_byte().escape_ascii()
-                    )
-                });
+                refused_type.get_or_insert_with(|| refused_type_warning(&path, kind));
             }
             // tar fails on it in the second pass, but `extract_entry` skips one that names the root.
             if e.header().entry_type().is_symlink()
@@ -474,6 +467,16 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         leading,
         refused_type,
     })
+}
+
+fn refused_type_warning(path: &Path, kind: tar::EntryType) -> String {
+    format!(
+        "Docker and podman refuse a layer of the image: its entry {} has the tar type \"{}\", which \
+         they do not unpack. This is deprecated, and 3.0 will refuse the layer. Build the image again \
+         without that entry",
+        shown(path.display(), SHOWN_MAX),
+        kind.as_byte().escape_ascii()
+    )
 }
 
 // What the paths above one path in the image were before this layer, shortest first. The next
