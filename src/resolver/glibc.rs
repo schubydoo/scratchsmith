@@ -224,7 +224,7 @@ pub(super) fn walk_glibc(
 }
 
 // Why a walk of `program` does not count, for `kept_warning`.
-fn not_all_found(walked: &Result<(Resolution, LoadedAtStart)>, program: &Path) -> String {
+pub(super) fn not_all_found<T>(walked: &Result<(Resolution, T)>, program: &Path) -> String {
     let program = printable(program);
     match walked {
         Ok((resolution, _)) => {

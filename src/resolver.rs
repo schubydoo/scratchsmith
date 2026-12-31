@@ -2875,7 +2875,7 @@ fn walk_from(
                 root_path,
                 &root_info,
                 declared_needed,
-                start,
+                &start,
                 sysroot,
                 source,
             );

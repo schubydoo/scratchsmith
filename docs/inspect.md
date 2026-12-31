@@ -72,6 +72,9 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
   No loader opens such a path.
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.
+- For a musl program outside the `--sysroot` root: that `graph` searched
+  [beside the program last](platforms.md#how-scratchsmith-reads-paths-under-the-root). This comes only if a
+  library of the program is missing or refused in the order in which the loader searches.
 
 A line that names 3.0 is a [deprecation](deprecations.md#deprecated-input-shapes), and `graph` prints it on
 standard error too.
@@ -112,8 +115,8 @@ The command then prints one line on standard error for each decision, each start
 
 - the loader that the program names, and the default directories that it searches
 - the directories that an object searches, at most the first 64, and only the start of a path of
-  more than 4,096 bytes. For a musl program outside the `--sysroot` root, also those beside it that
-  `graph` searches last, again at most 64
+  more than 4,096 bytes. For a musl program outside the `--sysroot` root, also the paths under the
+  root that `graph` searches last for its `$ORIGIN` entries, again at most 64
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
 - with `--sysroot`: that a file outside the root is not taken
@@ -121,6 +124,8 @@ The command then prints one line on standard error for each decision, each start
   takes the `--include` libraries together with the program
 - for a glibc program: that a library is missing or refused, so that the search starts again with
   [the copies that an older release took](architecture.md#resolve)
+- for a musl program outside the `--sysroot` root: that a library is missing or refused, so that the search
+  starts again in [the order of 2.9.4](platforms.md#how-scratchsmith-reads-paths-under-the-root)
 - for `pack`: the binary, interpreter, libraries and name-service files it stages
 - for `pack` with `--add-binary`: that a search for a library as one program opens it starts. The
   image does not always get what such a search finds.

@@ -3746,7 +3746,8 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
     }
 }
 
-// TASK-1106. The last directories that `graph` searches for a musl program outside the root are the host's.
+// TASK-1106, TASK-1145. `graph` searches the host's directories beside a musl program outside the root in their
+// place, and the same paths under the root last.
 #[test]
 fn verbose_names_the_directories_beside_a_musl_program_outside_the_root() {
     if !tool_available("musl-gcc") {
@@ -3780,8 +3781,8 @@ fn verbose_names_the_directories_beside_a_musl_program_outside_the_root() {
     std::fs::copy(&interp, loader).unwrap();
     std::fs::copy(&exe, inside.join("exe")).unwrap();
     std::fs::copy(&lib, inside.join("lib/libone.so")).unwrap();
-    // The end of the program's `searches` line, after the directories before the system ones.
-    let after = |exe: &Path, args: &[&str]| {
+    // The program's `searches` line: the directories before the system ones, and the end.
+    let searches = |exe: &Path, args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["graph", "--verbose"])
             .args(args)
@@ -3792,15 +3793,90 @@ fn verbose_names_the_directories_beside_a_musl_program_outside_the_root() {
         assert!(out.status.success(), "{err}");
         let start = format!("verbose: {} searches ", exe.display());
         let line = err.lines().find_map(|line| line.strip_prefix(&start));
-        let (_, after) = line.unwrap().split_once(" before the system dirs").unwrap();
-        after.to_owned()
+        let line = line.unwrap().split_once(" before the system dirs");
+        let (before, after) = line.unwrap();
+        (before.to_owned(), after.to_owned())
     };
     let sysroot = ["--sysroot", root.to_str().unwrap()];
     // Only the entry that starts with `$ORIGIN`.
-    let last = format!(", and {} after them", at("lib"));
-    assert_eq!(after(Path::new(&exe), &sysroot), last);
-    assert_eq!(after(Path::new(&exe), &[]), "");
-    assert_eq!(after(&inside.join("exe"), &sysroot), "");
+    let under = |path: &Path| {
+        let under = root.join(path.strip_prefix("/").unwrap());
+        under.display().to_string()
+    };
+    let before = format!(
+        "{0}/opt/x, {1}/lib, {0}/y/{1}",
+        root.display(),
+        host.display()
+    );
+    let last = format!(", and {} after them", under(&host.join("lib")));
+    assert_eq!(searches(Path::new(&exe), &sysroot), (before, last));
+    assert_eq!(searches(Path::new(&exe), &[]).1, "");
+    assert_eq!(searches(&inside.join("exe"), &sysroot).1, "");
+}
+
+// TASK-1145. With a copy beside a musl program outside the root and one in a system dir of the root, `graph`
+// shows the one that musl's loader takes. The image has the root, and the program at its own path.
+#[test]
+fn graph_shows_the_copy_that_musl_takes_for_a_program_outside_the_root() {
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (root, host, image) = (base.join("root"), base.join("host"), base.join("image"));
+    let at = |path: &str| base.join(path).display().to_string();
+    let copy = |from: &Path, to: &Path| {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from, to).unwrap();
+    };
+    let (beside, system) = (host.join("lib/libone.so"), root.join("usr/lib/libone.so"));
+    for (lib, code) in [(&beside, 5), (&system, 3)] {
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(at("f.c"), format!("int f(void){{return {code};}}")).unwrap();
+        let soname = "-Wl,-soname,libone.so";
+        let lib = lib.to_str().unwrap();
+        musl_gcc(&["-shared", "-fPIC", soname, "-o", lib, &at("f.c")]);
+    }
+    std::fs::write(at("main.c"), "int f(void);int main(void){return f();}").unwrap();
+    let under = |path: &Path| image.join(path.strip_prefix("/").unwrap());
+    for (search, code) in [
+        ("$ORIGIN/lib", 5),
+        ("$ORIGIN/lib:/usr/lib", 5),
+        ("/none:$ORIGIN/lib", 5),
+        ("/usr/lib:$ORIGIN/lib", 3),
+        ("$ORIGIN/none", 3),
+    ] {
+        let exe = host.join("exe");
+        let runpath = format!("-Wl,-rpath,{search}");
+        let (main, one) = (at("main.c"), beside.to_str().unwrap());
+        musl_gcc(&["-o", exe.to_str().unwrap(), &main, &runpath, one]);
+        let interp = read_elf_info(&exe).unwrap().interpreter.unwrap();
+        let interp = Path::new(&interp);
+        for root in [&root, &image] {
+            copy(interp, &root.join(interp.strip_prefix("/").unwrap()));
+        }
+        copy(&system, &image.join("usr/lib/libone.so"));
+        copy(&beside, &under(&beside));
+        copy(&exe, &under(&exe));
+        std::fs::create_dir_all(image.join("proc")).unwrap();
+        let ran = in_rootfs(&image, &exe).output().unwrap();
+        assert_eq!(ran.status.code(), Some(code), "{search}: {}", text(&ran));
+        let graph = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["graph", "--format", "json", "--sysroot"])
+            .args([&root, &exe])
+            .output()
+            .unwrap();
+        assert_eq!(graph.status.code(), Some(0), "{}", text(&graph));
+        let report: serde_json::Value = serde_json::from_slice(&graph.stdout).unwrap();
+        let mut nodes = report["nodes"].as_array().unwrap().iter();
+        let node = nodes.find(|node| node["name"] == "libone.so").unwrap();
+        let want = if code == 5 { &beside } else { &system };
+        assert_eq!(node["id"], want.to_str().unwrap(), "{search}");
+        assert_eq!(report["warnings"], serde_json::json!([]), "{search}");
+    }
 }
 
 // TASK-851. musl's `$ORIGIN` is the text before the last `/` of the path that it opened: empty for
