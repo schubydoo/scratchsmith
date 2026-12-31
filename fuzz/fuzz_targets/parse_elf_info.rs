@@ -81,6 +81,14 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(info) = info {
         one_reading(data);
+        // TASK-1094: a loader path that is not read never goes without a warning or a refusal.
+        let elf = scratchsmith::elf::Elf::parse(data).expect("an ELF");
+        let mut paths = elf.program_headers.iter().filter(|ph| ph.p_type == 3);
+        let has_path = paths.any(|ph| {
+            data.get(ph.file_range())
+                .is_some_and(|path| !path.is_empty())
+        });
+        assert!(!has_path || info.interpreter.is_some() || info.loader_fault.is_some());
         scratchsmith::elf::assert_loaders_read_the_same(data);
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536

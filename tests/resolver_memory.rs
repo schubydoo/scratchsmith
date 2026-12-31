@@ -76,6 +76,7 @@ impl LinkInfoSource for Tree {
             pie: false,
             no_open: false,
             plain_loader: true,
+            loader_fault: None,
             libc: None,
         }))
     }

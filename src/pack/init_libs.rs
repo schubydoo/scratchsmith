@@ -30,7 +30,7 @@ pub(super) struct Packed {
 }
 
 /// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. A line on standard error tells of
-/// one, also a static one, that `resolver::init_misfit` finds.
+/// one, also a static one, that `resolver::init_misfit` or `resolver::init_loader_fault` finds.
 /// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets the one
 /// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell. Returns the sizes of the new files.
 pub(super) fn add_init_libs(
@@ -42,7 +42,7 @@ pub(super) fn add_init_libs(
     warnings: &mut Vec<String>,
 ) -> Result<Vec<SizeEntry>> {
     if extras.tini_image_path.is_some() {
-        warn_of_misfit(dest, packed)?;
+        warn_of_misfit(dest, opts, packed)?;
     }
     let Some(warning) = &extras.dynamic_tini else {
         return Ok(Vec::new());
@@ -74,12 +74,14 @@ pub(super) fn add_init_libs(
     }
 }
 
-fn warn_of_misfit(dest: &Path, packed: &Packed) -> Result<()> {
+fn warn_of_misfit(dest: &Path, opts: &PackOptions, packed: &Packed) -> Result<()> {
     let staged = stager::staged_path(dest, Path::new(TINI), false)?;
     // For a dynamic one, `resolve_tini` gives the error.
     if let Ok((tini, _)) = resolver::read_start(Path::new("/"), &staged, Path::new(TINI)) {
-        let warning = resolver::init_misfit(&tini.object.info, &packed.path, &packed.info);
-        if let Some(warning) = warning {
+        let info = &tini.object.info;
+        let misfit = resolver::init_misfit(info, &packed.path, &packed.info);
+        let fault = resolver::init_loader_fault(info, opts.sysroot().root());
+        for warning in misfit.into_iter().chain(fault) {
             crate::stderr::once(format_args!("warning: {warning}"));
         }
     }
@@ -160,9 +162,12 @@ fn resolve_tini(
     if !names_loader || added_binary_fits(Path::new(TINI), &main, info, TINI).is_err() {
         bail!("it is not built for the loader, libc and machine of the packed program");
     }
-    let walk = resolver::resolve_start(&tini, &sysroot, &[])?;
+    let mut walk = resolver::resolve_start(&tini, &sysroot, &[])?;
     if !walk.missing.is_empty() {
         bail!("{} not found", walk.missing_for_display());
+    }
+    if walk.drop_loader_faults() {
+        bail!("the kernel cannot open its loader path");
     }
     let gaps = symbol_version_warnings(&[(Path::new(TINI), &tini)], &walk);
     let warnings = walk.warnings_of_295().map(|warning| &**warning);

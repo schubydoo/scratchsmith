@@ -129,7 +129,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   program, `graph` warns if no other entry, no default system directory and no other system directory
   that the program's libraries come from leads to a library found there.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
-  it as an unresolved dependency.
+  it as an unresolved dependency. Until 3.0, one that is not UTF-8 only gets
+  [a warning](deprecations.md#loader-path-that-the-kernel-cannot-use).
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
   prefix can also be a symlink to `DIR`. So a library outside `DIR` is not found that way. A
   relative one is read from the directory of the binary's real file, which can be outside

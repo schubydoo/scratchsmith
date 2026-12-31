@@ -5249,6 +5249,73 @@ fn init_adds_a_library_of_another_byte_order_with_a_warning() {
     }
 }
 
+// TASK-1094. `pack` adds the same files as up to 2.9.5.
+#[test]
+fn init_announces_a_tini_with_a_loader_path_that_the_kernel_cannot_use() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let loader = &root.libs[0];
+    let slash = format!(
+        "has the loader path `{loader}/`, which ends in `/`, so the kernel cannot open it and cannot start \
+         the file"
+    );
+    for (name, raw, why, adds) in [
+        ("good", [loader.as_bytes(), b"\0"].concat(), "", true),
+        (
+            "no-nul",
+            [loader.as_bytes(), b"x"].concat(),
+            "has a loader path (PT_INTERP) with no NUL at its end, so the kernel refuses to start it",
+            true,
+        ),
+        (
+            "not-utf8",
+            b"lib\xff/ld.so\0".to_vec(),
+            "has a relative loader path (PT_INTERP) with bytes that are not UTF-8. Scratchsmith does not \
+             read it, and the kernel cannot start the file if the image lacks that loader",
+            false,
+        ),
+        ("slash", [loader.as_bytes(), b"/\0"].concat(), &slash, false),
+        // It names a loader itself, so it is none. That is a plain warning.
+        ("no-loader", b"/app/dynamic\0".to_vec(), "", true),
+    ] {
+        let filler = format!("/{}", "x".repeat(raw.len() - 2));
+        let link = format!("-Wl,--dynamic-linker={filler}");
+        root.tini("cc", &["-Wl,--enable-new-dtags,-rpath,/opt/own", &link]);
+        let tini = root.at("usr/bin/tini");
+        let mut bytes = std::fs::read(&tini).unwrap();
+        let filler = [filler.as_bytes(), b"\0"].concat();
+        let at = bytes.windows(filler.len()).position(|part| part == filler);
+        bytes[at.unwrap()..][..raw.len()].copy_from_slice(&raw);
+        std::fs::write(&tini, bytes).unwrap();
+
+        let want = format!(
+            "warning: --init: /tini {why}. This is deprecated, and 3.0 will refuse the file. Install \
+             another tini, or drop --init"
+        );
+        let want = if why.is_empty() { vec![] } else { vec![want] };
+        let args = ["--init", "--packages", "none"];
+        for prog in ["app/prog", "app/dynamic"] {
+            let out = root.base.join("named");
+            let _ = std::fs::remove_dir_all(&out);
+            let named = named_3_0(&root.at(""), &out, &["--init", &root.at(prog)]);
+            assert_eq!(named, want, "{name} {prog}");
+        }
+        let (out, _, warning) = root.rootfs(name, "app/prog", &args);
+        assert_eq!(out.join("opt/own/libown.so.1").exists(), adds, "{name}");
+        assert_eq!(warning.is_empty(), adds, "{name}: {warning}");
+        if name == "no-loader" {
+            let run = root.pack("app/prog", &["--init", "-n", "-o", "again"]);
+            let says = "has the loader path `/app/dynamic`, but that file names a loader itself, so";
+            assert!(text(&run).contains(says), "{}", text(&run));
+        }
+        if name == "slash" {
+            let says = "`pack` did not add them: the kernel cannot open its loader path";
+            assert!(warning.ends_with(says), "{warning}");
+        }
+    }
+}
+
 // TASK-706. The warning stays, with the reason, and the pack still works.
 #[test]
 fn init_warns_of_a_dynamic_tini_that_it_cannot_complete() {

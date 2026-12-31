@@ -934,6 +934,143 @@ fn a_loader_path_that_the_kernel_does_not_open_fails_as_before() {
     }
 }
 
+// The lines about a loader path of `graph` or `pack`, on standard error and in the JSON report.
+fn loader_lines(args: &[&std::ffi::OsStr]) -> (Vec<String>, Vec<String>) {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let out = run.args(args).args(["--format", "json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let listed = report["warnings"].as_array().unwrap().iter();
+    let listed = listed.map(|line| format!("warning: {}", line.as_str().unwrap()));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let is_about = |line: &String| line.contains("loader path");
+    (
+        stderr.lines().map(str::to_owned).filter(is_about).collect(),
+        listed.filter(is_about).collect(),
+    )
+}
+
+// `app` exits 7 in the image if it `starts` by itself, and if `loader` starts it.
+fn check_starts(rootfs: &Path, app: &Path, starts: bool, loader: Option<&str>, case: &str) {
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    let code = |run: &mut Command| run.status().unwrap().code();
+    let alone = code(&mut in_rootfs(rootfs, app));
+    assert_eq!(alone == Some(7), starts, "{case:?}: {alone:?}");
+    if let Some(loader) = loader {
+        let through = code(in_rootfs(rootfs, loader.as_ref()).arg(app));
+        assert_eq!(through, Some(7), "{case:?}");
+    }
+}
+
+// TASK-1094. The kernel does not start such a program, and an image that starts the loader itself works.
+#[test]
+fn a_loader_path_that_the_kernel_cannot_use_warns() {
+    let Some((bin, glibc)) = glibc_fixture().filter(|_| cc_available()) else {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    };
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    pack_rootfs(&root, &[bin.as_ref()]).unwrap(); // has the loader and libc
+    std::os::unix::fs::symlink(&glibc, root.join("link.so")).unwrap();
+    let (app, good, rootfs) = (base.join("app"), base.join("good"), base.join("rootfs"));
+    let [host, in_root] = ["/", root.to_str().unwrap()].map(|dir| format!("--sysroot={dir}"));
+    let musl = "/lib/ld-musl-x86_64.so.1";
+    let shown = app.display();
+    let refused =
+        "has a loader path (PT_INTERP) with no NUL at its end, so the kernel refuses to start it";
+    let unread =
+        "has a relative loader path (PT_INTERP) with bytes that are not UTF-8. Scratchsmith does \
+                  not read it, and the kernel cannot start the file if the image lacks that loader";
+    let slash = |end: &str| {
+        format!(
+            "has the loader path `{glibc}{end}`, which ends in `{end}`, so the kernel cannot open it and \
+             cannot start the file"
+        )
+    };
+    let link = "Link it with the absolute path of its loader";
+    let old = format!("This is deprecated, and 3.0 will refuse such a program. {link}");
+    let no_loader = format!(
+        "has the loader path `{bin}`, but that file names a loader itself, so it is no loader and the \
+         kernel cannot start {shown} through it. {link}"
+    );
+    // The loader, what follows it in the entry, and what is wrong. The image has the loader if `has`.
+    for (sysroot, loader, rest, why, has) in [
+        (&host, &*glibc, &b"\0"[..], String::new(), true),
+        (&in_root, "/link.so", b"\0", String::new(), true),
+        (&host, &glibc, b"x", refused.into(), true),
+        (&host, musl, b"x", refused.into(), true),
+        (&in_root, &glibc, b"/x", refused.into(), true),
+        (&host, "/lib", b"\xff.sox", refused.into(), false),
+        (&host, "lib", b"\xff.so\0", unread.into(), false),
+        (&host, &glibc[1..], b"\0\xff\0", unread.into(), false),
+        (&in_root, &glibc, b"/\0", slash("/"), true),
+        (&in_root, &glibc, b"/.\0", slash("/."), true),
+        (&host, bin, b"\0", no_loader.clone(), false),
+    ] {
+        let raw = [loader.as_bytes(), rest].concat();
+        let case = String::from_utf8_lossy(&raw).into_owned();
+        let compile = if loader == musl {
+            musl_gcc::<String>
+        } else {
+            cc::<String>
+        };
+        with_loader_path(&app, compile, &raw);
+        // A plain warning is only in the report of `graph`.
+        let plain = why == no_loader;
+        let want = match (&*why, plain) {
+            ("", _) => vec![],
+            (_, true) => vec![format!("warning: {shown} {why}")],
+            _ => vec![format!("warning: {shown} {why}. {old}")],
+        };
+        let args: [&std::ffi::OsStr; 3] = ["graph".as_ref(), sysroot.as_ref(), app.as_ref()];
+        let on_stderr = if plain { vec![] } else { want.clone() };
+        assert_eq!(loader_lines(&args), (on_stderr, want.clone()), "{case:?}");
+
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let pack: Vec<&std::ffi::OsStr> = ["pack", "-n", "--packages=none", sysroot, "-o"]
+            .map(AsRef::as_ref)
+            .into_iter()
+            .chain([rootfs.as_ref()])
+            .collect();
+        let alone = [&pack[..], &[app.as_ref()]].concat();
+        assert_eq!(loader_lines(&alone).0, want, "{case:?}");
+        let real = if loader == musl { musl } else { &glibc };
+        check_starts(&rootfs, &app, why.is_empty(), has.then_some(real), &case);
+
+        // The same file beside a program of the same loader, so that one has the slash too. With `/x`, no
+        // program has it.
+        if why.is_empty() || plain || rest == b"/x" {
+            continue;
+        }
+        let ends = why.starts_with("has the loader path");
+        let raw = if ends {
+            raw
+        } else {
+            [real, "\0"].concat().into()
+        };
+        with_loader_path(&good, compile, &raw);
+        let mut want = vec![format!("warning: --add-binary {shown} {why}. {link}")];
+        if ends {
+            want.insert(0, format!("warning: {} {why}. {old}", good.display()));
+        }
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let add = format!("--add-binary={shown}:{shown}");
+        let both = [&pack[..], &[add.as_ref(), good.as_ref()]].concat();
+        assert_eq!(loader_lines(&both).0, want, "{case:?}");
+        assert!(rootfs.join(app.strip_prefix("/").unwrap()).exists());
+    }
+}
+
 // A dynamic musl program and its library, linked with an `$ORIGIN` RUNPATH, pack into a rootfs
 // that runs with no NSS files and no ld.so.cache (plan 025, AC 1 and AC 2 without Docker).
 #[test]

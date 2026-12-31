@@ -69,8 +69,11 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
   type, all in one line that names at most 16 of them and what is missing or refused. This comes only if a library
   of the program is missing or refused with the copies that the loader takes. A line of the same kind says that
   Scratchsmith keeps an older value for `$LIB`.
-- With `--sysroot`: a needed name, or the loader path of a glibc program, that ends in `/` or `/.` after a file.
-  No loader opens such a path. [3.0 refuses the needed name](deprecations.md#needed-name-that-ends-in-a-slash).
+- With `--sysroot`: a needed name that ends in `/` or `/.` after a file. No loader opens such a path.
+  [3.0 refuses it](deprecations.md#needed-name-that-ends-in-a-slash).
+- A loader path [that the kernel cannot use](deprecations.md#loader-path-that-the-kernel-cannot-use), which 3.0
+  refuses. Before 2.10, only one that ends in `/` or `/.` got a line.
+- From 2.10: a loader path that leads to a file that is no loader, because it names a loader itself.
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.
 - For a musl program outside the `--sysroot` root: that `graph` searched
