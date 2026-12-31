@@ -678,8 +678,8 @@ anonymous access and the plain HTTP rule.
   silent, the warning comes again after 2, 4 and 8 minutes, and so on. After 30 minutes, one more warning
   says that [3.0 ends such a request](deprecations.md#stalled-registry-request) with exit code `1`. To stop,
   press Ctrl-C. The time starts again when the system takes more of the upload, or when a part of the
-  answer comes. scratchsmith does not see what the system still has to send, and a layer goes up in many
-  requests of 4 MiB. So on a slow connection, an upload that still moves can give the 60-second warning
+  answer comes. scratchsmith does not see what the system still has to send, and a large layer usually
+  goes up in many requests of up to 4 MiB. So on a slow connection, an upload that still moves can give the 60-second warning
   several times.
 
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
