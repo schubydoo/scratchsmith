@@ -1561,7 +1561,9 @@ else the first one that it finds. For a dynamic <code>tini</code>, <code>pack</c
 the image lacks them, and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. This loader
 and these libraries change no file that the image already has. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason. The warning
 also comes if the image has another file with the name of one of the libraries, and gives its path.
-That tini may not start. With <code>--sysroot</code>, tini comes from the root,
+That tini may not start. <code>pack</code> also warns of a tini that does not fit the program in
+<a href="../deprecations/#library-of-another-byte-order">byte order or, if both are dynamic, ARM float type</a>. 3.0
+refuses it. With <code>--sysroot</code>, tini comes from the root,
 as <a href="../platforms/#pack-against-a-sysroot">Pack against a sysroot</a> explains.</p>
 <h2 id="add-a-host-file">Add a host file<a class="headerlink" href="#add-a-host-file" title="Permanent link">&para;</a></h2>
 <p>A scratch image starts empty. A program that reads a configuration file, a template, or a data
@@ -1617,6 +1619,9 @@ symlinked <code>SRC</code> brings its target's content.</p>
 <li>is a shared library that loads the other libc</li>
 <li>is not an ELF. Add such a file with <code>--add-file</code>.</li>
 </ul>
+<p>If <code>pack</code> warns that the file has
+<a href="../deprecations/#library-of-another-byte-order">another byte order or ARM float type</a> than the program, 3.0
+refuses it.</p>
 <p>A static ELF, or a shared library, names no interpreter, so the interpreter check passes.</p>
 <p><code>$ORIGIN</code> in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
 host, and the loader reads it from the file's directory in the image. So the pack fails when a
