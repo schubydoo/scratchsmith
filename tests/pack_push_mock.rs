@@ -1820,10 +1820,49 @@ impl Https {
         );
     }
 
+    // Answer `verb` at `at` of the registry with an upload address at `to`, another one each time.
+    fn upload_at(&self, verb: &str, at: &str, to: &str) {
+        let to = to.replace("://", "://us3r:s3cret@");
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let on = move |_: &wiremock::Request| {
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let to = format!("{to}/up/{n}?sig=s1gned");
+            wiremock::ResponseTemplate::new(202).insert_header("Location", to.as_str())
+        };
+        self.rt.block_on(async {
+            wiremock::Mock::given(wiremock::matchers::method(verb))
+                .and(wiremock::matchers::path(at))
+                .respond_with(on)
+                .with_priority(1)
+                .mount(&self.registry)
+                .await;
+            for server in [&self.other, &self.plain] {
+                for (verb, status) in [("PATCH", 202), ("PUT", 201)] {
+                    let answer = wiremock::ResponseTemplate::new(status);
+                    wiremock::Mock::given(wiremock::matchers::method(verb))
+                        .and(wiremock::matchers::path_regex("^/up/"))
+                        .respond_with(answer.insert_header("Location", "/upload"))
+                        .mount(server)
+                        .await;
+                }
+            }
+        });
+    }
+
     // Run `command` against the registry: `push`, `index` of the image by its tag, `index @` by its
-    // digest, or `verify`. Returns the exit code and stderr.
+    // digest, or `verify`, also with `@`. Returns the exit code and stderr.
     fn run(&self, command: &str, login: &str, bin: &str) -> (Option<i32>, String) {
-        let host = self.fronts[0].address;
+        self.run_at(self.fronts[0].address, command, login, bin)
+    }
+
+    // As `run`, with the registry at `host`.
+    fn run_at(
+        &self,
+        host: std::net::SocketAddr,
+        command: &str,
+        login: &str,
+        bin: &str,
+    ) -> (Option<i32>, String) {
         let (all, source) = (format!("{host}/app:all"), format!("{host}/app:amd64"));
         let digest = format!("{host}/app@{}", self.source);
         let args = match command {
@@ -1840,7 +1879,11 @@ impl Https {
             "index @" => vec!["index", &all, &digest],
             _ => vec![
                 "verify",
-                &source,
+                if command == "verify @" {
+                    &digest
+                } else {
+                    &source
+                },
                 "--certificate-identity",
                 "x",
                 "--certificate-oidc-issuer",
@@ -1959,18 +2002,129 @@ fn a_blob_check_that_is_redirected_to_plain_http_uploads_the_blob() {
 }
 
 #[test]
-fn a_read_by_digest_keeps_its_redirects() {
-    // The bytes are compared with the digest, so the address does not decide the result.
-    let Some(https) = Https::new() else {
-        skip_required("no openssl that makes a certificate");
+fn a_read_by_digest_that_is_redirected_to_plain_http_goes_on_with_one_warning() {
+    // TASK-1122. The bytes are compared with the digest, so the address does not decide the result.
+    let (manifest, config) = ("^/v2/app/manifests/sha256:", "^/v2/app/blobs/sha256:");
+    for (command, paths) in [
+        ("index @", vec![manifest, config]),
+        ("index @", vec![manifest]),
+        ("index @", vec![config]),
+        ("index", vec![config]),
+        ("verify @", vec![manifest]),
+    ] {
+        // Whether the registry has https, and if the redirect goes to the plain server at once, by the
+        // other https server, or not at all.
+        for (tls, first, second) in [
+            (true, true, false),
+            (true, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let Some(https) = Https::new() else {
+                skip_required("no openssl that makes a certificate");
+                return;
+            };
+            let plain = https.plain.uri();
+            for at in &paths {
+                let to = if first { plain.clone() } else { https.other() };
+                https.redirect(&https.registry, "GET", at, &to);
+                if second {
+                    https.redirect(&https.other, "GET", at, &plain);
+                }
+            }
+            let host = if tls {
+                https.fronts[0].address
+            } else {
+                *https.registry.address()
+            };
+            let (code, stderr) = https.run_at(host, command, NO_LOGIN, "");
+            let what = format!("{command} {paths:?}, {tls} {first} {second}");
+            assert_eq!(code, Some(0), "{what}: {stderr}");
+            let asked = if first || second { paths.len() } else { 0 };
+            assert_eq!(received(&https.rt, &https.plain), asked, "{what}: {stderr}");
+            let warned = usize::from(tls && asked > 0);
+            let (start, end) = (
+                format!(
+                    "warning: {host} has https, but a read by digest is redirected to a plain http \
+                     address ({plain}{}",
+                    paths[0].trim_start_matches('^')
+                ),
+                "). That is deprecated, and 3.0 will refuse it. Make the server that sent the \
+                 redirect, or the proxy before it, redirect to https",
+            );
+            let lines = stderr
+                .lines()
+                .filter(|l| l.starts_with(&start) && l.ends_with(end));
+            assert_eq!(lines.count(), warned, "{what}: {stderr}");
+            assert_eq!(
+                stderr.matches("plain http").count(),
+                warned,
+                "{what}: {stderr}"
+            );
+            assert!(!stderr.contains("s1gned"), "{what}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn an_upload_address_at_plain_http_is_used_with_one_warning() {
+    // TASK-1124. The answer to the start of an upload names the address of the PATCH, and the answer to
+    // the PATCH that of the PUT.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
         return;
     };
-    for at in ["^/v2/app/manifests/sha256:", "^/v2/app/blobs/sha256:"] {
-        https.redirect(&https.registry, "GET", at, &https.plain.uri());
+    let bin = bin.to_str().unwrap();
+    for (verb, at, sent) in [
+        ("POST", "/v2/app/blobs/uploads/", "PATCH"),
+        ("PATCH", "/upload", "PUT"),
+    ] {
+        for (tls, to_plain) in [(true, true), (true, false), (false, true)] {
+            let Some(https) = Https::new() else {
+                skip_required("no openssl that makes a certificate");
+                return;
+            };
+            let plain = https.plain.uri();
+            let to = if to_plain {
+                plain.clone()
+            } else {
+                https.other()
+            };
+            https.upload_at(verb, at, &to);
+            let host = if tls {
+                https.fronts[0].address
+            } else {
+                *https.registry.address()
+            };
+            let (code, stderr) = https.run_at(host, "push", NO_LOGIN, bin);
+            let what = format!("{verb}, {tls} {to_plain}");
+            assert_eq!(code, Some(0), "{what}: {stderr}");
+            // The layer and the config.
+            let server = if to_plain { &https.plain } else { &https.other };
+            let seen = https.rt.block_on(server.received_requests()).unwrap();
+            let seen: Vec<_> = seen
+                .iter()
+                .map(|r| (r.method.as_str(), r.url.path()))
+                .collect();
+            assert_eq!(seen, [(sent, "/up/0"), (sent, "/up/1")], "{what}: {stderr}");
+            let warned = usize::from(tls && to_plain);
+            let line = format!(
+                "warning: {host} has https, but names a plain http address for an upload \
+                 ({plain}/up/0). That is deprecated, and 3.0 will refuse it. Make the registry, or the \
+                 proxy before it, name an https address"
+            );
+            let lines = stderr.lines().filter(|l| *l == line);
+            assert_eq!(lines.count(), warned, "{what}: {stderr}");
+            assert_eq!(
+                stderr.matches("plain http").count(),
+                warned,
+                "{what}: {stderr}"
+            );
+            for secret in ["s1gned", "us3r", "s3cret"] {
+                assert!(!stderr.contains(secret), "{what}: {stderr}");
+            }
+        }
     }
-    let (code, stderr) = https.run("index @", NO_LOGIN, "");
-    assert_eq!(code, Some(0), "{stderr}");
-    assert_eq!(received(&https.rt, &https.plain), 2, "{stderr}");
 }
 
 #[test]

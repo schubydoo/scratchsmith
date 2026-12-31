@@ -3,7 +3,8 @@
 //! and `probe_v2` do that, and an exchange that sends a login refuses one. A username and password
 //! and an identity token are both exchanged here for a bearer token. A Basic login goes to oci-client
 //! only through its token cache. `leaves_https` says which address a request of an https registry may
-//! not go to. A bearer token from here is renewed here too (`Held`), because oci-client cannot do it.
+//! not go to, or, for a read by digest and an upload address until 3.0, goes to with a warning.
+//! A bearer token from here is renewed here too (`Held`), because oci-client cannot do it.
 //! `silence` warns about a registry that does not answer, and `capped` limits what is held of an answer.
 
 mod capped;
@@ -292,7 +293,7 @@ impl Grant {
             Grant::Anonymous { url, endpoint } => {
                 let request = http.get(url.clone()).build().map_err(with_shown_url);
                 let res = match request {
-                    Ok(request) => follow(http, request, Some(endpoint), None)
+                    Ok(request) => follow(http, request, endpoint, false, None)
                         .await
                         .map(|(res, _)| res),
                     Err(e) => Err(e.into()),
@@ -1243,6 +1244,32 @@ fn refused_redirect(to: &reqwest::Url) -> String {
     )
 }
 
+// The deprecation of a redirect that `follow` follows only for a read by digest. One line per run.
+fn warn_plain_read(endpoint: &str, to: &reqwest::Url) {
+    crate::stderr::first_of(
+        "plain http read",
+        format_args!(
+            "warning: {endpoint} has https, but a read by digest is redirected to a plain http address \
+             ({}). That is deprecated, and 3.0 will refuse it. Make the server that sent the redirect, \
+             or the proxy before it, redirect to https",
+            shown(shown_url(to).as_str())
+        ),
+    );
+}
+
+// The deprecation of an upload to a plain http address. One line per run.
+fn warn_plain_upload(endpoint: &str, to: &reqwest::Url) {
+    crate::stderr::first_of(
+        "plain http upload",
+        format_args!(
+            "warning: {endpoint} has https, but names a plain http address for an upload ({}). That is \
+             deprecated, and 3.0 will refuse it. Make the registry, or the proxy before it, name an \
+             https address",
+            shown(shown_url(to).as_str())
+        ),
+    );
+}
+
 // How that error starts.
 pub(super) const REFUSED_REDIRECT: &str = "refusing a redirect from https to plain http";
 
@@ -1384,18 +1411,19 @@ fn with_shown_url(mut e: reqwest::Error) -> reqwest::Error {
 /// `redirected` says. A redirect that cannot be followed is the answer: one with no `Location` that
 /// parses, or for a streamed body, which scratchsmith never sends.
 ///
-/// With `https_of`, the registry that the request is for, a redirect from https that `leaves_https`
-/// refuses is an error, and its target is not asked. `silence` warns about each address on the way.
+/// `endpoint` is the registry that the request is for. If the request starts at https, a redirect that
+/// `leaves_https` refuses is an error, and its target is not asked. With `by_digest`, it is followed
+/// with a warning. `silence` warns about each address on the way.
 ///
 /// With the answer comes whether the last request, which got it, still carried the login.
 async fn follow(
     client: &reqwest::Client,
     mut request: reqwest::Request,
-    https_of: Option<&str>,
+    endpoint: &str,
+    by_digest: bool,
     silence: Option<&Arc<Silence>>,
 ) -> std::result::Result<(reqwest::Response, bool), BoxError> {
     let home = request.url().clone();
-    let https_of = https_of.filter(|_| home.scheme() == "https");
     let mut followed = 0;
     loop {
         let again = request.try_clone();
@@ -1412,12 +1440,16 @@ async fn follow(
         let (301 | 302 | 303 | 307 | 308, Some(to), Some(again)) = (status, to, again) else {
             return Ok((answer, login));
         };
-        if https_of.is_some_and(|endpoint| leaves_https(endpoint, &to)) {
+        let plain = home.scheme() == "https" && leaves_https(endpoint, &to);
+        if plain && !by_digest {
             return Err(refused_redirect(&to).into());
         }
         if followed == REDIRECTS {
             let last = answer.url().origin().ascii_serialization();
             return Err(format!("{TOO_MANY_REDIRECTS}{last}").into());
+        }
+        if plain {
+            warn_plain_read(endpoint, &to);
         }
         followed += 1;
         request = redirected(again, status, to, &home);
@@ -1462,9 +1494,10 @@ fn redirected(
 /// oci-client marks its token requests `NoRedirect` to protect a login. One with no login is
 /// followed, because an anonymous token endpoint can redirect.
 ///
-/// For an https `endpoint`, `follow` refuses a redirect to plain http. Not for a read by digest, whose
-/// bytes oci-client compares with that digest, except in the pull of an image, where no released
-/// command depends on it.
+/// For an https `endpoint`, `follow` refuses a redirect to plain http. For a read by digest, whose
+/// bytes oci-client compares with that digest, it only warns until 3.0 (TASK-1123), except in the pull
+/// of an image, where no released command depends on it. A request that starts at plain http goes to an
+/// address that the registry named for an upload. It gets a warning until 3.0 too (TASK-1125).
 ///
 /// `EffectiveUrl` is what oci-client needs to answer a 401 of the registry. The answer to a PUT goes
 /// to `last_put`, and oci-client gets no digest from it: it fails a push whose digest header is wrong
@@ -1510,16 +1543,20 @@ async fn registry_transport(
         Some("blobs") => "the image config",
         _ => "the answer of the registry",
     };
-    let any_scheme =
+    let only_warn =
         by_digest && request.method() == reqwest::Method::GET && access != Access::PullImage;
     let mut request = reqwest::Request::try_from(request)?;
     let answer = if stay {
         silence::execute(client, request, silence).await?
     } else {
-        let https_of = (!any_scheme).then_some(endpoint.as_str());
+        // oci-client takes the address of a PATCH and a PUT from the answer to the request before it.
+        // It asks for a token only at the origin of the registry, or at Docker Hub's https realm.
+        if !token && leaves_https(endpoint, request.url()) {
+            warn_plain_upload(endpoint, request.url());
+        }
         let sent = put_token(renewal, &mut request).await;
         let again = sent.and_then(|sent| Some((sent, request.try_clone()?)));
-        let (answer, login) = follow(client, request, https_of, silence).await?;
+        let (answer, login) = follow(client, request, endpoint, only_warn, silence).await?;
         match again {
             Some((sent, mut again))
                 if login && answer.status() == reqwest::StatusCode::UNAUTHORIZED =>
@@ -1527,7 +1564,7 @@ async fn registry_transport(
                 match next_token(renewal, &sent, endpoint).await {
                     Some(token) => {
                         again.headers_mut().insert(AUTHORIZATION, token);
-                        follow(client, again, https_of, silence).await?.0
+                        follow(client, again, endpoint, only_warn, silence).await?.0
                     }
                     None => answer,
                 }
