@@ -848,7 +848,8 @@ fn origin_expands_in_one_pass() {
     );
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(
-        dirs.dirs(Path::new("/")).collect::<Vec<_>>(),
+        dirs.dirs(Path::new("/"), Reading::Loader)
+            .collect::<Vec<_>>(),
         [
             PathBuf::from("/srv/$ORIGIN/a"),
             PathBuf::from("/srv/$ORIGINx"),
@@ -863,7 +864,7 @@ fn an_entry_that_expands_past_path_max_is_skipped() {
     let root = Path::new("/");
     let read = |raw: &str, origin: &str| -> Vec<PathBuf> {
         let path = OwnPath::new(raw, Path::new(origin), Path::new(""), root);
-        path.dirs(root).collect()
+        path.dirs(root, Reading::Loader).collect()
     };
     // 4096 bytes stay, and one more is too long, wherever in the entry it is.
     let origin = format!("/{}", "o".repeat(2045));
@@ -1237,21 +1238,31 @@ fn the_names_of_many_directories_give_the_same_first_one() {
                 OwnPath::new(&raw, root, root, root),
             );
             for name in ["x", "y", "z", "v", "w", "no", ".", "..", "a", ""] {
-                let plain = looks.dirs(root).map(|dir| dir.join(name));
+                let plain = looks.dirs(root, Reading::Loader).map(|dir| dir.join(name));
                 let plain = plain.into_iter().find(|at| exists_in(root, at));
-                let found = |path: &OwnPath| path.find(root, name).map(|(_, at)| at);
+                let found =
+                    |path: &OwnPath| path.find(root, Reading::Loader, name).map(|(_, at)| at);
                 assert_eq!(found(&looks), plain, "{how}: {name}");
                 found(&lists);
-                lists
-                    .dirs
+                lists.dirs[Reading::Loader as usize]
                     .get()
                     .unwrap()
                     .lookups
                     .set(lookups_max(usize::MAX));
                 assert_eq!(found(&lists), plain, "{how}: {name}");
             }
-            assert!(looks.dirs.get().unwrap().names.get().is_none());
-            let names = lists.dirs.get().unwrap().names.get().unwrap();
+            assert!(looks.dirs[Reading::Loader as usize]
+                .get()
+                .unwrap()
+                .names
+                .get()
+                .is_none());
+            let names = lists.dirs[Reading::Loader as usize]
+                .get()
+                .unwrap()
+                .names
+                .get()
+                .unwrap();
             assert!(!names.others.is_empty(), "{how}");
         }
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1266,14 +1277,16 @@ fn a_directory_that_ignores_case_gives_the_same_file_after_many_lookups() {
     touch(&root.join("a/libcase.so"));
     touch(&root.join("b/libcase.so"));
     let path = OwnPath::new("/a:/b", root, root, root);
-    path.find(root, "libno.so");
-    path.dirs
+    path.find(root, Reading::Loader, "libno.so");
+    path.dirs[Reading::Loader as usize]
         .get()
         .unwrap()
         .lookups
         .set(lookups_max(usize::MAX));
     crate::resolver::tests::OTHER_CASE.set(true);
-    let found = path.find(root, "libcase.so").map(|(_, at)| at);
+    let found = path
+        .find(root, Reading::Loader, "libcase.so")
+        .map(|(_, at)| at);
     crate::resolver::tests::OTHER_CASE.set(false);
     assert_eq!(found, Some(root.join("a/libcase.so")));
 }
@@ -1415,7 +1428,11 @@ fn the_origin_of_a_program_at_the_top_is_empty_for_musl() {
         let (dir, origin) = (app.parent().unwrap(), program_origin(root, app));
         let obj = bin(&[], &[], &["$ORIGIN"]);
         let path = musl_object_dirs(&obj, app, dir, &origin, root, &mut Vec::new());
-        assert_eq!(path.dirs(root).collect::<Vec<_>>(), [dir], "{app:?}");
+        assert_eq!(
+            path.dirs(root, Reading::Loader).collect::<Vec<_>>(),
+            [dir],
+            "{app:?}"
+        );
         assert_eq!(
             texts(&path.raw, &path.opened.text),
             [Some(opened.to_owned())]
@@ -2303,10 +2320,10 @@ fn a_program_outside_the_root_finds_the_libraries_beside_it() {
     }
 }
 
-// TASK-1106. A name that the search under the root finds keeps that copy, and an entry that does not start with
-// `$ORIGIN` names no host directory.
+// TASK-1145. musl searches `$ORIGIN` in its place, so the copy beside the program comes before the system
+// dirs. An entry that does not start with `$ORIGIN` names no host directory (TASK-1106).
 #[test]
-fn a_library_beside_a_program_outside_the_root_comes_last() {
+fn a_library_beside_a_program_outside_the_root_comes_in_the_order_of_musl() {
     let tmp = tempfile::tempdir().unwrap();
     let base = &canonical(tmp.path());
     let (root, exe) = outside(base);
@@ -2319,13 +2336,79 @@ fn a_library_beside_a_program_outside_the_root_comes_last() {
     let absolute = host.parent().unwrap().display().to_string();
     assert_eq!(run(&absolute).missing, ["libone.so"]);
     assert_eq!(run("/x/$ORIGIN/lib").missing, ["libone.so"]);
-    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), host);
+    let beside = run("$ORIGIN/lib");
+    assert_eq!(path_of(&beside, "libone.so"), host);
     let system = root.join("usr/lib/libone.so");
     touch(&system);
-    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), system);
     let rerooted = root.join(host.strip_prefix("/").unwrap());
     touch(&rerooted);
+    let both = run("$ORIGIN/lib");
+    assert_eq!(path_of(&both, "libone.so"), host);
+    assert_eq!(both.arch_warnings, [] as [String; 0]);
+    assert_eq!(path_of(&run("/usr/lib:$ORIGIN/lib"), "libone.so"), system);
+    // Earlier releases looked under the root for `$ORIGIN`, so that copy is still found, but last.
+    fs::remove_file(&host).unwrap();
+    assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), system);
+    fs::remove_file(&system).unwrap();
     assert_eq!(path_of(&run("$ORIGIN/lib"), "libone.so"), rerooted);
+}
+
+// TASK-1145, decision-279. 2.9.4 looked beside the program last. A program that it found all libraries of
+// still resolves, with a warning, if the order of musl leads to a copy that cannot load.
+#[test]
+fn a_program_outside_the_root_keeps_the_copies_of_294_if_the_first_ones_cannot_load() {
+    use goblin::elf::header::ET_EXEC;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (root, exe) = outside(base);
+    let host = base.join("host/lib/libone.so");
+    let system = root.join("usr/lib/libone.so");
+    let rerooted = root.join(host.strip_prefix("/").unwrap());
+    let leaf = || elf(&[], &[], &[], None);
+    let misses = || elf(&["libgone.so"], &[], &[], None);
+    let refused = || ElfInfo {
+        e_type: ET_EXEC,
+        ..leaf()
+    };
+    let run = |files: &[(&PathBuf, ElfInfo)]| {
+        let program = bin(&["libone.so"], &[], &["$ORIGIN/lib"]);
+        let mut infos = HashMap::from([(exe.clone(), program)]);
+        for path in [&host, &system, &rerooted] {
+            let _ = fs::remove_file(path);
+        }
+        for (path, info) in files {
+            touch(path);
+            infos.insert((*path).clone(), info.clone());
+        }
+        let sysroot = Sysroot::new(&root);
+        resolve_with(&exe, &sysroot, &[], &with_leaves(base, infos))
+    };
+    for (first, bad, why) in [
+        (&host, misses(), "misses `libgone.so`"),
+        (&host, refused(), "Scratchsmith refuses a file for"),
+    ] {
+        let res = run(&[(first, bad), (&system, leaf())]).unwrap();
+        assert_eq!(res.missing, [] as [String; 0]);
+        assert_eq!(path_of(&res, "libone.so"), system);
+        let [warning] = &res.arch_warnings[..] else {
+            panic!("{:?}", res.arch_warnings);
+        };
+        assert!(warning.contains(why), "{warning}");
+        assert_eq!(res.deprecated, [] as [String; 0]);
+    }
+    // With no copy beside the program too: 2.9.4 took the one under the root before a system dir.
+    let res = run(&[(&system, misses()), (&rerooted, leaf())]).unwrap();
+    assert_eq!(res.missing, [] as [String; 0]);
+    assert_eq!(path_of(&res, "libone.so"), rerooted);
+    // Neither order finds all, so the one of musl counts. A report stays a report.
+    let res = run(&[(&host, misses()), (&system, misses())]).unwrap();
+    assert_eq!(res.missing, ["libgone.so"]);
+    assert_eq!(path_of(&res, "libone.so"), host);
+    assert_eq!(res.arch_warnings, [] as [String; 0]);
+    let res = run(&[(&host, refused()), (&system, misses())]).unwrap();
+    assert_eq!(res.missing, ["libgone.so"]);
+    assert_eq!(path_of(&res, "libone.so"), system);
+    assert!(run(&[(&host, refused()), (&system, refused())]).is_err());
 }
 
 // TASK-1106. A library in the root, found through a link beside the program, takes no host file.
