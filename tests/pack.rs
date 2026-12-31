@@ -1801,6 +1801,31 @@ fn locale_stages_one_locale_and_never_the_archive() {
     assert!(!refused.status.success(), "--locale with a path must fail");
 }
 
+// TASK-1161. glibc needs data for `C.UTF-8` too, also in a pack without `--locale`.
+#[test]
+fn an_env_that_selects_c_utf8_without_its_data_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("LC_CTYPE");
+    std::fs::write(&data, "x").unwrap();
+    let add = format!("{}:/usr/lib/locale/C.utf8/LC_CTYPE", data.display());
+    for (more, warns) in [(&[][..], true), (&["--add-file", &add], false)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "-o"])
+            .arg(tmp.path().join(format!("rootfs-{warns}")))
+            .args(["--env", "LANG=C.UTF-8"])
+            .args(more)
+            .arg("/usr/bin/id")
+            .output()
+            .unwrap();
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        let told =
+            "the image selects C.UTF-8, which the pack did not stage, so glibc falls back to \
+                    the C locale there. Add --locale C.UTF-8";
+        assert_eq!(said.contains(told), warns, "{said}");
+    }
+}
+
 #[test]
 fn init_wraps_the_entrypoint_with_tini_and_still_runs() {
     if !docker_available() {

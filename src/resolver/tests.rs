@@ -778,7 +778,7 @@ impl LinkInfoSource for MapSource {
     }
 }
 
-pub(super) fn elf(
+pub(crate) fn elf(
     needed: &[&str],
     rpaths: &[&str],
     runpaths: &[&str],
