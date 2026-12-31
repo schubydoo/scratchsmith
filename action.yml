@@ -171,7 +171,7 @@ inputs:
     required: false
     default: ""
   workdir:
-    description: Image WORKDIR.
+    description: Image WORKDIR, as an absolute path. A relative one is deprecated, and 3.0 refuses it.
     required: false
     default: ""
   label:

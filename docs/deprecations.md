@@ -10,7 +10,7 @@ version can break that promise, with two exceptions: a
 | You have | Read |
 |---|---|
 | An upgrade from one 2.x release to a newer one | [Upgrade within 2.x](#upgrade-within-2x) |
-| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes). [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
+| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes), or [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30) if it says that 3.0 will exit with code 2. [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
 | A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](reference.md#history-of-the-exit-codes) for a wrong exit `0` that became `1`. For a gate such as `--max-size` or `--scan-fail-on`, also the [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md) |
 | An upgrade from 1.x | [Removed in 2.0.0](#removed-in-200), then the upgrade table |
 
@@ -23,7 +23,8 @@ First try the new version once in a branch, without `--push` or with a test tag:
 
 - If the job fails or a gate gives another result, search the table for the command or flag, such as `verify`.
 - Read the standard error. A deprecation warning names an input that 3.0 refuses or reads in
-  another way. [Deprecated input shapes](#deprecated-input-shapes) says what to write instead.
+  another way. [Deprecated input shapes](#deprecated-input-shapes) says what to write instead. If it
+  says that 3.0 will exit with code 2, read [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30).
 
 The table lists the changes that are most likely to stop a job or to change its result. Not each
 of them fails a job, so **also read each row whose version is newer than the one you use
@@ -140,6 +141,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [A registry request that moves no data for 30 minutes](#stalled-registry-request), in `--push`, `index` or `verify` | 2.10.0 | The request ends, and the command exits `1`. 2.x goes on waiting | A registry, proxy or network that answers in time. The earlier warnings alone, such as after 60 seconds, need no change |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0, 2.7.6 (with `--no-build`) | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
+| [A relative `--workdir`](#relative-workdir) or `workdir` key, such as `--workdir data` | 2.10.0 | Refused | An absolute path, such as `/data` |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
 | [A `--smoke` run after the pack warned that a file will not or cannot start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token), 2.8.0 (a library that the image's loader does not find) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
@@ -149,7 +151,8 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
 | [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
-| [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for a damaged rpm database also with `sbom` or `image`. A limit in a project's grype file or in [grype's own configuration](check-image.md#the-configuration-of-syft-and-grype) counts too | 2.8.0 | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
+| [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for an rpm database that is damaged or beside an unread dpkg one, and names no package, also with `sbom` or `image`. A limit in a project's grype file or in [grype's own configuration](check-image.md#the-configuration-of-syft-and-grype) counts too | 2.8.0, 2.10.0 (a database that an I/O error hides, the only one if it is behind a link out of the `--sysroot` root, or an unread dpkg one beside an rpm one that names no package) | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
+| [A severity limit in grype's own configuration when grype could not read a file of the image](#own-limit-missed-file), such as `GRYPE_FAIL_ON_SEVERITY` with `--scan` | 2.10.0 | Fails the pack, as `--scan-fail-on` does already | Fix the cause that the warning names, such as a `TMPDIR` with too little room |
 | [`--sbom` or `--scan` with a file that `pack` cannot make readable](check-image.md#files-without-owner-read-access). The SBOM leaves the file out | 2.8.0 | Fails the pack, as a scan gate does already | Give the owner read access to the source file |
 | [`--sbom` or `--scan` with a kept link, when `pack` cannot make the tree that syft and grype read](check-image.md#links-in-the-sbom-and-the-scan) | 2.8.0 | Fails the pack | A shorter path for the file that the warning names, `TMPDIR` set to a writable directory with room for two copies of the image, or no kept link |
 | [A library directory whose name holds a line break](security-changes.md#library-directory-with-a-line-break), which `pack` leaves out of the image's list | 2.8.0 | Refused, but not for an image of another architecture | A directory name without a line break, also in the `RPATH` or `RUNPATH` that names it |
@@ -158,6 +161,8 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A library of another architecture](#library-of-another-architecture) than the program | 2.8.0 | Refused by `pack` and `graph` | A copy for the program's architecture where the warning says |
 | [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection and without that symbol, or no such gate |
 | [A `lint` RELRO gate that a static program without glibc or Android's libc passes](#lint-gate-static-relro), such as a musl one, with `--fail-on no-relro` or `partial-relro` | 2.8.0 | The gate fails | No such gate, or a link that is dynamic or with glibc 2.31 or later. For `partial-relro`, also `-z now`, and a static PIE if static |
+| [An upload to a plain `http` address](#https-registry-http-address) that a registry with `https` names, with `--push` | 2.10.0 | Refused | A registry, or a proxy before it, that names `https` addresses |
+| [A read by digest that is redirected to plain `http`](#https-registry-http-address) from a registry with `https`: by `index`, or by `verify` of an image given by digest | 2.10.0 | Refused | A registry, or a proxy before it, that redirects to `https` |
 | [A file name pattern in the `args` input of the GitHub Action](github-action.md#args) that matches files on the runner, such as `--config *.toml` | 2.10.0 | Passed as written, not as the file names | The file names themselves |
 | <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
@@ -237,6 +242,20 @@ An empty uid is not the non-root default. The image's config keeps the empty val
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
 `--user 0`. A uid of only whitespace is no uid either. Docker looks it up as a user name in the
 image's passwd, finds none, and does not start the container, so the pack does not call it root.
+
+</details>
+
+<details markdown="1" id="relative-workdir">
+<summary markdown="block">
+
+### A relative `--workdir`: many container runtimes do not start the image
+
+</summary>
+
+`pack` writes the path into the image as you give it. runc, which Docker uses by default, does not start
+a container with a relative one. Podman with crun starts it, and reads `data` as `/data`. Only a path
+that starts with `/` is absolute, so `.` and a space are relative too. An empty value stays accepted: the
+program starts in `/`.
 
 </details>
 
@@ -430,11 +449,37 @@ for a dpkg or rpm database if:
 - `rpm` finds a package in a damaged database but names none for the bundled files, also with an
   explicit `sbom` or `image`. Restore the database, or pack on another host.
   [Other damage](check-image.md#hosts-with-no-package-database) can give no such warning.
+- An I/O error, such as one of the disk, hides the database. Check the disk or the network share.
+- A link in a `--sysroot` root leads to the database on this host, `pack` reads no other one, and the root
+  has no apk database. Put the real file or directory in place of the link.
+- `pack` reads an rpm database and leaves out a dpkg one, which needs `dpkg-query` or is behind such a link,
+  and `rpm` names no package, not even for the C library. This also counts with an explicit `sbom` or
+  `image`. Install `dpkg-query`, or replace the link. If `rpm` names a package, 3.0 does not fail the pack
+  for the dpkg database.
 - An `--add-file` or a kept link is at the path of the records. Give it another path in the image. At a
   directory that leads to them, it [fails most of these packs](check-image.md#when-the-package-records-cannot-be-written)
   already.
 
 The warning names any other cause.
+
+</details>
+
+<details markdown="1" id="own-limit-missed-file">
+<summary markdown="block">
+
+### A limit of grype's own and a file that grype could not read: the pack passes without it
+
+</summary>
+
+With `--scan-fail-on`, a pack fails if grype
+[could not unpack or copy a file of the image](check-image.md#files-that-syft-and-grype-copy-to-tmpdir), or can
+miss a Nix database. It also fails if an entry that grype can read as its configuration, or in place of the
+image, [came into the directory](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image)
+where you run `pack` during the scan. With a limit such as `GRYPE_FAIL_ON_SEVERITY`, the pack goes on. In 3.0,
+both fail.
+
+The warning comes only if grype reports its limit. A damaged file fails neither of the two, also in 3.0.
+Nor does a failed update of grype's database if grype can go on with the one that it has.
 
 </details>
 
@@ -491,6 +536,45 @@ In 3.0, `hardening.relro` in the JSON report becomes `"none"`. A static glibc pr
 `partial-relro` only as a static PIE: link it with `-static-pie -Wl,-z,relro,-z,now`.
 
 </details>
+
+<details markdown="1" id="https-registry-http-address">
+<summary markdown="block">
+
+### An `https` registry that leads to plain `http`: others can read what is sent
+
+</summary>
+
+Anyone on the network path can read what goes over plain `http`. This happens in two cases:
+
+- **An upload:** the registry answers the start or a later step of an upload with the address for the next
+  step. If that address has `http`, the layer or the end of the upload goes there. A registry behind a TLS
+  proxy can do this if it does not know that its clients use `https`.
+- **A read by digest:** the registry redirects the read of a manifest by its digest, or of the image config
+  that `index` reads. scratchsmith compares the bytes with the digest, so nobody can swap them unseen.
+
+The login does not go to such an address. The warning names the first address of each case, without its
+query. Many registries name `https` addresses if the proxy sends the header `X-Forwarded-Proto: https`.
+A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it gives no warning, and 3.0 changes
+nothing for it. scratchsmith [already refuses](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address)
+the other redirects to plain `http`.
+
+</details>
+
+## An exit code that changes in 3.0
+
+`verify` already refuses the input below and exits `1`, the same code as for an image that is not signed.
+Since 2.10.0 it also prints a warning with that refusal. 3.0 exits `2`, before any request to the registry.
+
+With `--sbom`, 2.x first looks for cosign and reads the image. If that fails, `verify` exits `1` with that
+error and no warning, but 3.0 exits `2` there too. A command that already exits `2` gives no warning.
+
+| Input of `verify` | Write this instead |
+|---|---|
+| An empty `--certificate-identity` or `--certificate-oidc-issuer`, such as from a variable that is not set | [Both values](verifying.md#with-scratchsmith-verify) |
+| A `--certificate-identity-regexp` pattern that starts with `^` and has a `)` that closes no group, such as `^a)` | `\)` for the character itself, or the missing `(` |
+
+If a script reads the exit code, let it also take `2` as a failure. A pattern that only cosign refuses,
+such as `^a(`, still exits `1` in 3.0.
 
 <a id="tolerances-ending-in-20"></a>
 

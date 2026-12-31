@@ -381,6 +381,12 @@ pub(crate) fn misses_dpkg(db: &Database, root: &Path) -> bool {
     db.manager == Manager::Rpm && unread_database(root, runs).is_some_and(|(db, _)| db == "dpkg")
 }
 
+/// Whether `db` is an rpm database and the C library is one of the `files` that rpm is asked about.
+pub(crate) fn asks_rpm_for_libc(db: &Database, root: &Path, files: &[(PathBuf, PathBuf)]) -> bool {
+    let mut asked = files.iter().filter_map(|(host, _)| in_db(root, host));
+    db.manager == Manager::Rpm && asked.any(|path| crate::rpm::is_c_library(&path))
+}
+
 /// A path of a package database under `root` that a link leads out of the root, and what it leads to on
 /// this host. The lookup leaves such a path out, and `database_in_root` refuses only some of them. `db`
 /// is the database that the lookup reads. An rpm one counts only if there is none.
