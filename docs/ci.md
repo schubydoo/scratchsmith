@@ -208,7 +208,7 @@ sets both in the job, so add only `--sign` to the command, with no `COSIGN_KEY=`
 - Protect both variables, so that only protected branches and tags get them. Protect the release tags too. On a
   tag that is not protected, the job does not get the key. It then pushes the image, and cosign tries to sign
   with no key. That needs a login, so in a job with no `id_tokens` entry the signing fails, after a wait of up
-  to 10 minutes.
+  to 10 minutes. With an `id_tokens` entry, the job can pass, but the signature is not from your key.
 - Every command of the job sees both variables. So do not build code that you do not trust in it.
 - Use scratchsmith v2.7.4 or later. An older `install.sh` also reads `COSIGN_KEY` and can refuse a good release.
 
