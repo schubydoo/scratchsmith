@@ -3026,6 +3026,61 @@ fn a_uid_of_only_whitespace_is_deprecated() {
     }
 }
 
+// TASK-1162 (decision-291): 3.0 refuses it with every sink. Until then only standard error tells.
+#[test]
+fn a_relative_workdir_is_deprecated_and_still_packs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let toml = tmp.path().join("scratchsmith.toml");
+    let line = "warning: a relative --workdir (or the workdir key) is deprecated, and 3.0 will \
+                refuse it. Many container runtimes do not start such an image. Write an absolute \
+                path, such as /data\n";
+    for (workdir, lines) in [
+        ("data", 1),
+        (".", 1),
+        (" ", 1),
+        (" /data", 1),
+        ("", 0),
+        ("/data", 0),
+    ] {
+        for source in ["flag", "key", "profile"] {
+            let key = format!("workdir = {workdir:?}\n");
+            let (config, args) = match source {
+                "flag" => (String::new(), vec!["--workdir", workdir]),
+                "key" => (key, vec![]),
+                _ => (format!("[profile.ci]\n{key}"), vec!["--profile", "ci"]),
+            };
+            std::fs::write(&toml, config).unwrap();
+            for sink in ["--oci-archive", "--output"] {
+                let case = format!("{workdir:?} {source} {sink}");
+                let dir = tempfile::tempdir_in(tmp.path()).unwrap();
+                let to = dir.path().join("out");
+                let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                    .args(["pack", "--format", "json", "--config"])
+                    .arg(&toml)
+                    .args(&args)
+                    .args((sink == "--output").then_some("--no-build"))
+                    .args([Path::new(sink), &to, &bin])
+                    .output()
+                    .unwrap();
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "{case}: {stderr}");
+                assert_eq!(stderr.matches(line).count(), lines, "{case}: {stderr}");
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(!stdout.contains("3.0"), "{case}: {stdout}");
+                if sink == "--oci-archive" {
+                    let (blobs, manifest) = common::read_oci_archive(&to);
+                    let config = common::oci_blob(&blobs, &manifest["config"]["digest"]);
+                    assert_eq!(config["config"]["WorkingDir"], workdir, "{case}");
+                }
+            }
+        }
+    }
+}
+
 // 3.0 refuses such a uid with every sink. A stage in the output directory itself prints the line once
 // too.
 #[test]

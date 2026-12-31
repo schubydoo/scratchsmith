@@ -157,6 +157,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A library of another architecture](#library-of-another-architecture) than the program | 2.8.0 | Refused by `pack` and `graph` | A copy for the program's architecture where the warning says |
 | [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection and without that symbol, or no such gate |
 | [A `lint` RELRO gate that a static program without glibc or Android's libc passes](#lint-gate-static-relro), such as a musl one, with `--fail-on no-relro` or `partial-relro` | 2.8.0 | The gate fails | No such gate, or a link that is dynamic or with glibc 2.31 or later. For `partial-relro`, also `-z now`, and a static PIE if static |
+| [A relative `--workdir`](#relative-workdir) or `workdir` key, such as `--workdir data` | 2.10.0 | Refused | An absolute path, such as `/data` |
 | <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
 Each row links to the text that explains the problem with the input.
@@ -468,6 +469,20 @@ checked there.
 The loader makes the RELRO range read-only. A static program has none, and musl's start code does not do it.
 In 3.0, `hardening.relro` in the JSON report becomes `"none"`. A static glibc program passes
 `partial-relro` only as a static PIE: link it with `-static-pie -Wl,-z,relro,-z,now`.
+
+</details>
+
+<details markdown="1" id="relative-workdir">
+<summary markdown="block">
+
+### A relative `--workdir`: many container runtimes do not start the image
+
+</summary>
+
+`pack` writes the path into the image as you give it. runc, which Docker uses by default, does not start
+a container with a relative one. Podman with crun starts it, and reads `data` as `/data`. Only a path
+that starts with `/` is absolute, so `.` and a space are relative too. An empty value stays accepted: the
+program starts in `/`.
 
 </details>
 
