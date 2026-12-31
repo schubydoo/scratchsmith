@@ -94,7 +94,7 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 
 Does your program use HTTPS or other TLS connections? Add `--ca-certs`. Most programs check a server
 against the CA certificates of the system, and a scratch image has none. Without them, the connection
-fails with an error like `certificate signed by unknown authority`.
+fails with an error like `certificate signed by unknown authority` or `error setting certificate file`.
 
 Does your program show local time? Add `--tz`. It adds the time zone of the host.
 
@@ -352,8 +352,8 @@ not a library or an `--add-binary` program.
 
 2. Note each `.so` file that `scratchsmith graph ./app` does not show. To see only those lines, add
    `| grep '\.so'` to the last command of step 1. Compare the file names and not the directories, because
-   `strace` and `graph` can show the same library under two paths. Leave out `libnss_files` and
-   `libnss_dns`, which `pack` adds by default.
+   `strace` and `graph` can show the same library under two paths. Leave out `/etc/ld.so.cache`, which is not a
+   library, and `libnss_files` and `libnss_dns`, which `pack` adds by default.
 3. Note each configuration file and data file that the program needs, mostly below `/etc` and `/usr/share`. This
    lists what it opened, except libraries, `/proc`, `/sys`, `/dev` and paths relative to an open directory. A
    few of the paths can be directories, or files that do not exist:
