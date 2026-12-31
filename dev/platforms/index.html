@@ -1229,12 +1229,15 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   library, <code>pack</code> warns and names the <code>--add-file</code> to add. If the loader finds the copy of another
   program in the image instead, <code>pack</code> warns too. For a glibc program, it also gives both warnings
   without <code>--sysroot</code>.</li>
-<li><strong>Two libraries with one path in the image.</strong> A library outside <code>DIR</code>, which a program outside it can
+<li><strong>Two files with one path in the image.</strong> A library outside <code>DIR</code>, which a program outside it can
   find through <code>$ORIGIN</code>, and one under <code>DIR</code> can have the same path in the image. The image then holds
   only one of them. If they differ, <code>pack</code> warns and names both. The one under <code>DIR</code> can also be an NSS
   module, such as <code>libresolv.so.2</code>, which <code>pack</code> adds for name lookups. The module then stays, and the
   program gets it in place of its own library. <a href="../configure-image/#trim-the-nss-modules"><code>--nss none</code></a>
-  leaves the modules out.</li>
+  leaves the modules out. The program, its loader and the link with the name that you gave <code>pack</code> can
+  lose their path in the image in the same way, such as to a library. If another file that <code>pack</code> copied
+  has the path in the end, and the two differ, <code>pack</code> warns and names both. The program can then fail to
+  start.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
