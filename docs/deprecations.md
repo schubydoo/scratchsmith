@@ -10,7 +10,7 @@ version can break that promise, with two exceptions: a
 | You have | Read |
 |---|---|
 | An upgrade from one 2.x release to a newer one | [Upgrade within 2.x](#upgrade-within-2x) |
-| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes). [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
+| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes), or [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30) if it says that 3.0 will exit with code 2. [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
 | A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](reference.md#history-of-the-exit-codes) for a wrong exit `0` that became `1`. For a gate such as `--max-size` or `--scan-fail-on`, also the [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md) |
 | An upgrade from 1.x | [Removed in 2.0.0](#removed-in-200), then the upgrade table |
 
@@ -23,7 +23,8 @@ First try the new version once in a branch, without `--push` or with a test tag:
 
 - If the job fails or a gate gives another result, search the table for the command or flag, such as `verify`.
 - Read the standard error. A deprecation warning names an input that 3.0 refuses or reads in
-  another way. [Deprecated input shapes](#deprecated-input-shapes) says what to write instead.
+  another way. [Deprecated input shapes](#deprecated-input-shapes) says what to write instead. If it
+  says that 3.0 will exit with code 2, read [An exit code that changes in 3.0](#an-exit-code-that-changes-in-30).
 
 The table lists the changes that are most likely to stop a job or to change its result. Not each
 of them fails a job, so **also read each row whose version is newer than the one you use
@@ -139,6 +140,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A `diff` argument that is not a directory](#diff-file-argument), such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0, 2.7.6 (with `--no-build`) | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
+| [A relative `--workdir`](#relative-workdir) or `workdir` key, such as `--workdir data` | 2.10.0 | Refused | An absolute path, such as `/data` |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
 | [A `--smoke` run after the pack warned that a file will not or cannot start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token), 2.8.0 (a library that the image's loader does not find) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
@@ -160,6 +162,8 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [An image with a layer entry of tar type `7` or of an unknown type](#layer-entry-of-an-unknown-type), in `unpack` | 2.10.0 | Refused | An image that is built again without that entry |
 | [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection and without that symbol, or no such gate |
 | [A `lint` RELRO gate that a static program without glibc or Android's libc passes](#lint-gate-static-relro), such as a musl one, with `--fail-on no-relro` or `partial-relro` | 2.8.0 | The gate fails | No such gate, or a link that is dynamic or with glibc 2.31 or later. For `partial-relro`, also `-z now`, and a static PIE if static |
+| [An upload to a plain `http` address](#https-registry-http-address) that a registry with `https` names, with `--push` | 2.10.0 | Refused | A registry, or a proxy before it, that names `https` addresses |
+| [A read by digest that is redirected to plain `http`](#https-registry-http-address) from a registry with `https`: by `index`, or by `verify` of an image given by digest | 2.10.0 | Refused | A registry, or a proxy before it, that redirects to `https` |
 | [A file name pattern in the `args` input of the GitHub Action](github-action.md#args) that matches files on the runner, such as `--config *.toml` | 2.10.0 | Passed as written, not as the file names | The file names themselves |
 | <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
@@ -220,6 +224,20 @@ An empty uid is not the non-root default. The image's config keeps the empty val
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
 `--user 0`. A uid of only whitespace is no uid either. Docker looks it up as a user name in the
 image's passwd, finds none, and does not start the container, so the pack does not call it root.
+
+</details>
+
+<details markdown="1" id="relative-workdir">
+<summary markdown="block">
+
+### A relative `--workdir`: many container runtimes do not start the image
+
+</summary>
+
+`pack` writes the path into the image as you give it. runc, which Docker uses by default, does not start
+a container with a relative one. Podman with crun starts it, and reads `data` as `/data`. Only a path
+that starts with `/` is absolute, so `.` and a space are relative too. An empty value stays accepted: the
+program starts in `/`.
 
 </details>
 
@@ -517,6 +535,45 @@ In 3.0, `hardening.relro` in the JSON report becomes `"none"`. A static glibc pr
 `partial-relro` only as a static PIE: link it with `-static-pie -Wl,-z,relro,-z,now`.
 
 </details>
+
+<details markdown="1" id="https-registry-http-address">
+<summary markdown="block">
+
+### An `https` registry that leads to plain `http`: others can read what is sent
+
+</summary>
+
+Anyone on the network path can read what goes over plain `http`. This happens in two cases:
+
+- **An upload:** the registry answers the start or a later step of an upload with the address for the next
+  step. If that address has `http`, the layer or the end of the upload goes there. A registry behind a TLS
+  proxy can do this if it does not know that its clients use `https`.
+- **A read by digest:** the registry redirects the read of a manifest by its digest, or of the image config
+  that `index` reads. scratchsmith compares the bytes with the digest, so nobody can swap them unseen.
+
+The login does not go to such an address. The warning names the first address of each case, without its
+query. Many registries name `https` addresses if the proxy sends the header `X-Forwarded-Proto: https`.
+A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it gives no warning, and 3.0 changes
+nothing for it. scratchsmith [already refuses](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address)
+the other redirects to plain `http`.
+
+</details>
+
+## An exit code that changes in 3.0
+
+`verify` already refuses the input below and exits `1`, the same code as for an image that is not signed.
+Since 2.10.0 it also prints a warning with that refusal. 3.0 exits `2`, before any request to the registry.
+
+With `--sbom`, 2.x first looks for cosign and reads the image. If that fails, `verify` exits `1` with that
+error and no warning, but 3.0 exits `2` there too. A command that already exits `2` gives no warning.
+
+| Input of `verify` | Write this instead |
+|---|---|
+| An empty `--certificate-identity` or `--certificate-oidc-issuer`, such as from a variable that is not set | [Both values](verifying.md#with-scratchsmith-verify) |
+| A `--certificate-identity-regexp` pattern that starts with `^` and has a `)` that closes no group, such as `^a)` | `\)` for the character itself, or the missing `(` |
+
+If a script reads the exit code, let it also take `2` as a failure. A pattern that only cosign refuses,
+such as `^a(`, still exits `1` in 3.0.
 
 <a id="tolerances-ending-in-20"></a>
 

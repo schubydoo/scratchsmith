@@ -1158,7 +1158,10 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     }
     crate::stderr::new_run();
     // Here and not at the stage, which can run twice.
-    if let Some(line) = opts.image.user.as_deref().and_then(uid_deprecation) {
+    let image = &opts.image;
+    let uid = image.user.as_deref().and_then(uid_deprecation);
+    let workdir = image.workdir.as_deref().and_then(workdir_deprecation);
+    for line in [uid, workdir].into_iter().flatten() {
         crate::stderr::line(format_args!("warning: {line}"));
     }
     let mut opts = opts.clone();
@@ -1940,6 +1943,15 @@ fn uid_deprecation(user: &str) -> Option<&'static str> {
         Some(uid) if uid.trim().is_empty() => Some(BLANK_UID_DEPRECATION),
         _ => None,
     }
+}
+
+// TASK-1162 (decision-291): runc refuses a relative working directory and crun starts it under /, so
+// the line does not say that the image will not start. With an empty one, the program starts in /.
+fn workdir_deprecation(workdir: &str) -> Option<&'static str> {
+    (!workdir.is_empty() && !workdir.starts_with('/')).then_some(
+        "a relative --workdir (or the workdir key) is deprecated, and 3.0 will refuse it. Many \
+         container runtimes do not start such an image. Write an absolute path, such as /data",
+    )
 }
 
 fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {

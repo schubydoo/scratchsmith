@@ -22,6 +22,12 @@ const PATTERN: &str = r"^https://github\.com/you/app/\.github/workflows/release\
 const BAD_PATTERN: &str = "^a)|(b";
 const BAD_PATTERN_ERROR: &str = "error: the pattern ^a)|(b is not a valid regular expression";
 
+// The line that announces the exit code of 3.0 (TASK-1171).
+fn notice(input: &str) -> String {
+    format!("warning: exit code 1 for {input} is deprecated, and 3.0 will exit with code 2\n")
+}
+const BAD_PATTERN_INPUT: &str = "a pattern with an unmatched )";
+
 fn digest_of(body: &str) -> String {
     format!("sha256:{}", common::sha256_hex(body.as_bytes()))
 }
@@ -404,12 +410,46 @@ fn a_pattern_with_an_unmatched_parenthesis_exits_1_before_any_request() {
     };
     let (code, stderr, asked) = run(BAD_PATTERN);
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.starts_with(BAD_PATTERN_ERROR), "{stderr}");
+    let says = notice(BAD_PATTERN_INPUT) + BAD_PATTERN_ERROR;
+    assert!(stderr.starts_with(&says), "{stderr}");
     assert_eq!(requests(), 0, "the registry was asked");
     assert_eq!(asked, "", "cosign was called");
     // The count sees a request.
-    assert_eq!(run(PATTERN).0, Some(0));
+    let (code, stderr, _) = run(PATTERN);
+    assert_eq!(code, Some(0));
+    assert!(!stderr.contains("3.0"), "{stderr}");
     assert!(requests() > 0);
+}
+
+// cosign refuses these, and 3.0 keeps exit 1 for them.
+#[test]
+fn a_pattern_that_only_cosign_refuses_exits_1_with_no_notice() {
+    let (_rt, server) = mock_registry();
+    let tag = format!("{}/app:1", server.address());
+    for pattern in ["^a(", "^[a"] {
+        for sbom in [&[][..], &["--sbom"]] {
+            let tmp = tempfile::tempdir().unwrap();
+            let args = [
+                &[
+                    tag.as_str(),
+                    "--certificate-identity-regexp",
+                    pattern,
+                    "--certificate-oidc-issuer",
+                    ISSUER,
+                ][..],
+                sbom,
+            ]
+            .concat();
+            let out = verify(tmp.path(), &args, &[("VERIFY_EXIT", "1")]);
+            let (_, stderr) = text(&out);
+            assert_eq!(out.status.code(), Some(1), "{stderr}");
+            assert!(
+                stderr.contains("error: signature check failed for "),
+                "{stderr}"
+            );
+            assert!(!stderr.contains("3.0"), "{stderr}");
+        }
+    }
 }
 
 // With `--sbom`, the refusal of an index (exit 2) comes first, and that needs the registry.
@@ -423,7 +463,11 @@ fn with_sbom_an_index_is_refused_before_an_invalid_pattern() {
             2,
             format!("error: {host}/app:multi is an image index."),
         ),
-        (format!("{host}/app:1"), 1, BAD_PATTERN_ERROR.to_string()),
+        (
+            format!("{host}/app:1"),
+            1,
+            notice(BAD_PATTERN_INPUT) + BAD_PATTERN_ERROR,
+        ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let args = [
@@ -467,7 +511,8 @@ fn an_empty_identity_or_issuer_exits_1_and_never_reaches_a_check() {
         (exact("me@example.com"), "", "--certificate-oidc-issuer"),
         (pattern(PATTERN), "", "--certificate-oidc-issuer"),
     ] {
-        let says = format!("error: {flag} is empty. Set it to the ");
+        let says = notice(&format!("an empty {flag}"))
+            + &format!("error: {flag} is empty. Set it to the ");
         for image in [&image, &index] {
             let before = requests();
             let (code, stdout, stderr, asked) = run(image, id, issuer, false);
@@ -486,6 +531,7 @@ fn an_empty_identity_or_issuer_exits_1_and_never_reaches_a_check() {
         let (code, _, stderr, _) = run(&index, id, issuer, true);
         assert_eq!(code, Some(2), "{id:?} {issuer:?}: {stderr}");
         assert!(stderr.contains("is an image index."), "{stderr}");
+        assert!(!stderr.contains("3.0"), "{stderr}");
         // A bad reference is still a usage error.
         for sbom in [false, true] {
             let (code, _, stderr, _) = run("Not A Ref!", id, issuer, sbom);

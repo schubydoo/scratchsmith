@@ -297,7 +297,7 @@ the `packages` input to `none`.
 | `entrypoint` | *(the binary's real path, after symlinks)* | Image `ENTRYPOINT`. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `cmd` | | Default arguments appended to the entrypoint, one per line. |
 | `env` | | Image environment entries, one `KEY=VALUE` per line. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
-| `workdir` | | Image `WORKDIR`. |
+| `workdir` | | Image `WORKDIR`, as an absolute path. A relative one is [deprecated](deprecations.md#relative-workdir). |
 | `user` | *(empty: the non-root `65532:65532`)* | Image user `UID[:GID]`. With `1000` alone, the group is `0` (root). A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `label` | | OCI image labels, one `KEY=VALUE` per line. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
