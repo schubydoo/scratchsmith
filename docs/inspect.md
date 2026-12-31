@@ -384,6 +384,15 @@ error for each one in the final image, with its path and type. It also warns abo
       storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
       loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's
       other names can differ there.
+    - two entries for one path, such as `a` and `./a`, or a directory or a whiteout twice. Podman refuses the
+      layer, and so does Docker with the classic image store. Docker with the containerd image store loads it,
+      but for a whiteout twice. `unpack` lets the last entry win. If a layer writes some paths with a leading
+      `/` and some without, `unpack` does not check this.
+- A directory whose mode is not `0755`, if a later layer has a file or a whiteout in it and no entry for the
+  directory. Podman, and Docker with the classic image store, then show it with the mode `0755` on overlay
+  storage. Docker with the containerd image store, and storage without overlay, keep its mode, as `unpack`
+  does. `unpack` prints one line for the image, with the first such directory and the number of the others,
+  or a line that the image has more such modes than it can check.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
@@ -555,7 +564,8 @@ need `chmod -R u+w` before `rm -rf`.
 
 A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 `0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
-already there, keep their mode.
+already there, keep their mode. `unpack` warns if a container runtime can show another mode for a directory of a
+lower layer.
 
 A file, FIFO or device whose tar entry has a blank mode gets the mode `0000`, as in Docker and podman.
 If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it. `unpack` refuses a

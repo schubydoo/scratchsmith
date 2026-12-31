@@ -118,12 +118,20 @@ pub(super) struct Entries {
     through_link: Option<u32>,
     // The entries in a directory that has no entry before them.
     loose: Vec<u32>,
+    // The first in the tar of the entries whose path an earlier one has: its place in the tar, and
+    // where `bytes` holds the path.
+    repeated: Option<(u32, u32, u32)>,
+    // Whether some paths have a leading `/`, and whether some have none.
+    rooted: bool,
+    plain: bool,
 }
 
 impl Entries {
     // Every entry in tar order, a path that repeats too. `sort` comes after the last.
-    fn push(&mut self, rel: &Path, dir: bool, link: bool) -> Result<()> {
+    fn push(&mut self, rel: &Path, dir: bool, link: bool, rooted: bool) -> Result<()> {
         let rel = rel.as_os_str().as_bytes();
+        self.rooted |= rooted;
+        self.plain |= !rooted;
         self.list.push(LayerEntry {
             start: u32::try_from(self.bytes.len())?,
             len: u32::try_from(rel.len())?,
@@ -138,7 +146,12 @@ impl Entries {
     }
 
     fn sort(&mut self) {
-        let Self { bytes, list, .. } = self;
+        let Self {
+            bytes,
+            list,
+            repeated,
+            ..
+        } = self;
         let path = |entry: &LayerEntry| path_in(bytes, entry);
         list.sort_unstable_by(|a, b| path_order(path(a), path(b)).then(a.first.cmp(&b.first)));
         list.dedup_by(|later, first| {
@@ -146,6 +159,9 @@ impl Entries {
             if same {
                 first.dir &= later.dir;
                 first.link |= later.link;
+                if repeated.is_none_or(|(known, ..)| later.first < known) {
+                    *repeated = Some((later.first, later.start, later.len));
+                }
             }
             same
         });
@@ -161,6 +177,7 @@ impl Entries {
             list,
             through_link,
             loose,
+            ..
         } = self;
         let mut above: Vec<(usize, bool)> = Vec::new();
         let mut last: &[u8] = b"";
@@ -213,6 +230,28 @@ impl Entries {
         found.is_ok_and(|at| (self.list[at].first as usize) < n)
     }
 
+    // The path of the first entry that repeats one. `a` and `/a` are two paths to the runtimes that
+    // refuse such a layer, so `None` for a layer that writes paths in both ways.
+    pub(super) fn repeated(&self) -> Option<&Path> {
+        let (_, start, len) = self.repeated.filter(|_| !(self.rooted && self.plain))?;
+        Some(as_path(&self.bytes[start as usize..][..len as usize]))
+    }
+
+    // Whether the layer has an entry or one of its `markers`, sorted by path, beneath `dir`. With no
+    // entry for `dir`, overlay storage then makes a new directory there, with the mode 0755. It can say
+    // no for a `dir` that has an entry.
+    pub(super) fn beneath(&self, dir: &[u8], markers: &[(&Path, usize)]) -> bool {
+        // What lies beneath a path comes right after it.
+        let before = |path: &[u8]| path_order(path, dir).is_lt();
+        let entry = self.list.partition_point(|e| before(self.path(e)));
+        let entry = self.list.get(entry).map(|e| self.path(e));
+        let marker = markers.partition_point(|m| before(m.0.as_os_str().as_bytes()));
+        let marker = markers.get(marker).map(|m| m.0.as_os_str().as_bytes());
+        [entry, marker].into_iter().flatten().any(|path| {
+            path.len() > dir.len() && path.starts_with(dir) && ends_part(path, dir.len())
+        })
+    }
+
     // The number of paths.
     pub(super) fn len(&self) -> usize {
         self.list.len()
@@ -225,6 +264,15 @@ fn path_in<'a>(bytes: &'a [u8], entry: &LayerEntry) -> &'a [u8] {
 
 fn as_path(bytes: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(bytes))
+}
+
+// `markers` by path, each with its place in the tar, which orders those of one path.
+pub(super) fn markers_by_path(markers: &[PathBuf]) -> Vec<(&Path, usize)> {
+    let mut by_path: Vec<(&Path, usize)> = markers.iter().map(PathBuf::as_path).zip(0..).collect();
+    by_path.sort_unstable_by(|(a, at), (b, bt)| {
+        path_order(a.as_os_str().as_bytes(), b.as_os_str().as_bytes()).then(at.cmp(bt))
+    });
+    by_path
 }
 
 // Whether a marker is an opaque one, which clears its directory.
@@ -397,7 +445,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
             let link =
                 e.header().entry_type().is_symlink() || e.header().entry_type().is_hard_link();
-            entries.push(&rel, dir, link)?;
+            entries.push(&rel, dir, link, path.has_root())?;
         }
     }
     // `tar` now stands where tar stopped reading.

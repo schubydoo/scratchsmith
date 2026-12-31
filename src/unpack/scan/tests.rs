@@ -1302,7 +1302,12 @@ fn a_marker_after_the_one_that_deletes_its_directory_gets_a_warning() {
             for layer in [layer_of(&lower), layer_of(&markers)] {
                 apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
             }
-            let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
+            // One layer holds a marker twice, which gets a warning of its own.
+            let warnings: Vec<_> = applied
+                .warnings(tmp.path())
+                .unwrap()
+                .filter(|warning| !warning.ends_with(" more than once"))
+                .collect();
             if !warnings.iter().eq(&warns) {
                 wrong.push(format!("{markers:?} over {lower:?}: {warnings:?}"));
             }
