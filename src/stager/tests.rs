@@ -325,7 +325,13 @@ fn a_runtime_extra_dir_swapped_after_the_walk_copies_no_host_byte() {
                 machine: None,
             };
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
-            let result = stage_runtime_extras_with(&dest, extras, from, &mut swap_once);
+            let result = stage_runtime_extras_with(
+                &dest,
+                extras,
+                from,
+                &mut Starts::default(),
+                &mut swap_once,
+            );
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             assert!(
                 SWAP.with(|swap| swap.borrow().is_none()),
@@ -1607,7 +1613,7 @@ fn at_places_the_binary_at_a_fixed_image_path() {
     std::os::unix::fs::symlink("tool", &link).unwrap();
     let loader = make_file(&tmp.path().join("ld.so"), b"LOADER");
     let res = with_interp("/lib64/ld-linux-x86-64.so.2", &loader);
-    let (tree, _) = stage_files_at(
+    let (tree, ..) = stage_files_at(
         &link,
         &res,
         &dest,
@@ -4181,7 +4187,12 @@ fn a_module_does_not_link_to_a_library_that_replaced_its_own() {
             libs,
             ..Resolution::default()
         };
-        assert_eq!(stage_libs(&res, &dest, None).unwrap().len(), 1);
+        assert_eq!(
+            stage_libs(&res, &dest, None, &mut Starts::default())
+                .unwrap()
+                .len(),
+            1
+        );
         stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
         let module = under(&dest, &outside.join("libresolv.so.2"));
         assert_eq!(module.is_symlink(), root_is_last);
@@ -4332,6 +4343,163 @@ fn an_nss_module_that_replaces_a_link_to_a_library_is_named() {
     }
 }
 
+// What `Starts` warns of: `last` replaced `first`, at one image path.
+fn replaced_start(last: &Path, what: &str, first: &Path, image: &Path) -> String {
+    let then = if what == "loader" {
+        "A program with that path as its loader does not get that loader"
+    } else {
+        "Running that path does not start the program"
+    };
+    format!(
+        "{} replaced the {what} {} in the image, because both have the path {} there. {then}",
+        last.display(),
+        first.display(),
+        image.display()
+    )
+}
+
+// TASK-1157. A library, the loader or an NSS module of the root at the image path of the program, or of the
+// loader, replaces it.
+#[test]
+fn a_file_that_replaces_the_program_or_the_loader_is_named() {
+    let app = "/lib/app";
+    let loader = "/lib/ld.so";
+    let module = "/lib/libresolv.so.2";
+    for same in [false, true] {
+        // The image path, what is there first, and what replaces it.
+        for (at, first, last) in [
+            (app, "program", "library"),
+            (app, "program", "loader"),
+            (module, "program", "module"),
+            (loader, "loader", "library"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let image = under(&base, Path::new(at));
+            // Only the program is in the root if the loader is replaced, by a library from outside it.
+            let libs = [(first == "program", at)];
+            let libs = if last == "library" { &libs[..] } else { &[] };
+            let program = if first == "program" { at } else { app };
+            let outside = make_file(&under(&base, Path::new(program)), b"program");
+            let (mut res, _) = replaced_fixture(&base, libs, program);
+            let in_root = under(res.root(), &image);
+            if last == "loader" || first == "loader" {
+                res.interpreter = with_interp(image.to_str().unwrap(), &in_root).interpreter;
+                make_file(&in_root, b"loader");
+            }
+            let (replaced, by) = if first == "program" {
+                (&outside, &in_root)
+            } else {
+                (&in_root, &image)
+            };
+            if same {
+                fs::copy(by, replaced).unwrap();
+            }
+            let dest = base.join("dest");
+            let place = Placement {
+                symlinks: SymlinkMode::CopyAll,
+                at: None,
+                named: None,
+            };
+            let (_, mut warnings, mut starts) =
+                stage_files_at(&outside, &res, &dest, place).unwrap();
+            let nss = NssSelection::default();
+            let mut hooks = NssHooks::none();
+            let report = stage_default_includes_with(&res, &dest, nss, &mut starts, &mut hooks);
+            warnings.extend(report.unwrap().warnings);
+            let staged = fs::read(under(&dest, &image)).unwrap();
+            assert_eq!(staged, fs::read(by).unwrap(), "{last} over the {first}");
+            let told = replaced_start(by, first, replaced, &image);
+            let expected = if same { vec![] } else { vec![told] };
+            assert_eq!(warnings, expected, "{last} over the {first}");
+        }
+    }
+}
+
+// The same for the link by the name that the user gave: the program itself is still there.
+#[test]
+fn a_file_that_replaces_the_link_to_the_program_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let (res, program) = replaced_fixture(&base, &[(true, "/bin/name")], "/bin/app");
+    let link = base.join("bin/name");
+    std::os::unix::fs::symlink("app", &link).unwrap();
+    for mode in [SymlinkMode::Preserve, SymlinkMode::CopyAll] {
+        let dest = base.join(format!("{mode:?}"));
+        let place = Placement {
+            symlinks: mode,
+            at: None,
+            named: Some(&link),
+        };
+        let (_, warnings, _) = stage_files_at(&program, &res, &dest, place).unwrap();
+        let library = &res.libs[0].path;
+        let read = |at: &Path| fs::read(under(&dest, at)).unwrap();
+        assert_eq!(read(&link), fs::read(library).unwrap());
+        assert_eq!(read(&program), fs::read(&program).unwrap());
+        // With `copy-all`, there is no link to replace.
+        let told = replaced_start(library, "link to the program", &program, &link);
+        let expected = if mode == SymlinkMode::CopyAll {
+            vec![]
+        } else {
+            vec![told]
+        };
+        assert_eq!(warnings, expected);
+    }
+}
+
+// The files of --init, --tz and --ca-certs have fixed places, which can be that of the program.
+#[test]
+fn an_extra_that_replaces_the_program_is_named() {
+    let extras = RuntimeExtras {
+        ca_certs: true,
+        tz: true,
+        init: true,
+        tmp: false,
+    };
+    for (image, source) in [
+        ("/tini", "/usr/bin/tini-static"),
+        ("/etc/localtime", "/etc/localtime"),
+        (CA_BUNDLE, CA_BUNDLE),
+    ] {
+        for same in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(tmp.path()).unwrap().join("root");
+            for (at, bytes) in [
+                ("/usr/bin/tini-static", tiny_elf(None)),
+                ("/etc/localtime", b"TZif2".to_vec()),
+                (CA_BUNDLE, b"PEM".to_vec()),
+            ] {
+                make_file(&under(&root, Path::new(at)), &bytes);
+            }
+            let source = under(&root, Path::new(source));
+            // From outside the root, at a place in the image that is given.
+            let program = make_file(&tmp.path().join("app"), b"program");
+            if same {
+                fs::copy(&source, &program).unwrap();
+            }
+            let image = Path::new(image);
+            let place = Placement {
+                symlinks: SymlinkMode::CopyAll,
+                at: Some(image),
+                named: None,
+            };
+            let dest = tmp.path().join("dest");
+            let res = Resolution::default();
+            let (_, _, mut starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+            let from = ExtrasFrom {
+                root: &root,
+                machine: None,
+            };
+            let result = stage_runtime_extras_over(&dest, extras, from, &mut starts).unwrap();
+            let staged = fs::read(under(&dest, image)).unwrap();
+            assert_eq!(staged, fs::read(&source).unwrap());
+            let told = replaced_start(&source, "program", &program, image);
+            let expected = if same { vec![] } else { vec![told] };
+            assert_eq!(result.warnings, expected);
+        }
+    }
+}
+
 // TASK-405. An NSS module that is also a library of the binary (libresolv here) is
 // staged to the same image path as the library, so it copies from the same pin: a
 // same-type file swapped in at the path afterwards does not replace the pinned copy.
@@ -4379,7 +4547,13 @@ fn an_nss_module_the_resolver_pinned_truncated_after_its_check_is_refused() {
         after_walk: |_: &Path| {},
         after_check: truncate,
     };
-    let result = stage_default_includes_with(&res, &dest, NssSelection::default(), &mut hooks);
+    let result = stage_default_includes_with(
+        &res,
+        &dest,
+        NssSelection::default(),
+        &mut Starts::default(),
+        &mut hooks,
+    );
     let msg = format!("{:#}", result.unwrap_err());
     assert!(
         msg.contains("changed in place since scratchsmith read it")
@@ -4412,7 +4586,13 @@ fn an_unlinked_nss_module_swapped_after_its_check_stages_what_it_checked() {
         after_walk: |_: &Path| {},
         after_check: swap,
     };
-    let result = stage_default_includes_with(&res, &dest, NssSelection::default(), &mut hooks);
+    let result = stage_default_includes_with(
+        &res,
+        &dest,
+        NssSelection::default(),
+        &mut Starts::default(),
+        &mut hooks,
+    );
     result.unwrap();
     let dir = res.libs[0].path.parent().unwrap();
     assert_eq!(
@@ -4439,7 +4619,13 @@ fn an_unlinked_nss_module_written_in_place_after_its_check_is_refused() {
         after_walk: |_: &Path| {},
         after_check: write_in_place,
     };
-    let result = stage_default_includes_with(&res, &dest, NssSelection::default(), &mut hooks);
+    let result = stage_default_includes_with(
+        &res,
+        &dest,
+        NssSelection::default(),
+        &mut Starts::default(),
+        &mut hooks,
+    );
     let msg = format!("{:#}", result.unwrap_err());
     assert!(
         msg.contains("changed while scratchsmith packed it"),
@@ -4487,7 +4673,13 @@ fn an_nss_dir_swapped_for_a_host_link_after_the_walk_reads_no_host_byte() {
             after_walk: swap,
             after_check: |_: &Path| {},
         };
-        let result = stage_default_includes_with(&res, &dest, NssSelection::default(), &mut hooks);
+        let result = stage_default_includes_with(
+            &res,
+            &dest,
+            NssSelection::default(),
+            &mut Starts::default(),
+            &mut hooks,
+        );
         crate::resolver::FORCE_WALK.with(|force| force.set(false));
         assert!(
             walk_files(&dest)

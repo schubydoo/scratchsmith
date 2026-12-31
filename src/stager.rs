@@ -37,6 +37,59 @@ pub struct StagedTree {
     pub named_linked: bool,
 }
 
+/// The program, the link by the name that the user gave, and the loader, by their image paths. An entry
+/// goes when another file replaces it in the image. Each comes with the file on the host that it is from,
+/// or that the link leads to.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Starts(BTreeMap<PathBuf, (Start, PathBuf)>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Program,
+    ProgramLink,
+    Loader,
+}
+
+impl Starts {
+    // Run `copy`, which puts `last` at `image`. Also returns the warning if that replaced one of these with
+    // another file.
+    fn replace<T>(
+        &mut self,
+        dest: &Path,
+        last: &Path,
+        image: &Path,
+        copy: impl FnOnce() -> Result<T>,
+    ) -> Result<(T, Option<String>)> {
+        let Some((start, first)) = self.0.get(image).filter(|(_, first)| first != last) else {
+            return Ok((copy()?, None));
+        };
+        let before = staged_digest(dest, image);
+        let copied = copy()?;
+        if !differs(dest, before, image) {
+            return Ok((copied, None));
+        }
+        let (what, then) = match start {
+            Start::Program => ("program", "Running that path does not start the program"),
+            Start::ProgramLink => (
+                "link to the program",
+                "Running that path does not start the program",
+            ),
+            Start::Loader => (
+                "loader",
+                "A program with that path as its loader does not get that loader",
+            ),
+        };
+        let warning = format!(
+            "{} replaced the {what} {} in the image, because both have the path {} there. {then}",
+            printable(last),
+            printable(first),
+            printable(image)
+        );
+        self.0.remove(image);
+        Ok((copied, Some(warning)))
+    }
+}
+
 /// Optional runtime files a user can inject. Unlike the always-on NSS includes, these
 /// are opt-in, and an explicit request that can't be satisfied is an error (the user
 /// asked for it), not a warning.
@@ -229,7 +282,17 @@ pub fn stage_runtime_extras_in(
     extras: &RuntimeExtras,
     from: ExtrasFrom,
 ) -> Result<RuntimeResult> {
-    stage_runtime_extras_with(dest, *extras, from, &mut |_: &Path| {})
+    stage_runtime_extras_over(dest, *extras, from, &mut Starts::default())
+}
+
+/// [`stage_runtime_extras_in`], with a warning for each of `starts` that an extra replaces.
+pub(crate) fn stage_runtime_extras_over(
+    dest: &Path,
+    extras: RuntimeExtras,
+    from: ExtrasFrom,
+    starts: &mut Starts,
+) -> Result<RuntimeResult> {
+    stage_runtime_extras_with(dest, extras, from, starts, &mut |_: &Path| {})
 }
 
 // `after_walk` runs where the race tests swap an extra found in the root (TASK-563). Every
@@ -238,14 +301,19 @@ fn stage_runtime_extras_with(
     dest: &Path,
     extras: RuntimeExtras,
     from: ExtrasFrom,
+    starts: &mut Starts,
     after_walk: &mut impl FnMut(&Path),
 ) -> Result<RuntimeResult> {
     let mut result = RuntimeResult::default();
+    let mut copy = |src: &Path, image: &Path| {
+        let copied = starts.replace(dest, src, image, || copy_into(src, from.root, dest, image));
+        copied.map(|(_, replaced)| replaced)
+    };
 
     if extras.ca_certs {
         let (src, warning) = find_ca_bundle(from, Path::new("/"), after_walk)?;
         result.warnings.extend(warning);
-        copy_into(&src, from.root, dest, Path::new(CA_BUNDLE))?;
+        result.warnings.extend(copy(&src, Path::new(CA_BUNDLE))?);
         result.ca_source = Some(src);
     }
 
@@ -264,7 +332,7 @@ fn stage_runtime_extras_with(
             });
             real
         };
-        copy_into(&real, from.root, dest, localtime)?;
+        result.warnings.extend(copy(&real, localtime)?);
         result.copied.push((real, localtime.to_path_buf()));
     }
 
@@ -272,7 +340,7 @@ fn stage_runtime_extras_with(
         let (tini, note, dynamic) = find_tini_in(from, after_walk)?;
         result.warnings.extend(note);
         result.dynamic_tini = dynamic;
-        copy_into(&tini, from.root, dest, Path::new("/tini"))?;
+        result.warnings.extend(copy(&tini, Path::new("/tini"))?);
         result.tini_image_path = Some("/tini".to_string());
         result.copied.push((tini, PathBuf::from("/tini")));
     }
@@ -1324,6 +1392,8 @@ pub struct IncludeReport {
     pub staged: Vec<PathBuf>,
     /// Best-effort items that were absent on the host — surfaced, never silently skipped.
     pub warnings: Vec<String>,
+    /// What an extra can still replace, from [`stage_with_includes`] only.
+    pub(crate) starts: Starts,
 }
 
 // A scratch image has no name-service config, so glibc name lookups fail before they
@@ -1520,8 +1590,11 @@ pub fn stage_with_includes(
     dest: &Path,
     opts: StageOptions,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let (tree, replaced) = stage_files_at(binary, resolution, dest, opts.place)?;
-    let mut includes = stage_default_includes(resolution, dest, opts.nss)?;
+    let (tree, replaced, mut starts) = stage_files_at(binary, resolution, dest, opts.place)?;
+    let mut hooks = NssHooks::none();
+    let mut includes =
+        stage_default_includes_with(resolution, dest, *opts.nss, &mut starts, &mut hooks)?;
+    includes.starts = starts;
     includes.warnings.splice(0..0, replaced);
     let unlisted = configure_loader(dest, resolution)?;
     includes.warnings.extend(unlisted);
@@ -1543,11 +1616,8 @@ pub fn stage_default_includes(
     dest: &Path,
     nss: &NssSelection,
 ) -> Result<IncludeReport> {
-    let mut hooks = NssHooks {
-        after_walk: |_: &Path| {},
-        after_check: |_: &Path| {},
-    };
-    stage_default_includes_with(resolution, dest, *nss, &mut hooks)
+    let mut hooks = NssHooks::none();
+    stage_default_includes_with(resolution, dest, *nss, &mut Starts::default(), &mut hooks)
 }
 
 // Where the race tests swap or rewrite an NSS module (TASK-410, TASK-562). Non-test callers
@@ -1559,10 +1629,20 @@ struct NssHooks<W, C> {
     after_check: C,
 }
 
+impl NssHooks<fn(&Path), fn(&Path)> {
+    fn none() -> Self {
+        NssHooks {
+            after_walk: |_| {},
+            after_check: |_| {},
+        }
+    }
+}
+
 fn stage_default_includes_with(
     resolution: &Resolution,
     dest: &Path,
     nss: NssSelection,
+    starts: &mut Starts,
     hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<IncludeReport> {
     let mut report = IncludeReport::default();
@@ -1585,7 +1665,10 @@ fn stage_default_includes_with(
     let modules = nss.modules();
     if !modules.is_empty() {
         match glibc(resolution) {
-            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report, hooks)?,
+            Some(libc) => {
+                let modules = (libc, &modules[..]);
+                stage_nss_modules(resolution, dest, modules, starts, &mut report, hooks)?;
+            }
             // Said plainly, not as a fault: a default `pack go` program is static.
             None => report.warnings.push(
                 "no NSS modules staged: the binary links no libc, as a static program such as a \
@@ -1606,27 +1689,24 @@ fn stage_default_includes_with(
     Ok(report)
 }
 
-// The NSS modules `modules`, from libc's directory.
+// The NSS modules of these names, from the directory of this libc.
 fn stage_nss_modules(
     resolution: &Resolution,
     dest: &Path,
-    libc: &ResolvedLib,
-    modules: &[&str],
+    (libc, modules): (&ResolvedLib, &[&str]),
+    starts: &mut Starts,
     report: &mut IncludeReport,
     hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let dir = libc.path.parent().unwrap_or(Path::new("/"));
     let libc_info = resolved_info(resolution, &libc.path)?;
     for name in modules {
-        stage_nss_module(
-            resolution,
-            dest,
-            &dir.join(name),
-            name,
-            &libc_info,
-            report,
-            hooks,
-        )?;
+        let src = dir.join(name);
+        let image = resolution.image_path(&src);
+        let ((), replaced) = starts.replace(dest, &src, &image, || {
+            stage_nss_module(resolution, dest, &src, name, &libc_info, report, hooks)
+        })?;
+        report.warnings.extend(replaced);
     }
     Ok(())
 }
@@ -2244,16 +2324,16 @@ fn stage_files(
         at: None,
         named: None,
     };
-    stage_files_at(binary, resolution, dest, place).map(|(tree, _)| tree)
+    stage_files_at(binary, resolution, dest, place).map(|(tree, ..)| tree)
 }
 
-// With the warnings of `stage_libs`.
+// With the warnings of `stage_loader_and_libs`, and what a later copy can still replace.
 fn stage_files_at(
     binary: &Path,
     resolution: &Resolution,
     dest: &Path,
     place: Placement,
-) -> Result<(StagedTree, Vec<String>)> {
+) -> Result<(StagedTree, Vec<String>, Starts)> {
     let Placement {
         symlinks,
         at,
@@ -2267,7 +2347,8 @@ fn stage_files_at(
         );
     }
 
-    let binary_real = stage_binary(binary, resolution, dest, at)?;
+    let (binary_host, binary_real) = stage_binary(binary, resolution, dest, at)?;
+    let mut starts = Starts::default();
 
     // The path the USER named is not always the real one. `pack /usr/bin/python3` follows a
     // link to python3.13, and the image then has no /usr/bin/python3 at all, which is a
@@ -2286,10 +2367,15 @@ fn stage_files_at(
     .filter(|named| *named != binary_real);
     let named_linked = named.is_some() && symlinks != SymlinkMode::CopyAll;
     if let Some(named) = named.as_ref().filter(|_| named_linked) {
-        stage_name_link(dest, named, &binary_real)?;
+        if stage_name_link(dest, named, &binary_real)? {
+            let link = (Start::ProgramLink, binary_host.clone());
+            starts.0.insert(named.clone(), link);
+        }
     }
+    let program = (Start::Program, binary_host);
+    starts.0.insert(binary_real.clone(), program);
 
-    let (loader, replaced) = stage_loader_and_libs(resolution, dest)?;
+    let (loader, replaced) = stage_loader_and_libs(resolution, dest, &mut starts)?;
 
     Ok((
         StagedTree {
@@ -2302,17 +2388,20 @@ fn stage_files_at(
             named_linked,
         },
         replaced,
+        starts,
     ))
 }
 
 // The loader, the libraries and the paths that the loader opens them by. Returns where the loader is, and
-// the warnings of `stage_libs`.
+// a warning for each file that one of them replaced. `starts` gets the loader.
 fn stage_loader_and_libs(
     resolution: &Resolution,
     dest: &Path,
+    starts: &mut Starts,
 ) -> Result<(Option<PathBuf>, Vec<String>)> {
-    let loader = stage_loader(resolution, dest)?;
-    let replaced = stage_libs(resolution, dest, loader.as_deref())?;
+    let (loader, over_program) = stage_loader(resolution, dest, starts)?;
+    let mut replaced = stage_libs(resolution, dest, loader.as_deref(), starts)?;
+    replaced.splice(0..0, over_program);
     for (edge, at, real) in resolution.opened_paths() {
         let at = resolution.image_path(&at);
         link_found_path(dest, &at, &resolution.image_path(real))
@@ -2338,7 +2427,7 @@ pub(crate) fn stage_without_program(
     strip: Option<&str>,
 ) -> Result<Vec<SizeEntry>> {
     // No library of tini replaces another: all come from the root, where `resolve_tini` places it.
-    let (loader, _) = stage_loader_and_libs(resolution, dest)?;
+    let (loader, _) = stage_loader_and_libs(resolution, dest, &mut Starts::default())?;
     if resolution.musl.is_some() {
         configure_loader(dest, resolution)?;
     } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
@@ -2462,13 +2551,13 @@ pub(crate) fn stage_absent(
 }
 
 // Mirror the binary at its real path so any $ORIGIN-relative RPATH still resolves;
-// that same absolute path is the default entrypoint. Returns that image path.
+// that same absolute path is the default entrypoint. Returns the real path and that image path.
 fn stage_binary(
     binary: &Path,
     resolution: &Resolution,
     dest: &Path,
     at: Option<&Path>,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, PathBuf)> {
     // Under `--sysroot` the binary is already its real path in the root (TASK-339), and the
     // host's walk could leave the root through a link swapped in since. A path the resolution
     // keeps a read of is a real path too, and a link swapped in there must not move the binary.
@@ -2493,12 +2582,14 @@ fn stage_binary(
             binary_real.display()
         )
     });
-    Ok(binary_real)
+    Ok((binary_host, binary_real))
 }
 
-// Link the name the user gave to the staged binary, unless that path is staged already.
-fn stage_name_link(dest: &Path, named: &Path, binary_real: &Path) -> Result<()> {
-    if !is_staged(dest, named) {
+// Link the name the user gave to the staged binary, unless that path is staged already. Returns whether it
+// made the link.
+fn stage_name_link(dest: &Path, named: &Path, binary_real: &Path) -> Result<bool> {
+    let is_free = !is_staged(dest, named);
+    if is_free {
         let dir = named.parent().unwrap_or(Path::new("/"));
         place_symlink(dest, named, &relative_link_value(dir, binary_real))?;
         crate::verbose::line(|| {
@@ -2509,17 +2600,23 @@ fn stage_name_link(dest: &Path, named: &Path, binary_real: &Path) -> Result<()> 
             )
         });
     }
-    Ok(())
+    Ok(is_free)
 }
 
 // The kernel execs PT_INTERP verbatim, so the loader must live where that path resolves.
-// Returns where it was staged.
-fn stage_loader(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>> {
+// Returns where it was staged, and the warning if it replaced one of `starts`, which gets it.
+fn stage_loader(
+    resolution: &Resolution,
+    dest: &Path,
+    starts: &mut Starts,
+) -> Result<(Option<PathBuf>, Option<String>)> {
     let loader = match &resolution.interpreter {
         Some(interp) => {
             let target = interp_target(dest, &interp.image_path)?;
             let pin = resolution.pins.get(&interp.source);
-            let staged = copy_pinned(&interp.source, pin, resolution.root(), dest, &target)?;
+            let (staged, replaced) = starts.replace(dest, &interp.source, &target, || {
+                copy_pinned(&interp.source, pin, resolution.root(), dest, &target)
+            })?;
             let digest = resolution.pins.digest(&interp.source);
             check_staged_digest(&interp.source, &staged, digest)?;
             if !resolution.pins.holds(&interp.source) {
@@ -2533,9 +2630,11 @@ fn stage_loader(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>>
                     interp.source.display()
                 )
             });
-            Some(target)
+            let loader = (Start::Loader, interp.source.clone());
+            starts.0.insert(target.clone(), loader);
+            (Some(target), replaced)
         }
-        None => None,
+        None => (None, None),
     };
     Ok(loader)
 }
@@ -2544,14 +2643,22 @@ fn stage_loader(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>>
 // looks up when the real file name differs (the versioned-soname case). `libs` keeps one name
 // per file, so `stage_files_at` links the paths that every other name opens. Under `--sysroot`, a
 // library of the root and one outside it can have one path in the image. The last one stays, and a
-// warning names both if they differ.
-fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Result<Vec<String>> {
+// warning names both if they differ. The same holds for a library and one of `starts`.
+fn stage_libs(
+    resolution: &Resolution,
+    dest: &Path,
+    loader: Option<&Path>,
+    starts: &mut Starts,
+) -> Result<Vec<String>> {
     let (mut placed, mut warnings) = (BTreeMap::new(), Vec::new());
     for lib in &resolution.libs {
         let image = resolution.image_path(&lib.path);
         let first = placed.insert(image.clone(), &lib.path);
         let first = first.map(|first| (first, staged_digest(dest, &image)));
-        stage_lib(resolution, dest, lib, loader)?;
+        let ((), replaced) = starts.replace(dest, &lib.path, &image, || {
+            stage_lib(resolution, dest, lib, loader)
+        })?;
+        warnings.extend(replaced);
         if let Some((first, digest)) = first {
             if differs(dest, digest, &image) {
                 warnings.push(replaced_library(first, &lib.path, &image));

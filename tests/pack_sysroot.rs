@@ -4538,6 +4538,32 @@ fn count_cleared(report: &serde_json::Value) -> usize {
         .count()
 }
 
+// TASK-1157. The program has the path of tini in the image, which tini takes.
+#[test]
+fn a_tini_that_replaces_the_program_is_named() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    std::fs::copy(root.at("app/prog"), root.at("tini")).unwrap();
+    let told = format!(
+        "{} replaced the program {} in the image, because both have the path /tini there. Running that \
+         path does not start the program",
+        root.at("usr/bin/tini"),
+        root.at("tini")
+    );
+    for (name, prog, args, warns) in [
+        ("taken", "tini", &["--init"][..], true),
+        ("without", "tini", &[], false),
+        ("other", "app/prog", &["--init"], false),
+    ] {
+        let (_, report, _) = root.rootfs(name, prog, args);
+        let mut warnings = report["warnings"].as_array().unwrap().iter();
+        assert_eq!(warnings.any(|w| *w == *told), warns, "{report:#}");
+        let replaced = report["warnings"].to_string().contains(" replaced ");
+        assert_eq!(replaced, warns, "{report:#}");
+    }
+}
+
 // TASK-706. The loader finds `libown.so` by tini's RUNPATH, and libc in a default directory.
 #[test]
 fn init_adds_the_loader_and_the_libraries_of_a_dynamic_tini() {

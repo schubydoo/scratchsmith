@@ -69,7 +69,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   only one of them. If they differ, `pack` warns and names both. The one under `DIR` can also be an NSS
   module, such as `libresolv.so.2`, which `pack` adds for name lookups. The module then stays, and the
   program gets it in place of its own library. [`--nss none`](configure-image.md#trim-the-nss-modules)
-  leaves the modules out.
+  leaves the modules out. The program or its loader can lose its path in the image in the same way, such
+  as to a library. If the two files differ, `pack` warns and names both. The program can then fail to
+  start.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release

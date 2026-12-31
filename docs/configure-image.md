@@ -167,7 +167,8 @@ the container runs with `--read-only`.
 ## Add an init
 
 `--init` copies tini to `/tini` in the image and sets the ENTRYPOINT to `/tini -- <entrypoint>`,
-so tini runs as pid 1. `pack` looks only at `/usr/bin/tini-static`, `/sbin/tini-static`, `/usr/bin/tini`,
+so tini runs as pid 1. If the program itself has the path `/tini` in the image, tini replaces it, and
+`pack` warns if the two differ. `pack` looks only at `/usr/bin/tini-static`, `/sbin/tini-static`, `/usr/bin/tini`,
 `/sbin/tini` and `/bin/tini`, in this order, and not on your `PATH`. It takes the first static one, or
 else the first one that it finds. For a dynamic `tini`, `pack` also stages its loader and libraries if
 the image lacks them, and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. No file that
