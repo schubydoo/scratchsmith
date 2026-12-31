@@ -185,7 +185,7 @@ maintainer for a run of `arm64.yml`.
 
 A change that breaks one of these is wrong, even with every test green:
 
-- **Fail loud, never silently.** A missing library/loader, a musl binary on an architecture
+- **Fail loud, never silently.** A missing library/loader, a dynamic musl binary on an architecture
   other than x86_64, glibc and musl mixed in one image, or a missing external tool exits
   non-zero with a fix hint. It is never a silent skip that ships a broken image.
 - **Determinism over host-trust.** Resolution emulates the binary's loader, glibc's `ld.so` or
