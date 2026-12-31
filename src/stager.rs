@@ -284,8 +284,9 @@ fn stage_runtime_extras_with(
     Ok(result)
 }
 
-// The CA bundle to stage: the `--sysroot` root's first, then the host's with a warning. With no
-// root, the host's and no warning. The host root is a parameter so a test can stand in a fake one.
+// The CA bundle to stage: the `--sysroot` root's first, then the host's with a warning. With no root, the
+// host's. An I/O error on an earlier bundle, in the root or on the host, gives a warning too. The host
+// root is a parameter so a test can stand in a fake one.
 fn find_ca_bundle(
     from: ExtrasFrom,
     host: &Path,
@@ -1677,12 +1678,8 @@ fn stage_nss_module(
         report.staged.push(src.to_path_buf());
         return Ok(());
     }
-    // A module that is also a library of the binary (libresolv, or a libnss_*
-    // in its DT_NEEDED) can land on the same image path as that library, so it
-    // copies from the same pin, or this copy would replace the pinned one
-    // (TASK-405). Any other copies from the file just checked, never opened
-    // again by name.
-    // Opened by a soname link too, which the copy then replaces.
+    // The library that the image opens at the module's path, which the copy below replaces: its own file
+    // there, or a soname link to it.
     let opened = opened_file(dest, &image);
     let is_opened = |lib: &&ResolvedLib| {
         let staged = staged_path(dest, &resolution.image_path(&lib.path), false);
@@ -1694,6 +1691,11 @@ fn stage_nss_module(
         let digest = staged_digest(dest, &at);
         (lib.path.as_path(), at == image, digest)
     });
+    // A module that is also a library of the binary (libresolv, or a libnss_*
+    // in its DT_NEEDED) can land on the same image path as that library, so it
+    // copies from the same pin, or this copy would replace the pinned one
+    // (TASK-405). Any other copies from the file just checked, never opened
+    // again by name.
     let pin = resolution.pins.get(&real);
     let staged = match pin {
         Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image)?,

@@ -16,6 +16,36 @@ fn locale_selectors(env: &[String]) -> Vec<&str> {
         .collect()
 }
 
+// The categories of glibc. It reads no other `LC_*` entry but `LC_ALL`.
+const CATEGORIES: [&str; 12] = [
+    "LC_CTYPE",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "LC_COLLATE",
+    "LC_MONETARY",
+    "LC_MESSAGES",
+    "LC_PAPER",
+    "LC_NAME",
+    "LC_ADDRESS",
+    "LC_TELEPHONE",
+    "LC_MEASUREMENT",
+    "LC_IDENTIFICATION",
+];
+
+// The locale that glibc takes for each category: the first of `LC_ALL`, the category's own entry and
+// `LANG` that is set and not empty. The image keeps the last entry of a name.
+fn locales_read(env: &[String]) -> impl Iterator<Item = &str> {
+    let value = |key: &str| {
+        let mut entries = env.iter().rev().filter_map(|entry| entry.split_once('='));
+        let (_, value) = entries.find(|(name, _)| *name == key)?;
+        (!value.is_empty()).then_some(value)
+    };
+    let (all, lang) = (value("LC_ALL"), value("LANG"));
+    CATEGORIES
+        .into_iter()
+        .filter_map(move |category| all.or_else(|| value(category)).or(lang))
+}
+
 // glibc resolves these without any data on disk, so selecting one is never a mismatch.
 const BUILTIN_LOCALES: &[&str] = &["C", "POSIX"];
 
@@ -71,15 +101,15 @@ pub(super) fn locale_env_warning(
     env: &[String],
     lacks_c_utf8: bool,
 ) -> Option<String> {
-    let selectors = locale_selectors(env);
     let Some(first) = locales.first() else {
-        let name = selectors.into_iter().find(|name| is_c_utf8(name));
+        let name = locales_read(env).find(|name| is_c_utf8(name));
         let name = escape_if_line_breaking(name.filter(|_| lacks_c_utf8)?);
         return Some(format!(
             "the image selects {name}, which the pack did not stage, so glibc falls back to the C \
              locale there. Add --locale {name}"
         ));
     };
+    let selectors = locale_selectors(env);
     if selectors.is_empty() {
         return Some(format!(
             "staged {} locale(s), but the image sets no LANG, LC_ALL or LC_* entry, so the \
@@ -195,6 +225,33 @@ mod tests {
             locale_env_warning(&[], &env("LANG=fr_FR.UTF-8"), true),
             None
         );
+    }
+
+    // Without --locale, only what glibc reads counts: LC_ALL, then the entry of the category, then LANG.
+    #[test]
+    fn an_unstaged_c_utf8_that_glibc_does_not_read_is_quiet() {
+        let every = CATEGORIES.map(|name| format!("{name}=C"));
+        let every: Vec<&str> = every.iter().map(String::as_str).collect();
+        let lang = "LANG=C.UTF-8";
+        for (env, warns) in [
+            (vec!["LC_ALL=C", lang], false),
+            (vec!["LC_ALL=C", "LC_CTYPE=C.UTF-8"], false),
+            (vec!["LC_ALL=", lang], true),
+            (vec!["LC_ALL=C.UTF-8", "LANG=C"], true),
+            (vec!["LC_CTYPE=C", lang], true),
+            (vec!["LC_CTYPE=", lang], true),
+            ([&every[..], &[lang]].concat(), false),
+            ([&every[1..], &[lang]].concat(), true),
+            // No category of glibc.
+            (vec!["LC_OTHER=C.UTF-8"], false),
+            (vec![lang, "LANG=C"], false),
+        ] {
+            let env: Vec<String> = env.into_iter().map(String::from).collect();
+            let told = locale_env_warning(&[], &env, true);
+            assert_eq!(told.is_some(), warns, "{env:?}");
+        }
+        // With --locale, each entry counts as before.
+        assert!(locale_warning(&["LC_ALL=C", lang]).is_some());
     }
 
     #[test]
