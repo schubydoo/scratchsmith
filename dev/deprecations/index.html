@@ -892,6 +892,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-limit-of-grypes-own-and-a-file-that-grype-could-not-read-the-pack-passes-without-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A limit of grype's own and a file that grype could not read: the pack passes without it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-library-that-only-an-include-library-finds-the-program-cannot-start" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1489,6 +1500,17 @@
     <span class="md-ellipsis">
       
         A scan gate that cannot see the packages: the gate can pass without them
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-limit-of-grypes-own-and-a-file-that-grype-could-not-read-the-pack-passes-without-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A limit of grype's own and a file that grype could not read: the pack passes without it
       
     </span>
   </a>
@@ -2176,10 +2198,16 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td><code>/srv/root/etc/app.conf:/etc/app.conf</code></td>
 </tr>
 <tr>
-<td><a href="#gate-without-package-records"><code>--scan-fail-on</code> when the scan cannot see the packages</a>, with the default <code>--packages</code>, or for a damaged rpm database also with <code>sbom</code> or <code>image</code>. A limit in a project's grype file or in <a href="../check-image/#the-configuration-of-syft-and-grype">grype's own configuration</a> counts too</td>
-<td>2.8.0</td>
+<td><a href="#gate-without-package-records"><code>--scan-fail-on</code> when the scan cannot see the packages</a>, with the default <code>--packages</code>, or for an rpm database that is damaged or beside an unread dpkg one, and names no package, also with <code>sbom</code> or <code>image</code>. A limit in a project's grype file or in <a href="../check-image/#the-configuration-of-syft-and-grype">grype's own configuration</a> counts too</td>
+<td>2.8.0, 2.10.0 (a database that an I/O error hides, the only one if it is behind a link out of the <code>--sysroot</code> root, or an unread dpkg one beside an rpm one that names no package)</td>
 <td>Fails the pack</td>
 <td>Fix the cause that the warning names, or set <code>--packages report</code> to scan without the packages</td>
+</tr>
+<tr>
+<td><a href="#own-limit-missed-file">A severity limit in grype's own configuration when grype could not read a file of the image</a>, such as <code>GRYPE_FAIL_ON_SEVERITY</code> with <code>--scan</code></td>
+<td>2.10.0</td>
+<td>Fails the pack, as <code>--scan-fail-on</code> does already</td>
+<td>Fix the cause that the warning names, such as a <code>TMPDIR</code> with too little room</td>
 </tr>
 <tr>
 <td><a href="../check-image/#files-without-owner-read-access"><code>--sbom</code> or <code>--scan</code> with a file that <code>pack</code> cannot make readable</a>. The SBOM leaves the file out</td>
@@ -2439,11 +2467,31 @@ for a dpkg or rpm database if:</p>
 <li><code>rpm</code> finds a package in a damaged database but names none for the bundled files, also with an
   explicit <code>sbom</code> or <code>image</code>. Restore the database, or pack on another host.
   <a href="../check-image/#hosts-with-no-package-database">Other damage</a> can give no such warning.</li>
+<li>An I/O error, such as one of the disk, hides the database. Check the disk or the network share.</li>
+<li>A link in a <code>--sysroot</code> root leads to the database on this host, <code>pack</code> reads no other one, and the root
+  has no apk database. Put the real file or directory in place of the link.</li>
+<li><code>pack</code> reads an rpm database and leaves out a dpkg one, which needs <code>dpkg-query</code> or is behind such a link,
+  and <code>rpm</code> names no package, not even for the C library. This also counts with an explicit <code>sbom</code> or
+  <code>image</code>. Install <code>dpkg-query</code>, or replace the link. If <code>rpm</code> names a package, 3.0 does not fail the pack
+  for the dpkg database.</li>
 <li>An <code>--add-file</code> or a kept link is at the path of the records. Give it another path in the image. At a
   directory that leads to them, it <a href="../check-image/#when-the-package-records-cannot-be-written">fails most of these packs</a>
   already.</li>
 </ul>
 <p>The warning names any other cause.</p>
+</details>
+<details id="own-limit-missed-file">
+<summary>
+<h3 id="a-limit-of-grypes-own-and-a-file-that-grype-could-not-read-the-pack-passes-without-it">A limit of grype's own and a file that grype could not read: the pack passes without it<a class="headerlink" href="#a-limit-of-grypes-own-and-a-file-that-grype-could-not-read-the-pack-passes-without-it" title="Permanent link">&para;</a></h3>
+</summary>
+<p>With <code>--scan-fail-on</code>, a pack fails if grype
+<a href="../check-image/#files-that-syft-and-grype-copy-to-tmpdir">could not unpack or copy a file of the image</a>, or can
+miss a Nix database. It also fails if an entry that grype can read as its configuration, or in place of the
+image, <a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">came into the directory</a>
+where you run <code>pack</code> during the scan. With a limit such as <code>GRYPE_FAIL_ON_SEVERITY</code>, the pack goes on. In 3.0,
+both fail.</p>
+<p>The warning comes only if grype reports its limit. A damaged file fails neither of the two, also in 3.0.
+Nor does a failed update of grype's database if grype can go on with the one that it has.</p>
 </details>
 <details id="start-library-of-an-include">
 <summary>

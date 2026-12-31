@@ -1643,13 +1643,15 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <li>The tool fails, or <code>pack</code> cannot make the package records, for example because an <code>--add-file</code> is at
   their path.</li>
 <li><code>rpm</code> names no package, because <a href="#hosts-with-no-package-database">the database is damaged</a>.</li>
+<li>An I/O error, such as one of the disk, hides the database.</li>
+<li>The database is behind a link that leads out of the <code>--sysroot</code> root.</li>
+<li><code>pack</code> reads only the rpm one of two databases, and <code>rpm</code> names no package, not even for the C library.</li>
 </ul>
 <p>This is <a href="../deprecations/#gate-without-package-records">deprecated</a>: 3.0 fails a pack with a gate.</p>
 </li>
 <li>
-<p>The packages of a database that an I/O error, such as one of the disk, hides from <code>pack</code>. With the default
-  <code>--packages</code>, the pack only warns. With an explicit <code>--packages sbom</code>, it
-  <a href="../reference/#up-to-293-a-package-database-that-could-not-be-read">fails</a>.</p>
+<p>The packages of a dpkg database beside an rpm one that <code>rpm</code> names a package from, if the dpkg one needs a
+  missing <code>dpkg-query</code> or is behind a link out of the root. The pack only warns, also in 3.0.</p>
 </li>
 <li>A library that no package of the host owns, if grype does not know its file.</li>
 <li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
@@ -1758,7 +1760,7 @@ is left out. Only one value of it still counts: the <code>fail-on-severity</code
 <tr>
 <td><code>GRYPE_FAIL_ON_SEVERITY</code>, a file named in <code>GRYPE_CONFIG</code>, or your own configuration, such as <code>~/.grype.yaml</code></td>
 <td>yes</td>
-<td>no, <code>pack</code> only warns</td>
+<td>not yet: this is <a href="../deprecations/#own-limit-missed-file">deprecated</a>, and 3.0 fails the pack</td>
 </tr>
 </tbody>
 </table>
@@ -1770,12 +1772,13 @@ is left out. Only one value of it still counts: the <code>fail-on-severity</code
   <code>pack</code> finds the key in another form, or cannot read the file, it exits <code>1</code>. It does not see a key
   written with escapes.</li>
 <li>If grype started in that directory and can read a configuration that is new there when it ends, the gate
-  <a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">fails</a>.</li>
+  <a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">fails</a>. With a limit of grype's
+  own, that is <a href="../deprecations/#own-limit-missed-file">deprecated</a>.</li>
 <li>If the scan <a href="#what-the-scan-gate-can-miss">cannot see the packages</a>, each of these limits counts as a scan
   gate, and gives the same warning or <a href="../deprecations/#gate-without-package-records">deprecation</a>. A limit
-  of grype's own does so only if grype reports it.</li>
+  of grype's own does so, and gives the warning of the last column, only if grype reports it.</li>
 <li>The last column also holds for a file that grype could miss
-  <a href="#links-in-the-sbom-and-the-scan">behind a kept link</a>. To fail on such a file too, pass <code>--scan-fail-on</code>.</li>
+  <a href="#links-in-the-sbom-and-the-scan">behind a kept link</a>. To fail on such a file now, pass <code>--scan-fail-on</code>.</li>
 </ul>
 <p>To use a file that is left out, for a project that you trust, set the variable of the tool,
 <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>:</p>
@@ -2057,6 +2060,8 @@ dpkg packages. With <code>dpkg-query</code>, it reads the dpkg database in place
 <p>An I/O error, such as one of the disk, can hide a database. The default and <code>report</code> then warn, and an
 explicit <code>sbom</code> or <code>image</code> fails as above. This also holds for a hidden dpkg database if scratchsmith reads
 the rpm one. If it reads the dpkg one, a hidden rpm database changes nothing.</p>
+<p>With a scan gate, some of these cases are <a href="#what-the-scan-gate-can-miss">deprecated</a>, but not an I/O error that can
+hide only an apk database.</p>
 <p>A dpkg lookup can fail too. The default and <code>report</code> then warn, and <code>packages</code> is <code>null</code>. With a scan
 gate, the default also prints a <a href="../deprecations/#gate-without-package-records">deprecation</a>. An explicit
 <code>sbom</code> or <code>image</code> fails as above. <code>dpkg-query</code> exits with code 1 if no package owns one of the files, and
