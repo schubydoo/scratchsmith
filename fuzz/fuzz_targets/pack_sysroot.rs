@@ -34,6 +34,10 @@
 //! files, links and folders is the same in the image with tini, which has no more than `/tini` if `pack`
 //! says that it did not add tini's libraries.
 //!
+//! A file can have another byte order than the others, or a `PT_INTERP` that the kernel refuses. A case can
+//! be of 32-bit ARM, with a static program and a float type for each file. `pack` prints its warnings about
+//! these, and no such line may hold a character that breaks a line either.
+//!
 //! No pack changes the root or the host tree, and the first one of an input reports no write that the host
 //! refused: a link of the image can lead to a real folder of the host.
 use arbitrary::Arbitrary;
@@ -43,6 +47,7 @@ use scratchsmith::pack::{stage_only, PackOptions};
 use scratchsmith::packages::PackagesSelection;
 use scratchsmith::resolver::{canonical_in, other_loads, parse_elf_info, resolve, Root, Sysroot};
 use scratchsmith::stager::{AddFile, NssSelection, SymlinkMode};
+use scratchsmith::stderr::said;
 use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -66,6 +71,10 @@ const DT_RPATH: u64 = 15;
 const DT_RUNPATH: u64 = 29;
 const DT_FLAGS_1: u64 = 0x6fff_fffb;
 const DF_1_PIE: usize = 0x0800_0000;
+// The `e_flags` of ARM: the version 5 of its EABI, and its two float types.
+const EF_ARM_EABI_VER5: u32 = 0x0500_0000;
+const EF_ARM_ABI_FLOAT_SOFT: u32 = 0x200;
+const EF_ARM_ABI_FLOAT_HARD: u32 = 0x400;
 // `other_loads` gives the first two first, in this order, and only for a program. The others keep the
 // order of the file.
 const OTHER_TAGS: [(u64, &str); 4] = [
@@ -181,7 +190,7 @@ impl Object {
     fn bytes(
         &self,
         root: &Path,
-        machine: u16,
+        abi: elf::Abi,
         interp: Option<&str>,
         soname: Option<&str>,
         more: &More,
@@ -199,8 +208,22 @@ impl Object {
         let loads = more.loads.iter();
         strings.extend(loads.map(|(tag, names)| (OTHER_TAGS[*tag].0, names.as_bytes())));
         let pie = more.pie.then_some((DT_FLAGS_1, DF_1_PIE));
-        let bytes = elf::dynamic(true, machine, interp, &strings, pie.as_slice());
+        let abi = elf::Abi {
+            big_endian: more.big_endian,
+            flags: more.float.unwrap_or(abi.flags),
+            ..abi
+        };
+        let mut bytes = elf::dynamic(abi, interp, &strings, pie.as_slice());
         more.check(&bytes, interp.is_some());
+        if let Some(interp) = interp {
+            let end = bytes.len() - 1;
+            match more.fault {
+                Some(Fault::NoNul) => bytes[end] = b'x',
+                // In place of the first byte, so the path is relative too.
+                Some(Fault::NotUtf8) => bytes[end - interp.len()] = 0xff,
+                None => {}
+            }
+        }
         bytes
     }
 }
@@ -211,18 +234,35 @@ struct More {
     pie: bool,
     // An index of `OTHER_TAGS`, and the text.
     loads: Vec<(usize, String)>,
+    big_endian: bool,
+    // The `e_flags`, in a case of ARM.
+    float: Option<u32>,
+    fault: Option<Fault>,
+}
+
+#[derive(Clone, Copy)]
+enum Fault {
+    NoNul,
+    NotUtf8,
 }
 
 impl More {
-    // `file` counts the program, the added one, and then the libraries.
+    // `file` counts the program, the added one, and then the libraries. After them, tini has only the odd
+    // parts.
     fn of(input: &Input, file: usize) -> Self {
-        let files = 2 + input.case.libraries.len().min(LIBRARIES);
+        let files = input.files();
         let mut more = Self::default();
         for extra in input.extras() {
             let of = usize::from(extra.of);
             match extra.what() {
                 What::Pie => more.pie |= of % 2 == file,
                 What::Load(tag) if of % files == file => more.loads.push((tag, extra.list())),
+                What::Odd(odd) if of % (files + 1) == file => match odd {
+                    Odd::BigEndian => more.big_endian = true,
+                    Odd::Float(flags) => more.float = Some(EF_ARM_EABI_VER5 | flags),
+                    Odd::Fault(fault) => more.fault = Some(fault),
+                    Odd::Slash(_) => {}
+                },
                 _ => {}
             }
         }
@@ -282,6 +322,18 @@ enum What {
     Tini,
     // `added_files` reads the rest of the extra.
     AddFile,
+    // In the file `of`, which can be tini.
+    Odd(Odd),
+}
+
+#[derive(Clone, Copy)]
+enum Odd {
+    BigEndian,
+    // Makes each file of the case one of ARM, the others with hard float.
+    Float(u32),
+    Fault(Fault),
+    // The end of the loader path. In tini, or else in every program, because `pack` takes only one loader.
+    Slash(&'static str),
 }
 
 // A file of the host tree.
@@ -303,9 +355,26 @@ impl Extra {
             0 => What::Pie,
             1 => What::Require(name),
             2 => What::Deny(name),
-            // `DT_FILTER` too before, as 7 still is.
+            // `DT_FILTER` too before, as 7 below 128 still is.
             3 => self.more(),
+            7 if self.what >= 128 => What::Odd(self.odd()),
             tag => What::Load(usize::from(tag) % OTHER_TAGS.len()),
+        }
+    }
+
+    fn odd(self) -> Odd {
+        let which = self.names[0];
+        let floats = [
+            0,
+            EF_ARM_ABI_FLOAT_SOFT,
+            EF_ARM_ABI_FLOAT_HARD,
+            EF_ARM_ABI_FLOAT_SOFT | EF_ARM_ABI_FLOAT_HARD,
+        ];
+        match self.what / 8 % 4 {
+            0 => Odd::BigEndian,
+            1 => Odd::Float(pick(&floats, which)),
+            2 => Odd::Fault(pick(&[Fault::NoNul, Fault::NotUtf8], which)),
+            _ => Odd::Slash(pick(&["/", "/."], which)),
         }
     }
 
@@ -390,6 +459,45 @@ impl Input {
         self.extras.iter().copied().take(8)
     }
 
+    // Without tini and those of `What::Programs`.
+    fn files(&self) -> usize {
+        2 + self.case.libraries.len().min(LIBRARIES)
+    }
+
+    // What the files are built for, and the path of the loader.
+    fn target(&self) -> (elf::Abi, &'static str) {
+        let (wide, (machine, loader), flags) = if self.is_arm() {
+            let flags = EF_ARM_EABI_VER5 | EF_ARM_ABI_FLOAT_HARD;
+            (false, (40, "/lib/ld-linux-armhf.so.3"), flags)
+        } else {
+            (true, target(), 0)
+        };
+        let abi = elf::Abi {
+            wide,
+            machine,
+            flags,
+            big_endian: false,
+        };
+        (abi, loader)
+    }
+
+    // The `PT_INTERP` of tini, or of the other programs. Of ARM, these are libraries: `pack` takes no dynamic
+    // program of it on another host, and no dynamic one beside the static one.
+    fn interp(&self, of_tini: bool) -> Option<String> {
+        if self.is_arm() && !of_tini {
+            return None;
+        }
+        let (files, loader) = (self.files(), self.target().1);
+        let end = self.extras().find_map(|extra| match extra.what() {
+            What::Odd(Odd::Slash(end)) => {
+                let only_tini = usize::from(extra.of) % (files + 1) == files;
+                (of_tini || !only_tini).then_some(end)
+            }
+            _ => None,
+        });
+        Some(format!("{loader}{}", end.unwrap_or_default()))
+    }
+
     fn library(&self, i: u8) -> Option<&Library> {
         let count = self.case.libraries.len().min(LIBRARIES);
         self.case.libraries.get(usize::from(i).checked_rem(count)?)
@@ -402,7 +510,12 @@ impl Input {
 
     // Whether the packed program is static.
     fn is_static(&self) -> bool {
-        self.tini().is_some_and(|extra| extra.of >= 128)
+        self.is_arm() || self.tini().is_some_and(|extra| extra.of >= 128)
+    }
+
+    fn is_arm(&self) -> bool {
+        self.extras()
+            .any(|extra| matches!(extra.what(), What::Odd(Odd::Float(_))))
     }
 
     // The files of the host tree. If there is one, the program lies there too.
@@ -515,7 +628,7 @@ fn write_host(input: &Input, root: &Path, host: &Path) -> std::io::Result<()> {
                     runpath: true,
                     ..Object::default()
                 };
-                let mut bytes = object.bytes(root, target().0, None, None, &More::default());
+                let mut bytes = object.bytes(root, input.target().0, None, None, &More::default());
                 bytes.extend(HOST_MARK);
                 bytes.extend(dir_of(at.dir).as_bytes());
                 std::fs::write(path, bytes)?;
@@ -532,7 +645,7 @@ fn write_shared(
     root: &Path,
     tree: &Path,
 ) -> std::io::Result<Option<(PathBuf, PathBuf)>> {
-    let (machine, loader) = target();
+    let (abi, loader) = (input.target().0, input.interp(false));
     let in_root = root.join(tree.strip_prefix("/").unwrap_or(tree));
     let mut added = None;
     for extra in input.extras() {
@@ -543,11 +656,11 @@ fn write_shared(
             std::fs::create_dir_all(in_root.join(dir))?;
         }
         // Without `HOST_MARK`, so not the bytes of the other one.
-        let library = Object::default().bytes(root, machine, None, None, &More::default());
+        let library = Object::default().bytes(root, abi, None, None, &More::default());
         std::fs::write(in_root.join(at.path()), library)?;
         let own = Path::new(PROGRAM_DIR).join("ssfz-shared");
         let program = &input.case.program;
-        let program = program.bytes(root, machine, Some(loader), None, &More::default());
+        let program = program.bytes(root, abi, loader.as_deref(), None, &More::default());
         std::fs::write(in_root.join(&own), program)?;
         added = Some((in_root.join(&own), tree.join(own)));
     }
@@ -556,7 +669,7 @@ fn write_shared(
 
 // The added files that the extras give, each with its place in the image. Writes the programs among them.
 fn write_more(input: &Input, root: &Path) -> std::io::Result<Vec<(PathBuf, PathBuf)>> {
-    let (case, (machine, loader)) = (&input.case, target());
+    let (case, abi, loader) = (&input.case, input.target().0, input.interp(false));
     let (mut more, mut programs) = (Vec::new(), 0);
     for extra in input.extras() {
         match extra.what() {
@@ -576,7 +689,7 @@ fn write_more(input: &Input, root: &Path) -> std::io::Result<Vec<(PathBuf, PathB
                     pie: true,
                     ..More::default()
                 };
-                let bytes = object.bytes(root, machine, Some(loader), None, &pie);
+                let bytes = object.bytes(root, abi, loader.as_deref(), None, &pie);
                 for _ in 0..count {
                     let at = Path::new(dir_of(dir)).join(format!("ssfz-p{programs}"));
                     std::fs::write(root.join(&at), &bytes)?;
@@ -591,15 +704,14 @@ fn write_more(input: &Input, root: &Path) -> std::io::Result<Vec<(PathBuf, PathB
 }
 
 fn program_bytes(input: &Input, root: &Path) -> Vec<u8> {
-    let (machine, loader) = target();
+    let (abi, mut more) = (input.target().0, More::of(input, 0));
     if input.is_static() {
         // A static PIE, so the image has no loader before tini.
-        let pie = [(DT_FLAGS_1, DF_1_PIE)];
-        return elf::dynamic(true, machine, None, &[], &pie);
+        (more.pie, more.loads) = (true, Vec::new());
+        return Object::default().bytes(root, abi, None, None, &more);
     }
-    let more = More::of(input, 0);
     let program = &input.case.program;
-    program.bytes(root, machine, Some(loader), None, &more)
+    program.bytes(root, abi, input.interp(false).as_deref(), None, &more)
 }
 
 // Writes the tini of the root, with the program's needs, the added one's, or its own.
@@ -607,7 +719,7 @@ fn write_tini(input: &Input, root: &Path) -> std::io::Result<Option<Extra>> {
     let Some(extra) = input.tini() else {
         return Ok(None);
     };
-    let (machine, loader) = target();
+    let (abi, loader) = (input.target().0, input.interp(true).unwrap_or_default());
     let ([library, dir], of) = (extra.names, extra.of);
     // Most often there, so that `pack` goes on to the image.
     let library = input.library(library).map(|library| library.at);
@@ -629,12 +741,12 @@ fn write_tini(input: &Input, root: &Path) -> std::io::Result<Option<Extra>> {
         // The kernel opens it from the working directory.
         2 => loader.trim_start_matches('/').into(),
         3 => format!("/none/..{loader}"),
-        _ => loader.to_string(),
+        _ => loader,
     };
     let at = root.join(pick(&["usr/bin/tini", "sbin/tini"], of / 16 % 2));
     std::fs::create_dir_all(at.parent().unwrap_or(root))?;
-    let more = More::default();
-    std::fs::write(at, object.bytes(root, machine, Some(&interp), None, &more))?;
+    let more = More::of(input, input.files());
+    std::fs::write(at, object.bytes(root, abi, Some(&interp), None, &more))?;
     Ok(Some(extra))
 }
 
@@ -674,7 +786,7 @@ fn added_files(input: &Input, root: &Path) -> std::io::Result<(Vec<AddFile>, Sym
                 let dst = match of / 64 {
                     0 => place(to, library.at.name),
                     1 => place(to, of / 16),
-                    _ => target().1.trim_start_matches('/').into(),
+                    _ => input.target().1.trim_start_matches('/').into(),
                 };
                 (library.at.path(), dst)
             }
@@ -701,7 +813,7 @@ fn add_file(files: &mut Vec<AddFile>, src: PathBuf, at: &Path) {
 // Writes the root, and returns the program and the options to pack it.
 fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptions)> {
     let case = &input.case;
-    let (machine, loader) = target();
+    let (abi, loader) = input.target();
     let write = |at: &Path, bytes: Vec<u8>| {
         std::fs::create_dir_all(at.parent().unwrap_or(root))?;
         std::fs::write(at, bytes)
@@ -715,13 +827,13 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
     let plain = Object::default();
     write(
         &root.join(file),
-        plain.bytes(root, machine, None, own_name, &More::default()),
+        plain.bytes(root, abi, None, own_name, &More::default()),
     )?;
     for (i, library) in case.libraries.iter().take(LIBRARIES).enumerate() {
         let soname = library.soname.map(name_of);
         let bytes = library
             .object
-            .bytes(root, machine, None, soname, &More::of(input, 2 + i));
+            .bytes(root, abi, None, soname, &More::of(input, 2 + i));
         write(&root.join(library.at.path()), bytes)?;
     }
     for (at, to) in case.links.iter().take(4) {
@@ -756,10 +868,9 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
     };
     if let Some((object, prefixed)) = &case.added {
         let at = "opt/b/ssfz-tool";
-        write(
-            &root.join(at),
-            object.bytes(root, machine, Some(loader), None, &More::of(input, 1)),
-        )?;
+        let (interp, more) = (input.interp(false), More::of(input, 1));
+        let bytes = object.bytes(root, abi, interp.as_deref(), None, &more);
+        write(&root.join(at), bytes)?;
         add(at.into(), *prefixed);
     }
     let mut includes = Vec::new();
@@ -1045,7 +1156,11 @@ fn run_in(
             }
         }
     }
-    let report = match stage_only(program, &image, &opts) {
+    let packed = stage_only(program, &image, &opts);
+    for line in said() {
+        assert!(!line.chars().any(breaks_a_line), "{line:?}");
+    }
+    let report = match packed {
         Ok(report) => report,
         Err(e) => {
             check_line(&format!("{e:#}"));
@@ -1519,6 +1634,66 @@ fn check_equal_names(other: u8, text: &str) {
     assert!(ran.iter().any(|w| w.contains(text)), "{ran:?}");
 }
 
+// The program, the added one, a library `name` that `--add-binary` adds, and a tini that needs it. In each
+// case one extra makes files odd, and `pack` prints a warning about each that holds `text`.
+fn check_odd_files(name: u8) {
+    let [of_program, of_added, of_library, of_tini]: [u8; 4] = [0, 1, 2, 3];
+    let [big_endian, float, fault, slash]: [u8; 4] = [0, 1, 2, 3];
+    let printed = |kind: u8, of, which| {
+        let case = Case {
+            libraries: vec![Library {
+                at: Place { dir: 1, name },
+                soname: None,
+                object: Object::default(),
+            }],
+            added: Some((Object::default(), false)),
+            ..Case::default()
+        };
+        let extra = |what, of, names| Extra { what, of, names };
+        let extras = vec![
+            extra(128, 0, [0, 1]),
+            more(2, 0, [0, 0]),
+            extra(135 + 8 * kind, of, [which, 0]),
+        ];
+        let input = Input { case, extras };
+        let ran = run(&input).expect("the target's own files");
+        assert!(ran.is_some(), "a plain case packs");
+        // Once more, as the last pack of `run` has no tini.
+        let tmp = tempfile::tempdir().expect("a folder");
+        let (program, opts) = write_root(&input, &tmp.path().join("root")).expect("a root");
+        stage_only(&program, &tmp.path().join("image"), &opts).expect("the same case packs");
+        said()
+    };
+    let (app, tool, tini) = ("/ssfz-app", "/ssfz-tool", "/tini");
+    let library = Place { dir: 1, name }.path();
+    let library = library.to_string_lossy().escape_debug().to_string();
+    let all = [app, tool, tini];
+    for (kind, of, which, files, text) in [
+        (big_endian, of_added, 0, &[tool][..], "is a big-endian"),
+        (big_endian, of_library, 0, &[&*library], "is a big-endian"),
+        (big_endian, of_tini, 0, &[tini], "is a big-endian"),
+        (float, of_added, 1, &[tool], "is a soft-float"),
+        (float, of_library, 1, &[&*library], "is a soft-float"),
+        (fault, of_program, 0, &[app], "with no NUL"),
+        (fault, of_added, 0, &[tool], "with no NUL"),
+        (fault, of_tini, 0, &[tini], "with no NUL"),
+        (fault, of_added, 1, &[tool], "not UTF-8"),
+        (fault, of_tini, 1, &[tini], "not UTF-8"),
+        (slash, of_program, 0, &all, "ends in `/`"),
+        (slash, of_program, 1, &all, "ends in `/.`"),
+        (slash, of_tini, 0, &[tini], "ends in `/`"),
+    ] {
+        let lines = printed(kind, of, which);
+        for file in files {
+            let about = |line: &String| {
+                let rest = line.split_once(file).map(|(_, rest)| rest);
+                rest.is_some_and(|rest| rest.contains(text))
+            };
+            assert!(lines.iter().any(about), "no {file} {text}: {lines:?}");
+        }
+    }
+}
+
 fn before_the_first_run() {
     // An odd `$TMPDIR` is part of the paths, and gives other warnings.
     let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
@@ -1551,6 +1726,8 @@ fn before_the_first_run() {
     check_tini_cases(0);
     check_tini_cases(6);
     check_linked_folder();
+    check_odd_files(0);
+    check_odd_files(6);
     check_equal_names(8, "2147483647");
     check_equal_names(252, "differ only in zeros");
 }

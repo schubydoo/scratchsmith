@@ -1,15 +1,25 @@
 //! A small valid ELF, for the targets that craft a tree of libraries.
 
-/// A little-endian `ET_DYN` file: one `PT_LOAD` over all of it, `PT_INTERP` if `interp` is set, and a
+/// What the header says of the machine.
+#[derive(Clone, Copy, Default)]
+pub struct Abi {
+    pub wide: bool,
+    pub machine: u16,
+    pub big_endian: bool,
+    /// `e_flags`.
+    pub flags: u32,
+}
+
+/// An `ET_DYN` file: one `PT_LOAD` over all of it, `PT_INTERP` if `interp` is set, and a
 /// dynamic table with a string for each of `strings`, a tag and its text, and with the plain numbers
-/// of `values`. No text holds a NUL.
+/// of `values`. No text holds a NUL. The text of `interp` and its NUL are the end of the file.
 pub fn dynamic(
-    wide: bool,
-    machine: u16,
+    abi: Abi,
     interp: Option<&str>,
     strings: &[(u64, &[u8])],
     values: &[(u64, usize)],
 ) -> Vec<u8> {
+    let wide = abi.wide;
     let (header, segment, word) = if wide { (64, 56, 8) } else { (52, 32, 4) };
     let segments = 2 + usize::from(interp.is_some());
     let table = header + segments * segment;
@@ -33,47 +43,46 @@ pub fn dynamic(
     let total = text + strtab.len();
 
     let mut out = b"\x7fELF".to_vec();
-    out.extend([if wide { 2 } else { 1 }, 1, 1]);
+    out.extend([if wide { 2 } else { 1 }, 1 + u8::from(abi.big_endian), 1]);
     out.resize(16, 0);
-    half(&mut out, 3); // ET_DYN
-    out.extend(machine.to_le_bytes());
-    out.extend(1u32.to_le_bytes());
+    // A number of `size` bytes.
+    let put = |out: &mut Vec<u8>, size: usize, value: u64| {
+        let bytes = value.to_le_bytes();
+        if abi.big_endian {
+            out.extend(bytes[..size].iter().rev());
+        } else {
+            out.extend(&bytes[..size]);
+        }
+    };
+    put(&mut out, 2, 3); // ET_DYN
+    put(&mut out, 2, abi.machine.into());
+    put(&mut out, 4, 1);
     for at in [0, header, 0] {
-        put(&mut out, wide, at); // e_entry, e_phoff, e_shoff
+        put(&mut out, word, at as u64); // e_entry, e_phoff, e_shoff
     }
-    out.extend(0u32.to_le_bytes());
+    put(&mut out, 4, abi.flags.into());
     for size in [header, segment, segments, if wide { 64 } else { 40 }, 0, 0] {
-        half(&mut out, size);
+        put(&mut out, 2, size as u64);
     }
     let interp = interp.map(|interp| (3, text + names, interp.len() + 1, 4));
     let rest = [(1, 0, total, 5), (2, table, table_len, 6)]; // PT_LOAD, PT_DYNAMIC
     for (kind, at, len, flags) in interp.into_iter().chain(rest) {
-        let flags: u32 = flags;
-        let align = if kind == 1 { 0x1000 } else { 1 };
-        out.extend(u32::to_le_bytes(kind));
+        put(&mut out, 4, kind);
         if wide {
-            out.extend(flags.to_le_bytes());
+            put(&mut out, 4, flags);
         }
         for value in [at, at, at, len, len] {
-            put(&mut out, wide, value);
+            put(&mut out, word, value as u64);
         }
         if !wide {
-            out.extend(flags.to_le_bytes());
+            put(&mut out, 4, flags);
         }
-        put(&mut out, wide, align);
+        put(&mut out, word, if kind == 1 { 0x1000 } else { 1 });
     }
     for (tag, value) in all.chain([(0, 0)]) {
-        out.extend(&tag.to_le_bytes()[..word]);
-        put(&mut out, wide, value);
+        put(&mut out, word, tag);
+        put(&mut out, word, value as u64);
     }
     out.extend(strtab);
     out
-}
-
-fn put(out: &mut Vec<u8>, wide: bool, value: usize) {
-    out.extend(&value.to_le_bytes()[..if wide { 8 } else { 4 }]);
-}
-
-fn half(out: &mut Vec<u8>, value: usize) {
-    out.extend(&value.to_le_bytes()[..2]);
 }
