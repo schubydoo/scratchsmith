@@ -429,8 +429,9 @@ fn go_env_json<T: serde::de::DeserializeOwned>(command: &mut Command) -> Result<
 /// # Errors
 ///
 /// Fails when Go is missing or runs on another OS, when `go install` fails or runs past its time
-/// limit, and when it did not build the one program that `spec` names. With `cgo`, a musl host that
-/// is neither `x86_64` nor arm64 is refused too, and so is a confined build on a kernel that cannot confine it.
+/// limit, and when it did not build the one program that `spec` names. A confined build is refused on
+/// a kernel that cannot confine it. With `cgo`, a musl host that is neither `x86_64` nor arm64 is
+/// refused too.
 pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, confine: Option<&[Folder]>) -> Result<Fetched> {
     let started = Instant::now();
     let env = go_env()?;

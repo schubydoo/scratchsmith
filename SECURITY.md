@@ -87,7 +87,7 @@ reach the build log or the image, so use `pack go` only for a module you trust. 
   the build
 - a program that lands anywhere in the image but `/usr/local/bin/<name>`
 - with `--cgo-confine`, a build that runs unconfined, or that passes a limit named in
-  [Build with cgo](docs/pack-go.md#confine-the-build)
+  [Confine the build](docs/pack-go.md#confine-the-build)
 
 With `--cgo`, the host's C compiler also runs on the build's cgo code: the module's, its
 dependencies' and Go's own. It runs within the compiler flags Go lets a module set. Your `CC` and
