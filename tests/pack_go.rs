@@ -863,6 +863,62 @@ fn a_relative_include_for_another_platform_gives_the_same_image_twice() {
         .status();
 }
 
+// A confined build can write in its directory, and scratchsmith, which moves the program there, is not
+// confined. A link that the build leaves must not lead the move to a folder outside.
+#[test]
+fn a_link_that_the_build_leaves_does_not_lead_the_move_outside() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no id binary to pack");
+    };
+    let arch = FOREIGN.0;
+    for (case, leave, says) in [
+        (
+            "bin",
+            r#"mkdir -p "$at"; cp "$program" "$at/b"; rm -rf "$GOPATH/../bin"; ln -s "$outside" "$GOPATH/../bin""#,
+            "error: creating ",
+        ),
+        (
+            "platform",
+            r#"mkdir "$GOPATH/bin"; cp "$program" "$outside/b"; ln -s "$outside" "$at""#,
+            "left a link out of the directory of the build in place of b",
+        ),
+        (
+            "program",
+            r#"mkdir -p "$at"; cp "$program" "$outside/b"; ln -s "$outside/b" "$at/b""#,
+            "left a link out of the directory of the build in place of b",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let go = format!(
+            r#"program='{}'; outside='{}'; at="$GOPATH/bin/linux_{arch}"
+case "$1" in
+env) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"{}","GOMODCACHE":"/m","GOSUMDB":"off"}}' ;;
+install) {leave} ;;
+version) printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\n' ;;
+esac"#,
+            fixture.display(),
+            outside.display(),
+            &HOST_PLATFORM["linux/".len()..],
+        );
+        let out = scratchsmith()
+            .args(["pack", "go", "a.com/b@v1.0.0", "--platform"])
+            .arg(format!("linux/{arch}"))
+            .args(["--packages", "none", "-n", "-o"])
+            .arg(tmp.path().join("rootfs"))
+            .env("PATH", fake_tools(tmp.path(), &[("go", &go)]))
+            .output()
+            .unwrap();
+        let names = std::fs::read_dir(&outside).unwrap();
+        let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
+        let before: &[&str] = if case == "bin" { &[] } else { &["b"] };
+        assert_eq!(names, before, "{case}: {}", stderr(&out));
+        assert_eq!(out.status.code(), Some(1), "{case}: {}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{case}: {}", stderr(&out));
+    }
+}
+
 // Go would put its read-only module cache in the GOPATH of the build, which then stays behind, and it
 // splits GOPATH at a `:`.
 #[test]

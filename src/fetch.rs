@@ -596,7 +596,7 @@ fn go_install(
 ) -> Result<PathBuf> {
     let confine = how.confine;
     let cross = how.goarch != env.gohostarch;
-    let bin = make_dir(dir, "bin")?;
+    let bin = dir.join("bin");
     let cgo = if how.cgo == Cgo::On { "1" } else { "0" };
     let mut settings = vec![
         ("GOOS", "linux".as_ref()),
@@ -605,6 +605,7 @@ fn go_install(
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
     if !cross {
+        make_dir(dir, "bin")?;
         settings.push(("GOBIN", bin.as_os_str()));
     }
     let mut all = BTreeMap::new();
@@ -678,8 +679,17 @@ fn go_install(
     let binary = bin.join(name);
     if cross {
         // A relative --include starts at the program's directory, so that is the same in each build.
-        std::fs::rename(&program, &binary)
-            .with_context(|| format!("moving {}", crate::display::printable(&program)))?;
+        // A confined build can write in `dir`, and this process is not confined. So no link that the
+        // build left may lead the move out of `dir`: `bin` must be new, and the program inside.
+        make_dir(dir, "bin")?;
+        let moving = || format!("moving {}", crate::display::printable(&program));
+        let real = std::fs::canonicalize(&program).with_context(moving)?;
+        if !real.starts_with(std::fs::canonicalize(dir).with_context(moving)?) {
+            bail!(
+                "go install {target} left a link out of the directory of the build in place of {name}"
+            );
+        }
+        std::fs::rename(&real, &binary).with_context(moving)?;
     }
     Ok(binary)
 }
