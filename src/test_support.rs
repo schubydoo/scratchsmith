@@ -8,7 +8,8 @@
 //! `check_schema_goldens`, the check of the JSON Schema goldens of the contract,
 //! `blessing`, which every golden check asks before it rewrites its golden, `rerun`, which
 //! runs one test again in a process of its own, `write_program`, which writes a file that the
-//! test then runs, and `https_front`, which puts TLS in front of a mock server.
+//! test then runs, `tcp_limits`, which reads the limits of an open connection, and `https_front`,
+//! which puts TLS in front of a mock server.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`, and if
@@ -497,6 +498,74 @@ pub fn https_front<const N: usize>(
             cert: cert.clone(),
         }
     }))
+}
+
+/// What Linux uses to give up on a TCP connection.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TcpLimits {
+    /// `TCP_USER_TIMEOUT` in milliseconds. 0 is the default of Linux, where a peer that answers can
+    /// keep its window closed for any time.
+    pub user_timeout: i32,
+    /// Whether keepalive is on, its idle time and its interval in seconds, and its probes.
+    pub keepalive: [i32; 4],
+}
+
+/// The limits on the connection that `get` opens to the address that it gets, for one request. They
+/// are read from the open socket, so a new default of an HTTP library shows here too.
+pub fn tcp_limits(get: impl FnOnce(&str)) -> TcpLimits {
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, BorrowedFd};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        assert!(conn.read(&mut [0; 4096]).unwrap() > 0, "no request");
+        // The client's end is in this process too: the socket whose peer is the listener.
+        let client = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let link = std::fs::read_link(&path).ok()?;
+                let fd = path.file_name()?.to_str()?.parse().ok()?;
+                link.to_str()?.starts_with("socket:").then_some(fd)
+            })
+            .filter_map(|fd| {
+                // SAFETY: only duplicated. If another thread has closed it, that fails with EBADF.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned();
+                fd.ok().map(std::net::TcpStream::from)
+            })
+            .find(|socket| socket.peer_addr().is_ok_and(|peer| peer == address))
+            .expect("the client's socket");
+        let read = |level, name| {
+            let (mut value, mut len) = (-1_i32, 4);
+            // SAFETY: `value` and `len` outlive the call, and `len` is the size of `value`.
+            let done = unsafe {
+                libc::getsockopt(
+                    client.as_raw_fd(),
+                    level,
+                    name,
+                    (&raw mut value).cast(),
+                    &raw mut len,
+                )
+            };
+            assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+            value
+        };
+        let limits = TcpLimits {
+            user_timeout: read(libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT),
+            keepalive: [
+                read(libc::SOL_SOCKET, libc::SO_KEEPALIVE),
+                read(libc::IPPROTO_TCP, libc::TCP_KEEPIDLE),
+                read(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL),
+                read(libc::IPPROTO_TCP, libc::TCP_KEEPCNT),
+            ],
+        };
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        limits
+    });
+    get(&address.to_string());
+    server.join().unwrap()
 }
 
 /// Whether `BLESS` asks a golden check to rewrite its golden. Panics under `CI`: a rewrite

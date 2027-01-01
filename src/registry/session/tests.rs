@@ -4,6 +4,7 @@ use crate::registry::{
     blob_check_failure, blob_decision, build_index, digest_ref_from, fetch_child,
     parse_child_manifest,
 };
+use crate::test_support::{tcp_limits, TcpLimits};
 use reqwest::ResponseBuilderExt;
 use std::future::Future;
 use std::pin::Pin;
@@ -2501,6 +2502,30 @@ fn a_token_host_that_stalls_after_connect_fails_within_the_limit() {
 fn the_registry_limits_are_the_ones_the_task_set() {
     assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(30));
     assert_eq!(TOKEN_READ_TIMEOUT, Duration::from_secs(60));
+}
+
+// TASK-1180. With a user timeout, Linux ends the connection to a registry that is up but reads nothing
+// for that time, or after one lost keepalive probe. Keepalive has to stay on: it ends a lost connection
+// after about a minute, as docs/reference.md says.
+#[test]
+fn tcp_cuts_off_no_registry_that_pauses_but_still_finds_a_lost_connection() {
+    let want = TcpLimits {
+        user_timeout: 0,
+        keepalive: [1, 15, 15, 3],
+    };
+    for access in [Access::Push, Access::PullImage] {
+        let registry = tcp_limits(|host| {
+            let client = registry_clients(host, access).unwrap().registry;
+            let image: Reference = format!("{host}/app:1").parse().unwrap();
+            block_on(client.blob_exists(&image, "sha256:0")).unwrap();
+        });
+        assert_eq!(registry, want, "{access:?}");
+    }
+    let token = tcp_limits(|host| {
+        let client = registry_clients(host, Access::Push).unwrap().http;
+        block_on(async { client.get(format!("http://{host}/")).send().await }).unwrap();
+    });
+    assert_eq!(token, want);
 }
 
 // TASK-1071. The tests of the warning about a silent registry, and of the token renewal.

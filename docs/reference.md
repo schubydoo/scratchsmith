@@ -675,13 +675,19 @@ anonymous access and the plain HTTP rule.
   the first request with a stored login: after 60 seconds without an answer, the command fails.
 - Silent registry: except for that first request with a stored login and the token exchanges above, when a
   request has moved no data in either direction for 60 seconds, a warning names the server that is
-  silent. The command goes on waiting, and its exit code does not change. If the same request stays
+  silent. The command goes on waiting while the connection is up, also if the registry stops reading an
+  upload, and its exit code does not change. If the same request stays
   silent, the warning comes again after 2, 4 and 8 minutes, and so on. After 30 minutes, one more warning
   says that [3.0 ends such a request](deprecations.md#stalled-registry-request) with exit code `1`. To stop,
   press Ctrl-C. The time starts again when the system takes more of the upload, or when a part of the
   answer comes. scratchsmith does not see what the system still has to send, and a large layer usually
   goes up in many requests of up to 4 MiB. So on a slow connection, an upload that still moves can give the 60-second warning
   several times.
+- Lost connection: a short network outage does not end a request. If the network does not come back, the
+  command exits `1`, after about 1 minute if it was waiting for an answer, or after about 17 to 24 minutes
+  in an upload. The time in an upload comes from the TCP settings of the host, such as
+  `net.ipv4.tcp_retries2`. To stop a push sooner in CI, put a time limit on the command, such as
+  `timeout 10m scratchsmith pack ...`.
 
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
 config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.
