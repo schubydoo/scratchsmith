@@ -1762,8 +1762,9 @@ run a refused image until you know who built it, or that the cause of the refusa
 <p><code>unpack</code> applies the limits that <a href="#the-limits-of-unpack">The limits of <code>unpack</code></a> lists. A limit
 also exits <code>1</code>, and its error names the limit. Only the ones for the directories of whiteouts, for
 file capabilities and for directory modes warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
-honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over
-2050 MiB, or all layers together are over 16 GiB.</p>
+honest image cannot be unpacked if all its layers together are over 16 GiB once decompressed. One layer
+can take all of that. Up to 2.10.0, a layer over 2 GiB was refused too. An image near the limit needs
+<a href="#temporary-files-and-the-disk-space-that-unpack-needs">much free disk space</a>.</p>
 <details>
 <summary>
 <h3 id="what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive<a class="headerlink" href="#what-unpack-refuses-in-a-layer-or-an-archive" title="Permanent link">&para;</a></h3>
@@ -1863,7 +1864,7 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 <tbody>
 <tr>
 <td>One layer, once decompressed</td>
-<td>2 GiB</td>
+<td>16 GiB</td>
 </tr>
 <tr>
 <td>All layers together, once decompressed</td>
@@ -1888,6 +1889,10 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 <tr>
 <td>The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all</td>
 <td>256 MiB</td>
+</tr>
+<tr>
+<td>Entries, whiteouts and names of PAX global headers in one layer, also those that repeat</td>
+<td>4,198,400</td>
 </tr>
 <tr>
 <td>Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names</td>
@@ -1923,7 +1928,7 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 </tr>
 <tr>
 <td>One archive entry</td>
-<td>2 GiB plus 2 MiB (2050 MiB)</td>
+<td>16 GiB plus 16 MiB (16,400 MiB)</td>
 </tr>
 <tr>
 <td><code>index.json</code>, <code>manifest.json</code>, or one image index, manifest or config blob</td>
@@ -2027,8 +2032,13 @@ on the same file system, <code>unpack</code> tries that parent directory first. 
 follows symlinks. If it cannot make a file there, it uses the target directory. When the target
 does not exist yet, the files are in its nearest existing parent.</p>
 <p>The file system of the target needs room for the image and for its largest layer, decompressed. For
-an archive from a pipe, it also needs room for the archive. When <code>unpack</code> ends, also on an error,
-the files are gone. If <code>unpack</code> cannot make a file in the last directory that it tries, it stops
+an archive from a pipe, it also needs room for the archive. So an image that is one large layer needs
+twice its size. At the limits of 16 GiB, <code>unpack</code> can need about 32 GiB for an archive file, and about
+48 GiB for an archive from a pipe. Many small files take more, because each fills whole blocks of the
+file system. <code>unpack</code> does not check the free space first. To limit what an archive that you do not trust
+can take, unpack it on a file system of its own or under a quota.</p>
+<p>When <code>unpack</code> ends, also on an error, the temporary files are gone. What it extracted so far stays in the
+target. If <code>unpack</code> cannot make a file in the last directory that it tries, it stops
 with a "making a spool file" error.</p>
 <p>Some file systems, such as NFS, cannot make a file with no name. There, each temporary file shows as
 a hidden file, such as <code>.nfs0000000000014a4b00000005</code>, until <code>unpack</code> is done with it. When the
