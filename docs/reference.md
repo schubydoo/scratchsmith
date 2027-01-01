@@ -94,7 +94,7 @@ the same between releases. Four of its rules matter for a script:
     cannot forge a line or change the terminal.
 
 - `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
-  run, otherwise null.
+  run or probably crashed, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.

@@ -1235,7 +1235,7 @@ enum Delivered {
     },
     /// `smoked` is true when the smoke-run passed. A failed smoke-run is an error, so the
     /// report's `smoke_ok` is never `Some(false)`. `start_unproven`: it passed with a warning
-    /// that the program may not have run.
+    /// that the program may not have run or probably crashed.
     EngineLoad {
         tag: String,
         smoked: bool,
@@ -2136,11 +2136,12 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
 // pass may come with warnings for standard error. One is for a run that the engine gave no clear
-// answer about, or had not started at the time limit. The others are deprecations: an exit code
-// 125 from a container that the engine does not say has started, or a gap the pack already warned
-// of (`will_not_start`), fails the pack only in 3.0 (decision with TASK-346 F27). Both passed
-// before 2.6.0, and a gap in an --add-binary file the program never runs leaves a working image,
-// so failing either in a minor would break a pack that works.
+// answer about, or had not started at the time limit. One is for a probable crash, also in 3.0
+// (decision-303). The others are deprecations: an exit code 125 from a container that the engine
+// does not say has started, or a gap the pack already warned of (`will_not_start`), fails the pack
+// only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an --add-binary
+// file the program never runs leaves a working image, so failing either in a minor would break a
+// pack that works.
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
@@ -2185,6 +2186,12 @@ fn smoke_verdict(
              program probably did not run. --smoke passing such a run is deprecated, and 3.0 \
              will fail the pack. Its messages:{}",
             runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    } else if let (Some(code), Some(signal)) = (outcome.code, outcome.crash_signal()) {
+        warnings.push(format!(
+            "the smoke-run exited {code}, which usually means that the program crashed ({signal}). \
+             It may not work in the image. Its messages:{}",
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
     } else if outcome.engine_says_started == Some(smoke::Started::Unclear) {
@@ -2787,12 +2794,14 @@ mod tests {
         assert!(lines[0].contains("/opt/tool needs GLIBC_2.38"), "{lines:?}");
         assert!(lines[0].contains("The program started, but"), "{lines:?}");
         // Both at once give both lines, and the second does not say that the program started.
-        let both = verdict(ran(Some(125), ""), std::slice::from_ref(&gap)).unwrap();
-        assert_eq!(both.len(), 2, "{both:?}");
-        assert!(
-            both[1].contains("This will not start: /opt/tool"),
-            "{both:?}"
-        );
+        for code in [125, 139] {
+            let both = verdict(ran(Some(code), ""), std::slice::from_ref(&gap)).unwrap();
+            assert_eq!(both.len(), 2, "{both:?}");
+            assert!(
+                both[1].contains("This will not start: /opt/tool"),
+                "{both:?}"
+            );
+        }
     }
 
     // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.
