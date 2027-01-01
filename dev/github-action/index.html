@@ -1176,11 +1176,22 @@ on a vulnerability, a library or a size, see
 <a id="__codelineno-1-32" name="__codelineno-1-32" href="#__codelineno-1-32"></a><span class="w">          </span><span class="nt">REPORT</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ steps.pack.outputs.report }}</span>
 <a id="__codelineno-1-33" name="__codelineno-1-33" href="#__codelineno-1-33"></a><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">jq -r .signed &lt;&lt;&lt; "$REPORT"</span>
 </code></pre></div>
+<p>Use <code>args</code> for the push, as above. The <code>push</code> input cannot sign. The action installs cosign for you.</p>
+<p><strong>Before you copy the workflow:</strong></p>
 <ul>
-<li>Use <code>args</code> for the push, as above. The <code>push</code> input cannot sign.</li>
+<li>The program keeps its path on the runner, such as <code>/home/runner/work/app/app/dist/app</code>, and that path is
+  the entrypoint of the image. A healthcheck or an <code>entrypoint</code> must name it. In the workflow, write it as
+  <code>${{ github.workspace }}/dist/app</code>. For a short path, first run
+  <code>sudo install -m 0755 dist/app /usr/local/bin/app</code> and set <code>binary: /usr/local/bin/app</code>, but not if the
+  program finds its libraries through <code>$ORIGIN</code>.</li>
+<li>The workflow above names tags, but a commit SHA is the safer pin, because a tag can move. With a SHA,
+  each step with the scratchsmith action also needs <code>version</code>, as the start of this page says.</li>
+</ul>
+<p><strong>Optional steps:</strong></p>
+<ul>
 <li>
-<p>To also move <code>latest</code>, add this step after the one that signs, with the same inputs and the
-  same <code>args</code>, except for the tag and <code>--sign</code>:</p>
+<p>To also update the tag <code>latest</code>, add this step after the one that signs. Copy all inputs from that step. In
+  <code>args</code>, change the tag to <code>latest</code> and remove <code>--sign</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="nt">if</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ !contains(github.ref_name, '-') }}</span><span class="w">    </span><span class="c1"># not for a pre-release tag, such as v1.0.0-rc.1</span>
 <a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
@@ -1191,18 +1202,6 @@ on a vulnerability, a library or a size, see
 an older release line, or <code>latest</code> moves back.</p>
 </li>
 <li>
-<p>The program keeps its path on the runner, such as <code>/home/runner/work/app/app/dist/app</code>, and that path is
-  the entrypoint of the image. A healthcheck or an <code>entrypoint</code> must name it. In the workflow, write it as
-  <code>${{ github.workspace }}/dist/app</code>. For a short path, first run
-  <code>sudo install -m 0755 dist/app /usr/local/bin/app</code> and set <code>binary: /usr/local/bin/app</code>, but not if the
-  program finds its libraries through <code>$ORIGIN</code>.</p>
-</li>
-<li>The action installs cosign for you.</li>
-<li>The workflow above names tags, but a commit SHA is the safer pin, because a tag can move. With a SHA,
-  each step with the scratchsmith action also needs <code>version</code>, as the start of this page says.</li>
-<li>To get the image reference with its digest, read the field <code>signed</code> of the output <code>report</code>, as the last step
-  above does. The output <code>image</code> is empty with <code>--push</code>.</li>
-<li>
 <p><code>smoke</code> does not work with <code>--push</code>. To test the image first, add this step before the one that pushes:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
 <a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
@@ -1212,18 +1211,27 @@ an older release line, or <code>latest</code> moves back.</p>
 <p>Give this step the same inputs as the step that pushes, except the push and the signature in <code>args</code>.
 Otherwise it tests another image.</p>
 </li>
+</ul>
+<p><strong>After the first release:</strong></p>
+<ul>
+<li>After the first push, check on GitHub who can see the new package. It can be private.</li>
+<li>To get the image reference with its digest, read the field <code>signed</code> of the output <code>report</code>, as the last step
+  above does. The output <code>image</code> is empty with <code>--push</code>.</li>
 <li>
-<p>After the first push, check on GitHub who can see the new package. It can be private.</p>
-</li>
-<li>
-<p>To check the signature, run this on a machine with scratchsmith and cosign. Use the digest that the last step shows. Replace
-  <code>you/app</code>, and <code>v1.0.0</code> with your tag. <code>release.yml</code> is the name of your workflow file. In
-  the identity, keep the capital letters of the repository name, also if the image name is in lowercase. If the package is
-  private, run <code>docker login ghcr.io</code> first:</p>
+<p>Check the signature, with scratchsmith and cosign installed. If the package is private, run
+  <code>docker login ghcr.io</code> first:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>verify<span class="w"> </span>ghcr.io/you/app@sha256:...<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s1">'https://github.com/you/app/.github/workflows/release.yml@refs/tags/v1.0.0'</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
+<p>Replace these parts:</p>
+<ul>
+<li><code>sha256:...</code>: the digest that the last step shows</li>
+<li><code>you/app</code>: your image, and in the identity your repository. Keep the capital letters of the repository
+  there, also if the image name is in lowercase.</li>
+<li><code>release.yml</code>: your workflow file</li>
+<li><code>v1.0.0</code>: your tag</li>
+</ul>
 <p><a href="../verifying/#verifying-releases">Verifying releases</a> has the versions of cosign that you can use, and <a href="../verifying/#with-scratchsmith-verify">With
 <code>scratchsmith verify</code></a> the other options.</p>
 </li>

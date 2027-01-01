@@ -1406,9 +1406,9 @@ the signature carries the OIDC identity of whoever ran <code>--sign</code>. Veri
 that provider's. Sigstore's <a href="https://docs.sigstore.dev/quickstart/verification-cheat-sheet/">verification cheat sheet</a>
 lists them.</p>
 <h3 id="with-scratchsmith-verify">With <code>scratchsmith verify</code><a class="headerlink" href="#with-scratchsmith-verify" title="Permanent link">&para;</a></h3>
-<p><code>scratchsmith verify</code> checks the signature with cosign, which must be installed. Only cosign
-<a href="#verifying-releases">2.6.3 or newer</a> finds a signature that cosign 3 made. The command takes cosign's
-names for the identity and issuer flags:</p>
+<p><code>scratchsmith verify</code> checks the signature with cosign, which must be installed in
+<a href="#verifying-releases">a version that is new enough</a>. A cosign before 2.6.3 does not find a signature that
+cosign 3 made. The command takes cosign's names for the identity and issuer flags:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>verify<span class="w"> </span>ghcr.io/you/app@sha256:...<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
@@ -1459,8 +1459,9 @@ the SBOM is complete.</p>
 <p>This is only about a pattern with <code>|</code>. A cosign that was built with Go before 1.26 can get the case of a first
 letter wrong. <code>^([Bb]c|B)</code> can then accept another identity, and <code>^(B|[Bb]c)</code> can miss the right one.
 <code>cosign version</code> shows <code>GoVersion</code>.</p>
-<p>Use an official build: for cosign 2, 2.6.4 or newer, and for cosign 3, 3.1.1 or newer. With another build, use
-<code>--certificate-identity</code>, or start the pattern with <code>^(?i)</code> to ignore case in all of it.</p>
+<p>An official build in <a href="#verifying-releases">a version from the top of this page</a> gets it right, except 2.6.3. So
+does each official cosign 3 from 3.1.1 on. With 2.6.3 or another build, use <code>--certificate-identity</code>, or start the pattern with <code>^(?i)</code> to ignore case in all
+of it.</p>
 </details>
 <h4 id="the-verify-json-report">The <code>verify</code> JSON report<a class="headerlink" href="#the-verify-json-report" title="Permanent link">&para;</a></h4>
 <p><code>scratchsmith verify --format json</code> prints one object if every check passed. A failure prints no report.</p>

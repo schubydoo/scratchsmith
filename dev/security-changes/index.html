@@ -2701,13 +2701,14 @@
 <p>Each case on this page closed a security hole, or kept one closed, in a minor or patch release, without a
 deprecation first. <a href="../deprecations/#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>
 gives the rule.</p>
-<p>For the changes that are most likely to stop a job, read
-<a href="../deprecations/#upgrade-within-2x">Upgrade within 2.x</a> first. The table below has every change.</p>
+<p>When you upgrade, read <a href="../deprecations/#upgrade-within-2x">Upgrade within 2.x</a> first. You need the table below,
+which has every change, only if a job fails, prints a new warning or gives another result, and no row there names
+the cause.</p>
 <h2 id="the-cases-by-version">The cases by version<a class="headerlink" href="#the-cases-by-version" title="Permanent link">&para;</a></h2>
-<p><strong>Read the rows whose version is newer than the one you use now, and skip the commands and flags that you do
-not use.</strong> Read the rows for <code>--scan-fail-on</code> also if you use <code>--scan</code> with a <code>fail-on-severity</code> in the
-project's grype configuration. Each row links to its case, which says what else the change can hit and what to
-do. The last column is the exit code for such an input since that version. <code>none</code> means that nothing fails.</p>
+<p><strong>Read the rows for your command or flag whose version is newer than the one you used before.</strong> Read the rows
+for <code>--scan-fail-on</code> also if you use <code>--scan</code> with a <code>fail-on-severity</code> in the project's grype configuration.
+Each row links to its case, which says what else the change can hit and what to do. The last column is the exit
+code for such an input since that version. <code>none</code> means that nothing fails.</p>
 <table>
 <thead>
 <tr>
@@ -3624,7 +3625,8 @@ image.</p>
 <li><strong>Now:</strong> a path under the root stays in it: an absolute link starts again at the root, and <code>..</code> stops
   there. If the root lacks the file, <code>pack</code> and <code>graph</code> exit <code>1</code>. A host file can still come from a
   folder that a program or a relative <code>--include</code> outside the root names. A loader path that is not
-  absolute is <a href="../deprecations/#relative-loader-path">an unresolved dependency</a>.</li>
+  absolute is <a href="../deprecations/#relative-loader-path">an unresolved dependency</a>. Until 3.0, one that is not UTF-8
+  only gets <a href="../deprecations/#loader-path-that-the-kernel-cannot-use">a warning</a>.</li>
 <li><strong>Also hits:</strong> four kinds of path that worked before. <strong>What to do</strong> for each:<ul>
 <li>A link in the root names a file by its host path, such as <code>/srv/root/app -&gt; /srv/root/bin/app</code>: make
   the link relative, or name the real file.</li>
@@ -4276,7 +4278,8 @@ upload, are <a href="../deprecations/#https-registry-http-address">deprecated</a
   them in any case. So a manifest with both <code>layers</code> and <code>Layers</code> named different layers to <code>unpack</code> and
   to a runtime.</li>
 <li><strong>Now:</strong> <code>unpack</code> exits <code>1</code> if an index, manifest or image config gives a key that <code>unpack</code> reads in
-  another case, or a key twice. Labels and annotations may hold any keys.</li>
+  another case, or a key twice in an object whose keys <code>unpack</code> checks. It does not check those in
+  <code>annotations</code>, or in <code>config</code> (with the labels) and <code>history</code> of the image config.</li>
 <li><strong>Also hits:</strong> an image from a tool that does not write each key once, in its spec case. Docker still
   runs it.</li>
 <li><strong>What to do:</strong> if you build the image, write each key once, in its spec case. <code>unpack</code> has no way
@@ -4531,8 +4534,7 @@ such as <code>etc/hosts</code>.</p>
 <li><strong>Changed in:</strong> 2.6.0, 2.7.5, 2.7.6 and 2.10.0</li>
 <li><strong>Before:</strong> container runtimes place some whiteouts and entries differently, so no single tree is the
   image that runs. Through 2.5.0, <code>unpack</code> accepted them, and the attributes below through 2.7.4. Through
-  2.9.5, it did not check whether a link of the same layer leads an entry to a path that the layer deletes,
-  or what a layer puts in place of a directory that it replaced.</li>
+  2.9.5, it exited <code>0</code>, sometimes with a warning, for the layers that the 2.10.0 point below adds.</li>
 <li>
 <p><strong>Now:</strong> <code>unpack</code> exits <code>1</code> for these, among others, normally before it writes or deletes any file for
   the layer:</p>
@@ -4542,15 +4544,14 @@ such as <code>etc/hosts</code>.</p>
   for each directory there that it uses.</li>
 <li>a whiteout and an entry for the same path in one layer, or an opaque whiteout (<code>.wh..wh..opq</code>) at
   the image root</li>
-<li>since 2.10.0, a lower directory that is not empty, if the layer deletes it with a whiteout or replaces it
-  with a file, link or device, and a later entry makes it a directory again. For example, the layer has
-  <code>z -&gt; a</code>, then the whiteout <code>a/.wh.i</code> or a file <code>a/i</code>, and then the directory <code>z/i/</code>. Overlay storage can
-  then show the lower files in <code>a/i</code>, and other runtimes leave them out. The file <code>a/i</code> and then the
-  directory <code>a/i/</code> need no link. An opaque whiteout counts if a file replaces its directory. Some of these
-  layers only got a warning before. <code>unpack</code> finds this only as it writes the layer, so its whiteouts and
-  entries are already applied. The layer still unpacks if the path is no directory at the end (unless the
-  paths of such directories <a href="../inspect/#the-limits-of-unpack">pass 64 MiB</a>), or if the lower directory is
-  empty. If only a whiteout after the directory deletes the lower files, <code>unpack</code> warns, as before.</li>
+<li>since 2.10.0, a lower directory that is not empty, if the layer deletes or replaces it and a later entry
+  makes it a directory again. One example is a file <code>a/i</code> and then the directory <code>a/i/</code>. Another is the link
+  <code>z -&gt; a</code>, the whiteout <code>a/.wh.i</code> and then the directory <code>z/i/</code>. Overlay storage can then show the lower
+  files in <code>a/i</code>, and other runtimes leave them out. <code>unpack</code> finds this only as it writes the layer, so its
+  whiteouts and entries are already applied. The layer still unpacks if the path is no directory at the end,
+  but not past <a href="../inspect/#the-limits-of-unpack">a limit</a>. If a whiteout deletes the directory, the layer can
+  also unpack when overlay storage cannot load it, such as with a whiteout twice that is not opaque. If only
+  a whiteout after the directory deletes the lower files, <code>unpack</code> warns, as before.</li>
 <li>an extended attribute with which overlay storage hides or replaces files: <code>trusted.overlay.</code> or
   <code>user.overlay.</code> with <code>opaque</code>, <code>redirect</code>, <code>whiteout</code>, <code>whiteouts</code> or <code>metacopy</code>, or
   <code>user.fuseoverlayfs.opaque</code></li>

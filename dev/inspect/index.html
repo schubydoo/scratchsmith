@@ -1680,7 +1680,7 @@ error for each one in the final image, with its path and type. It also warns abo
   unless a layer above the lowest one holds a whiteout twice that is not opaque. <code>unpack</code> lets the last
   entry win, but it
   <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">refuses a directory</a> after a
-  file, link or device that replaced a lower directory with files. A path with a leading <code>/</code> and the same
+  file, link or device that replaced a lower directory that was not empty. A path with a leading <code>/</code> and the same
   path without it load as two entries. So if the files and directories of a layer have paths of both
   forms, <code>unpack</code> does not check them for this warning, and if its whiteouts do, it does not check the
   opaque ones. It still warns about <code>.wh.a</code> beside <code>/.wh.a</code>: overlay
@@ -1789,7 +1789,7 @@ deletes any file:</p>
 </ul>
 <p>It refuses these too:</p>
 <ul>
-<li>a layer that deletes a lower directory with files, or replaces it with a file, link or device, and then
+<li>a layer that deletes a lower directory that is not empty, or replaces it with a file, link or device, and then
   <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">makes it a directory again</a>
   (found only as <code>unpack</code> writes the layer)</li>
 <li>a layer whose first bytes are a compression format that its media type does not name, because
@@ -1800,8 +1800,9 @@ deletes any file:</p>
 <li>an image whose manifest names no config, or whose config the archive lacks</li>
 <li>a config that starts with <code>{</code> but is not valid JSON, or whose <code>diff_ids</code> is there, not <code>null</code>, and not a list of
   strings</li>
-<li>image JSON that gives a key that <code>unpack</code> reads in another case, or any key twice, because
-  Go-based tools match keys in any case</li>
+<li>image JSON that gives a key that <code>unpack</code> reads in another case, or a key twice in an object whose keys
+  <code>unpack</code> checks, because Go-based tools match keys in any case. It does not check those in
+  <code>annotations</code>, or in <code>config</code> and <code>history</code> of an image config</li>
 </ul>
 <p><code>unpack</code> gives each archive entry the name that <code>docker load</code> reads, and cleans it as an extracting
 tool does, so <code>/index.json</code> counts as a second <code>index.json</code>. It also refuses these in the archive:</p>

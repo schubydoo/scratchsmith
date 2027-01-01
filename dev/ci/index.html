@@ -1376,6 +1376,8 @@ a GitLab runner.</p>
   the public ones. <code>cosign</code> and <code>crane</code> read it too. See <a href="../reference/#registry-connections">Registry connections</a>.</li>
 </ul>
 <h4 id="sign-the-image-on-gitlabcom">Sign the image on gitlab.com<a class="headerlink" href="#sign-the-image-on-gitlabcom" title="Permanent link">&para;</a></h4>
+<p>This section is for gitlab.com. On your own GitLab server, push without <code>--sign</code>, or
+<a href="#sign-with-your-own-key">sign with your own key</a>.</p>
 <p>cosign can sign with a token that GitLab gives to the job, so you need no key. Make three changes
 to the job:</p>
 <ol>
@@ -1407,10 +1409,9 @@ newer, or for cosign 3, <a href="../verifying/#verifying-releases">3.1.6 or late
 </code></pre></div>
 <p>The two slashes before <code>.gitlab-ci.yml</code> are correct.</p>
 <p>The signed job, and the form that adds the tag last, were not tested. The token and the identity come from
-<a href="https://docs.gitlab.com/ci/yaml/signing_examples/">GitLab's page on Sigstore</a>, which is for gitlab.com only. The
+<a href="https://docs.gitlab.com/ci/yaml/signing_examples/">GitLab's page on Sigstore</a>. The
 job must be in the CI file of the project itself: GitLab does not support this for Auto DevOps, a CI file
-from another repository or a child pipeline. On your own GitLab server, push without <code>--sign</code>, or
-<a href="#sign-with-your-own-key">sign with your own key</a>.</p>
+from another repository or a child pipeline.</p>
 <h3 id="jenkins-and-others">Jenkins and others<a class="headerlink" href="#jenkins-and-others" title="Permanent link">&para;</a></h3>
 <p>This script does all steps in a shell on Linux. It signs with <a href="#sign-with-your-own-key">your own key</a>, because
 many systems do not give a job the identity token that signing without a key needs. It pushes the image with
@@ -1495,11 +1496,18 @@ everyone who checks the signature.</p>
 <p>In GitLab, make a CI/CD variable <code>COSIGN_KEY</code> of the type File, and a masked variable <code>COSIGN_PASSWORD</code>. GitLab
 sets both in the job, so add only <code>--sign</code> to the command, with no <code>COSIGN_KEY=</code>:</p>
 <ul>
-<li>Protect both variables, so that only protected branches and tags get them. Protect the release tags too. On a
-  tag that is not protected, the job does not get the key. It then pushes the image, and cosign tries to sign
-  with no key. That needs a login, so in a job with no <code>id_tokens</code> entry the signing fails, after a wait of up
-  to 10 minutes. With an <code>id_tokens</code> entry, the job can pass, but the signature is not from your key.</li>
-<li>Every command of the job sees both variables. So do not build code that you do not trust in it.</li>
+<li>
+<p>Protect both variables, and protect the release tags too. Only protected branches and tags get a protected
+  variable. On any other tag, the job pushes the image, and cosign tries to sign without your key:</p>
+<ul>
+<li>In a job with no <code>id_tokens</code> entry, the signing fails after up to 10 minutes, because cosign waits for a
+  Sigstore login in a browser.</li>
+<li>With an <code>id_tokens</code> entry, the job can pass, but the signature is not from your key.</li>
+</ul>
+</li>
+<li>
+<p>Every command of the job sees both variables. So do not build code that you do not trust in it.</p>
+</li>
 <li>Use scratchsmith v2.7.4 or later. An older <code>install.sh</code> also reads <code>COSIGN_KEY</code> and can refuse a good release.</li>
 </ul>
 <p>With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To

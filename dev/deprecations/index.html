@@ -1888,6 +1888,11 @@ unless the row names another code.</p>
 </thead>
 <tbody>
 <tr>
+<td>2.10.0</td>
+<td><code>pack</code>, <code>graph</code>, <code>index</code>, <code>verify</code>, <code>unpack</code> and the GitHub Action warn about more inputs that <a href="#deprecated-input-shapes">3.0 refuses or reads in another way</a>, and <code>verify</code> about <a href="#an-exit-code-that-changes-in-30">an exit code that changes in 3.0</a>. These warnings do not change the exit code. Only <code>unpack</code> refuses something new: <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">a rare kind of layer</a></td>
+<td>Read the warnings</td>
+</tr>
+<tr>
 <td>2.9.4</td>
 <td>If the program needs <code>libresolv</code> and the glibc is older than 2.34, the image holds that library once and not twice. That is the glibc of the host or of the <code>--sysroot</code> root, such as Amazon Linux 2 or Ubuntu 18.04. So the image has a new digest and is about 100 KB smaller, and <code>--max-size</code> can now pass. The report lists only the versioned file, such as <code>libresolv-2.27.so</code>. With <code>--nss none</code> or <code>--nss files</code>, nothing changes</td>
 <td>If you compare the image with a pinned digest, update the digest</td>
@@ -2189,6 +2194,9 @@ unless the row names another code.</p>
 <p>The main new features, newest first. The <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a>
 has all of them.</p>
 <ul>
+<li><strong>2.10:</strong> <code>unpack</code> reads the AWS Lambda base images. With a newer cosign, <code>pack github</code> takes
+  <a href="../pack-go/#check-who-signed-the-file">more signer patterns</a>. The rest are <a href="#deprecated-input-shapes">warnings</a>
+  and fixes.</li>
 <li><strong>2.9:</strong> the <a href="../github-action/#inputs">GitHub Action</a> has the input <code>packages-confine</code>. The rest are fixes.</li>
 <li><strong>2.8:</strong> <code>pack github</code> can check <a href="../pack-go/#check-who-signed-the-file">who signed the file</a>.
   <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> limits where the package
@@ -2321,7 +2329,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 </tr>
 <tr>
 <td><a href="#gate-without-package-records"><code>--scan-fail-on</code> when the scan cannot see the packages</a>, with the default <code>--packages</code>, or for an rpm database that is damaged or beside an unread dpkg one, and names no package, also with <code>sbom</code> or <code>image</code>. A limit in a project's grype file or in <a href="../check-image/#the-configuration-of-syft-and-grype">grype's own configuration</a> counts too</td>
-<td>2.8.0, 2.10.0 (a database that an I/O error hides, the only one if it is behind a link out of the <code>--sysroot</code> root, or an unread dpkg one beside an rpm one that names no package)</td>
+<td>2.8.0, 2.10.0 (a database that an I/O error hides, more kinds of link out of the <code>--sysroot</code> root to the only one, or an unread dpkg one beside an rpm one that names no package)</td>
 <td>Fails the pack</td>
 <td>Fix the cause that the warning names, or set <code>--packages report</code> to scan without the packages</td>
 </tr>
@@ -2635,8 +2643,10 @@ for a dpkg or rpm database if:</p>
   explicit <code>sbom</code> or <code>image</code>. Restore the database, or pack on another host.
   <a href="../check-image/#hosts-with-no-package-database">Other damage</a> can give no such warning.</li>
 <li>An I/O error, such as one of the disk, hides the database. Check the disk or the network share.</li>
-<li>A link in a <code>--sysroot</code> root leads to the database on this host, <code>pack</code> reads no other one, and the root
-  has no apk database. Put the real file or directory in place of the link.</li>
+<li>A link in a <code>--sysroot</code> root leads to the database on this host, and <code>pack</code> reads no other one. Put the real
+  file or directory in place of the link. If the root also has an apk database, this warning comes only if <code>pack</code>
+  <a href="../platforms/#packages-from-the-database-of-the-root">refuses the link</a>, such as <code>var/lib/dpkg</code>, a directory
+  above it, or <code>status</code> in it.</li>
 <li><code>pack</code> reads an rpm database and leaves out a dpkg one, which needs <code>dpkg-query</code> or is behind such a link,
   and <code>rpm</code> names no package, not even for the C library. This also counts with an explicit <code>sbom</code> or
   <code>image</code>. Install <code>dpkg-query</code>, or replace the link. If <code>rpm</code> names a package, 3.0 does not fail the pack

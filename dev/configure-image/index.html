@@ -1717,11 +1717,12 @@ not a library or an <code>--add-binary</code> program.</p>
 </li>
 <li>
 <p>Note each configuration file and data file that the program needs, mostly below <code>/etc</code> and <code>/usr/share</code>. This
-   lists what it opened, except libraries, <code>/proc</code>, <code>/sys</code>, <code>/dev</code> and paths relative to an open directory. A
-   few of the paths can be directories, or files that do not exist:</p>
+   command lists the files that the program opened:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>grep<span class="w"> </span>-v<span class="w"> </span>ENOENT<span class="w"> </span>trace.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'open(at2?)?\((AT_FDCWD, )?"'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">'"'</span><span class="w"> </span>-f2<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="w"> </span>-u<span class="w"> </span><span class="p">|</span>
 <a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^/(proc|sys|dev)/|\.so(\.|$)'</span>
 </code></pre></div>
+<p>Ignore a path that is a directory or does not exist. The list leaves out libraries, <code>/proc</code>, <code>/sys</code>, <code>/dev</code>
+and files opened by a path relative to an open directory.</p>
 </li>
 </ol>
 <h3 id="add-what-you-found">Add what you found<a class="headerlink" href="#add-what-you-found" title="Permanent link">&para;</a></h3>
@@ -1990,8 +1991,8 @@ that module out with <code>--nss</code>. For the reason, see
 </li>
 <li>
 <p><strong><code>--nss</code></strong> names the <a href="#trim-the-nss-modules">modules for name lookups</a> that stay in the image. The
-   default is <code>files,dns</code>. A static program has no modules, so it saves almost nothing there. It can still turn DNS
-   off for a Go program. So leave it out for a static program.</p>
+   default is <code>files,dns</code>. For a static program, leave out <code>--nss</code>: the image has no modules to remove, and
+   <code>--nss files</code> can turn off DNS for a Go program.</p>
 <ul>
 <li><code>--nss files</code> drops DNS. Use it if the program looks up no host names.</li>
 <li><code>--nss none</code> drops all modules, and <code>/etc/passwd</code> and <code>/etc/group</code> too. Use it only if the program
@@ -2008,8 +2009,9 @@ that module out with <code>--nss</code>. For the reason, see
 <p>For a dynamic program that looks up host names, use steps 2 and 4, and keep the default of <code>--nss</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--upx<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
+<p>An HTTPS or other TLS client normally also needs <a href="#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a>.</p>
 <p>If it looks up no host names, add <code>--nss files</code>. If it looks up no users either, add <code>--nss none</code> in place of
-that. If you do not know, keep the default. For a static program, leave out <code>--nss</code>.</p>
+that. If you do not know, keep the default.</p>
 <p>Four small release builds, as the bytes that <code>pack</code> reports:</p>
 <table>
 <thead>
@@ -2047,8 +2049,8 @@ that. If you do not know, keep the default. For a static program, leave out <cod
 </tr>
 </tbody>
 </table>
-<p>In the two dynamic rows, <code>--nss</code> saves little: 74,176 bytes more with <code>files</code>, or 88,512 with <code>none</code>. But the HTTP
-client must keep the default, because it looks up host names.</p>
+<p>In the two dynamic rows, <code>--nss files</code> makes the image 74,176 bytes smaller, and <code>--nss none</code> 88,512 bytes. But the
+HTTP client must keep the default, because it looks up host names.</p>
 <p>These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. In the small
 dynamic Rust program, most of what is left is glibc.</p>
 <p>To stop an image from growing, <a href="#limit-the-size-of-the-image">limit its size</a>.</p>

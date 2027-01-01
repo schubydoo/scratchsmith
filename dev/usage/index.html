@@ -1511,6 +1511,9 @@
 <p>The words after the image name are arguments for your program. If it has no <code>--version</code>, leave that
 out. To try scratchsmith without a program of your own, pack <code>/usr/bin/id</code> and run
 <code>scratchsmith/id:packed</code>.</p>
+<p>The program sees a file of your host only with <code>-v</code>, and piped input only with <code>-i</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cat<span class="w"> </span>input.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-i<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/data.json:/data.json"</span><span class="w"> </span>scratchsmith/app:packed<span class="w"> </span>/data.json
+</code></pre></div>
 <p>What you get:</p>
 <ul>
 <li><strong>The name.</strong> The image is <code>scratchsmith/&lt;name&gt;:packed</code>. <code>&lt;name&gt;</code> is the file name in lowercase,
@@ -1690,7 +1693,7 @@ rootfs directory.</p>
 <h3 id="load-the-image-into-a-container-engine">Load the image into a container engine<a class="headerlink" href="#load-the-image-into-a-container-engine" title="Permanent link">&para;</a></h3>
 <p>The default sink loads into the container engine, which is Docker unless you choose another. To
 load with podman or nerdctl instead (and run <code>--smoke</code> with it), pass <code>--runtime</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--runtime<span class="w"> </span>podman<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--runtime<span class="w"> </span>podman<span class="w"> </span>./app
 </code></pre></div>
 <p><code>pack</code> loads the image with the engine's own command, <code>docker</code>, <code>podman</code> or <code>nerdctl</code>, so that
 command must already work for your user. If <code>docker images</code>, <code>podman images</code> or <code>nerdctl images</code>
@@ -1704,13 +1707,13 @@ fails, the load fails too, and the error quotes the engine's messages. If the co
 nerdctl's <code>containerd-rootless-setuptool.sh install</code> sets up. Without that, run the pack as root
 with <code>sudo</code>. <code>pack</code> passes its environment to the engine, so <code>CONTAINERD_NAMESPACE</code> chooses the
 nerdctl namespace that gets the image:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>sudo<span class="w"> </span>env<span class="w"> </span><span class="nv">CONTAINERD_NAMESPACE</span><span class="o">=</span><span class="nb">test</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span><span class="nb">command</span><span class="w"> </span>-v<span class="w"> </span>scratchsmith<span class="k">)</span><span class="s2">"</span><span class="w"> </span>pack<span class="w"> </span>--runtime<span class="w"> </span>nerdctl<span class="w"> </span>./app
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>sudo<span class="w"> </span>nerdctl<span class="w"> </span>--namespace<span class="w"> </span><span class="nb">test</span><span class="w"> </span>images
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>sudo<span class="w"> </span>env<span class="w"> </span><span class="nv">CONTAINERD_NAMESPACE</span><span class="o">=</span><span class="nb">test</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span><span class="nb">command</span><span class="w"> </span>-v<span class="w"> </span>scratchsmith<span class="k">)</span><span class="s2">"</span><span class="w"> </span>pack<span class="w"> </span>--runtime<span class="w"> </span>nerdctl<span class="w"> </span>./app
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>sudo<span class="w"> </span>nerdctl<span class="w"> </span>--namespace<span class="w"> </span><span class="nb">test</span><span class="w"> </span>images
 </code></pre></div>
 </details>
 <h3 id="stage-a-rootfs-directory-and-build-no-image">Stage a rootfs directory and build no image<a class="headerlink" href="#stage-a-rootfs-directory-and-build-no-image" title="Permanent link">&para;</a></h3>
 <p>Write the files of the image to a directory, with no Docker daemon:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>./rootfs<span class="w"> </span>./app<span class="w">    </span><span class="c1"># or -n -o ./rootfs</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>./rootfs<span class="w"> </span>./app<span class="w">    </span><span class="c1"># or -n -o ./rootfs</span>
 </code></pre></div>
 <ul>
 <li><strong>A new or empty directory.</strong> Give <code>--output</code> one of these. Scratchsmith does not empty the directory. A directory that holds
@@ -1764,7 +1767,7 @@ itself has no fallback to the output directory. Without a writable <code>$TMPDIR
 <h3 id="write-an-oci-archive">Write an OCI archive<a class="headerlink" href="#write-an-oci-archive" title="Permanent link">&para;</a></h3>
 <p>Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
 Docker daemon):</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>./app.oci.tar<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>./app.oci.tar<span class="w"> </span>./app
 </code></pre></div>
 <p>For a regular file, scratchsmith writes the archive to a temporary file beside the target, and
 then renames it. A failed pack never leaves half an archive under the name that you gave. The
@@ -1809,8 +1812,8 @@ non-blocking and its reader is slow, the pack fails, with exit 1.</p>
 <h3 id="push-to-a-registry">Push to a registry<a class="headerlink" href="#push-to-a-registry" title="Permanent link">&para;</a></h3>
 <p>Push straight to a registry, with no Docker daemon. Run <code>docker login</code> once, then push. For GitHub's
 <code>ghcr.io</code>, log in with a token that has <code>write:packages</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$GHCR_TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>docker<span class="w"> </span>login<span class="w"> </span>ghcr.io<span class="w"> </span>-u<span class="w"> </span>YOUR_GH_USERNAME<span class="w"> </span>--password-stdin
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$GHCR_TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>docker<span class="w"> </span>login<span class="w"> </span>ghcr.io<span class="w"> </span>-u<span class="w"> </span>YOUR_GH_USERNAME<span class="w"> </span>--password-stdin
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>./app
 </code></pre></div>
 <p>The login comes from your Docker configuration. In CI, you can write <code>config.json</code> yourself and set
 <code>DOCKER_CONFIG</code> to its directory, as the <a href="../ci/#gitlab-ci">GitLab job</a> does.</p>
@@ -1853,9 +1856,12 @@ fails, for example, in these cases:</p>
 <p>Add <code>--verbose</code> to see the answer for each blob, or why its check failed.</p>
 </details>
 <h3 id="sign-the-pushed-image">Sign the pushed image<a class="headerlink" href="#sign-the-pushed-image" title="Permanent link">&para;</a></h3>
-<p>Add <code>--sign</code> to cosign-sign the pushed image by digest (keyless), and <code>--sbom --sign</code> to attach
-the SBOM as a signed attestation:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>--sbom<span class="w"> </span>--sign<span class="w"> </span>./app
+<p>Add <code>--sign</code> to sign the digest of the pushed image with cosign. This is keyless signing: on your own
+machine, you log in with a browser. In <a href="../github-action/#push-to-ghcr-and-sign">GitHub Actions</a> and on
+<a href="../ci/#sign-the-image-on-gitlabcom">gitlab.com</a>, the job needs a token. Elsewhere,
+<a href="../ci/#sign-with-your-own-key">sign with your own key</a>. Add <code>--sbom --sign</code> to attach the SBOM as a signed
+attestation:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>--sbom<span class="w"> </span>--sign<span class="w"> </span>./app
 </code></pre></div>
 <p><code>--sign</code> signs the digest of the manifest that scratchsmith sent:</p>
 <ul>
@@ -1885,7 +1891,7 @@ reported with its exit status, and its own messages are above.</p>
 <h3 id="push-without-a-tag">Push without a tag<a class="headerlink" href="#push-without-a-tag" title="Permanent link">&para;</a></h3>
 <p>A reference with no tag pushes to <code>latest</code>, as it always has. To push the image without
 creating or moving an image tag, add <code>--push-untagged</code> and name only the repository:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app<span class="w"> </span>--push-untagged<span class="w"> </span>--sign<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app<span class="w"> </span>--push-untagged<span class="w"> </span>--sign<span class="w"> </span>./app
 </code></pre></div>
 <p>The manifest goes up under its own digest. The report gives the pushed
 <code>ghcr.io/you/app@sha256:...</code> reference (the <code>pushed</code> field in <code>--format json</code>), and <code>--sign</code>
@@ -1911,7 +1917,7 @@ host, because <code>pack</code> does not read <code>LD_LIBRARY_PATH</code> or th
 help here. It is for a library that the program opens later. If the missing name is the value of your own
 <code>--include</code>, give the absolute path of that library instead.</p>
 <p>If you build the program yourself, link it again with a search path. For a library beside the program:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>main.o<span class="w"> </span>-L.<span class="w"> </span>-lfoo<span class="w"> </span>-Wl,-rpath,<span class="s1">'$ORIGIN'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>main.o<span class="w"> </span>-L.<span class="w"> </span>-lfoo<span class="w"> </span>-Wl,-rpath,<span class="s1">'$ORIGIN'</span>
 </code></pre></div>
 <p>If you did not build the program:</p>
 <ul>
@@ -1923,9 +1929,9 @@ help here. It is for a library that the program opens later. If the missing name
 <p><strong>The program has its own library directory, and a start script sets <code>LD_LIBRARY_PATH</code>.</strong> Write that
   directory into a copy of the program with <code>patchelf</code>, a separate tool. Install it first, for example with
   <code>apt-get install patchelf</code>. For the directory <code>lib</code> beside a glibc program:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>cp<span class="w"> </span>app<span class="w"> </span>app-packed
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>patchelf<span class="w"> </span>--force-rpath<span class="w"> </span>--set-rpath<span class="w"> </span><span class="s1">'$ORIGIN/lib'</span><span class="w"> </span>app-packed
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app-packed
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>cp<span class="w"> </span>app<span class="w"> </span>app-packed
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>patchelf<span class="w"> </span>--force-rpath<span class="w"> </span>--set-rpath<span class="w"> </span><span class="s1">'$ORIGIN/lib'</span><span class="w"> </span>app-packed
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app-packed
 </code></pre></div>
 <p>Keep <code>--force-rpath</code>. Without it, the loader does not use the directory for a library that another
 library needs. <code>--set-rpath</code> replaces a search path that the program already has. The start script is
@@ -1955,7 +1961,7 @@ taken from there. Use that directory if the program needs its own copy.</p>
 </ul>
 <p>To see where <code>pack</code> looked, run <code>graph</code> with the same <code>--include</code> and <code>--sysroot</code> as the pack. It
 marks each library that it did not find <code>(missing)</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
 </code></pre></div>
 <p>See <a href="../inspect/#inspect-the-dependency-graph">Inspect the dependency graph</a> and
 <a href="../inspect/#see-each-decision-with-the-verbose-flag">See each decision with the verbose flag</a>.</p>
@@ -1993,7 +1999,7 @@ the file that needs the library, with links followed, and not at the current dir
 <li>
 <p><strong>No Docker in the job.</strong> List the hosts in the login file. This needs <code>jq</code>, which the GitLab example
   does not install.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>jq<span class="w"> </span><span class="s1">'{auths: (.auths // {} | keys), credsStore, credHelpers}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">DOCKER_CONFIG</span><span class="k">:-</span><span class="nv">$HOME</span><span class="p">/.docker</span><span class="si">}</span><span class="s2">/config.json"</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>jq<span class="w"> </span><span class="s1">'{auths: (.auths // {} | keys), credsStore, credHelpers}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">DOCKER_CONFIG</span><span class="k">:-</span><span class="nv">$HOME</span><span class="p">/.docker</span><span class="si">}</span><span class="s2">/config.json"</span>
 </code></pre></div>
 <p>If the job wrote the login into this file, as in the examples for
 <a href="../ci/#other-ci-systems-gitlab-ci-jenkins">GitLab and Jenkins</a>, the host of your reference must be in
@@ -2074,8 +2080,8 @@ directly, with no <code>sh -c</code>.</p>
 <p><strong><code>Error opening terminal: xterm</code></strong></p>
 <p>A full-screen program needs a file that describes the terminal. On the host, it is normally
 <code>/usr/share/terminfo/x/xterm</code> or <code>/lib/terminfo/x/xterm</code>. Add the one that exists, and run the image with <code>-it</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--add-file<span class="w"> </span>/usr/share/terminfo/x/xterm<span class="w"> </span>/usr/bin/htop
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-it<span class="w"> </span>scratchsmith/htop:packed
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--add-file<span class="w"> </span>/usr/share/terminfo/x/xterm<span class="w"> </span>/usr/bin/htop
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-it<span class="w"> </span>scratchsmith/htop:packed
 </code></pre></div>
 <p><strong>The program starts, then stops with its own error</strong></p>
 <p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
@@ -2090,7 +2096,7 @@ it does not, list the files that the program opens on the host, as in
 follow the fix in that warning.</p>
 <p>If the program uses glibc and opens the library by its name, the loader can also show which library it looks
 for in the image:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
 </code></pre></div>
 <p>Look for the last <code>find library=</code> before the error. If no <code>calling init:</code> line names that library, the
 loader could not load it. It is missing, unless the error gives another reason, such as <code>undefined symbol</code>.
@@ -2103,7 +2109,7 @@ error usually still passes. Run the image and test what you need.</p>
 not have run. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
 <p><strong>You want to know at pack time whether the image starts</strong></p>
 <p>Add <code>--smoke</code>. It runs the image once, and the pack fails if the program cannot start:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <h2 id="moved-sections">Moved sections<a class="headerlink" href="#moved-sections" title="Permanent link">&para;</a></h2>
 <p>These sections were on this page before.</p>

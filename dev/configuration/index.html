@@ -1388,7 +1388,8 @@ folder. With only <code>--cgo</code>, the build is not confined, and the pack wa
 <li><strong>Config file:</strong> scratchsmith reads the file only if you pass <code>--config</code>.</li>
 <li><strong>Paths:</strong> <code>./dist/app</code> and <code>./app.conf</code> start at the directory where you run the command.</li>
 <li><strong>Program path:</strong> in the image, the program keeps its full path on the host, with links followed, such as
-  <code>/home/you/project/dist/app</code>. Use that path in <code>healthcheck</code> and <code>entrypoint</code>.</li>
+  <code>/home/you/project/dist/app</code>. That path is the default <code>entrypoint</code>. Use it in <code>healthcheck</code>
+  and in an <code>entrypoint</code> of your own.</li>
 <li><strong>Image name:</strong> the image is <code>scratchsmith/&lt;binary name&gt;:packed</code>. No key changes that name. To give the
   image another one, run <code>docker tag scratchsmith/app:packed you/app:1.0</code>.</li>
 <li><strong>Port:</strong> there is no key for a port. Publish it with <code>-p</code>, as above. The image needs no <code>EXPOSE</code> for
@@ -1399,8 +1400,8 @@ folder. With only <code>--cgo</code>, the build is not confined, and the pack wa
   <code>docker run --init</code>, or set <code>init = true</code> to put <a href="../configure-image/#add-an-init">an init</a> in the image.</li>
 <li><strong>Added file:</strong> in the image, it belongs to root and has mode <code>0644</code>, or <code>0755</code> if the source is
   executable. So your program can read it but not write it. Do not add a secret this way.</li>
-<li><strong>SBOM:</strong> it can leave out your own program, if no package owns it. See
-  <a href="../check-image/#write-an-sbom">Write an SBOM</a>.</li>
+<li><strong>SBOM:</strong> it lists a Go program with its modules, unless you use <code>upx</code>, but usually not your own C or Rust
+  program. See <a href="../check-image/#write-an-sbom">Write an SBOM</a>.</li>
 <li><strong>Smoke run:</strong> <code>smoke</code> runs the image once with the arguments in <code>cmd</code>. A server that still runs after
   15 seconds passes, so the pack takes that much longer. A server that starts and then stops with its own
   error, such as a bad config file, <a href="../check-image/#smoke-run-the-image">usually passes too</a>. So also run
