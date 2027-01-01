@@ -2,7 +2,7 @@
 //! that hash a blob as it passes, the spool files that hold a piped archive's blobs and the layer
 //! being applied, and the copy or capped gunzip that fills the layer's.
 
-use super::limits::{shown, Source, MAX_JSON_BYTES, MAX_LAYER_BYTES, SHOWN_MAX};
+use super::limits::{shown, Source, MAX_JSON_BYTES, SHOWN_MAX};
 use crate::display::printable;
 use crate::image::hex;
 use anyhow::{bail, Context, Result};
@@ -13,7 +13,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 // A JSON blob (index, manifest, config), read back into memory. Refused over MAX_JSON_BYTES before
-// any read, so a hostile index cannot name a 2 GiB layer as its manifest (TASK-573).
+// any read, so a hostile index cannot name a huge layer as its manifest (TASK-573).
 pub(super) fn blob(blobs: &Blobs, digest: &str) -> Result<Vec<u8>> {
     let reader = blobs.reader(digest)?;
     // The digest names a blob the archive holds, so it is hex.
@@ -297,14 +297,14 @@ pub(super) fn copy_layer(mut layer: impl Read, out: &std::fs::File) -> Result<()
     Ok(())
 }
 
-// Decompress a gzip layer, refusing one that expands past the cap (decompression bomb).
+// Decompress a gzip layer, and stop at one that expands past the limit (decompression bomb).
 // Every member is read, as Go's `gzip.Reader` (and so Docker) reads them: a first-member-only
 // read let a second member carry files the runtime installs and the audit never saw. Bytes
 // after the last member that are not another gzip header fail, as they do in Go. `left` is what
 // the total budget still allows: decoding stops one byte past it, and the caller refuses. The
 // layer goes to the spool file `out`, and its length and sha256 come back.
 pub(super) fn gunzip(data: impl Read, left: u64, out: &std::fs::File) -> Result<(u64, String)> {
-    let mut gz = flate2::read::MultiGzDecoder::new(data).take(MAX_LAYER_BYTES.min(left) + 1);
+    let mut gz = flate2::read::MultiGzDecoder::new(data).take(left.saturating_add(1));
     let mut out = std::io::BufWriter::with_capacity(SPOOL_BUF, out);
     let mut chunk = vec![0u8; SPOOL_BUF];
     let mut len = 0u64;
@@ -321,9 +321,6 @@ pub(super) fn gunzip(data: impl Read, left: u64, out: &std::fs::File) -> Result<
         len += n as u64;
     }
     out.flush().map_err(spool_err)?;
-    if len > MAX_LAYER_BYTES {
-        bail!("layer decompresses past {MAX_LAYER_BYTES} bytes; refusing (possible decompression bomb)");
-    }
     Ok((len, hex(hash.finalize())))
 }
 

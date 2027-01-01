@@ -4,26 +4,29 @@
 use crate::display::escape_for_display;
 use std::fmt::Write as _;
 
-// Refuse a layer that decompresses beyond this, so a tiny hostile archive with a highly
-// compressible layer cannot fill the disk it is spooled to (a "decompression bomb"). Only the
-// layer being applied is spooled, so for an archive file the spool holds at most this for a
-// gzip layer, and MAX_ENTRY_BYTES for an uncompressed one, which is copied as it is.
-pub(super) const MAX_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+// The most all of an image's layers may hold together once decompressed, so a tiny hostile archive
+// with a highly compressible layer cannot fill the disk (a "decompression bomb"). One layer may take
+// all of it. A manifest can list one small gzip bomb many times, and each listing inflates again and
+// is written to the target. Only the layer being applied is spooled, so an archive file takes about
+// twice this on disk, and a piped one MAX_PIPE_BYTES more. This counts bytes and not disk blocks, so
+// many small files take more.
+//
+// Small for the fuzz targets, whose inputs must not fill the disk of the runner. The real value comes
+// last, because scripts/check_doc_lists.py compares the last one with the docs.
+#[cfg(fuzzing)]
+pub(crate) const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+#[cfg(not(fuzzing))]
+pub(crate) const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
-// The most one archive entry may hold. A gzip layer can be a little larger than the layer it
-// decompresses to (stored deflate blocks add 5 bytes per 64 KiB), so leave 2 MiB of room. It
-// also bounds the spool copy of an uncompressed layer.
-pub(crate) const MAX_ENTRY_BYTES: u64 = MAX_LAYER_BYTES + (MAX_LAYER_BYTES >> 10);
+// The most one archive entry may hold: a layer of MAX_TOTAL_BYTES, and room for what gzip can add to
+// it (stored deflate blocks add 5 bytes per 64 KiB). The stored size counts against the total too, so a
+// blob that needs this room is refused later, with the error about the total.
+pub(crate) const MAX_ENTRY_BYTES: u64 = MAX_TOTAL_BYTES + 16 * 1024 * 1024;
 
 // The most index.json, manifest.json, or an index, manifest or config blob may hold, as `unpack`
 // reads each whole into memory. The distribution registry refuses a manifest or index over 4 MiB,
 // and a config is far smaller.
 pub(crate) const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
-
-// The most all of an image's layers may hold together once decompressed. Each layer stops at
-// MAX_LAYER_BYTES, but a manifest can list one small gzip bomb many times, and each listing
-// inflates again and is written to the target.
-pub(crate) const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 // The most layers one image manifest may list. Overlay mounts stop near 500 layers, so no
 // runtime runs an image with more.
@@ -42,6 +45,12 @@ pub(super) const MAX_DIRS_PER_ENTRY: usize = 1024;
 // scan holds them in memory. A path that repeats counts each time. 2.6 million paths of 100 bytes
 // fit (TASK-807).
 pub(super) const MAX_LAYER_PATHS: u64 = 256 * 1024 * 1024;
+
+// The most entries, whiteouts and names of PAX global headers that one layer may hold, also those that
+// repeat. The scan keeps a record of each in memory, and a short name costs MAX_LAYER_PATHS little. Each
+// takes a block of 512 bytes or more, so a layer of 2050 MiB, the most that 2.10.0 took, holds no more
+// (TASK-930).
+pub(super) const MAX_LAYER_RECORDS: u64 = 4_198_400;
 
 // The most files, directories and links all of an image's layers may make together, counting
 // the parent directories that an entry's path makes, so a small archive cannot fill a

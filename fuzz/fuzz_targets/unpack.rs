@@ -25,8 +25,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     drop(f);
-    // A fresh dir per run. Gzip layers are capped (unpack::limits::MAX_LAYER_BYTES), so a small
-    // highly-compressible input cannot expand without bound.
+    // A fresh dir per run. Under `cfg(fuzzing)`, all layers together are capped at 64 MiB
+    // (unpack::limits::MAX_TOTAL_BYTES), so no small input can fill the disk.
     let dest = tmp.path().join("out");
     // An error quotes text out of the archive (digests, media types, entry paths, tar's own
     // header text) and `main` prints it to the terminal. None may carry a character that
