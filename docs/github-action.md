@@ -245,6 +245,7 @@ can read into the image as a whole, for example a registry login that an earlier
 `GITHUB_TOKEN` in the job's environment from the build. From v2.11.0, it works without `--cgo` too.
 
 `pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
+`--platform` needs v2.11.0 or later.
 The script comes from that release's tag too, not `main`, so a later change to it cannot
 change what the job runs.
 

@@ -119,9 +119,35 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   [someone else may have written it](ci.md#the-variables-that-a-hook-gets).
 
 The `[fetch]` table of `scratchsmith.toml` can name the same build, with `ecosystem = "go"`,
-`source`, `cgo`, `cgo-confine` and `cgo-confine-read` (see [Configuration](configuration.md)). A path, `pack go`
-or `pack github` on the command line replaces it. `pack go` builds for Linux on the host's
-architecture only. The `:toolbox` image has no Go, so run `pack go` on a host that has it.
+`source`, `platform`, `cgo`, `cgo-confine` and `cgo-confine-read` (see [Configuration](configuration.md)). A path,
+`pack go` or `pack github` on the command line replaces it. The `:toolbox` image has no Go, so run `pack go` on
+a host that has it.
+
+### Build for another platform
+
+From 2.11, `--platform` (or `platform` in `[fetch]`) builds the program for `linux/amd64` or `linux/arm64`,
+whichever of the two your host is. The image is for that platform too:
+
+```sh
+scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --platform linux/arm64 --oci-archive tool-arm64.tar
+```
+
+Without it, `pack go` builds for the architecture of the host.
+
+- **Only these two values.** Any other value exits `2`, also one with a variant, such as `linux/arm64/v8`.
+  So does `--platform` with a file or with `pack github`, because the file is for one platform already.
+- **Only with cgo off.** `--cgo` with another platform than the host's exits `2`. Run that build on a host of
+  the other platform. `--cgo-confine` works with `--platform`.
+- **The name of the image.** The default name, `scratchsmith/<name>:packed`, is the same for each platform, so
+  the second image that you load takes the name from the first. Push each to a tag of its own, or rename the
+  first with `docker tag` before you load the second. [Multi-arch images](platforms.md#multi-arch-images)
+  shows how to join them under one tag.
+- **`$TMPDIR`.** For the other platform, its path must have no `:`, or the pack exits `1` before the build.
+- **Time.** The first build for a platform also compiles Go's standard library for it, so it takes longer.
+- **Other tools.** `--smoke` needs an emulator, and `--strip` needs a `strip` for that platform. `--init` takes
+  the tini of this host, which does not start in that image, and the pack only warns. To avoid that, name a
+  root of that platform that has a tini with `--sysroot`. See
+  [Pack for another architecture](platforms.md#pack-for-another-architecture).
 
 <details markdown="1">
 <summary markdown="block">
@@ -131,9 +157,11 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
 </summary>
 
 - **How it builds.** `pack go` runs `go install <package>@<version>` into a temporary directory,
-  so your `GOBIN` is not used. It sets these variables:
+  so your `GOBIN` is not used. For [another platform](#build-for-another-platform), the
+  `GOPATH` of the build is in that directory too, but your module cache and Go's checksum database files
+  stay in use. It sets these variables:
     - `GOOS=linux`
-    - `GOARCH` set to the architecture of this host
+    - `GOARCH` set to the architecture of this host, or to that of `--platform`
     - `CGO_ENABLED=0` (`1` with `--cgo`)
     - `GOFLAGS=-trimpath -mod=readonly`
     - `GOTOOLCHAIN=local`
@@ -144,7 +172,8 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
       differs from what `--cgo` sets
 
     If you set `GOTOOLCHAIN` or `CGO_ENABLED` with `go env -w`, scratchsmith overrides them with
-    no warning.
+    no warning. With `--platform` for another architecture, a `GOARCH` that names this host's gets no
+    warning either.
     Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
 
 - **Settings it keeps.** The rest of your environment applies, but a build with `--cgo-confine`
@@ -300,7 +329,8 @@ through Go's own resolver.
 
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
-  stages another root's libraries: the pair exits `2`.
+  stages another root's libraries: the pair exits `2`. It cannot build
+  [for another platform](#build-for-another-platform) either.
 - **`$ORIGIN` is `/usr/local/bin`.** A search path that the module sets is read from the program's
   place in the image, not from the temporary directory of the build. So `$ORIGIN/../lib` is
   `/usr/local/lib` on this host.
@@ -332,6 +362,7 @@ through Go's own resolver.
     - It does not get your Go settings for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`,
       `GOINSECURE`, `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), or your `GOENV`, `GOCACHE`,
       `GOCACHEPROG`, `GOTMPDIR` and `TMPDIR`.
+    - A build for [another platform](#build-for-another-platform) does not get your `GOPATH` either.
     - If your compiler runs through ccache, ccache is off.
 
     With `--verbose`, the pack names each variable of yours that the build does not get, or gets
@@ -405,7 +436,9 @@ scratchsmith pack --config scratchsmith.toml --profile arm64
 ```
 
 A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
-keys. So does `--asset-bundle` or `--asset-attestation` for those two keys. `--asset` with a file that is no archive also drops the table's `asset-member`.
+keys. So does `--asset-bundle` or `--asset-attestation` for those two keys, and `--asset-attestation`
+also drops the table's `asset-certificate-github-workflow-repository`. `--asset` with a file that is no
+archive also drops the table's `asset-member`.
 
 ### Check who signed the file
 
@@ -430,12 +463,14 @@ scratchsmith pack github sigstore/gitsign@v0.18.0 \
   cosign was built with a release of Go from 1.26.0 on. Any other cosign, or none, exits `2`, because an older Go
   [may get the case of the letter wrong](verifying.md#cosign-and-the-case-of-a-letter-in-a-pattern).
 - `--asset-certificate-oidc-issuer` is the issuer that the signer's certificate must name.
+- `--asset-certificate-github-workflow-repository` (from 2.11) is optional. It names
+  [the repository that the signature must come from](#the-repository-of-a-signature).
 - `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
   `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`).
 
-These three go together, and `--sha256` is still required. If one is missing, the pack exits `2`. If the
-check fails or cannot run, it exits `1`, and nothing is unpacked or packed. The one exception is a pattern that
-needs a cosign built with a newer Go, as above: without such a cosign, it exits `2`.
+The identity, the issuer and the bundle go together, and `--sha256` is still required. If one is missing, the
+pack exits `2`. If the check fails or cannot run, it exits `1`, and nothing is unpacked or packed. The one
+exception is a pattern that needs a cosign built with a newer Go, as above: without such a cosign, it exits `2`.
 
 The signature must be of the `--asset` file itself. A signature of a checksum file, an attestation, and the
 older bundle form of cosign 2 all exit `1`. For an attestation from GitHub, see
@@ -445,7 +480,39 @@ The check proves who signed these bytes, not who built them or that they are saf
 [JSON report](reference.md#the-pack-json-report) shows it too.
 
 The `COSIGN_*` variables that would replace the signer, the certificate, the signature or the key do not
-apply. Those for cosign's trusted roots and its transparency log do.
+apply. Those for cosign's trusted roots and its transparency log do, and so does
+[the one for the repository](#the-repository-of-a-signature).
+
+#### The repository of a signature
+
+A signature from GitHub Actions names the workflow file, which is the identity, and also the repository whose
+workflow run made it. A reusable workflow can be shared: other repositories call it. The identity then has the
+file of the shared workflow, whichever repository calls it. So for a shared workflow, the identity proves that
+this workflow signed the file, but not for which repository.
+
+From 2.11, add the repository to the command above to have cosign check it too:
+
+```sh
+  --asset-certificate-github-workflow-repository sigstore/gitsign
+```
+
+- A signature from another repository, or one that names no repository, exits `1`.
+- Write the name as GitHub shows it, because cosign compares upper and lower case. A file that was signed before
+  its repository got a new name needs the old one.
+- A value that is not `OWNER/REPO` exits `2`. So does the option with `--asset-attestation`, which always
+  checks the repository of the source.
+
+Without the option, if the issuer is that of GitHub Actions, cosign first checks the repository of the release.
+If it cannot confirm that one but the rest of the check passes, the pack goes on with a warning, and
+`--verbose` shows why.
+[3.0 refuses the file](deprecations.md#asset-bundle-other-repository).
+
+2.8 to 2.10 do not have the option. There, set cosign's own variable for the same check. 2.11 reads it too, if
+you do not pass the option:
+
+```sh
+export COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY=sigstore/gitsign
+```
 
 ### Check GitHub's attestation of the file
 
@@ -502,7 +569,7 @@ The pack exits `1`, and nothing is packed, if:
 - The check cannot run, for example because cosign is missing. The one exception is a pattern that needs a cosign
   built with a newer Go, as for [a signature file](#check-who-signed-the-file): without such a cosign, it exits `2`.
 
-It never goes on with a signature file instead. `--asset-attestation` with `--asset-bundle`, or without an identity,
-exits `2`. scratchsmith reads the 30 newest attestations, and one good one is enough. One that is too large, or that it
-cannot download, does not stop the check of the others. cosign gets 10 minutes for all
-of them together. The same `COSIGN_*` variables as above do not apply, and `COSIGN_CHECK_CLAIMS` does not either.
+It never goes on with a signature file instead. `--asset-attestation` with `--asset-bundle` or
+`--asset-certificate-github-workflow-repository`, or without an identity, exits `2`. scratchsmith
+reads the 30 newest attestations, and one good one is enough. One that is too large, or that it cannot download,
+does not stop the check of the others. cosign gets 10 minutes for all of them together. The same `COSIGN_*` variables as above do not apply, and `COSIGN_CHECK_CLAIMS` does not either.

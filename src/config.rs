@@ -148,6 +148,9 @@ pub struct Fetch {
     /// The source spec, such as `github.com/owner/repo/cmd/tool@v1.2.3` for `go` and
     /// `owner/repo@v1.2.3` for `github`.
     pub source: String,
+    /// The platform to build for, `linux/amd64` or `linux/arm64` (`--platform`). Default: this
+    /// host's. `go` only. A string, so that a wrong value is a usage error and not a broken file.
+    pub platform: Option<String>,
     /// Build with cgo on (`--cgo`). `go` only.
     #[serde(default)]
     pub cgo: bool,
@@ -176,6 +179,10 @@ pub struct Fetch {
     /// The issuer of the signer's certificate (`--asset-certificate-oidc-issuer`). `github` only.
     #[serde(rename = "asset-certificate-oidc-issuer")]
     pub asset_certificate_oidc_issuer: Option<String>,
+    /// The GitHub repository whose workflow run made the signature in `asset-bundle`
+    /// (`--asset-certificate-github-workflow-repository`). `github` only.
+    #[serde(rename = "asset-certificate-github-workflow-repository")]
+    pub asset_certificate_github_workflow_repository: Option<String>,
     /// The release file that holds the signature (`--asset-bundle`). `github` only.
     #[serde(rename = "asset-bundle")]
     pub asset_bundle: Option<String>,

@@ -138,6 +138,7 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
   not compare the whole list.
 - `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them. With
   `"github-attestation"`, it names the signer of the attestation, which is the workflow that attested the file.
+  It does not have the repository of `--asset-certificate-github-workflow-repository`.
 - `confinement` has `landlock`, the version of
   [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as `6`, and `extra_read`, the
   real paths of the `--cgo-confine-read` folders.
@@ -530,7 +531,9 @@ Landlock, a `strip` for another architecture or a compiler that `CC` names.
 syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
 10 minutes (1 minute for the question for [its Go version](pack-go.md#check-who-signed-the-file)), and
 ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
-error that names the tool and the limit. For the files of
+error that names the tool and the limit. For `pack github` with `--asset-bundle`, cosign can run twice to check
+[the repository of the signature](pack-go.md#the-repository-of-a-signature), and each run has the whole limit.
+For the files of
 [a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,
 `cosign verify-attestation`, `cosign verify-blob` and `cosign verify-blob-attestation`), the stop also ends every process in the tool's

@@ -16,6 +16,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `binary` | *(positional arg)* | The ELF binary to pack. |
 | `fetch.ecosystem` | *(first of two positional args)* | Where to get the program instead of packing a file: [`go`](pack-go.md#fetch-and-pack-a-go-module) or [`github`](pack-go.md#fetch-and-pack-a-github-release-file). Needs `fetch.source`, and does not go with `binary`. See [The `[fetch]` table](#the-fetch-table). |
 | `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](pack-go.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](pack-go.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. For `go`, name only a module you trust, with cgo on or off. |
+| `fetch.platform` | `--platform` | For `go`, from 2.11: build for `linux/amd64` or `linux/arm64`. Default: the platform of the host. Another platform than the host's does not go with `fetch.cgo`. See [Go and GitHub sources](pack-go.md#build-for-another-platform). |
 | `fetch.cgo` | `--cgo` | For `go`: build the program with cgo on. Set it only for code you trust. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
 | `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the build with Landlock. Up to 2.10, this needs `fetch.cgo`. See [Go and GitHub sources](pack-go.md#confine-the-build). |
 | `fetch.cgo-confine-read` | `--cgo-confine-read` | For `go`: folders that the confined build can read too (list). See [Go and GitHub sources](pack-go.md#a-compiler-outside-the-system-folders). |
@@ -25,6 +26,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `fetch.asset-certificate-identity` | `--asset-certificate-identity` | For `github`: the exact identity that must have signed the file. Needs `cosign`, and `fetch.asset-bundle` with `fetch.asset-certificate-oidc-issuer`, or `fetch.asset-attestation`. See [Check who signed the file](pack-go.md#check-who-signed-the-file). |
 | `fetch.asset-certificate-identity-regexp` | `--asset-certificate-identity-regexp` | For `github`: a pattern for that identity instead, which starts with `^`. |
 | `fetch.asset-certificate-oidc-issuer` | `--asset-certificate-oidc-issuer` | For `github`: the issuer that the signer's certificate must name. Default with `fetch.asset-attestation`: that of GitHub Actions. |
+| `fetch.asset-certificate-github-workflow-repository` | `--asset-certificate-github-workflow-repository` | For `github`, with `fetch.asset-bundle`: the GitHub repository that the signature must come from, as `OWNER/REPO`. See [The repository of a signature](pack-go.md#the-repository-of-a-signature). |
 | `fetch.asset-bundle` | `--asset-bundle` | For `github`: the exact name of the release file that holds the signature. |
 | `fetch.asset-attestation` | `--asset-attestation` | For `github`: check GitHub's attestation of the file in place of `fetch.asset-bundle`. The repository must be public when the file is built. See [Check GitHub's attestation of the file](pack-go.md#check-githubs-attestation-of-the-file). |
 | `entrypoint` | `--entrypoint` | Image `ENTRYPOINT`. Default: the packed binary's real path, after symlinks. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
@@ -141,6 +143,7 @@ push = "ghcr.io/you/tool:1.4.2"
 [fetch]
 ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
+# platform = "linux/arm64"      # build for this platform, with cgo off
 # cgo = true                    # build with cgo on: a dynamic program on the host's libc
 # cgo-confine = true            # confine the build, with or without cgo (Linux 6.7 or later)
 # cgo-confine-read = ["/opt/llvm"]  # let it read this folder too
@@ -150,6 +153,7 @@ A source on the command line replaces the whole `[fetch]` table. If the table se
 still want it, pass `--cgo`, and `--cgo-confine` to confine the build, with each `--cgo-confine-read`
 folder. Without `--cgo-confine`, the build is not confined, and the pack warns if the table sets
 `cgo-confine`. With `--cgo-confine` but no `--cgo`, cgo is off, and the pack warns if the table sets `cgo`.
+If the table sets `platform`, pass `--platform` too, or the build is for the host, with no warning.
 
 ## Pack a service
 

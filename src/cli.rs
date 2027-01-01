@@ -6,6 +6,7 @@ use crate::display::{escape_if_line_breaking, printable};
 use crate::fetch::github::{NamedIn, Request};
 use crate::fetch::{Cgo, Ecosystem};
 use crate::packages::PackagesConfine;
+use crate::platform::Platform;
 use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -17,14 +18,22 @@ pub use crate::error::{is_usage, usage, UsageError};
 /// What a pack packs: a file, or a program to build or download first.
 enum Target {
     Path(PathBuf),
-    /// With the folders that a confined build can read too, or `None` for a build that is not confined.
-    Fetch(crate::fetch::SourceSpec, Cgo, Option<Vec<Folder>>),
+    /// With the `GOARCH` of `--platform`, and the folders that a confined build can read too, or `None`
+    /// for a build that is not confined.
+    Fetch(
+        crate::fetch::SourceSpec,
+        Option<&'static str>,
+        Cgo,
+        Option<Vec<Folder>>,
+    ),
     /// With what an error of a later check starts with: where the config sets the source, or nothing.
     Github(Box<Request>, String),
 }
 
-// The flags that belong to one ecosystem: the cgo flags to `go`, the others to `github`.
+// The flags that belong to one ecosystem: `--platform` and the cgo flags to `go`, the others to
+// `github`.
 struct SourceFlags {
+    platform: Option<Platform>,
     cgo: CgoFlags,
     github: crate::fetch::github::Options,
 }
@@ -34,6 +43,13 @@ impl SourceFlags {
     fn refuse_foreign(&self, ecosystem: Option<Ecosystem>, what: &str) -> Result<()> {
         if ecosystem != Some(Ecosystem::Go) {
             self.cgo.refuse(what)?;
+            if self.platform.is_some() {
+                bail!(UsageError(format!(
+                    "--platform names what to build a Go program for, and {what}. Drop --platform, \
+                     because the file is for one platform already, or build from the module: pack go \
+                     <package>@<version> --platform <OS/ARCH>"
+                )));
+            }
         }
         if !self.github.is_empty() && ecosystem != Some(Ecosystem::Github) {
             bail!(UsageError(format!(
@@ -115,6 +131,13 @@ impl CgoFlags {
     }
 }
 
+// The `GOARCH` of a `--platform` or `[fetch] platform`.
+fn goarch(platform: &Platform, cgo: Cgo) -> Result<&'static str> {
+    let goarch = crate::fetch::goarch(platform).map_err(UsageError)?;
+    crate::fetch::check_cgo_platform(cgo, goarch, crate::image::host_architecture())?;
+    Ok(goarch)
+}
+
 // Pick the pack target. A path on the command line wins over the config, and so does a source;
 // with neither, the config's `binary` or `[fetch]`, which cannot both be set. One positional
 // is always a path, so `pack go` still packs a file named `go`.
@@ -180,7 +203,9 @@ fn pack_target(
                             at()
                         ));
                     }
-                    Ok(Target::Fetch(spec, cgo, confine))
+                    let platform = flags.platform.as_ref();
+                    let goarch = platform.map(|p| goarch(p, cgo)).transpose()?;
+                    Ok(Target::Fetch(spec, goarch, cgo, confine))
                 }
                 Ecosystem::Github => {
                     let request = Request::new(&spec, flags.github, NamedIn::CommandLine);
@@ -233,6 +258,7 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
         certificate_identity: fetch.asset_certificate_identity,
         certificate_identity_regexp: fetch.asset_certificate_identity_regexp,
         certificate_oidc_issuer: fetch.asset_certificate_oidc_issuer,
+        certificate_github_workflow_repository: fetch.asset_certificate_github_workflow_repository,
         bundle: fetch.asset_bundle,
         attestation: fetch.asset_attestation,
     };
@@ -261,13 +287,22 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
                 read: flags.cgo.read.or_base(fetch.cgo_confine_read),
             };
             let (cgo, confine) = cgo.build(false)?;
-            Ok(Target::Fetch(spec, cgo, confine))
+            let in_file = |e| UsageError(format!("`[fetch] platform` in {at}: {e}"));
+            let key = fetch.platform.map(|p| p.parse::<Platform>());
+            let key = key.transpose().map_err(in_file)?;
+            if let Some(key) = &key {
+                crate::fetch::goarch(key).map_err(in_file)?;
+            }
+            let platform = flags.platform.or(key);
+            let goarch = platform.map(|p| goarch(&p, cgo)).transpose()?;
+            Ok(Target::Fetch(spec, goarch, cgo, confine))
         }
         Ecosystem::Github => {
-            if fetch.cgo || fetch.cgo_confine || !fetch.cgo_confine_read.is_empty() {
+            let cgo = fetch.cgo || fetch.cgo_confine || !fetch.cgo_confine_read.is_empty();
+            if cgo || fetch.platform.is_some() {
                 bail!(UsageError(format!(
-                    "{this}, and `cgo`, `cgo-confine` and `cgo-confine-read` are for `go`. \
-                     Remove them"
+                    "{this}, and `platform`, `cgo`, `cgo-confine` and `cgo-confine-read` are for \
+                     `go`. Remove them"
                 )));
             }
             let options = flags.github.or(keys);
@@ -332,8 +367,8 @@ pub struct Cli {
     pub completions: Option<Shell>,
     /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
     /// check of a push, a stored registry login that is not used, a refused registry token that was
-    /// replaced, and the environment variables that a --cgo-confine build does not get, or gets
-    /// with another value.
+    /// replaced, the environment variables that a --cgo-confine build does not get, or gets with
+    /// another value, and why cosign did not confirm the repository of a signature (pack github).
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]
@@ -530,6 +565,10 @@ pub struct PackArgs {
     /// `[hooks]`.
     #[arg(long, conflicts_with_all = ["push", "no_build"])]
     pub watch: bool,
+    /// Build the Go program for this platform: linux/amd64 or linux/arm64 (pack go or `[fetch]`
+    /// only). Default: this host's. Another platform than the host's does not go with --cgo.
+    #[arg(long, value_name = "OS/ARCH")]
+    pub platform: Option<Platform>,
     /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot).
     /// Needs the C compiler Go uses, and gives a dynamic binary linked against this host's
     /// libc, packed with its libraries. The module's C code can copy any file you can read
@@ -573,6 +612,12 @@ pub struct PackArgs {
     /// `https://token.actions.githubusercontent.com`.
     #[arg(long, value_name = "URL")]
     pub asset_certificate_oidc_issuer: Option<String>,
+    /// With --asset-bundle: the GitHub repository whose workflow run must have made the signature, in
+    /// the upper and lower case of GitHub. The identity of a reusable workflow is the same for each
+    /// repository that calls it. If the issuer is that of GitHub Actions, 3.0 will
+    /// check the repository of the source by default.
+    #[arg(long, value_name = "OWNER/REPO")]
+    pub asset_certificate_github_workflow_repository: Option<String>,
     /// The file of the same release that holds the signature of the --asset file, by its exact
     /// name: a Sigstore bundle, as `cosign sign-blob --bundle` writes it.
     #[arg(long, value_name = "NAME")]
@@ -672,7 +717,7 @@ pub enum Command {
         /// e.g. `linux/arm64`. Without it, the first image is unpacked, with a warning when
         /// there are several. An archive whose first entry is an image index needs it.
         #[arg(long, value_name = "OS/ARCH[/VARIANT]")]
-        platform: Option<crate::platform::Platform>,
+        platform: Option<Platform>,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -1057,6 +1102,7 @@ fn resolve_target(
         args.binary.take(),
         args.source.take(),
         SourceFlags {
+            platform: args.platform.take(),
             cgo: CgoFlags {
                 cgo: args.cgo,
                 confine: args.cgo_confine,
@@ -1069,6 +1115,9 @@ fn resolve_target(
                 certificate_identity: args.asset_certificate_identity.take(),
                 certificate_identity_regexp: args.asset_certificate_identity_regexp.take(),
                 certificate_oidc_issuer: args.asset_certificate_oidc_issuer.take(),
+                certificate_github_workflow_repository: args
+                    .asset_certificate_github_workflow_repository
+                    .take(),
                 bundle: args.asset_bundle.take(),
                 attestation: args.asset_attestation,
             },
@@ -1078,7 +1127,7 @@ fn resolve_target(
         trace.config.as_deref(),
         trace.profile.as_deref(),
     )?;
-    if matches!(target, Target::Fetch(_, Cgo::On, _))
+    if matches!(target, Target::Fetch(_, _, Cgo::On, _))
         && (args.sysroot.is_some() || file.sysroot.is_some())
     {
         bail!(UsageError(
@@ -1548,8 +1597,8 @@ fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
     // The checks that read the binary or files under the --sysroot root come after the build.
     let (binary, _fetched) = match target {
         Target::Path(path) => (path, None),
-        Target::Fetch(spec, cgo, confine) => {
-            let fetched = crate::fetch::fetch_go(&spec, cgo, confine.as_deref())?;
+        Target::Fetch(spec, goarch, cgo, confine) => {
+            let fetched = crate::fetch::fetch_go(&spec, goarch, cgo, confine.as_deref())?;
             opts.apply_fetched(&fetched);
             (fetched.binary.clone(), Some(fetched))
         }

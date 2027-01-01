@@ -310,6 +310,9 @@ name what to install:
   `qemu-user-binfmt` packages register) cannot start in it. With none, the smoke run fails
   with exit code `1` and names the platform.
 
+With cgo off, `pack go` builds a static program, so it needs no root:
+[`--platform`](pack-go.md#build-for-another-platform) names the other architecture.
+
 To make a root of another architecture from a distro image, see
 [A root from a distro image](#a-root-from-a-distro-image).
 
@@ -360,6 +363,16 @@ scratchsmith index ghcr.io/you/app:1.0 \
 With an arm64 root, `--sysroot` packs a dynamic arm64 glibc binary on an amd64 host, and the other
 way round, so one runner can pack both halves of an index. See
 [Pack for another architecture](#pack-for-another-architecture).
+
+For a published Go program, one runner can also build both halves, with
+[`pack go --platform`](pack-go.md#build-for-another-platform) (from 2.11). Push each to a tag of its own, because
+a second push to the same tag replaces the first:
+
+```sh
+scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --platform linux/amd64 --push ghcr.io/you/tool:1.4.2-amd64
+scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --platform linux/arm64 --push ghcr.io/you/tool:1.4.2-arm64
+scratchsmith index ghcr.io/you/tool:1.4.2 ghcr.io/you/tool:1.4.2-amd64 ghcr.io/you/tool:1.4.2-arm64
+```
 
 Each source's platform is read from its own image configuration. Nothing is rebuilt, and no
 cross-arch resolution happens. The sources must already be pushed, and must live in the

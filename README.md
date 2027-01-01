@@ -126,7 +126,7 @@ Open the table for each capability and its flag.
 | Capability | Flag or command |
 |---|---|
 | Pack a dynamic glibc program, a musl one (x86_64 and arm64), or a static one | `pack` |
-| Build and pack a published Go package, at an exact version | `pack go`, with cgo: `--cgo` |
+| Build and pack a published Go package, at an exact version | `pack go`, with cgo: `--cgo`, for arm64 on amd64 or the other way round: `--platform` |
 | Download, check and pack a GitHub release file | `pack github` with `--asset` and `--sha256` |
 | Load into Docker, podman or nerdctl | the default, `--runtime` |
 | Push to a registry, with no daemon | `--push` |
