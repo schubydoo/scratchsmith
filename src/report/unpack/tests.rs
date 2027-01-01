@@ -26,6 +26,7 @@ fn unpack_report_schema_is_stable() {
             root_id: None,
         }],
         file_capabilities_complete: true,
+        whiteouts_ambiguous: false,
         warnings: vec!["not in the JSON".into()],
     };
     let json = serde_json::to_value(&report).unwrap();
@@ -39,7 +40,8 @@ fn unpack_report_schema_is_stable() {
             "layers",
             "privileged_paths",
             "source",
-            "stripped_setid"
+            "stripped_setid",
+            "whiteouts_ambiguous"
         ]
     );
     assert_eq!(
@@ -78,6 +80,7 @@ fn the_text_counts_entries() {
             privileged_paths: vec![],
             file_capabilities: vec![],
             file_capabilities_complete: true,
+            whiteouts_ambiguous: false,
             warnings: vec![],
         };
         report.to_text()

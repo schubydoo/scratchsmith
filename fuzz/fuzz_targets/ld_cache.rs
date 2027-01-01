@@ -108,7 +108,12 @@ impl Content {
                 let soname = soname.filter(|name| name.len() <= 300 && !name.contains(&0));
                 let soname = soname.as_deref().map(|name| (DT_SONAME, name));
                 let soname: Vec<_> = soname.into_iter().collect();
-                elf::dynamic(*wide, machine, None, &soname, &[])
+                let abi = elf::Abi {
+                    wide: *wide,
+                    machine,
+                    ..elf::Abi::default()
+                };
+                elf::dynamic(abi, None, &soname, &[])
             }
             Content::Elf(rest) => {
                 [b"\x7fELF\x02\x01\x01", &rest[..rest.len().min(1 << 16)]].concat()
@@ -671,8 +676,12 @@ fn check(tree: &Tree) -> Option<Vec<u8>> {
     }
     for n in tree.numbers.iter().take(48) {
         let at = root.join(DIRS[0]).join(format!("libn{n}.so"));
-        let machine = if tree.aarch64 { AARCH64 } else { X86_64 };
-        let _ = std::fs::write(at, elf::dynamic(true, machine, None, &[], &[]));
+        let abi = elf::Abi {
+            wide: true,
+            machine: if tree.aarch64 { AARCH64 } else { X86_64 },
+            ..elf::Abi::default()
+        };
+        let _ = std::fs::write(at, elf::dynamic(abi, None, &[], &[]));
     }
     let mut links = Vec::new();
     for link in tree.links.iter().take(16) {

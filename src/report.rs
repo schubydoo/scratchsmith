@@ -10,7 +10,9 @@ mod size;
 mod unpack;
 mod verify;
 
-pub use self::diff::{DiffFile, DiffList, DiffMode, DiffReport, EscapedPath};
+pub use self::diff::{
+    DiffFile, DiffList, DiffMode, DiffReport, DiffSpecial, EscapedPath, SpecialFile, SpecialKind,
+};
 pub use self::graph::{DepGraphReport, DepNode};
 pub use self::index::{IndexManifest, IndexReport};
 pub use self::lint::LintReport;

@@ -24,7 +24,8 @@ report. With exit `1`, it depends on the command:
 - A failed gate exits `1`, the same as an error. For `lint`, `diff` and `graph`, standard output tells
   them apart. For `pack` and `verify`, only the text on standard error does, and that text can change
   in any release. [Security gates in CI](check-image.md#security-gates-in-ci) lists the gates.
-- Without `--exit-code`, `diff` exits `0` when the directories differ.
+- Without `--exit-code`, `diff` exits `0` when the directories differ. With it, `diff` also exits `0`
+  if only FIFOs, sockets or devices differ, [until 3.0](deprecations.md#diff-special-files).
 - `pack --sign` and `index --sign` can fail after the push. The image or index is then in the registry,
   and no report is printed. The error says that it is not signed, or that only the SBOM attestation
   is missing.
@@ -52,7 +53,8 @@ the same between releases. Four of its rules matter for a script:
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
-  (`verify`), `source.ecosystem` and `source.verified` (`pack`), and `field` in `escaped_paths` (`diff`).
+  (`verify`), `source.ecosystem` and `source.verified` (`pack`), and `field` in `escaped_paths` and `kind` in
+  `special_files` (`diff`).
 - A new value of a flag, such as a new `--fail-on` gate, can appear in the report, as in `violations`, but only
   if you use that value.
 
