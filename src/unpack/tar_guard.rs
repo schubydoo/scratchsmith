@@ -7,8 +7,8 @@ use std::io::Read;
 use std::rc::Rc;
 
 // What stands before an entry's data, as stored, for a caller that reads it as Go does
-// (`headers::read_as_go`, `headers::go_owner`). tar hands out neither a long name's own bytes nor
-// a PAX header's.
+// (`headers::read_as_go`, `headers::go_owner`, `headers::read_two_ways`). tar hands out neither a long
+// name's own bytes nor a PAX header's.
 #[derive(Default)]
 pub(super) struct Described {
     // The body of the GNU long name before the entry.

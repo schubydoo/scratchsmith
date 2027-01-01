@@ -344,6 +344,8 @@ impl Extra {
     fn name(self, near: &Near) -> String {
         if self.what() != What::Marker {
             return match self.form() {
+                // The image root, as the AWS Lambda base images store it.
+                15 if self.what() == What::Dir => String::new(),
                 0..=7 => path_of(self.at),
                 _ => format!("{}/{}", near.folder, one(&["a", "b", "d", "f"], self.at)),
             };
@@ -450,7 +452,9 @@ impl Extra {
         match what {
             What::File => near.file.clone_from(&name),
             // Not a long one, so that each name fits the field of the header.
-            What::Dir | What::Symlink if name.len() < 45 => near.folder.clone_from(&name),
+            What::Dir | What::Symlink if (1..45).contains(&name.len()) => {
+                near.folder.clone_from(&name);
+            }
             _ => {}
         }
         // unpack reads each entry whose name is a marker's as one, whatever its type.
@@ -962,7 +966,7 @@ fn put_long_name(ar: &mut tar::Builder<Vec<u8>>, name: &str) {
 fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) -> Built {
     let mut ar = tar::Builder::new(Vec::new());
     let (mut extracted, mut sparse, mut odd, mut attribute) = (0, false, false, false);
-    let mut refused_type = false;
+    let (mut refused_type, mut rooted) = (false, false);
     let (mut placed, mut deep) = (Some(Vec::new()), None);
     let mut put_extras = |ar: &mut tar::Builder<Vec<u8>>,
                           lead: bool,
@@ -974,6 +978,11 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
             odd |= meant.refused;
             attribute |= meant.attribute;
             refused_type |= meant.refused_type;
+            if matches!(&meant.placed, Some((name, _)) if name.is_empty()) {
+                // unpack must refuse a second one.
+                odd |= rooted;
+                rooted = true;
+            }
             match (placed.as_mut(), meant.placed) {
                 (Some(placed), Some(entry)) => placed.push(entry),
                 _ => *placed = None,
@@ -1149,6 +1158,10 @@ fn with_layer(mut tree: Tree, placed: Vec<(String, Node)>) -> Option<Tree> {
     for file in markers.iter().filter_map(|(_, file)| file.as_ref()) {
         take_out(&mut tree, file, false);
     }
+    // The root is there.
+    let entries = entries
+        .into_iter()
+        .filter(|(path, _)| path != Path::new(""));
     for (path, node) in entries {
         if !make_dirs(&mut tree, path.parent()?, false) {
             return None;
@@ -1645,6 +1658,8 @@ fn build_archive(spec: &Spec, host: &str) -> (Vec<u8>, Expect) {
     if spec.include_dir_entry {
         let mut h = header(0, tar::EntryType::Directory);
         h.set_cksum();
+        // The root of the archive, with no name.
+        let _ = ar.append(&h, &b""[..]);
         let _ = ar.append_data(&mut h, "blobs/sha256/", &b""[..]);
     }
     for (name, data) in &blobs {
@@ -2646,6 +2661,27 @@ fn layers_that_unpack() {
     refused_types_unpack();
     a_whiteout_beneath_another_one_unpacks();
     capabilities_across_layers_match();
+    a_root_with_no_name_unpacks();
+}
+
+// The image root as a closed folder with no name, before a file. A second one refuses the layer. `run`
+// compares the files.
+fn a_root_with_no_name_unpacks() {
+    let extra = |what, how| Extra {
+        what,
+        at: 0,
+        to: 0,
+        how,
+    };
+    let (root, file) = (extra(1, 0x2f), extra(0, 0));
+    assert!(root.what() == What::Dir);
+    let spec = only(vec![root, file]);
+    let (_, expect) = build_archive(&spec, "/host");
+    assert_eq!(expect.tree.map(|tree| tree.len()), Some(1));
+    assert_eq!(run(&spec).expect("the target's own files"), Ok(2));
+    let twice = run(&only(vec![root, file, root])).expect("the target's own files");
+    let err = twice.expect_err("two entries for the root");
+    assert!(err.contains("two entries for the image root"), "{err}");
 }
 
 // Without this, an `unpack` that refuses every extra would pass, and a short run could miss the links

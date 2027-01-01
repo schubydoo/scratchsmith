@@ -1215,7 +1215,7 @@ impl Extraction<'_> {
         applied: &mut Applied,
     ) -> Result<()> {
         let rel = entry_rel(path)?;
-        // Only `/` or `.`: that names `dest` itself, which tar leaves alone.
+        // Only `/` or `.`, or no name: that is `dest` itself, which tar leaves alone.
         let Some(name) = rel.file_name().map(OsStr::to_os_string) else {
             return Ok(());
         };

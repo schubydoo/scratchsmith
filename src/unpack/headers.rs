@@ -25,7 +25,13 @@ use std::path::PathBuf;
 //   directory, as old BSD tar did, but Go writes the file and its content. Under the legacy
 //   `\0` type flag Go makes a directory instead and reads any data as further entries, and
 //   extraction here would not keep a lower layer's directory there, so that is refused too.
-pub(super) fn read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>, place: &str) -> Result<bool> {
+//
+// `read` holds the bytes before the entry.
+pub(super) fn read_two_ways<R: Read>(
+    e: &mut tar::Entry<'_, R>,
+    read: &Described,
+    place: &str,
+) -> Result<bool> {
     let header = e.header();
     let kind = header.entry_type();
     let name = || shown(String::from_utf8_lossy(&e.path_bytes()), SHOWN_MAX);
@@ -73,7 +79,8 @@ pub(super) fn read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>, place: &str) -> 
         );
     }
     let shown_name = name();
-    pax_read_two_ways(e).with_context(|| format!("refusing entry {shown_name} in {place}"))?;
+    pax_read_two_ways(e, read)
+        .with_context(|| format!("refusing entry {shown_name} in {place}"))?;
     Ok(false)
 }
 
@@ -248,7 +255,7 @@ fn chowned_id(id: i64) -> Option<u32> {
 // first of a repeated `path`, `linkpath` or `size`, Go the last; tar uses an empty value, Go keeps
 // the header's; tar skips a `size` that does not parse, Go fails. An empty GNU long name or link
 // leaves tar with no name, where Go keeps the header's.
-fn pax_read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<()> {
+fn pax_read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>, read: &Described) -> Result<()> {
     let header_size = e.header().entry_size().map_err(escape_tar_err)?;
     if let Some(exts) = e.pax_extensions().map_err(escape_tar_err)? {
         let mut seen: Vec<&[u8]> = Vec::new();
@@ -281,14 +288,19 @@ fn pax_read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<()> {
             }
         }
     }
-    // Only an empty GNU long name leaves tar with an empty name here: an empty PAX `path`
-    // failed above, and a header named `.` or `/` reads as itself. Go ignores the long name and
-    // keeps the name it read before, the PAX `path` or the header's, so every empty name is
-    // refused, `.` and `/` included: tar would skip that entry as the image root.
-    if e.path_bytes().is_empty() {
-        bail!("its name is empty, where container runtimes read the tar header's name");
-    }
     let kind = e.header().entry_type();
+    // An empty PAX `path` failed above, so an empty name is a GNU long name's or the header's. Go
+    // ignores the long name and keeps the PAX `path` or the header's name, which can be another.
+    // Without one, a directory is the image root, as `./` is: the AWS Lambda base images have such
+    // entries (TASK-1184). We know of no tool that gives anything else an empty name.
+    if e.path_bytes().is_empty() {
+        if read.long_name.is_some() {
+            bail!("its name is empty, where container runtimes read the tar header's name");
+        }
+        if !kind.is_dir() {
+            bail!("its name is empty, but it is not a directory");
+        }
+    }
     if (kind.is_symlink() || kind.is_hard_link())
         && e.link_name_bytes().is_some_and(|l| l.is_empty())
     {

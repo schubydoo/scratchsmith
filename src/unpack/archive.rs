@@ -55,7 +55,7 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
     let mut links = Links::default();
     for entry in ar.entries().context("reading OCI archive")? {
         let mut e = entry.map_err(escape_tar_err)?;
-        if read_two_ways(&mut e, "the OCI archive")? {
+        if read_two_ways(&mut e, &described.borrow(), "the OCI archive")? {
             continue;
         }
         // The name that `docker load` reads, which can differ from tar's: a PAX value may hold a
