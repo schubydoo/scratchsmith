@@ -4,7 +4,7 @@
 //! Signing/attestation act on a registry image reference (cosign works by digest in a
 //! registry), so `pack --push --sign` runs them against the digest the push returns.
 //! SBOM runs against the staged rootfs and is usable on its own. `pack github` has cosign check
-//! the signature of a release file.
+//! the signature or the GitHub attestation of a release file.
 
 use crate::error::{tool_failed, ToolFailed, ToolMissing};
 use anyhow::{anyhow, bail, Context, Result};
@@ -120,15 +120,14 @@ pub fn check_cosign_to_verify() -> Result<()> {
     cosign_runs().context("verify needs cosign")
 }
 
-/// Check that cosign runs, before `pack github` downloads a file whose signature it must check.
+/// Check that cosign runs, before `pack github` downloads a file whose signer it must check.
 ///
 /// # Errors
 ///
 /// As [`check_cosign`].
 pub fn check_cosign_to_verify_a_file() -> Result<()> {
-    cosign_runs().context(
-        "the check of the release file's signature needs cosign, so nothing was downloaded",
-    )
+    cosign_runs()
+        .context("the check of the release file's signer needs cosign, so nothing was downloaded")
 }
 
 fn cosign_runs() -> Result<()> {

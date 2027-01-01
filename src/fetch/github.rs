@@ -472,8 +472,8 @@ fn is_https_in(url: &Url, domain: &str) -> bool {
 ///
 /// Fails when [`Request::check_installed_cosign`] did not pass yet for a pattern that needs it, when
 /// the release or the file is missing, when a limit is passed, when the hash is not the
-/// one in `request`, when the file has no signature by the signer in `request`, and when it holds
-/// no program that can be picked. Nothing stays on disk.
+/// one in `request`, when the file has no signature or GitHub attestation by the signer in
+/// `request`, and when it holds no program that can be picked. Nothing stays on disk.
 pub fn fetch(request: &Request) -> Result<Fetched> {
     fetch_from(&Server::github(), request, |key| std::env::var(key).ok())
 }

@@ -26,7 +26,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `fetch.asset-certificate-identity-regexp` | `--asset-certificate-identity-regexp` | For `github`: a pattern for that identity instead, which starts with `^`. |
 | `fetch.asset-certificate-oidc-issuer` | `--asset-certificate-oidc-issuer` | For `github`: the issuer that the signer's certificate must name. Default with `fetch.asset-attestation`: that of GitHub Actions. |
 | `fetch.asset-bundle` | `--asset-bundle` | For `github`: the exact name of the release file that holds the signature. |
-| `fetch.asset-attestation` | `--asset-attestation` | For `github`: check GitHub's attestation of the file in place of `fetch.asset-bundle`. Public repositories only. See [Check GitHub's attestation of the file](pack-go.md#check-githubs-attestation-of-the-file). |
+| `fetch.asset-attestation` | `--asset-attestation` | For `github`: check GitHub's attestation of the file in place of `fetch.asset-bundle`. The repository must be public when the file is built. See [Check GitHub's attestation of the file](pack-go.md#check-githubs-attestation-of-the-file). |
 | `entrypoint` | `--entrypoint` | Image `ENTRYPOINT`. Default: the packed binary's real path, after symlinks. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). Words after the image name in `docker run` replace this list. |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |

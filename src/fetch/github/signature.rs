@@ -219,8 +219,7 @@ impl Check {
     /// Have cosign check that one of the attestations in `found` is by the signer, from a workflow run
     /// of the release's own repository, and for a file with the SHA-256 `digest`. All runs together
     /// get `limit`.
-    // The identity is that of the workflow file, which can be in another repository than the run. So the
-    // repository is always checked too.
+    // The repository is part of the check.
     pub(super) fn run_attestations(
         &self,
         asset: &str,
@@ -247,9 +246,11 @@ impl Check {
             if started.elapsed() >= limit {
                 return Err(e).with_context(|| {
                     format!(
-                        "the attestation check of {} took longer than {} in all, so nothing was packed",
+                        "the attestation check of {} took longer than {} in all, so nothing was \
+                         packed{}",
                         quoted(asset),
-                        crate::proc::limit_text(limit)
+                        crate::proc::limit_text(limit),
+                        found.unusable
                     )
                 });
             }
@@ -259,13 +260,14 @@ impl Check {
         Err(e).with_context(|| {
             format!(
                 "the attestation check of {} failed, so nothing was packed. It needs a build \
-                 provenance attestation by {}, issued by {}, from a workflow run of {}{}. The newest \
-                 of {} failed",
+                 provenance attestation by {}, issued by {}, from a workflow run of {}{}{}. The \
+                 newest of {} failed",
                 quoted(asset),
                 escape_if_line_breaking(&self.signer.identity),
                 escape_if_line_breaking(&self.signer.issuer),
                 found.repository,
                 only_newest(found.more),
+                found.unusable,
                 found.bundles.len()
             )
         })

@@ -29,6 +29,9 @@ pub(super) struct Attestations {
     pub(super) repository: String,
     /// Each passed [`provenance_bundle`]. Newest first, and never empty.
     pub(super) bundles: Vec<Vec<u8>>,
+    /// How many cosign cannot check, and why not the newest of them, as the end of a sentence. Empty
+    /// when there is none.
+    pub(super) unusable: String,
     /// Whether GitHub has more than `PAGE`.
     pub(super) more: bool,
 }
@@ -94,30 +97,40 @@ pub(super) async fn find(
 
     let what = format!("an attestation of {asset}");
     let mut bundles = Vec::new();
-    let mut unusable = None;
+    let mut failed = Vec::new();
     for url in addresses {
-        // The address carries its own signature, and the token is for the API only.
-        let response = get(client, url, "*/*", None, None).await?;
-        let response = accepted(response, &what, Asked::Files).await?;
-        let mut packed = Vec::new();
-        save(response, &mut packed, server.bundle_max, &what).await?;
-        match provenance_bundle(&packed) {
+        let bundle = async {
+            // The address carries its own signature, and the token is for the API only.
+            let response = get(client, url, "*/*", None, None).await?;
+            let response = accepted(response, &what, Asked::Files).await?;
+            let mut packed = Vec::new();
+            save(response, &mut packed, server.bundle_max, &what).await?;
+            provenance_bundle(&packed)
+        };
+        // One good attestation is enough, so a bad one does not stop the others.
+        match bundle.await {
             Ok(bundle) => bundles.push(bundle),
-            Err(e) => unusable = unusable.or(Some(e)),
+            Err(e) => failed.push(e),
         }
     }
-    if let (Some(e), true) = (unusable, bundles.is_empty()) {
-        return Err(e).with_context(|| {
-            format!(
-                "no attestation of {asset} in {repository} can be checked, so nothing was \
-                 packed{}. The newest cannot be used",
-                only_newest(more)
-            )
-        });
+    let count = failed.len();
+    let mut unusable = String::new();
+    if let Some(e) = failed.into_iter().next() {
+        if bundles.is_empty() {
+            return Err(e).with_context(|| {
+                format!(
+                    "no attestation of {asset} in {repository} can be checked, so nothing was \
+                     packed{}. The newest cannot be used",
+                    only_newest(more)
+                )
+            });
+        }
+        unusable = format!(". {count} more cannot be used, the newest of them because {e:#}");
     }
     Ok(Attestations {
         repository,
         bundles,
+        unusable,
         more,
     })
 }
@@ -183,8 +196,9 @@ fn addresses(json: &[u8], may_read: fn(&Url) -> bool) -> Result<Vec<Url>> {
 ///
 /// Fails when `packed` is anything else, or holds more than 1 MB.
 // cosign 2.5.3 to 3.0.1 exit 0 for another type than the one in `--type`, so the type is checked here.
-// The result is written anew, so cosign cannot read another value of a key that is there twice, and no
-// key is there that only cosign knows.
+// The result is written anew, so cosign cannot read another value of a key that is there twice. A key
+// that is not known here is refused at the top level and in `dsseEnvelope` only: what
+// `verificationMaterial` holds is for cosign to check.
 pub fn provenance_bundle(packed: &[u8]) -> Result<Vec<u8>> {
     type Object = serde_json::Map<String, serde_json::Value>;
     #[derive(Deserialize)]
@@ -241,8 +255,9 @@ pub fn provenance_bundle(packed: &[u8]) -> Result<Vec<u8>> {
         .is_some_and(|entries| !entries.is_empty());
     if !logged {
         bail!(
-            "it has no entry in the public transparency log. That is so for a private repository, \
-             whose attestations scratchsmith does not support"
+            "it has no entry in the public transparency log. GitHub makes none for a \
+             repository that is private when the file is built, and scratchsmith does not support \
+             that"
         );
     }
     serde_json::to_vec(&bundle).context("writing the attestation for cosign")

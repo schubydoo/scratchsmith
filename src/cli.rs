@@ -582,7 +582,7 @@ pub struct PackArgs {
     #[arg(long, value_name = "NAME")]
     pub asset_bundle: Option<String>,
     /// In place of --asset-bundle, check GitHub's own attestation of the --asset file, for a public
-    /// repository: a workflow run of that repository, with this identity, built the file. The issuer
+    /// repository: a workflow run of that repository, with this identity, attested the file. The issuer
     /// is that of GitHub Actions, if --asset-certificate-oidc-issuer names no other.
     #[arg(long)]
     pub asset_attestation: bool,

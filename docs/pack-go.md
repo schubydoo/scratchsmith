@@ -359,9 +359,10 @@ lists a command, are refused in the same way.
 Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
 If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
-The limits are 500 MB for the file, 1 MB for [its signature file](#check-who-signed-the-file) or
-[each attestation](#check-githubs-attestation-of-the-file), 2 GB unpacked and 30 minutes for the download. The download fails sooner if a server does not accept the
-connection within 30 seconds, or then sends nothing for 60 seconds.
+The limits are 500 MB for the file, 1 MB for [its signature file](#check-who-signed-the-file), 2 GB unpacked and
+30 minutes for the download. For [GitHub's attestations](#check-githubs-attestation-of-the-file), the limit is
+1 MB for the list and 1 MB for each. The download fails sooner if a server does not accept the connection within
+30 seconds, or then sends nothing for 60 seconds.
 
 The [`[fetch]` table](configuration.md) can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a [profile](configuration.md#profiles). A profile's
@@ -454,18 +455,22 @@ scratchsmith pack github cli/cli@v2.108.0 \
 - `--asset-certificate-oidc-issuer` is optional here. The default is the issuer of GitHub Actions,
   `https://token.actions.githubusercontent.com`.
 - `--sha256` is still required. scratchsmith asks GitHub for the attestations of that hash.
+- A fine-grained `GITHUB_TOKEN` may need the permission `attestations: read`.
 
 ```sh
 gh attestation verify gh_2.108.0_linux_amd64.tar.gz --repo cli/cli --format json \
   --jq '.[].verificationResult.signature.certificate.subjectAlternativeName'
 ```
 
-**What a pass proves:** a workflow run of the repository that you named built exactly this file, with the workflow
+**What a pass proves:** a workflow run of the repository that you named attested exactly this file, with the workflow
 file and the branch or tag in the identity. scratchsmith always checks the repository of the run too.
 
 **What it does not prove:**
 
 - That the file is safe. A workflow that someone took over also makes good attestations.
+- That the workflow built the file itself. It can also attest a file that it only downloaded.
+- That the repository still has the same owner. scratchsmith compares the name, so a new owner of an old name
+  passes that part.
 - That the file was built from the release's tag. Many projects build a release from a branch, as in the
   example.
 - Which branch started the build, if the workflow is a reusable one that another workflow calls. The
@@ -475,11 +480,13 @@ The pack exits `1`, and nothing is packed, if:
 
 - GitHub has no attestation of the file, or none by that identity and issuer from that repository. An
   attestation of another kind does not count, such as one of an SBOM, or GitHub's own attestation of a release.
-- The repository is private. Its attestations are not in the public transparency log, and scratchsmith does not
-  support them.
+- The repository was private when the file was built. Such an attestation is not in the public transparency log,
+  and scratchsmith does not support it.
 - The repository had another name when the file was built. The attestation has the old name.
-- The check cannot run, for example because cosign is missing.
+- The check cannot run, for example because cosign is missing. The one exception is a pattern that needs a cosign
+  built with a newer Go, as for [a signature file](#check-who-signed-the-file): without such a cosign, it exits `2`.
 
 It never goes on with a signature file instead. `--asset-attestation` with `--asset-bundle`, or without an identity,
-exits `2`. scratchsmith reads the 30 newest attestations, and one good one is enough. cosign gets 10 minutes for all
+exits `2`. scratchsmith reads the 30 newest attestations, and one good one is enough. One that is too large, or that it
+cannot download, does not stop the check of the others. cosign gets 10 minutes for all
 of them together. The same `COSIGN_*` variables as above do not apply, and `COSIGN_CHECK_CLAIMS` does not either.

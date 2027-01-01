@@ -135,7 +135,7 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
 - `ecosystem` and `verified` are **[open to new values](#for-scripts)**. Test if `verified` has a value, and do
   not compare the whole list.
 - `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them. With
-  `"github-attestation"`, it names the signer of the attestation, which is the workflow that built the file.
+  `"github-attestation"`, it names the signer of the attestation, which is the workflow that attested the file.
 - `confinement` has `landlock`, the version of
   [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as `6`, and `extra_read`, the
   real paths of the `--cgo-confine-read` folders.
@@ -826,7 +826,7 @@ is 16 MiB.
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
-database under `--sysroot`, what syft and grype unpack or copy, the release file and its signature
+database under `--sysroot`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for
 the rootfs, a `--no-build` pack

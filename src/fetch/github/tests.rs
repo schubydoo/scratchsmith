@@ -1461,8 +1461,9 @@ fn only_a_logged_build_provenance_is_read() {
     let read = provenance_bundle(&packed(twice)).unwrap();
     assert!(!String::from_utf8(read).unwrap().contains("first"));
     let other = "it is not a Sigstore bundle with an in-toto attestation";
-    let private = "it has no entry in the public transparency log. That is so for a private \
-                   repository, whose attestations scratchsmith does not support";
+    let private = "it has no entry in the public transparency log. GitHub makes none for a \
+                   repository that is private when the file is built, and scratchsmith does not \
+                   support that";
     let sbom = attestation("https://spdx.dev/Document\n", "o/r").to_string();
     for (packed, says) in [
         (
@@ -1770,12 +1771,14 @@ fn cosign_checks_the_attestation_of_the_file() {
         ),
         (
             vec![private],
-            "The newest cannot be used: it has no entry in the public transparency log. That is so \
-             for a private repository, whose attestations scratchsmith does not support",
+            "The newest cannot be used: it has no entry in the public transparency log. GitHub \
+             makes none for a repository that is private when the file is built, and scratchsmith \
+             does not support that",
         ),
         (
             vec![vec![0; 1_000_001]],
-            "an attestation of \"tool\" is larger than the limit of",
+            "no attestation of \"tool\" in o/r can be checked, so nothing was packed. The newest \
+             cannot be used: an attestation of \"tool\" is larger than the limit of 1.0 MB",
         ),
     ] {
         let fake = attested_release(&attestations);
@@ -1784,6 +1787,43 @@ fn cosign_checks_the_attestation_of_the_file() {
         assert!(!downloaded(&fake), "{err}");
         assert_eq!(log(), "version\n");
     }
+    // One that is too large, or that the server does not send, does not stop the others.
+    let large = vec![0; 1_000_001];
+    let fake = attested_release(&[large.clone(), of("o/r")]);
+    fake.fetch(&attested_request()).unwrap();
+    let unsent = |attestations: &[Vec<u8>]| {
+        let fake = attested_release(attestations);
+        let gone = Mock::given(path("/attestations/0")).respond_with(ResponseTemplate::new(503));
+        block_on(gone.with_priority(1).mount(&fake.files));
+        fake
+    };
+    unsent(&[vec![], of("o/r")])
+        .fetch(&attested_request())
+        .unwrap();
+    log();
+    // No other is good, and the error names the one that was not checked.
+    let refused_by_server =
+        "GitHub's file server refused the request for an attestation of \"tool\" (503 Service \
+         Unavailable)";
+    let fake = unsent(&[vec![]]);
+    let err = fake.refusal(&attested_request());
+    assert_eq!(
+        err,
+        format!(
+            "no attestation of \"tool\" in o/r can be checked, so nothing was packed. The newest \
+             cannot be used: {refused_by_server}"
+        )
+    );
+    assert!(!downloaded(&fake));
+    assert_eq!(log(), "version\n");
+    let err = unsent(&[vec![], of("evil/r"), large]).refusal(&attested_request());
+    let named = format!(
+        "from a workflow run of o/r. 2 more cannot be used, the newest of them because \
+         {refused_by_server}. The newest of 1 failed: cosign failed"
+    );
+    assert!(err.contains(&named), "{err}");
+    log();
+
     // The other form of "none", and one that the token can be the reason for.
     let fake = Fake::new();
     let release = |url: Option<&str>| {
@@ -1835,7 +1875,7 @@ fn cosign_checks_the_attestation_of_the_file() {
     log();
 
     // All runs of cosign share one limit, so the second one gets what the first one left.
-    let fake = attested_release(&[of("nap"), of("slow"), of("o/r")]);
+    let fake = attested_release(&[of("nap"), of("slow"), of("o/r"), vec![0; 1_000_001]]);
     let server = Server {
         check_limit: Duration::from_secs(2),
         ..fake.server()
@@ -1843,7 +1883,8 @@ fn cosign_checks_the_attestation_of_the_file() {
     let err = refused(fetch_from(&server, &attested_request(), |_| None));
     let start =
         "the attestation check of \"tool\" took longer than 2 seconds in all, so nothing was \
-                 packed: cosign did not finish within ";
+         packed. 1 more cannot be used, the newest of them because an attestation of \"tool\" is \
+         larger than the limit of 1.0 MB: cosign did not finish within ";
     assert!(err.starts_with(start), "{err}");
     assert!(!err.contains("within 2 seconds"), "{err}");
 
@@ -1913,7 +1954,7 @@ fn a_missing_cosign_fails_before_the_download() {
     let err = fake.refusal(&signed_request());
     assert_eq!(
         err,
-        "the check of the release file's signature needs cosign, so nothing was downloaded: \
+        "the check of the release file's signer needs cosign, so nothing was downloaded: \
          cosign not found; install cosign: https://github.com/sigstore/cosign"
     );
     assert_eq!(sent(&fake.api).len(), 0);
