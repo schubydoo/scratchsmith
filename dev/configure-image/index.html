@@ -1742,6 +1742,8 @@ and files opened by a path relative to an open directory.</p>
   <a href="../usage/#unresolved-dependencies">unresolved dependencies</a>.</li>
 <li>Write absolute paths. A relative path does not start at your current directory, and a value with no <code>/</code> is a
   library name. See <a href="#include-paths">the rules</a>.</li>
+<li>If you name a copy from a <code>glibc-hwcaps</code> directory, name the baseline copy too. <code>pack</code> warns about each
+  library name that leads an older CPU to no baseline copy. See <a href="../architecture/#stage">the loader cache</a>.</li>
 <li>If the program opens the library by a relative path, also set <code>--workdir</code> to the directory where that
   path starts.</li>
 <li>If the library must have another path in the image, use
