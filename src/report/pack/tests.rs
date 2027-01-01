@@ -35,6 +35,29 @@ fn the_text_report_names_what_was_built() {
     );
 }
 
+// TASK-827. Only a confined build with cgo off gets the line.
+#[test]
+fn the_text_report_says_that_a_confined_build_had_cgo_off() {
+    let confinement = sample_source().confinement;
+    for (cgo, confinement, said) in [
+        (false, confinement.clone(), true),
+        (true, confinement, false),
+        (false, None, false),
+        (true, None, false),
+    ] {
+        let mut r = sample_report();
+        r.source = Some(crate::fetch::SourceReport {
+            cgo: Some(cgo),
+            confinement,
+            ..sample_source()
+        });
+        let text = r.to_text();
+        let line = " on this host\n  confined build, cgo off\n";
+        assert_eq!(text.contains(line), said, "cgo {cgo}: {text}");
+        assert_eq!(text.contains("cgo off"), said, "cgo {cgo}: {text}");
+    }
+}
+
 #[test]
 fn the_text_report_names_what_was_downloaded() {
     let mut r = sample_report();
