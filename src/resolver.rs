@@ -838,6 +838,23 @@ impl Resolution {
         }
     }
 
+    /// For a tini of another ARM float type than the static program `main`: 3.0 refuses a library that does
+    /// not fit the program, so leave 3.0 out of the line of one that fits it and not tini.
+    pub(crate) fn name_3_0_only_for_misfits_of(&mut self, main: &ElfInfo) {
+        let lines = self.arch_warnings.iter_mut();
+        for line in lines.filter(|w| w.about == OTHER_ABI) {
+            let real = line.misfit.as_ref();
+            let lib = real.and_then(|real| self.objects.get(real));
+            // The last one, because a path before it can hold the same text.
+            let notice = line.text.rfind(REFUSED_LIBRARY);
+            let Some(at) = notice.filter(|_| lib.is_some_and(|lib| lib.info.fits(main))) else {
+                continue;
+            };
+            line.text.replace_range(at..=at + REFUSED_LIBRARY.len(), "");
+            line.about = OTHER_FLOAT;
+        }
+    }
+
     /// Drop the lines of `OTHER_ABI`.
     pub(crate) fn keep_warnings_of_295(&mut self) {
         self.arch_warnings.retain(|w| w.about != OTHER_ABI);
@@ -1003,11 +1020,18 @@ pub struct Line {
     // The end of "3 more warnings about". It is never from a file.
     about: &'static str,
     text: String,
+    // The real path of the library that does not fit the file that the walk starts at. Only the
+    // `arch_warnings` of the two walks set it.
+    misfit: Option<PathBuf>,
 }
 
 impl Line {
     pub(crate) fn new(about: &'static str, text: String) -> Self {
-        Self { about, text }
+        Self {
+            about,
+            text,
+            misfit: None,
+        }
     }
 }
 
@@ -4536,6 +4560,8 @@ const REFUSED_LIBRARY: &str = "This is deprecated, and 3.0 will refuse the libra
 // Of a warning with that text.
 const OTHER_ARCH: &str = "a library of another architecture, which 3.0 will refuse,";
 const OTHER_ABI: &str = "a library of another byte order or ARM float type, which 3.0 will refuse,";
+// Set after `warnings_of_295` has run.
+const OTHER_FLOAT: &str = "a library of another ARM float type than tini";
 const LOADER_SLASH: &str = "a loader path that ends in a slash, which 3.0 will refuse,";
 const NOT_TAKEN: &str = "a loader path that the kernel does not take";
 const NO_LOADER: &str = "a loader path that probably leads to no loader";

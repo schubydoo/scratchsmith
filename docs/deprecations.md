@@ -555,7 +555,9 @@ floating-point values can be wrong. If the search for a glibc program finds a co
 
 `pack` also warns of such a program or library from `--add-binary`, of such a tini from `--init`, and of
 such an NSS module beside libc. For an added program or a tini, the float type
-counts only if both it and the packed program are dynamic.
+counts only if both it and the packed program are dynamic. Beside a static program, `pack` can warn of a
+library that does not fit a dynamic tini of the other float type. If that library fits the program, the
+warning does not name 3.0.
 
 </details>
 
