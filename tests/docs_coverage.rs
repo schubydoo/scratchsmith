@@ -206,6 +206,7 @@ fn every_config_key_parses_the_same_in_the_base_and_in_a_profile() {
 binary = "/usr/bin/tool"
 fetch.ecosystem = "go"
 fetch.source = "github.com/o/r@v1.0.0"
+fetch.platform = "linux/arm64"
 fetch.cgo = true
 fetch.cgo-confine = true
 fetch.cgo-confine-read = ["/opt/cc"]

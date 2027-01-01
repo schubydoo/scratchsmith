@@ -76,6 +76,7 @@ the end is dropped. If no letter or digit is left, `<name>` is `image`.
 | Fail a CI job on a vulnerability, a library or a size | [Security gates in CI](check-image.md#security-gates-in-ci) |
 | Pack your own Go code | [Pack your own Go code](pack-go.md#pack-your-own-go-code) |
 | Build a published Go module and pack it | [Fetch and pack a Go module](pack-go.md#fetch-and-pack-a-go-module) |
+| Build a published Go module for arm64 on amd64, or the other way round | [Build for another platform](pack-go.md#build-for-another-platform) |
 | Pack a program from a GitHub release | [Fetch and pack a GitHub release file](pack-go.md#fetch-and-pack-a-github-release-file) |
 | Pack a program from Alpine | [Pack a musl binary](platforms.md#pack-a-musl-binary) |
 | Pack for arm64 on amd64, or the other way round | [Pack for another architecture](platforms.md#pack-for-another-architecture) |

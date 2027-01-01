@@ -43,7 +43,7 @@ fn refusals_exit_2_before_any_request() {
     let bundle = ["--asset-bundle", "tool.sigstore.json"];
     let pattern = |pattern| ["--asset-certificate-identity-regexp", pattern];
     let attestation = ["--asset-attestation"];
-    let cases: [(&[&[&str]], &str); 31] = [
+    let cases: [(&[&[&str]], &str); 32] = [
         (&[&github], "--asset <NAME>"),
         (&[&github, &hash], "--asset <NAME>"),
         (&[&github, &tool], "--sha256 <HEX>"),
@@ -72,6 +72,10 @@ fn refusals_exit_2_before_any_request() {
         (
             &[&github, &tool, &hash, &["--cgo", "--cgo-confine"]],
             "this is pack github. Drop --cgo --cgo-confine, or",
+        ),
+        (
+            &[&github, &tool, &hash, &["--platform", "linux/arm64"]],
+            "this is pack github. Drop --platform",
         ),
         (
             &[&["go", "a.com/b@v1.0.0"], &hash],
@@ -326,7 +330,7 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
         "{pinned}asset-certificate-identity-regexp = \"^https://github\"\nasset-attestation = true\n"
     );
     let no_cosign = "needs cosign, so nothing was downloaded: cosign not found";
-    let cases: [(String, &[&str], i32, &str); 23] = [
+    let cases: [(String, &[&str], i32, &str); 25] = [
         (pinned.clone(), &[], 1, connects),
         (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
         (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
@@ -357,14 +361,26 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
             format!("{pinned}cgo-confine = true\n"),
             &[],
             2,
-            "has `ecosystem = \"github\"`, and `cgo`, `cgo-confine` and `cgo-confine-read` are for \
-             `go`. Remove them",
+            "has `ecosystem = \"github\"`, and `platform`, `cgo`, `cgo-confine` and \
+             `cgo-confine-read` are for `go`. Remove them",
         ),
         (
             format!("{pinned}cgo-confine-read = [\"/usr\"]\n"),
             &[],
             2,
             "`cgo-confine-read` are for `go`",
+        ),
+        (
+            format!("{pinned}platform = \"linux/arm64\"\n"),
+            &[],
+            2,
+            "are for `go`",
+        ),
+        (
+            pinned.clone(),
+            &["--platform", "linux/arm64"],
+            2,
+            "has `ecosystem = \"github\"`. Drop --platform",
         ),
         (
             pinned.clone(),
