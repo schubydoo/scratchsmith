@@ -2193,8 +2193,8 @@ removal can take 30 seconds, or 10 seconds after a signal. If one fails, a warni
 standard error gives the command to run. After a signal, there is no such warning.</p>
 <p><code>--smoke</code> needs the default load sink. With <code>--no-build</code>, <code>--oci-archive</code> or <code>--push</code> (or a
 <code>push</code> key in the configuration file), it is a usage error, exit code 2. An image for
-another architecture runs under an emulator, as
-<a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a> explains.</p>
+another architecture runs under an emulator, unless the host's CPU runs the program itself, as with
+<code>386</code> on amd64. <a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a> explains it.</p>
 <p>Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:</p>
 <ul>
 <li>The run exits with code 125, and the engine does not say that the container started. docker and

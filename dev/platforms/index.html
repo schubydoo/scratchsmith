@@ -605,6 +605,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Pack for another architecture">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-architecture-of-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The architecture of the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#strip-a-static-program-of-another-architecture" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Strip a static program of another architecture
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1112,6 +1140,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Pack for another architecture">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-architecture-of-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The architecture of the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#strip-a-static-program-of-another-architecture" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Strip a static program of another architecture
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1470,19 +1526,67 @@ name what to install:</p>
 <li><code>--ca-certs</code>, <code>--tz</code> and <code>--locale</code> take their files from the root too. When the root
   lacks one, the host's is staged with a warning. A locale the root lacks comes from this
   host, as its compiled copy or built by its <code>localedef</code>, and may not match the root's libc.</li>
-<li><code>--smoke</code> runs the image with <code>--platform linux/&lt;arch&gt;</code>, so the runtime needs a static
-  qemu-user emulator registered for that architecture with binfmt_misc, such as the
-  <code>qemu-user-static</code> package or <code>docker run --privileged --rm tonistiigi/binfmt --install arm64</code>
+<li><code>--smoke</code> runs the image with <code>--platform linux/&lt;arch&gt;</code>. Unless the host's CPU runs the program
+  itself, as with <code>386</code> on amd64, the runtime needs a static qemu-user emulator registered for that
+  architecture with binfmt_misc, such as the <code>qemu-user-static</code> package or <code>docker run --privileged --rm tonistiigi/binfmt --install arm64</code>
   sets up. A <code>FROM scratch</code> image holds no emulator, so a dynamic one (as some
   <code>qemu-user-binfmt</code> packages register) cannot start in it. With none, the smoke run fails
   with exit code <code>1</code> and names the platform.</li>
 </ul>
-<p>A static x86_64 or aarch64 binary takes its own architecture (<code>amd64</code> or <code>arm64</code>) on any host. To
-<code>--strip</code> a static binary of the other architecture, install <code>aarch64-linux-gnu-strip</code> or
-<code>x86_64-linux-gnu-strip</code>, or <code>llvm-strip</code>. Without one, the pack fails with exit <code>1</code>, or with exit
-<code>2</code> if you also pass a <code>--sysroot</code> other than <code>/</code>.</p>
 <p>To make a root of another architecture from a distro image, see
 <a href="#a-root-from-a-distro-image">A root from a distro image</a>.</p>
+<h3 id="the-architecture-of-the-image">The architecture of the image<a class="headerlink" href="#the-architecture-of-the-image" title="Permanent link">&para;</a></h3>
+<p>The image is marked with the architecture of the program, on any host:</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th>Mark</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>x86_64</td>
+<td><code>amd64</code></td>
+</tr>
+<tr>
+<td>aarch64</td>
+<td><code>arm64</code></td>
+</tr>
+<tr>
+<td>32-bit x86</td>
+<td><code>386</code></td>
+</tr>
+<tr>
+<td>32-bit ARM, little-endian</td>
+<td><code>arm</code>, without a variant. Docker reads that as <code>arm/v7</code></td>
+</tr>
+<tr>
+<td>64-bit RISC-V</td>
+<td><code>riscv64</code></td>
+</tr>
+<tr>
+<td>64-bit POWER, little-endian</td>
+<td><code>ppc64le</code></td>
+</tr>
+<tr>
+<td>64-bit s390x</td>
+<td><code>s390x</code></td>
+</tr>
+<tr>
+<td>Any other</td>
+<td>The architecture of the host, with a warning</td>
+</tr>
+</tbody>
+</table>
+<p>Up to 2.10.0, a program for any architecture but x86_64 and aarch64 got the mark of the host, without a warning. So a
+<code>386</code> program that you packed on an amd64 host now gives an image for <code>linux/386</code>, with a new digest. An
+amd64 host still runs it, without an emulator. But <code>docker run --platform linux/amd64</code> refuses it: name
+<code>linux/386</code>, or leave the option out.</p>
+<h3 id="strip-a-static-program-of-another-architecture">Strip a static program of another architecture<a class="headerlink" href="#strip-a-static-program-of-another-architecture" title="Permanent link">&para;</a></h3>
+<p>To <code>--strip</code> a static x86_64 or aarch64 binary on a host of the other architecture, install its own
+strip, such as <code>aarch64-linux-gnu-strip</code>, or <code>llvm-strip</code>. For any other architecture, install
+<code>llvm-strip</code>. Without one, the pack fails with exit <code>1</code>, or with exit <code>2</code> if you also pass a <code>--sysroot</code> other than <code>/</code>.</p>
 <h2 id="multi-arch-images">Multi-arch images<a class="headerlink" href="#multi-arch-images" title="Permanent link">&para;</a></h2>
 <p>To publish a multi-arch image, run <code>pack --push</code> for each architecture, on one runner or a CI
 matrix. Then combine the per-arch images into one multi-arch OCI image index with <code>index</code>. That is

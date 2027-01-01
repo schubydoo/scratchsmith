@@ -1911,6 +1911,11 @@ unless the row names another code.</p>
 <tbody>
 <tr>
 <td>2.11.0</td>
+<td>The image of a program for 32-bit x86, 32-bit ARM, riscv64, ppc64le or s390x is marked with <a href="../platforms/#the-architecture-of-the-image">its own architecture</a>, such as <code>386</code>, and not with that of the host. So it has a new digest, and <code>docker run --platform linux/amd64</code> refuses a <code>386</code> image</td>
+<td>Name the new platform, such as <code>linux/386</code>, or leave <code>--platform</code> out. If you compare the image with a pinned digest, update the digest</td>
+</tr>
+<tr>
+<td>2.11.0</td>
 <td>On Linux 7.4 or later, <a href="../pack-go/#what-the-kernel-adds"><code>pack go --cgo-confine</code></a> and <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> also stop namespaces. A build now fails if its compiler needs one, such as a wrapper that runs <code>unshare</code>. The package lookup fails if your <code>rpm</code> or <code>dpkg-query</code> is a script that needs one</td>
 <td>Set <code>CC</code> to the compiler itself. Leave <code>--cgo-confine</code> out only for code that you trust. For such a script, use <code>--packages-confine off</code></td>
 </tr>
