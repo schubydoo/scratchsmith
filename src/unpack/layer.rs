@@ -233,6 +233,8 @@ pub(super) struct Applied {
     // link whose layer overlay storage cannot load.
     refused_type: Option<String>,
     lower_target: Option<String>,
+    // The warning about the first entry for the image root that is no directory.
+    root_file: Option<String>,
     // The warning about the first layer that holds one path twice.
     repeated: Option<String>,
 }
@@ -666,6 +668,7 @@ impl Applied {
             .chain(lost)
             .chain(refused)
             .chain(self.refused_type.clone())
+            .chain(self.root_file.clone())
             .chain(self.lower_target.clone())
             .chain(self.repeated.clone())
             .chain(self.mode_warning())
@@ -805,6 +808,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
     apply_whiteouts(dest, &plain, whiteouts, applied)?;
     applied.differs = applied.differs.take().or(differs);
     applied.refused_type = applied.refused_type.take().or(scan.refused_type);
+    applied.root_file = applied.root_file.take().or(scan.root_file);
     if applied.repeated.is_none() {
         let same = by_path.windows(2).filter(|two| two[0].0 == two[1].0);
         let marker = same

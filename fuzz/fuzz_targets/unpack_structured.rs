@@ -296,6 +296,7 @@ struct Meant {
     attribute: bool,
     // As in `Built`.
     refused_type: bool,
+    root_file: bool,
     placed: Option<(String, Node)>,
 }
 
@@ -346,6 +347,10 @@ impl Extra {
             return match self.form() {
                 // The image root, as the AWS Lambda base images store it.
                 15 if self.what() == What::Dir => String::new(),
+                // The root again, as an entry that is no folder.
+                13 if !matches!(self.what(), What::Dir | What::Global) => {
+                    one(&[".", "./.", "/."], self.at).into()
+                }
                 0..=7 => path_of(self.at),
                 _ => format!("{}/{}", near.folder, one(&["a", "b", "d", "f"], self.at)),
             };
@@ -483,6 +488,7 @@ impl Extra {
             refused_type: extracted
                 && what == What::File
                 && self.file_type() != tar::EntryType::Regular,
+            root_file: matches!(&*name, "." | "./." | "/."),
             placed: placed.map(|node| (name, node)),
         }
     }
@@ -508,6 +514,7 @@ impl Extra {
             refused: refused || is_marker(name),
             attribute: false,
             refused_type: false,
+            root_file: false,
             placed: None,
         }
     }
@@ -730,6 +737,8 @@ struct Built {
     attribute: bool,
     // One of them has a type that Docker and podman refuse.
     refused_type: bool,
+    // One of them stands for the image root and is no folder.
+    root_file: bool,
     // What its whiteout or its file in `deep_dir` makes of that file.
     deep: Option<bool>,
     // Each entry and whiteout by its stored name, in the order of the tar. `None` if it holds an extra entry
@@ -966,7 +975,7 @@ fn put_long_name(ar: &mut tar::Builder<Vec<u8>>, name: &str) {
 fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) -> Built {
     let mut ar = tar::Builder::new(Vec::new());
     let (mut extracted, mut sparse, mut odd, mut attribute) = (0, false, false, false);
-    let (mut refused_type, mut rooted) = (false, false);
+    let (mut refused_type, mut root_file, mut rooted) = (false, false, false);
     let (mut placed, mut deep) = (Some(Vec::new()), None);
     let mut put_extras = |ar: &mut tar::Builder<Vec<u8>>,
                           lead: bool,
@@ -978,6 +987,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
             odd |= meant.refused;
             attribute |= meant.attribute;
             refused_type |= meant.refused_type;
+            root_file |= meant.root_file;
             if matches!(&meant.placed, Some((name, _)) if name.is_empty()) {
                 // unpack must refuse a second one.
                 odd |= rooted;
@@ -1090,6 +1100,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         odd,
         attribute,
         refused_type,
+        root_file,
         deep,
         placed,
     }
@@ -1268,6 +1279,8 @@ struct Expect {
     attribute: bool,
     // They hold an entry of a type that Docker and podman refuse, which only gets a warning.
     refused_type: bool,
+    // They hold one for the image root that is no folder, which only gets a warning too.
+    root_file: bool,
     // The layout itself does, so no image may unpack.
     layout_refused: bool,
     // The first image has layers, but its config names none.
@@ -1537,6 +1550,7 @@ fn put_layers(
         expect.extracted += built.extracted;
         expect.attribute |= built.attribute;
         expect.refused_type |= built.refused_type;
+        expect.root_file |= built.root_file;
         expect.refused |= built.sparse || built.dotdot || built.odd || layer.trail % 16 == 3;
         expect.deep = built.deep.or(expect.deep);
         let tree = expect.tree.take().zip(built.placed);
@@ -1755,12 +1769,17 @@ fn about_a_layer(warning: &str) -> bool {
         || warning.starts_with("container runtimes can disagree about the mode ")
         || warning.starts_with("overlay storage, ")
         || about_a_type(warning)
+        || about_the_root(warning)
         || left_out(warning)
         || about_capabilities(warning)
 }
 
 fn about_a_type(warning: &str) -> bool {
     warning.starts_with("Docker and podman refuse a layer of the image: its entry ")
+}
+
+fn about_the_root(warning: &str) -> bool {
+    warning.starts_with("some container runtimes, such as podman ")
 }
 
 // Whether a warning says that the list of file capabilities can be wrong or incomplete. No input here has as many as
@@ -1976,6 +1995,11 @@ fn assert_type_warning(expect: &Expect, warnings: &[String]) {
         warnings.iter().filter(|w| about_a_type(w)).count(),
         usize::from(expect.refused_type),
         "unpack warns once of the entries that Docker and podman refuse"
+    );
+    assert_eq!(
+        warnings.iter().filter(|w| about_the_root(w)).count(),
+        usize::from(expect.root_file),
+        "unpack warns once of the entries for the root that are no folder"
     );
 }
 
@@ -2662,6 +2686,22 @@ fn layers_that_unpack() {
     a_whiteout_beneath_another_one_unpacks();
     capabilities_across_layers_match();
     a_root_with_no_name_unpacks();
+    a_root_that_is_no_folder_unpacks();
+}
+
+// A file, a symlink and a FIFO for the image root, each before a file. `run` checks the warning and the files.
+fn a_root_that_is_no_folder_unpacks() {
+    for (what, at) in [(0, 0), (2, 1), (6, 2)] {
+        let extra = |what, at, how| Extra {
+            what,
+            at,
+            to: 0,
+            how,
+        };
+        let spec = only(vec![extra(what, at, 13), extra(0, 0, 0)]);
+        assert!(build_archive(&spec, "/host").1.root_file);
+        assert_eq!(run(&spec).expect("the target's own files"), Ok(2));
+    }
 }
 
 // The image root as a closed folder with no name, before a file. A second one refuses the layer. `run`

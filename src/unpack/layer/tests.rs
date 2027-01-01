@@ -3127,6 +3127,63 @@ fn an_entry_of_a_type_that_runtimes_refuse_gets_a_warning_and_its_records() {
     assert_eq!(report_of(vec![layer]).warnings, [""; 0]);
 }
 
+// TASK-1187. Podman 5.8.7 and 6.2 refuse such a layer. Docker 29 and containerd leave the entry out.
+#[test]
+fn an_entry_for_the_root_that_is_no_directory_gets_a_warning() {
+    let entry = |name: &str, kind: tar::EntryType| {
+        let mut entry = raw_name(name.as_bytes(), b"");
+        entry.0.set_entry_type(kind);
+        entry.0.set_mode(0o4755);
+        if matches!(kind, tar::EntryType::Symlink | tar::EntryType::Link) {
+            entry.0.set_link_name("a").unwrap();
+        }
+        // Not 0:0, which is refused.
+        entry.0.set_device_major(1).unwrap();
+        entry.0.set_device_minor(3).unwrap();
+        entry
+    };
+    let warning = |name: &str| {
+        format!(
+            "some container runtimes, such as podman 5.8.7 and 6.2, refuse a layer of the image: its entry \
+             \"{name}\" stands for the root of the image, but is not a directory. unpack leaves it out"
+        )
+    };
+    let a = || file("a", b"");
+    for kind in [
+        tar::EntryType::Regular,
+        tar::EntryType::Symlink,
+        tar::EntryType::Link,
+        tar::EntryType::Char,
+        tar::EntryType::Block,
+        tar::EntryType::Fifo,
+    ] {
+        for name in [".", "./.", "/."] {
+            let report = report_of(vec![vec![a(), entry(name, kind)]]);
+            assert_eq!(report.warnings, [warning(name)], "{kind:?}");
+            assert_eq!((report.files, report.stripped_setid.len()), (2, 0));
+        }
+        // One line for the image, with the first one.
+        let layers = vec![
+            vec![a()],
+            vec![entry("./.", kind), a()],
+            vec![entry(".", kind)],
+        ];
+        assert_eq!(report_of(layers).warnings, [warning("./.")], "{kind:?}");
+    }
+    for name in [".", "./", "./.", "/", "/."] {
+        let root = entry(name, tar::EntryType::Directory);
+        assert_eq!(report_of(vec![vec![root, a()]]).warnings, [""; 0], "{name}");
+    }
+    // A type that 3.0 refuses keeps its one line.
+    for kind in *b"7V" {
+        let report = report_of(vec![vec![entry(".", tar::EntryType::new(kind)), a()]]);
+        let [line] = &report.warnings[..] else {
+            panic!("{:?}", report.warnings)
+        };
+        assert!(line.contains("its entry \".\" has the tar type"), "{line}");
+    }
+}
+
 // TASK-1098. Overlay storage of Docker and podman unpacks each layer on its own, so it finds no target that
 // only a lower layer holds. Rootless Docker 29 and storage without overlay load these with the files that
 // unpack shows.

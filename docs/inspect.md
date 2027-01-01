@@ -392,6 +392,10 @@ error for each one in the final image, with its path and type. It also warns abo
   first such entry of the image. In a layer that repeats an entry and a whiteout, that is the entry:
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file. [3.0 refuses it](deprecations.md#layer-entry-of-an-unknown-type).
+    - an entry for the root of the image, such as `.` or `/.`, that is not a directory. Podman 5.8.7 and newer
+      5.8 releases, and podman from 6.1.2 on, refuse the layer. Older podman and Docker 28 refuse it on some
+      storage. Docker 29 and containerd load it, and leave the entry out as `unpack` does. The cause can be a tool that stored a symlink to the root directory in
+      place of its content, so check that the layer holds your files.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
       storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
       loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's
@@ -595,8 +599,9 @@ need `chmod -R u+w` before `rm -rf`.
 A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 `0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
 already there, keep their mode. An entry for the root of the image, such as `./`, does not change the mode
-of the target directory. Docker 29 ignores the mode of that entry too, but some runtimes use it for `/`,
-such as podman 6.
+of the target directory, and `unpack` does not report its setuid and setgid bits. Docker 29 ignores the
+mode of that entry too, but some runtimes use it for `/`, such as podman 5.8.9 and 6.2, and older podman
+with `vfs` storage. There, a mode such as `0700` stops a container whose user is not root.
 
 `unpack` warns if a container runtime can show another mode for a directory of a lower layer.
 
@@ -623,8 +628,8 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 | `source` | The archive |
 | `dir` | Where it was extracted |
 | `layers` | How many layers were applied |
-| `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too |
-| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
+| `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too, and so does one for the root of the image, such as `./`, which `unpack` does not write |
+| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too, but not the root of the image |
 | `privileged_paths` | The same paths, but no symlinks, because the bits have no effect on a symlink. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 | `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective`, and `root_id`, which is `null` before version 3 of the attribute. An unnamed capability shows its number, such as `"cap_41"` |
 | `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false`, with a warning, if a value cannot be decoded, [the limit](#the-limits-of-unpack) left a file out, or container runtimes can disagree about a file |
