@@ -57,7 +57,8 @@ tool can fail its test. See [Tests in CI](#tests-in-ci).
 `--strip` is an example. Its flag is the field `strip` in `src/cli.rs`, and its key is the field
 `strip` in `src/config.rs`. `merge_pack_options` in `src/cli.rs` joins the two. `src/pack.rs` reads the
 result, and `strip_program` in `src/pack/target.rs` chooses the `strip` program. `strip_all` in
-`src/stager.rs` runs it. `strip_reduces_payload_size` in `tests/stager.rs` tests it.
+`src/stager.rs` runs it. `strip_reduces_payload_size` in `tests/stager.rs` tests it. For another flag, search
+`src/` for its field, such as `max_size` for `--max-size`.
 
 The [architecture map in AGENTS.md](AGENTS.md#architecture-map) has an entry for each file.
 

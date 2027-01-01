@@ -48,11 +48,11 @@ docker run --rm scratchsmith/id:packed
 
 `pack` loads the image `scratchsmith/id:packed` into Docker. The container prints a line that starts with `uid=65532(nonroot)`, the non-root user of the image. Without Docker, read [Pack without a daemon](#pack-without-a-daemon).
 
-To pack your own program, give its path. When you run the image, the words after the image name are arguments for your program. Four things to know first:
+To pack your own program, give its path. When you run the image, the words after the image name are arguments for your program. The program sees no files of your host and no piped input. To mount a file, add `-v "$PWD/data.json:/data.json"` before the image name (user 65532 must be able to read it). For piped input, add `-i`. Four things to know first:
 
 1. Pack a compiled program, not a script. To see which one you have, run `file -L` on it. A compiled program shows `ELF` right after the file name. A script shows the word `script`.
 2. If the program runs on this host, you can normally pack it here. The libraries in the image come from this host.
-3. The image has no CA certificates, no `/tmp`, no shell and none of your configuration files or plugins. Add `--ca-certs` if the program uses HTTPS, and `--tmp` if it needs `/tmp`. For the rest, see [Find your task](docs/usage.md#find-your-task).
+3. The image has no CA certificates, no `/tmp`, no shell, and no configuration files, plugins or data files of your program, such as the standard library of `python3`. Add `--ca-certs` if the program uses HTTPS, and `--tmp` if it needs `/tmp`. For the rest, see [Find your task](docs/usage.md#find-your-task).
 4. For your own code, build the program first and pack the file, such as `target/release/app` for Rust. For Go, see [Pack your own Go code](docs/pack-go.md#pack-your-own-go-code). `pack go` is for a published module.
 
 For a smaller image, see [Make the image smaller](docs/configure-image.md#make-the-image-smaller).

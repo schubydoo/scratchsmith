@@ -175,7 +175,8 @@ docker run --rm -p 8080:8080 scratchsmith/app:packed
 - **Config file:** scratchsmith reads the file only if you pass `--config`.
 - **Paths:** `./dist/app` and `./app.conf` start at the directory where you run the command.
 - **Program path:** in the image, the program keeps its full path on the host, with links followed, such as
-  `/home/you/project/dist/app`. Use that path in `healthcheck` and `entrypoint`.
+  `/home/you/project/dist/app`. That path is the default `entrypoint`. Use it in `healthcheck`
+  and in an `entrypoint` of your own.
 - **Image name:** the image is `scratchsmith/<binary name>:packed`. No key changes that name. To give the
   image another one, run `docker tag scratchsmith/app:packed you/app:1.0`.
 - **Port:** there is no key for a port. Publish it with `-p`, as above. The image needs no `EXPOSE` for
@@ -186,8 +187,8 @@ docker run --rm -p 8080:8080 scratchsmith/app:packed
   `docker run --init`, or set `init = true` to put [an init](configure-image.md#add-an-init) in the image.
 - **Added file:** in the image, it belongs to root and has mode `0644`, or `0755` if the source is
   executable. So your program can read it but not write it. Do not add a secret this way.
-- **SBOM:** it can leave out your own program, if no package owns it. See
-  [Write an SBOM](check-image.md#write-an-sbom).
+- **SBOM:** it lists a Go program with its modules, unless you use `upx`, but usually not your own C or Rust
+  program. See [Write an SBOM](check-image.md#write-an-sbom).
 - **Smoke run:** `smoke` runs the image once with the arguments in `cmd`. A server that still runs after
   15 seconds passes, so the pack takes that much longer. A server that starts and then stops with its own
   error, such as a bad config file, [usually passes too](check-image.md#smoke-run-the-image). So also run

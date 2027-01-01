@@ -41,6 +41,7 @@ If no row explains a failure, look for a rarer case:
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.10.0 | `pack`, `graph`, `index`, `verify`, `unpack` and the GitHub Action warn about more inputs that [3.0 refuses or reads in another way](#deprecated-input-shapes), and `verify` about [an exit code that changes in 3.0](#an-exit-code-that-changes-in-30). The exit code stays the same. Only `unpack` refuses something new: [a rare kind of layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) | Read the warnings |
 | 2.9.4 | If the program needs `libresolv` and the glibc is older than 2.34, the image holds that library once and not twice. That is the glibc of the host or of the `--sysroot` root, such as Amazon Linux 2 or Ubuntu 18.04. So the image has a new digest and is about 100 KB smaller, and `--max-size` can now pass. The report lists only the versioned file, such as `libresolv-2.27.so`. With `--nss none` or `--nss files`, nothing changes | If you compare the image with a pinned digest, update the digest |
 | 2.9.3 | With `--symlinks skip-unsafe`, an `--add-file` link that `pack` leaves out no longer [blocks the package records](check-image.md#when-the-package-records-cannot-be-written). One example is `/etc/os-release` on Debian, Ubuntu and Fedora. So `--scan-fail-on` also checks the packages of these images | Update the packages, or [handle the finding](check-image.md#list-the-findings) |
 | 2.9.2 | With cosign 1.x and `COSIGN_EXPERIMENTAL=1`, `verify` now fails if `--certificate-identity` or `--certificate-oidc-issuer` [is empty](security-changes.md#an-empty-identity-or-issuer), such as from a variable that is not set. Other versions of cosign refused it before | Set both values |
@@ -108,6 +109,7 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
+- **2.10:** `unpack` reads the AWS Lambda base images. The rest are [warnings](#deprecated-input-shapes) and fixes.
 - **2.9:** the [GitHub Action](github-action.md#inputs) has the input `packages-confine`. The rest are fixes.
 - **2.8:** `pack github` can check [who signed the file](pack-go.md#check-who-signed-the-file).
   [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) limits where the package
@@ -152,7 +154,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A program with a loader path that the kernel cannot use](#loader-path-that-the-kernel-cannot-use): one with no NUL byte at its end, a relative one that is not UTF-8 (it works only if the image has that loader), or, with `--sysroot`, one that ends in `/` or `/.`. Also a tini from `--init` with such a path | 2.10.0 | Refused by `pack`, and a program also by `graph` | `-Wl,--dynamic-linker=` with the absolute path of the loader, or another tini |
 | [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
-| [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for an rpm database that is damaged or beside an unread dpkg one, and names no package, also with `sbom` or `image`. A limit in a project's grype file or in [grype's own configuration](check-image.md#the-configuration-of-syft-and-grype) counts too | 2.8.0, 2.10.0 (a database that an I/O error hides, the only one if it is behind a link out of the `--sysroot` root, or an unread dpkg one beside an rpm one that names no package) | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
+| [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for an rpm database that is damaged or beside an unread dpkg one, and names no package, also with `sbom` or `image`. A limit in a project's grype file or in [grype's own configuration](check-image.md#the-configuration-of-syft-and-grype) counts too | 2.8.0, 2.10.0 (a database that an I/O error hides, more kinds of link out of the `--sysroot` root to the only one, or an unread dpkg one beside an rpm one that names no package) | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
 | [A severity limit in grype's own configuration when grype could not read a file of the image](#own-limit-missed-file), such as `GRYPE_FAIL_ON_SEVERITY` with `--scan` | 2.10.0 | Fails the pack, as `--scan-fail-on` does already | Fix the cause that the warning names, such as a `TMPDIR` with too little room |
 | [`--sbom` or `--scan` with a file that `pack` cannot make readable](check-image.md#files-without-owner-read-access). The SBOM leaves the file out | 2.8.0 | Fails the pack, as a scan gate does already | Give the owner read access to the source file |
 | [`--sbom` or `--scan` with a kept link, when `pack` cannot make the tree that syft and grype read](check-image.md#links-in-the-sbom-and-the-scan) | 2.8.0 | Fails the pack | A shorter path for the file that the warning names, `TMPDIR` set to a writable directory with room for two copies of the image, or no kept link |
@@ -474,8 +476,10 @@ for a dpkg or rpm database if:
   explicit `sbom` or `image`. Restore the database, or pack on another host.
   [Other damage](check-image.md#hosts-with-no-package-database) can give no such warning.
 - An I/O error, such as one of the disk, hides the database. Check the disk or the network share.
-- A link in a `--sysroot` root leads to the database on this host, `pack` reads no other one, and the root
-  has no apk database. Put the real file or directory in place of the link.
+- A link in a `--sysroot` root leads to the database on this host, and `pack` reads no other one. Put the real
+  file or directory in place of the link. If the root also has an apk database, this warning comes only if `pack`
+  [refuses the link](platforms.md#packages-from-the-database-of-the-root), such as `var/lib/dpkg`, a directory
+  above it, or `status` in it.
 - `pack` reads an rpm database and leaves out a dpkg one, which needs `dpkg-query` or is behind such a link,
   and `rpm` names no package, not even for the C library. This also counts with an explicit `sbom` or
   `image`. Install `dpkg-query`, or replace the link. If `rpm` names a package, 3.0 does not fail the pack
