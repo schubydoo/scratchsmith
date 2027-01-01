@@ -1072,7 +1072,7 @@ fn lint_json_prints_the_report_then_fails_on_a_gate() {
     assert!(["full", "partial", "none"].contains(&json["hardening"]["relro"].as_str().unwrap()));
     assert_eq!(json["fail_on"], serde_json::json!([]));
     // A gate the binary fails: the whole report is still on stdout, then exit 1. A shared
-    // library is ET_DYN without DF_1_PIE, so `no-pie` fails on libc wherever it lives.
+    // library is ET_DYN without DF_1_PIE and DT_DEBUG, so `no-pie` fails on libc wherever it lives.
     let Some(libc) = [
         "/lib/x86_64-linux-gnu/libc.so.6",
         "/lib/aarch64-linux-gnu/libc.so.6",
@@ -1104,7 +1104,7 @@ fn lint_json_prints_the_report_then_fails_on_a_gate() {
 
 #[test]
 fn lint_text_prints_the_report_then_fails_on_a_gate() {
-    // A shared library is ET_DYN without DF_1_PIE, so `no-pie` fails on libc wherever it lives.
+    // A shared library is ET_DYN without DF_1_PIE and DT_DEBUG, so `no-pie` fails on libc wherever it lives.
     let Some(libc) = [
         "/lib/x86_64-linux-gnu/libc.so.6",
         "/lib/aarch64-linux-gnu/libc.so.6",
@@ -1296,6 +1296,77 @@ fn diff_warns_on_a_file_argument_and_keeps_its_exit_code() {
         );
     }
     assert_eq!(stderr.matches("3.0 will refuse it").count(), 2, "{stderr}");
+}
+
+// TASK-1100: 3.0 makes the exit code 1 (TASK-1192).
+#[test]
+fn diff_names_a_lone_fifo_and_warns_but_keeps_its_exit_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(b.join("pipe"))
+        .status()
+        .unwrap()
+        .success());
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+    let warning = "only FIFOs, sockets or devices differ";
+    for (args, warns) in [
+        (&["diff", "--exit-code", a, b][..], true),
+        (&["diff", a, b], false),
+        (&["diff", "--exit-code", b, b], false),
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.contains(warning), warns, "{args:?}: {stderr}");
+        assert_eq!(stderr.contains("3.0 will exit with code 1"), warns);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let named = stdout.starts_with("+ pipe (FIFO)\nsize: ");
+        assert_eq!(named, args.contains(&a), "{args:?}: {stdout}");
+    }
+    // Another difference gives exit 1 in 2.x too, so there is nothing to announce.
+    std::fs::write(tmp.path().join("b/f"), "x").unwrap();
+    let out = run(&["diff", "--exit-code", a, b]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(warning));
+}
+
+// Only root can make a device, so a mount namespace puts two of the host's own over empty files.
+#[test]
+fn diff_names_a_device_by_its_number() {
+    let mut can = Command::new("unshare");
+    can.args(["-rm", "true"]);
+    if !can.status().is_ok_and(|status| status.success()) {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let script = r#"set -e
+mkdir a b
+touch a/gone a/other a/same b/other b/same
+mount --bind /dev/null a/gone
+mount --bind /dev/null a/other
+mount --bind /dev/zero b/other
+mount --bind /dev/null a/same
+mount --bind /dev/null b/same
+exec "$0" diff --exit-code a b"#;
+    let out = Command::new("unshare")
+        .args(["-rm", "sh", "-c", script])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("3.0 will exit with code 1"), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "- gone (character device 1:3)\n\
+         ~ other (character device 1:3 -> character device 1:5)\n\
+         size: 0 B -> 0 B (+0 B)\n"
+    );
 }
 
 #[test]
@@ -1800,6 +1871,51 @@ fn unpack_shows_file_capabilities_and_exits_0() {
         }])
     );
     assert_eq!(report["file_capabilities_complete"], false);
+}
+
+#[test]
+fn the_documented_test_fails_for_a_whiteout_that_runtimes_read_in_different_ways() {
+    // TASK-1186. Runs the jq test of docs/inspect.md.
+    if Command::new("jq").arg("--version").output().is_err() {
+        return skip_required("no jq");
+    }
+    let docs = include_str!("../docs/inspect.md");
+    let (before, after) = docs.split_once(".whiteouts_ambiguous").unwrap();
+    assert!(before.ends_with("`jq -e '"));
+    let filter = format!(".whiteouts_ambiguous{}", after.split_once('\'').unwrap().0);
+    let passes = |report: &std::path::Path| {
+        let args = ["-e", &filter, report.to_str().unwrap()];
+        let out = Command::new("jq").args(args).output().unwrap();
+        out.status.success()
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, files, ambiguous) in [
+        ("plain", ["d/.wh.q", "d/f"], false),
+        ("odd", [".wh.d", "d/n/.wh.q"], true),
+    ] {
+        let archive = tmp.path().join(format!("{name}.tar"));
+        std::fs::write(&archive, archive_of_owned(&files.map(|f| (f, 0o644, 0, 0)))).unwrap();
+        let out = run(&[
+            "unpack",
+            "--format",
+            "json",
+            archive.to_str().unwrap(),
+            tmp.path().join(name).to_str().unwrap(),
+        ]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        assert_eq!(stderr.contains("the whiteout "), ambiguous, "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["whiteouts_ambiguous"], ambiguous);
+        let path = tmp.path().join(format!("{name}.json"));
+        std::fs::write(&path, &out.stdout).unwrap();
+        assert_eq!(passes(&path), !ambiguous, "{name}: {filter}");
+    }
+    // A report of 2.10.0 or older lacks the field.
+    let old = tmp.path().join("old.json");
+    std::fs::write(&old, "{}").unwrap();
+    assert!(!passes(&old), "{filter}");
 }
 
 #[test]

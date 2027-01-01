@@ -717,6 +717,8 @@ struct LayerSpec {
     // Or a file whose PAX header holds a value with a newline: one that tar and Go give the same
     // name, or one of two that they name differently, which unpack must refuse.
     // Or a file, or its whiteout, in a folder whose path is too long for one call of the kernel.
+    // Or a file or a folder after an empty GNU long name, which unpack must refuse: to tar it has no name, and
+    // Go keeps the header's.
     dotdot: u8,
 }
 
@@ -729,7 +731,8 @@ struct Built {
     // A sparse entry, which unpack must refuse before it writes anything.
     sparse: bool,
     // An entry with a `..` part, a hard link above the root, or a file to which tar and Go give
-    // different names because of a newline in a PAX value. unpack must refuse each.
+    // different names because of a newline in a PAX value or an empty GNU long name. unpack must refuse
+    // each.
     dotdot: bool,
     // An extra entry that unpack must refuse.
     odd: bool,
@@ -961,12 +964,15 @@ fn deep_dir() -> String {
     vec!["p".repeat(200); 21].join("/")
 }
 
-// An empty file, whose name goes into a GNU long name header.
-fn put_long_name(ar: &mut tar::Builder<Vec<u8>>, name: &str) {
+// An empty entry of `kind`, whose name goes into a GNU long name header.
+fn put_long_name(ar: &mut tar::Builder<Vec<u8>>, name: &str, kind: tar::EntryType) {
     let mut h = header(name.len() as u64, tar::EntryType::GNULongName);
     h.set_cksum();
     let _ = ar.append(&h, name.as_bytes());
-    put_raw_name(ar, "deep", b"");
+    let mut h = header(0, kind);
+    h.as_old_mut().name[..4].copy_from_slice(b"deep");
+    h.set_cksum();
+    let _ = ar.append(&h, &b""[..]);
 }
 
 // Build one layer's uncompressed tar from its entries, with `extras` before and after them.
@@ -1068,7 +1074,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         }
     }
     put_extras(&mut ar, false, &mut extracted, &mut placed);
-    let dotdot = matches!(spec.dotdot % 16, 5 | 6 | 8 | 9);
+    let dotdot = matches!(spec.dotdot % 16, 5 | 6 | 8 | 9 | 12 | 13);
     match spec.dotdot % 16 {
         5 => put_raw_name(&mut ar, "a/../../b", b""),
         6 => put_raw_link(&mut ar, "b", "a/../../b"),
@@ -1081,11 +1087,15 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         10 | 11 => {
             deep = Some(spec.dotdot % 16 == 10);
             let file = if deep == Some(true) { "f" } else { ".wh.f" };
-            put_long_name(&mut ar, &format!("{}/{file}", deep_dir()));
+            let name = format!("{}/{file}", deep_dir());
+            put_long_name(&mut ar, &name, tar::EntryType::Regular);
             extracted += usize::from(deep == Some(true));
         }
         8 => put_after_pax(&mut ar, b"13 comment=\n\n12 path=pax\n"),
         9 => put_after_pax(&mut ar, b"25 comment=a\n12 path=pax\n"),
+        12 => put_long_name(&mut ar, "", tar::EntryType::Regular),
+        // With no long name, a folder with an empty name is the root.
+        13 => put_long_name(&mut ar, "", tar::EntryType::Directory),
         _ => {}
     }
     let mut tar = ar.into_inner().unwrap_or_default();
@@ -2682,6 +2692,7 @@ fn layers_that_unpack() {
     a_whiteout_of_the_name_of_another_unpacks();
     a_lower_directory_that_is_back_refuses_the_layer();
     a_long_path_unpacks();
+    an_empty_long_name_refuses_the_layer();
     refused_types_unpack();
     a_whiteout_beneath_another_one_unpacks();
     capabilities_across_layers_match();
@@ -2950,6 +2961,18 @@ fn a_long_path_unpacks() {
         };
         spec.layers = kinds.iter().map(layer).collect();
         assert_eq!(run(&spec).expect("the target's own files"), Ok(files));
+    }
+}
+
+// Without the long name, unpack takes the folder.
+fn an_empty_long_name_refuses_the_layer() {
+    for dotdot in [12, 13] {
+        let mut spec = only(Vec::new());
+        spec.layers = vec![plain_layer(Vec::new())];
+        spec.layers[0].dotdot = dotdot;
+        let err = run(&spec).expect("the target's own files");
+        let err = err.expect_err("an empty long name");
+        assert!(err.contains("its name is empty"), "{err}");
     }
 }
 
