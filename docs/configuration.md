@@ -257,7 +257,8 @@ scratchsmith, not from the directory of the file. A bare name, such as `go`, is 
 `PATH`. A config file with hooks makes this host run its commands, so pass `--config` only for a file
 you trust.
 
-In this release, hooks cannot run with a program from a source or `--watch`.
+With a program from a source (`pack go`, `pack github` or `[fetch]`), only `post-pack` hooks can run, and
+a `pre-pack` command exits `2`. With `--watch`, no hook can run.
 [CI and automation](ci.md#run-your-own-steps-before-and-after-a-pack) says when each hook runs, what it
 is given, what a failure does, which workflow commands in its output do nothing in GitHub Actions, and
 how to turn the hooks off.
