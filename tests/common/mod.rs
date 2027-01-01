@@ -749,6 +749,6 @@ mod test_support;
 // Not every crate calls both, and `dead_code` does not cover an unused re-export.
 #[allow(unused_imports)]
 pub use test_support::{
-    big_endian, dso32_bytes, dso_bytes, ended, https_front, one_page_pipe, rerun, skip_optional,
-    skip_required, write_program, HttpsFront,
+    big_endian, dso32_bytes, dso_bytes, ended, https_front, one_page_pipe, refusing_address, rerun,
+    skip_optional, skip_required, write_program, HttpsFront,
 };

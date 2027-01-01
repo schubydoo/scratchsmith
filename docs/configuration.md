@@ -17,7 +17,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `fetch.ecosystem` | *(first of two positional args)* | Where to get the program instead of packing a file: [`go`](pack-go.md#fetch-and-pack-a-go-module) or [`github`](pack-go.md#fetch-and-pack-a-github-release-file). Needs `fetch.source`, and does not go with `binary`. See [The `[fetch]` table](#the-fetch-table). |
 | `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](pack-go.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](pack-go.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. For `go`, name only a module you trust, with cgo on or off. |
 | `fetch.cgo` | `--cgo` | For `go`: build the program with cgo on. Set it only for code you trust. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
-| `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the `fetch.cgo` build with Landlock. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
+| `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the build with Landlock. Up to 2.10, this needs `fetch.cgo`. See [Go and GitHub sources](pack-go.md#confine-the-build). |
 | `fetch.cgo-confine-read` | `--cgo-confine-read` | For `go`: folders that the confined build can read too (list). See [Go and GitHub sources](pack-go.md#a-compiler-outside-the-system-folders). |
 | `fetch.asset` | `--asset` | For `github`: the release file's exact name. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
 | `fetch.asset-member` | `--asset-member` | For `github`: the program's path in the archive. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
@@ -142,14 +142,14 @@ push = "ghcr.io/you/tool:1.4.2"
 ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
 # cgo = true                    # build with cgo on: a dynamic program on the host's libc
-# cgo-confine = true            # confine that build (Linux 6.7 or later)
+# cgo-confine = true            # confine the build, with or without cgo (Linux 6.7 or later)
 # cgo-confine-read = ["/opt/llvm"]  # let it read this folder too
 ```
 
 A source on the command line replaces the whole `[fetch]` table. If the table sets `cgo` and you
 still want it, pass `--cgo`, and `--cgo-confine` to confine the build, with each `--cgo-confine-read`
-folder. With only `--cgo`, the build is not confined, and the pack warns if the table sets
-`cgo-confine`.
+folder. Without `--cgo-confine`, the build is not confined, and the pack warns if the table sets
+`cgo-confine`. With `--cgo-confine` but no `--cgo`, cgo is off, and the pack warns if the table sets `cgo`.
 
 ## Pack a service
 
@@ -222,8 +222,8 @@ command-line flag. Each kind of value layers in its own way:
 - Scalars: the more specific layer replaces the value.
 - Lists: a non-empty list replaces the one beneath it.
 - `[fetch]`: a `[profile.<name>.fetch]` table replaces the base `[fetch]` table whole, so give
-  it every key it needs. A profile table with no `cgo` builds with cgo off. One with `cgo = true`
-  but no `cgo-confine` builds unconfined, even if the base sets the key. No flag turns off a
+  it every key it needs. A profile table with no `cgo` builds with cgo off, and one
+  with no `cgo-confine` builds unconfined, even if the base sets the key. No flag turns off a
   `cgo = true`, but a path or a source on the command line replaces the whole table.
 - `binary` and `[fetch]`: a profile cannot swap one for the other. The two together fail the
   pack with exit code 2, even with a path on the command line. So if a profile sets one of them, do not
@@ -258,7 +258,8 @@ scratchsmith, not from the directory of the file. A bare name, such as `go`, is 
 `PATH`. A config file with hooks makes this host run its commands, so pass `--config` only for a file
 you trust.
 
-In this release, hooks cannot run with a program from a source or `--watch`.
+With a program from a source (`pack go`, `pack github` or `[fetch]`), only `post-pack` hooks can run, and
+a `pre-pack` command exits `2`. With `--watch`, no hook can run.
 [CI and automation](ci.md#run-your-own-steps-before-and-after-a-pack) says when each hook runs, what it
 is given, what a failure does, which workflow commands in its output do nothing in GitHub Actions, and
 how to turn the hooks off.

@@ -104,7 +104,7 @@ base64 = "0.23"
 [dev-dependencies]
 # Deterministic mock registry for the identity-token exchange test (no live network).
 wiremock = "=0.6.5"
-# The paused clock of the test of the 30-minute limit (src/registry/session/tests.rs).
+# The paused clock of the tests of the warning about a silent registry (src/registry/session/tests.rs).
 tokio = { version = "=1.55.0", features = ["test-util"] }
 # TLS in front of that registry (`https_front` in src/test_support.rs). Already in the build through
 # reqwest: no new crate is compiled.

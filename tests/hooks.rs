@@ -306,10 +306,12 @@ fn hooks_off_in_the_base_stay_off_when_a_profile_adds_some() {
     }
 }
 
+const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 #[test]
 fn bad_values_and_conflicts_exit_2_before_anything_runs() {
     let tmp = tempfile::tempdir().unwrap();
-    let cases: [(&str, &[&str], &str); 7] = [
+    let cases: [(&str, &[&str], &str); 10] = [
         (
             "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\ntimeout-secs = 0\n",
             &["/usr/bin/id"],
@@ -326,15 +328,32 @@ fn bad_values_and_conflicts_exit_2_before_anything_runs() {
             "[hooks] cannot run with --watch",
         ),
         (
+            "[hooks]\npost-pack = [[\"touch\", \"ran\"]]\n",
+            &["--watch", "/usr/bin/id"],
+            "[hooks] cannot run with --watch",
+        ),
+        // A source takes post-pack hooks only. Each of these packs exits 1 if it gets as far as
+        // the fetch, which finds no such module or release.
+        (
             "[fetch]\necosystem = \"go\"\nsource = \"example.com/m@v1.0.0\"\n\n\
              [hooks]\npre-pack = [[\"touch\", \"ran\"]]\n",
             &[],
-            "[hooks] cannot run with a program from a source",
+            "[hooks] pre-pack cannot run with a program from a source",
         ),
         (
-            "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\n",
+            "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\npost-pack = [[\"touch\", \"ran\"]]\n",
             &["go", "example.com/m@v1.0.0"],
-            "[hooks] cannot run with a program from a source",
+            "[hooks] pre-pack cannot run with a program from a source",
+        ),
+        (
+            "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\npost-pack = [[\"touch\", \"ran\"]]\n",
+            &["github", "o/r@v1", "--asset", "tool", "--sha256", HASH],
+            "[hooks] pre-pack cannot run with a program from a source",
+        ),
+        (
+            "[hooks]\npost-pack = [[\"touch\", \"ran\"]]\n",
+            &["--watch", "go", "example.com/m@v1.0.0"],
+            "a program from a source has no file to watch",
         ),
         // A locale name needs no file to check, so it is refused before the hook too.
         (

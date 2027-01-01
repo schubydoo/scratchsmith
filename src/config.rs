@@ -151,7 +151,7 @@ pub struct Fetch {
     /// Build with cgo on (`--cgo`). `go` only.
     #[serde(default)]
     pub cgo: bool,
-    /// Confine that cgo build with Landlock (`--cgo-confine`; needs `cgo`). `go` only.
+    /// Confine the build with Landlock, with or without `cgo` (`--cgo-confine`). `go` only.
     #[serde(default, rename = "cgo-confine")]
     pub cgo_confine: bool,
     /// Folders that the confined build can read too (`--cgo-confine-read`; needs `cgo-confine`).
