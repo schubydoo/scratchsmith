@@ -5,7 +5,7 @@
 use anyhow::{bail, Context, Result};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd as _};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
@@ -477,8 +477,7 @@ const ASK: [u8; 1] = *b"?";
 
 fn start_signal_thread(caught: &[i32]) -> std::io::Result<()> {
     let (mut woken, wake) = UnixStream::pair()?;
-    let wakes = caught.iter().map(|_| wake.try_clone());
-    let wakes = wakes.collect::<std::io::Result<Vec<_>>>()?;
+    let fd = wake.as_raw_fd();
     let (answer, answers) = std::sync::mpsc::channel();
     // Before the handlers: with no thread to run `end_by`, a caught signal would be lost.
     std::thread::Builder::new()
@@ -496,11 +495,20 @@ fn start_signal_thread(caught: &[i32]) -> std::io::Result<()> {
             }
         })?;
     let _ = SIGNAL_THREAD.set(Mutex::new((wake, answers)));
-    for (&signal, wake) in caught.iter().zip(wakes) {
-        // In this order, so the thread that a handler wakes finds the signal.
+    for &signal in caught {
         let number = usize::try_from(signal).unwrap_or_default();
-        signal_hook::flag::register_usize(signal, &ENDING, number)?;
-        signal_hook::low_level::pipe::register(signal, wake)?;
+        // One action: with two, a signal between their registrations would set `ENDING` and wake no
+        // one, and every wait would park for good. The pipe keeps the byte until the thread reads.
+        let action = move || {
+            // In this order, so the thread that this wakes finds the signal.
+            ENDING.store(number, Ordering::SeqCst);
+            // SAFETY: a handler may make this system call. `SIGNAL_THREAD` keeps `fd` open.
+            unsafe { libc::send(fd, b"X".as_ptr().cast(), 1, libc::MSG_DONTWAIT) };
+        };
+        // SAFETY: the action only stores to an atomic and makes that system call.
+        unsafe { signal_hook::low_level::register(signal, action) }?;
+        #[cfg(test)]
+        tests::raise_once_caught(signal);
     }
     Ok(())
 }
@@ -1523,7 +1531,8 @@ pub(crate) mod tests {
     }
 
     // This test binary, started with SIGINT ignored, as a shell's background job is, or with the
-    // default action of SIGINT and SIGTERM, whatever this run itself started with (TASK-676).
+    // default action of each signal in `FORWARDED`, whatever this run itself started with
+    // (TASK-676).
     fn this_binary(ignore_int: bool) -> Command {
         let mut command = if ignore_int {
             let mut c = Command::new("sh");
@@ -1531,7 +1540,7 @@ pub(crate) mod tests {
             c
         } else {
             let mut c = Command::new("env");
-            c.arg("--default-signal=INT,TERM");
+            c.arg("--default-signal=INT,TERM,HUP,QUIT");
             c
         };
         command.arg(std::env::current_exe().unwrap());
@@ -1561,13 +1570,13 @@ pub(crate) mod tests {
     }
 
     // The stand-in's exit, or a panic if it runs on: a regression fails rather than hangs.
-    fn exit_of(child: &mut std::process::Child) -> ExitStatus {
+    fn exit_of(child: &mut std::process::Child, what: &str) -> ExitStatus {
         let until = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
                 return status;
             }
-            assert!(Instant::now() < until, "the stand-in still runs");
+            assert!(Instant::now() < until, "the stand-in still runs: {what}");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1575,7 +1584,7 @@ pub(crate) mod tests {
     fn end(mut reap: Reap, signal: rustix::process::Signal) -> Ended {
         let pid = Pid::from_child(&reap.0);
         rustix::process::kill_process(pid, signal).unwrap();
-        let status = exit_of(&mut reap.0);
+        let status = exit_of(&mut reap.0, "after its signal");
         Ended { reap, status }
     }
 
@@ -1648,27 +1657,34 @@ pub(crate) mod tests {
         usable
     }
 
-    // Check that the test `test` of this binary, with `env` set, ends by the SIGINT that it sends
-    // itself, and as PID 1 by exit 130. Only that exit writes the coverage of the child.
     fn ends_by_sigint(pid_1: bool, test: &str, env: (&str, &std::ffi::OsStr)) {
+        ends_by_signal(pid_1, libc::SIGINT, test, env);
+    }
+
+    // Check that the test `test` of this binary, with `env` set, ends by the `signal` that it sends
+    // itself, and as PID 1 by exit 128 plus its number. Only that exit writes the coverage of the
+    // child.
+    fn ends_by_signal(pid_1: bool, signal: i32, test: &str, env: (&str, &std::ffi::OsStr)) {
         let mut command = this_binary(false);
         if pid_1 {
             let mut unshare = Command::new("unshare");
-            unshare.args(["-Urpf", "--mount-proc"]);
+            unshare.args(["-Urpf", "--mount-proc", "--kill-child"]);
             unshare.arg(command.get_program()).args(command.get_args());
             command = unshare;
         }
-        let status = command
+        command
             .args([test, "--exact", "--nocapture"])
             .env(env.0, env.1)
             .env("GITHUB_ACTIONS", "true")
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-        let want = [(None, Some(libc::SIGINT)), (Some(130), None)][usize::from(pid_1)];
-        assert_eq!((status.code(), signal), want, "{env:?}, PID 1: {pid_1}");
+            .stderr(Stdio::null());
+        let what = format!("{test}, {env:?}, PID 1: {pid_1}");
+        let mut reap = Reap(command.spawn().unwrap(), tempfile::tempdir().unwrap());
+        let status = exit_of(&mut reap.0, &what);
+        let by = std::os::unix::process::ExitStatusExt::signal(&status);
+        let want = [(None, Some(signal)), (Some(128 + signal), None)][usize::from(pid_1)];
+        assert_eq!((status.code(), by), want, "{what}");
     }
 
     #[test]
@@ -1725,7 +1741,7 @@ pub(crate) mod tests {
         reap.1 = Some(stand_in);
         let signalled = Instant::now();
         rustix::process::kill_process(stand_in, rustix::process::Signal::TERM).unwrap();
-        let status = exit_of(&mut reap.0);
+        let status = exit_of(&mut reap.0, "as PID 1");
         assert_eq!(status.code(), Some(143), "{status}");
         // TASK-705. The hook's child ends too, and PID 1 adopts it. Unreaped, it holds the group
         // for the whole grace.
@@ -1784,6 +1800,67 @@ pub(crate) mod tests {
         }
     }
 
+    const RAISE_ONCE_CAUGHT: &str = "RAISE_ONCE_CAUGHT";
+
+    // Called by `start_signal_thread` as soon as it catches `signal`. Sends it in the child of the
+    // test below.
+    pub(super) fn raise_once_caught(signal: i32) {
+        let raise = std::env::var(RAISE_ONCE_CAUGHT).unwrap_or_default();
+        if raise
+            .split_once(' ')
+            .is_some_and(|(number, _)| number == signal.to_string())
+        {
+            // SAFETY: a plain system call. It returns after the handler ran on this thread.
+            unsafe { libc::raise(signal) };
+        }
+    }
+
+    #[test]
+    fn gets_a_signal_once_it_is_caught() {
+        // The child of the test below. On its own it does nothing.
+        let Ok(raise) = std::env::var(RAISE_ONCE_CAUGHT) else {
+            return;
+        };
+        // SAFETY: a plain system call. No core file for the SIGQUIT.
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
+        if raise.ends_with("spawn") {
+            let _ = spawn_watched(&mut Command::new("true"));
+        } else {
+            let _ = DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp"));
+        }
+        // The signal was lost.
+        std::process::exit(1);
+    }
+
+    #[test]
+    fn a_signal_during_the_setup_of_the_handlers_ends_scratchsmith() {
+        // TASK-1181. It set `ENDING` and woke no one, so scratchsmith hung.
+        let test = "proc::tests::gets_a_signal_once_it_is_caught";
+        for pid_1 in [false, true] {
+            if !pid_1 || pid_namespace() {
+                for signal in FORWARDED {
+                    for before in ["spawn", "dir"] {
+                        let raise = format!("{signal} {before}");
+                        let env = (RAISE_ONCE_CAUGHT, raise.as_ref());
+                        ends_by_signal(pid_1, signal, test, env);
+                    }
+                }
+            }
+        }
+    }
+
+    // Wait in a child of a test. Its parent reports the failure.
+    fn wait_for<T>(mut look: impl FnMut() -> Option<T>) -> T {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
+            assert!(Instant::now() < until, "nothing came within 10 seconds");
+            std::thread::yield_now();
+        }
+    }
+
     static LATE: AtomicBool = AtomicBool::new(false);
 
     // Make each SIGINT handler of this process slow, then run one on the thread `tid`, and come
@@ -1806,9 +1883,7 @@ pub(crate) mod tests {
         // SAFETY: a plain system call, to a thread of this process.
         let sent = unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, libc::SIGINT) };
         assert_eq!(sent, 0);
-        while !LATE.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        wait_for(|| LATE.load(Ordering::SeqCst).then_some(()));
         assert!(!ending(), "the handler was not late");
     }
 
@@ -1824,12 +1899,7 @@ pub(crate) mod tests {
             let comm = std::fs::read_to_string(format!("/proc/self/task/{id}/comm"));
             comm.is_ok_and(|comm| comm.trim() == name)
         };
-        loop {
-            if let Some(id) = thread_ids().into_iter().find(named) {
-                return id;
-            }
-            std::thread::yield_now();
-        }
+        wait_for(|| thread_ids().into_iter().find(named))
     }
 
     #[test]
