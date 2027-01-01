@@ -2506,7 +2506,7 @@ fn the_registry_limits_are_the_ones_the_task_set() {
 
 // TASK-1180. With a user timeout, Linux ends the connection to a registry that is up but reads nothing
 // for that time, or after one lost keepalive probe. Keepalive has to stay on: it ends a lost connection
-// after about a minute, as docs/reference.md says.
+// with no unacknowledged data after about a minute, as docs/reference.md says.
 #[test]
 fn tcp_cuts_off_no_registry_that_pauses_but_still_finds_a_lost_connection() {
     let want = TcpLimits {
