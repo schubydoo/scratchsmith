@@ -113,6 +113,7 @@ has all of them.
 
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
+  [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.
 - **2.10:** `unpack` reads the AWS Lambda base images. With a newer cosign, `pack github` takes
   [more signer patterns](pack-go.md#check-who-signed-the-file). The rest are [warnings](#deprecated-input-shapes)
   and fixes.

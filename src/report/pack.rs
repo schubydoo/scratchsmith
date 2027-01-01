@@ -127,8 +127,14 @@ fn source_lines(source: &crate::fetch::SourceReport) -> String {
         Some(go) => format!("{go} on this host"),
         None => source.builder.clone(),
     };
+    // Without this line, nobody sees that a forgotten --cgo gave a program without cgo.
+    let confined = if source.confinement.is_some() && source.cgo == Some(false) {
+        "  confined build, cgo off\n"
+    } else {
+        ""
+    };
     format!(
-        "built {spec} (module {}) with {}\n",
+        "built {spec} (module {}) with {}\n{confined}",
         shown(&source.name),
         shown(&builder)
     )
