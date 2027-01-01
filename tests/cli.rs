@@ -7425,6 +7425,57 @@ fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
     }
 }
 
+// TASK-1179: an exit code that stands for a crash warns, and the pack passes.
+#[test]
+fn a_smoke_run_that_probably_crashed_warns_and_passes() {
+    let built = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(built.path()) else {
+        return skip_required("no program to pack");
+    };
+    let started = "2026-12-22T09:13:10.379108087Z";
+    for (code, signal) in [
+        ("132", Some("SIGILL")),
+        ("133", Some("SIGTRAP")),
+        ("134", Some("SIGABRT")),
+        ("135", Some("SIGBUS")),
+        ("136", Some("SIGFPE")),
+        ("139", Some("SIGSEGV")),
+        ("159", Some("SIGSYS")),
+        ("1", None),
+        ("129", None),
+        ("130", None),
+        ("137", None),
+        ("141", None),
+        ("143", None),
+        ("255", None),
+    ] {
+        let envs = [("FAKE_RUN", code), ("FAKE_STARTED", started)];
+        let (out, _) = fake_smoke(&bin, "docker", &envs);
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let case = format!("{code}: {stdout}{stderr}");
+        assert_eq!(out.status.code(), Some(0), "{case}");
+        assert_eq!(stdout.contains("smoke-run ok"), signal.is_none(), "{case}");
+        let Some(signal) = signal else {
+            assert_eq!(stderr, "", "{case}");
+            continue;
+        };
+        assert!(
+            stdout.contains("may not have started or probably crashed"),
+            "{case}"
+        );
+        let warning = format!(
+            "warning: the smoke-run exited {code}, which usually means that the program crashed \
+             ({signal})."
+        );
+        assert!(stderr.contains(&warning), "{case}");
+        assert!(stderr.contains("words of the run"), "{case}");
+        assert!(!stderr.contains("3.0"), "{case}");
+    }
+}
+
 // TASK-816: an engine too old for `--pull=never` still runs the image, and a broken one still fails.
 #[test]
 fn an_engine_too_old_for_pull_never_runs_the_image_without_it() {

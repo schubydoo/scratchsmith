@@ -96,7 +96,7 @@ the same between releases. Four of its rules matter for a script:
     cannot forge a line or change the terminal.
 
 - `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
-  run, otherwise null.
+  run or probably crashed, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
@@ -627,7 +627,8 @@ These tools quote their messages in the error when they fail:
 - `go env` and `go version -m` for `pack go`, and `go install -n`, the download before a build with
   `--cgo-confine`
 
-A failed `--smoke` run quotes the container's messages the same way. The quote follows these
+A failed `--smoke` run quotes the container's messages the same way, and so does a warning about how the
+run ended. The quote follows these
 rules:
 
 - It holds the last 20 lines of the messages. For syft and grype, these are the
