@@ -379,7 +379,7 @@ error for each one in the final image, with its path and type. It also warns abo
 - A whiteout that some container runtimes read in another way, so that a container can show other files. We
   know of no tool that writes one. Unless it
   [refuses the layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), `unpack` mostly
-  does what overlay storage does, and prints one line for the image, with the first case. The field
+  does what overlay storage does, and prints one line for the image, which names one case. The field
   `whiteouts_ambiguous` of `--format json` is then `true`. These are the cases:
     - an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
       before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that. The entry stays.
@@ -639,7 +639,7 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 | `privileged_paths` | The same paths, but no symlinks, because the bits have no effect on a symlink. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 | `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective`, and `root_id`, which is `null` before version 3 of the attribute. An unnamed capability shows its number, such as `"cap_41"` |
 | `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false`, with a warning, if a value cannot be decoded, [the limit](#the-limits-of-unpack) left a file out, or container runtimes can disagree about a file |
-| `whiteouts_ambiguous` | `true` if `unpack` warns about [a whiteout that some container runtimes read in another way](#unpack-an-image), else `false`. The warning on standard error names the first case. `false` says nothing about the other warnings |
+| `whiteouts_ambiguous` | `true` if `unpack` warns about [a whiteout that some container runtimes read in another way](#unpack-an-image), else `false`. The warning on standard error names one case. `false` says nothing about the other warnings |
 
 </details>
 

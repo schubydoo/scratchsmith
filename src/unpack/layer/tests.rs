@@ -2497,7 +2497,6 @@ fn an_origin_counts_for_every_hard_link_of_its_file() {
     assert_eq!(warnings(vec![pair, vec![one(".wh.d")]]), [""; 0]);
 }
 
-// Origins past the limit of the record get one line that names none, unless one in it acts.
 // TASK-1186. The five shapes of docs/inspect.md, then layers without the warning. An origin gets one that
 // starts the same way.
 #[test]
@@ -2539,6 +2538,7 @@ fn the_report_tells_of_a_whiteout_that_runtimes_read_in_different_ways() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+// Origins past the limit of the record get one line that names none, unless one in it acts.
 #[test]
 fn more_origins_than_the_record_holds_get_one_line() {
     let long = format!("gone/{}", "o/".repeat(1900));

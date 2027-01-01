@@ -182,7 +182,7 @@ pub struct UnpackReport {
     /// disagree about a file. A warning gives the cause.
     pub file_capabilities_complete: bool,
     /// Whether container runtimes can read a whiteout of the image in another way than `unpack`, which
-    /// then warns with the first case. The other warnings have no part in it.
+    /// then warns and names one case. The other warnings have no part in it.
     pub whiteouts_ambiguous: bool,
     /// Lines for stderr, such as an index with more than one manifest. Not in the JSON.
     #[serde(skip)]
