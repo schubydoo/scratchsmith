@@ -2,7 +2,7 @@
 //! connection out over plain TCP. Some later Landlock versions stop more: device ioctls,
 //! signals and Unix sockets to other processes, UDP, and namespaces (`RIGHTS`). No version has a
 //! rule for `listen` or Multipath TCP, and a kernel without "landlock: Fix TCP Fast Open connection
-//! bypass" lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
+//! bypass" lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose build reads code from other
 //! people's modules, and for `pack --packages-confine`, whose package tools read the database of a
 //! `--sysroot` root (`packages::tool`). `libc` has the numbers of these system calls but no wrappers
 //! for them.

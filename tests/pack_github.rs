@@ -63,7 +63,7 @@ fn refusals_exit_2_before_any_request() {
         ),
         (
             &[&github, &tool, &hash, &["--cgo-confine"]],
-            "confines the cgo build of a Go program, and this is pack github. Drop --cgo-confine,",
+            "confines the build of a Go program, and this is pack github. Drop --cgo-confine,",
         ),
         (
             &[&github, &tool, &hash, &["--cgo", "--cgo-confine"]],
