@@ -1115,7 +1115,7 @@
 <td>a compiled Linux program, a published Go package at an exact version (<code>pack go</code>), or a GitHub release file (<code>pack github</code>)</td>
 <td>✅</td>
 <td>✅ glibc, and musl on x86_64 and arm64. Finds the libraries for you</td>
-<td>✅ SBOM (via syft) and an ELF hardening lint</td>
+<td>✅ SBOM with <code>--sbom</code> (needs syft), and an ELF hardening lint</td>
 <td>✅ with <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code>. The default loads into a container engine</td>
 </tr>
 <tr>
@@ -1209,7 +1209,11 @@ the one on your build host, the program may not start. You also add each library
 with <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>. The image does not get updates on its own. To
 ship a fix for a library, update that host or root, pack again, and push the new image.
 <a href="../check-image/#scan-for-vulnerabilities"><code>--scan</code></a> reports the known vulnerabilities that grype finds in what
-you pack.</p>
+you pack. On a host with a dpkg or rpm database and the tool that reads it, it also sees packages such as glibc
+and OpenSSL. With rpm 4.11, as on CentOS 7 and Amazon Linux 2, <a href="../check-image/#when-the-package-records-cannot-be-written">it does not</a>.</p>
+<p>A scanner that reads only the finished image, such as one in your registry, does not see most of these packages,
+because the image has no package records by default. To keep the records in the image, add
+<a href="../check-image/#name-the-packages-behind-the-bundled-files"><code>--packages report,sbom,image</code></a>.</p>
 <h2 id="why-not-just-static-link-from-scratch">Why not just static-link + <code>FROM scratch</code>?<a class="headerlink" href="#why-not-just-static-link-from-scratch" title="Permanent link">&para;</a></h2>
 <p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>: it
 needs no loader and no shared libraries. Scratchsmith is built for the binaries that static

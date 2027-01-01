@@ -1912,9 +1912,11 @@ security case is on the page <a href="../security-changes/">Security changes</a>
 </ul>
 <p>The table lists the changes that are most likely to stop a job or to change its result. Not each
 of them fails a job, so <strong>also read each row whose version is newer than the one you use
-now.</strong> From 2.6.3, for example, start at the rows for 2.6.4 and read up. Skip a row that names a flag or a command
-that you do not use. A release with no row has only rarer changes, or none. A command that fails exits <code>1</code>,
-unless the row names another code.</p>
+now.</strong> From 2.6.3, for example, start at the rows for 2.6.4 and read up. Skip a row if its change needs a flag or a
+command that you do not use. That holds for most rows, which are about a flag such as <code>--scan-fail-on</code>, <code>--smoke</code> or
+<code>--sysroot</code>. But some rows that name such a flag also change a plain <code>pack</code>, such as those for 2.9.0 and 2.9.4. A
+release with no row has only rarer changes, or none. A command that fails exits <code>1</code>, unless the row names another
+code.</p>
 <p>If no row explains a failure, look for a rarer case:</p>
 <ul>
 <li><a href="../security-changes/#the-cases-by-version">the table of all security changes</a>, such as for an archive

@@ -1319,6 +1319,7 @@ A relative path in the file is read from the directory where you run scratchsmit
 directory of the file. The exception is <code>include</code>: a relative path there starts at the directory of
 the binary's real file. <a href="../configure-image/#include-paths">The rules for <code>include</code></a> also
 name the directory for a program from <code>[fetch]</code>, <code>pack go</code> or <code>pack github</code>.</p>
+<p>There is no key for a port. Publish it with <code>docker run -p</code>, as in <a href="#pack-a-service">Pack a service</a>.</p>
 <p>A config file with every top-level key, and how to run it (<code>[fetch]</code> and <code>[hooks]</code> follow below):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># scratchsmith.toml — loaded with `scratchsmith pack --config scratchsmith.toml`.</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/opt/app/bin/app"</span>

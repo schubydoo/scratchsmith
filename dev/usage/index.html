@@ -1511,7 +1511,8 @@
 <p>The words after the image name are arguments for your program. If it has no <code>--version</code>, leave that
 out. To try scratchsmith without a program of your own, pack <code>/usr/bin/id</code> and run
 <code>scratchsmith/id:packed</code>.</p>
-<p>The program sees a file of your host only with <code>-v</code>, and piped input only with <code>-i</code>:</p>
+<p>The program sees a file of your host only with <code>-v</code>, and piped input only with <code>-i</code>. The program runs as user
+<code>65532</code>, which must be able to read the file:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cat<span class="w"> </span>input.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-i<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/data.json:/data.json"</span><span class="w"> </span>scratchsmith/app:packed<span class="w"> </span>/data.json
 </code></pre></div>
 <p>What you get:</p>
@@ -1523,8 +1524,7 @@ out. To try scratchsmith without a program of your own, pack <code>/usr/bin/id</
   normally pack it here. If the C or C++ libraries of the host (glibc, libstdc++, libgcc_s) are older than
   the ones that the program was built with, the container can fail with
   <code>version `GLIBC_2.38' not found</code>.</li>
-<li><strong>The user.</strong> The program runs as user <code>65532</code>, not as root. If you mount a file, this
-  user must be able to read it.</li>
+<li><strong>The user.</strong> The program runs as user <code>65532</code>, not as root.</li>
 <li><strong>Not in it.</strong> The image has no shell, no CA certificates and no <code>/tmp</code>. Your configuration files
   and plugins are not in it. The table below shows how to add them. Besides the program and its
   libraries, the image has only small system files, such as <code>/etc/passwd</code>, and for glibc the modules
@@ -2102,8 +2102,14 @@ follow the fix in that warning.</p>
 for in the image:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
 </code></pre></div>
-<p>Look for the last <code>find library=</code> before the error. If no <code>calling init:</code> line names that library, the
-loader could not load it. It is missing, unless the error gives another reason, such as <code>undefined symbol</code>.
+<p>Look for the last <code>find library=</code> before the error. In this shortened output, the loader looks for
+<code>libplug.so.1</code> and tries each directory. Each real line starts with the process ID:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>find library=libplug.so.1 [0]; searching
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a> search cache=/etc/ld.so.cache
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>  trying file=/usr/lib/libplug.so.1
+</code></pre></div>
+<p>If the loader could load the library, a later line with <code>calling init:</code> names it. If there is no such line, the
+library is missing, unless the error gives another reason, such as <code>undefined symbol</code>.
 For a library that the program opens by a path, look for the path in its error or in the list from the host.
 musl has no <code>LD_DEBUG</code>.</p>
 <p><strong><code>--smoke</code> passed, but the image does not work</strong></p>
@@ -2113,7 +2119,7 @@ error usually still passes. Run the image and test what you need.</p>
 not have run or probably crashed. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
 <p><strong>You want to know at pack time whether the image starts</strong></p>
 <p>Add <code>--smoke</code>. It runs the image once, and the pack fails if the program cannot start:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <h2 id="moved-sections">Moved sections<a class="headerlink" href="#moved-sections" title="Permanent link">&para;</a></h2>
 <p>These sections were on this page before.</p>

@@ -1696,9 +1696,10 @@ position-independent program without the flag <code>DF_1_PIE</code> counts as su
 succeeds, and its report warns:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include &lt;lib&gt; if the image is missing libraries
 </code></pre></div>
-<p>If your program loads no plugin, you can ignore the warning. It also stays after you add a library,
-because <code>pack</code> cannot tell whether the list is complete. <code>pack</code> checks only the packed binary for this,
-not a library or an <code>--add-binary</code> program.</p>
+<p>If your program loads no plugin, you can ignore the warning. If you do not know, run the image and test what you
+need. The warning also stays after you add a library, because <code>pack</code> cannot tell whether the list is complete.
+<code>pack</code> checks only the packed binary for this, not a library or an <code>--add-binary</code> program. So a program can load
+plugins although <code>pack</code> prints no warning.</p>
 <h3 id="find-what-the-program-opens">Find what the program opens<a class="headerlink" href="#find-what-the-program-opens" title="Permanent link">&para;</a></h3>
 <ol>
 <li>
@@ -1708,9 +1709,13 @@ not a library or an <code>--add-binary</code> program.</p>
 </code></pre></div>
 <p>The last command shows each file that the program opens or looks at. For a glibc program,
 <code>LD_DEBUG=libs ./app</code> also shows each library that the loader opens.</p>
+<p>If a script starts the program, run the script under <code>strace</code>. The list then also has files that the shell and
+other programs open. Give <code>graph</code> and <code>pack</code> the compiled program, and set the variables of the script with
+<code>--env</code>. If the script sets <code>LD_LIBRARY_PATH</code>, see <a href="../usage/#unresolved-dependencies">unresolved dependencies</a>.</p>
 </li>
 <li>
-<p>Note each <code>.so</code> file that <code>scratchsmith graph ./app</code> does not show. To see only those lines, add
+<p>Note each <code>.so</code> file that <code>scratchsmith graph ./app</code> does not show. Some of them are libraries that a plugin
+   needs. Add only the plugins, because <code>pack</code> brings the rest. To see only those lines, add
    <code>| grep '\.so'</code> to the last command of step 1. Compare the file names and not the directories, because
    <code>strace</code> and <code>graph</code> can show the same library under two paths. Leave out <code>/etc/ld.so.cache</code>, which is not a
    library, and <code>libnss_files</code> and <code>libnss_dns</code>, which <code>pack</code> adds by default.</p>
@@ -1718,11 +1723,11 @@ not a library or an <code>--add-binary</code> program.</p>
 <li>
 <p>Note each configuration file and data file that the program needs, mostly below <code>/etc</code> and <code>/usr/share</code>. This
    command lists the files that the program opened:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>grep<span class="w"> </span>-v<span class="w"> </span>ENOENT<span class="w"> </span>trace.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'open(at2?)?\((AT_FDCWD, )?"'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">'"'</span><span class="w"> </span>-f2<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="w"> </span>-u<span class="w"> </span><span class="p">|</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'ENOENT|O_DIRECTORY'</span><span class="w"> </span>trace.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'open(at2?)?\((AT_FDCWD, )?"'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">'"'</span><span class="w"> </span>-f2<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="w"> </span>-u<span class="w"> </span><span class="p">|</span>
 <a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^/(proc|sys|dev)/|\.so(\.|$)'</span>
 </code></pre></div>
-<p>Ignore a path that is a directory or does not exist. The list leaves out libraries, <code>/proc</code>, <code>/sys</code>, <code>/dev</code>
-and files opened by a path relative to an open directory.</p>
+<p>Ignore a path that is a directory or does not exist, such as a file that the program made and removed again. The
+list leaves out libraries, <code>/proc</code>, <code>/sys</code>, <code>/dev</code> and files opened by a path relative to an open directory.</p>
 </li>
 </ol>
 <h3 id="add-what-you-found">Add what you found<a class="headerlink" href="#add-what-you-found" title="Permanent link">&para;</a></h3>
@@ -1974,7 +1979,9 @@ that module out with <code>--nss</code>. For the reason, see
 <p><strong>Build a static program</strong>, if you can. The image then has no libraries.</p>
 <ul>
 <li>Go: <code>CGO_ENABLED=0 go build</code>. <a href="../pack-go/#pack-your-own-go-code">Test whether your program needs cgo</a>. If
-  it does, keep your normal build and go on with step 2.</li>
+  it does, keep your normal build and go on with step 2. A cgo program can also be static, with
+  <code>CC=musl-gcc CGO_ENABLED=1 go build -ldflags '-linkmode external -extldflags "-static"'</code>. But each C library that
+  it uses must then be there as a static musl library.</li>
 <li>Rust: <code>cargo build --release --target x86_64-unknown-linux-musl</code>, after
   <code>rustup target add x86_64-unknown-linux-musl</code>. The program is then in
   <code>target/x86_64-unknown-linux-musl/release/</code>. If the build fails with

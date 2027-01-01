@@ -1887,9 +1887,11 @@ cannot forge a line or change the terminal.</p>
 <ul>
 <li><code>ecosystem</code> and <code>verified</code> are <strong><a href="#for-scripts">open to new values</a></strong>. Test if <code>verified</code> has a value, and do
   not compare the whole list.</li>
-<li><code>signer</code> has <code>identity</code>, <code>identity_is_regexp</code> (<code>true</code> if <code>identity</code> is a pattern) and <code>issuer</code>, as you gave them. With
-  <code>"github-attestation"</code>, it names the signer of the attestation, which is the workflow that attested the file.
-  It does not have the repository of <code>--asset-certificate-github-workflow-repository</code>.</li>
+<li><code>signer</code> has <code>identity</code>, <code>identity_is_regexp</code> (<code>true</code> if <code>identity</code> is a pattern) and <code>issuer</code>, as you gave them. If
+  you gave no issuer with <code>--asset-attestation</code>, <code>issuer</code> is that of GitHub Actions,
+  <code>https://token.actions.githubusercontent.com</code>. With <code>"github-attestation"</code>, <code>signer</code> names the
+  signer of the attestation, which is the workflow that attested the file. It does not have the repository of
+  <code>--asset-certificate-github-workflow-repository</code>.</li>
 <li><code>confinement</code> has <code>landlock</code>, the version of
   <a href="../pack-go/#what-the-kernel-adds">the Landlock rules that confined the build</a>, such as <code>6</code>, and <code>extra_read</code>, the
   real paths of the <code>--cgo-confine-read</code> folders.</li>
