@@ -178,6 +178,70 @@ fn each_program_loads_the_copy_it_resolved_to_in_an_arm64_image() {
     }
 }
 
+// TASK-1198. As for an image of the host: no CPU has the level `none`.
+#[test]
+fn an_arm64_loader_takes_the_baseline_and_not_a_hwcaps_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let Some(_) = build(&dir) else { return };
+    if !tool_available("qemu-aarch64") {
+        return skip_required("no qemu-aarch64 (qemu-user)");
+    }
+    // An absolute --include is read under the root.
+    let root = dir.join("root");
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    for name in ["ld-linux-aarch64.so.1", "libc.so.6", "libdl.so.2"] {
+        let lib = Path::new("lib").join(name);
+        std::fs::copy(Path::new(CROSS_ROOT).join(&lib), root.join(&lib)).unwrap();
+    }
+    let (copy, baseline) = ("/a/glibc-hwcaps/none/libv.so", "/b/libv.so");
+    let in_root = |path: &str| root.join(path.trim_start_matches('/'));
+    let source = dir.join("v.c");
+    std::fs::write(
+        &source,
+        "#include <dlfcn.h>\nint value(void){return VALUE;}\n\
+         int main(void){void*h=dlopen(\"libv.so\",RTLD_NOW);\
+         return h?((int(*)(void))dlsym(h,\"value\"))():9;}",
+    )
+    .unwrap();
+    let cc = |args: &[&str], out: &Path| {
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let made = Command::new(CROSS_CC)
+            .args(args)
+            .arg("-o")
+            .args([out, &source])
+            .arg("-ldl")
+            .status();
+        assert!(made.unwrap().success());
+    };
+    let shared = ["-shared", "-fPIC", "-Wl,-soname,libv.so"];
+    cc(&[&shared[..], &["-DVALUE=3"]].concat(), &in_root(copy));
+    cc(&[&shared[..], &["-DVALUE=4"]].concat(), &in_root(baseline));
+    let program = dir.join("v");
+    cc(&["-DVALUE=5"], &program);
+    for (includes, want) in [(vec![copy, baseline], 4), (vec![copy], 3)] {
+        let rootfs = dir.join(format!("rootfs{want}"));
+        let opts = PackOptions {
+            sysroot: scratchsmith::resolver::Root::new(&root),
+            includes: includes.into_iter().map(String::from).collect(),
+            ..Default::default()
+        };
+        let report = scratchsmith::pack::stage_only(&program, &rootfs, &opts).unwrap();
+        let warned = report
+            .warnings
+            .iter()
+            .any(|w| w.contains(r#" for "libv.so""#));
+        assert_eq!(warned, want == 3, "{:?}", report.warnings);
+        let out = Command::new("qemu-aarch64")
+            .arg("-L")
+            .arg(&rootfs)
+            .arg(rootfs.join(program.strip_prefix("/").unwrap()))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(want), "{out:?}");
+    }
+}
+
 // glibc's loader compares a number in a library name as a C `int`, which wraps, and searches the cache by
 // that order. The program finds each library over a link in RUNPATH that the image lacks, so only through
 // the cache. In the order of the full numbers, the loader misses a name of the list in the file.

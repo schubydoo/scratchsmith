@@ -148,6 +148,9 @@ pub struct Fetch {
     /// The source spec, such as `github.com/owner/repo/cmd/tool@v1.2.3` for `go` and
     /// `owner/repo@v1.2.3` for `github`.
     pub source: String,
+    /// The platform to build for, `linux/amd64` or `linux/arm64` (`--platform`). Default: this
+    /// host's. `go` only. A string, so that a wrong value is a usage error and not a broken file.
+    pub platform: Option<String>,
     /// Build with cgo on (`--cgo`). `go` only.
     #[serde(default)]
     pub cgo: bool,

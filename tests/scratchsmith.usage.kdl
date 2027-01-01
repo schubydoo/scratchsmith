@@ -143,6 +143,9 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
     flag --watch {
         conflicts "--push" "--no-build"
     }
+    flag --platform {
+        arg "<OS/ARCH>"
+    }
     flag --cgo
     flag --cgo-confine
     flag --cgo-confine-read var=#true {

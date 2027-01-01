@@ -16,6 +16,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `binary` | *(positional arg)* | The ELF binary to pack. |
 | `fetch.ecosystem` | *(first of two positional args)* | Where to get the program instead of packing a file: [`go`](pack-go.md#fetch-and-pack-a-go-module) or [`github`](pack-go.md#fetch-and-pack-a-github-release-file). Needs `fetch.source`, and does not go with `binary`. See [The `[fetch]` table](#the-fetch-table). |
 | `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](pack-go.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](pack-go.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. For `go`, name only a module you trust, with cgo on or off. |
+| `fetch.platform` | `--platform` | For `go`, from 2.11: build for `linux/amd64` or `linux/arm64`. Default: the platform of the host. Another platform than the host's does not go with `fetch.cgo`. See [Go and GitHub sources](pack-go.md#build-for-another-platform). |
 | `fetch.cgo` | `--cgo` | For `go`: build the program with cgo on. Set it only for code you trust. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
 | `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the build with Landlock. Up to 2.10, this needs `fetch.cgo`. See [Go and GitHub sources](pack-go.md#confine-the-build). |
 | `fetch.cgo-confine-read` | `--cgo-confine-read` | For `go`: folders that the confined build can read too (list). See [Go and GitHub sources](pack-go.md#a-compiler-outside-the-system-folders). |
@@ -142,6 +143,7 @@ push = "ghcr.io/you/tool:1.4.2"
 [fetch]
 ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
+# platform = "linux/arm64"      # build for this platform, with cgo off
 # cgo = true                    # build with cgo on: a dynamic program on the host's libc
 # cgo-confine = true            # confine the build, with or without cgo (Linux 6.7 or later)
 # cgo-confine-read = ["/opt/llvm"]  # let it read this folder too
@@ -151,6 +153,7 @@ A source on the command line replaces the whole `[fetch]` table. If the table se
 still want it, pass `--cgo`, and `--cgo-confine` to confine the build, with each `--cgo-confine-read`
 folder. Without `--cgo-confine`, the build is not confined, and the pack warns if the table sets
 `cgo-confine`. With `--cgo-confine` but no `--cgo`, cgo is off, and the pack warns if the table sets `cgo`.
+If the table sets `platform`, pass `--platform` too, or the build is for the host, with no warning.
 
 ## Pack a service
 

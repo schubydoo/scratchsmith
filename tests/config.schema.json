@@ -74,6 +74,12 @@
         "ecosystem": {
           "$ref": "#/$defs/Ecosystem"
         },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sha256": {
           "type": [
             "string",
