@@ -1684,6 +1684,11 @@ error for each one in the final image, with its path and type. It also warns abo
   first such entry of the image. In a layer that repeats an entry and a whiteout, that is the entry:<ul>
 <li>an entry of tar type <code>7</code> (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
   <code>unpack</code> writes a plain file. <a href="../deprecations/#layer-entry-of-an-unknown-type">3.0 refuses it</a>.</li>
+<li>an entry for the root of the image, such as <code>.</code> or <code>/.</code>, that is not a directory. Podman 5.8.7 and newer
+  5.8 releases, and podman from 6.1.2 on, refuse the layer. Older podman and Docker 28 refuse <code>/.</code>, and
+  refuse <code>.</code> on <code>vfs</code> storage. Docker 29 and containerd load it, and leave the entry out as <code>unpack</code> does.
+  The cause can be a tool that stored a symlink to the root directory in place of its content, so check
+  that the layer holds your files.</li>
 <li>a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
   storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
   loads it, and so does rootless Docker 29 with the containerd image store, with the files that <code>unpack</code> shows. The mode and owner of the file's
@@ -1943,8 +1948,9 @@ need <code>chmod -R u+w</code> before <code>rm -rf</code>.</p>
 <p>A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 <code>0755</code> whatever your umask is, as in Docker and podman. The target directory, and a directory that is
 already there, keep their mode. An entry for the root of the image, such as <code>./</code>, does not change the mode
-of the target directory. Docker 29 ignores the mode of that entry too, but some runtimes use it for <code>/</code>,
-such as podman 6.</p>
+of the target directory, and <code>unpack</code> does not report its setuid and setgid bits. Docker 29 ignores the
+mode of that entry too, but some runtimes use it for <code>/</code>, such as podman 5.8.9 and 6.2, and older podman
+with <code>vfs</code> storage. There, a mode such as <code>0700</code> stops a container whose user is not root.</p>
 <p><code>unpack</code> warns if a container runtime can show another mode for a directory of a lower layer.</p>
 <p>A file, FIFO or device whose tar entry has a blank mode gets the mode <code>0000</code>, as in Docker and podman.
 If you are not root, run <code>chmod -R u+r</code> on the tree before a <code>diff</code> or a scan of it. <code>unpack</code> refuses a
@@ -1980,11 +1986,11 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 </tr>
 <tr>
 <td><code>files</code></td>
-<td>How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too</td>
+<td>How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too, and so does one for the root of the image, such as <code>./</code>, which <code>unpack</code> does not write</td>
 </tr>
 <tr>
 <td><code>stripped_setid</code></td>
-<td>The paths in the final image that had a setuid or setgid bit, which <code>unpack</code> cleared, a symlink too</td>
+<td>The paths in the final image that had a setuid or setgid bit, which <code>unpack</code> cleared, a symlink too, but not the root of the image</td>
 </tr>
 <tr>
 <td><code>privileged_paths</code></td>
