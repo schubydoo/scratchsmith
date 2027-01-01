@@ -1,0 +1,3279 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+      
+      
+        <meta name="author" content="schubydoo">
+      
+      
+        <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/2.11/deprecations/">
+      
+      
+        <link rel="prev" href="../reference/">
+      
+      
+        <link rel="next" href="../security-changes/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+  
+    
+      
+        <title>Deprecations - Scratchsmith</title>
+      
+    
+  
+
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  
+    
+  
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Scratchsmith">
+  <meta property="og:title" content="Deprecations - Scratchsmith">
+  <meta property="og:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta property="og:image" content="https://schubydoo.github.io/scratchsmith/2.11/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Scratchsmith">
+  <meta property="og:url" content="https://schubydoo.github.io/scratchsmith/2.11/deprecations/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Deprecations - Scratchsmith">
+  <meta name="twitter:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta name="twitter:image" content="https://schubydoo.github.io/scratchsmith/2.11/assets/og-card.png">
+  <meta name="twitter:image:alt" content="Scratchsmith">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#deprecations" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're reading docs for an unreleased or older version of Scratchsmith.
+  <a href="../.."><strong>Go to the latest release →</strong></a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL(".."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Scratchsmith" class="md-header__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Scratchsmith
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Deprecations
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Scratchsmith" class="md-nav__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    Scratchsmith
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Usage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-action/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GitHub Action
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#upgrade-within-2x" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrade within 2.x
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Upgrade within 2.x">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#new-in-2x" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New in 2.x
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecated-input-shapes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deprecated input shapes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Deprecated input shapes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-digest-in-the-push-reference-the-push-fails-unless-it-is-the-images-own-digest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A digest in the --push reference: the push fails unless it is the image's own digest
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-diff-argument-that-is-not-a-directory-diff-reads-a-file-as-an-empty-tree" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A diff argument that is not a directory: diff reads a file as an empty tree
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#trees-that-differ-only-in-fifos-sockets-or-devices-diff-exit-code-exits-0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trees that differ only in FIFOs, sockets or devices: diff --exit-code exits 0
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-index-sign-source-named-by-a-tag-the-signature-may-vouch-for-a-swapped-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An index --sign source named by a tag: the signature may vouch for a swapped image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-registry-request-that-moves-no-data-for-30-minutes-the-command-waits-without-end" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry request that moves no data for 30 minutes: the command waits without end
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-empty-uid-in-user-the-image-runs-as-root-or-does-not-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An empty uid in --user: the image runs as root, or does not start
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relative-workdir-many-container-runtimes-do-not-start-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative --workdir: many container runtimes do not start the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --smoke run that exits with code 125: the engine does not say that the program started
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-smoke-run-after-a-warning-that-a-file-will-not-start-the-pack-only-warns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --smoke run after a warning that a file will not start: the pack only warns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#-upx-with-sbom-or-scan-the-sbom-and-the-scan-may-miss-modules-or-crates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --upx with --sbom or --scan: the SBOM and the scan may miss modules or crates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-binary-path-that-is-a-link-to-another-name-the-program-runs-as-the-wrong-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A binary path that is a link to another name: the program runs as the wrong name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-oci-archive-path-such-as-devfd3-in-github-actions-the-archive-skips-the-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --oci-archive path such as /dev/fd/3 in GitHub Actions: the archive skips the check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-output-directory-that-another-user-can-change-the-pack-may-stage-in-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --output directory that another user can change: the pack may stage in it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relative-loader-path-the-result-depends-on-the-current-directory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative loader path: the result depends on the current directory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-loader-path-that-the-kernel-cannot-use-the-program-may-not-start-by-itself" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A loader path that the kernel cannot use: the program may not start by itself
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative --include path with pack go: it is read from a directory with a random name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A source under --sysroot with no DST: the image gets a path of the build host
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-scan-gate-that-cannot-see-the-packages-the-gate-can-pass-without-them" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A scan gate that cannot see the packages: the gate can pass without them
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-limit-of-grypes-own-and-a-file-that-grype-could-not-read-the-pack-passes-without-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A limit of grype's own and a file that grype could not read: the pack passes without it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-that-only-an-include-library-finds-the-program-cannot-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library that only an --include library finds: the program cannot start
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-of-another-architecture-the-program-can-fail-to-start-or-crash" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library of another architecture: the program can fail to start or crash
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-of-another-byte-order-or-arm-float-type-the-program-can-fail-to-start-or-get-wrong-values" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library of another byte order or ARM float type: the program can fail to start or get wrong values
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-needed-name-that-ends-in-after-a-file-the-loader-cannot-open-the-library" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A needed name that ends in / after a file: the loader cannot open the library
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-layer-entry-of-an-unknown-tar-type-docker-and-podman-refuse-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A layer entry of an unknown tar type: Docker and podman refuse the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-lint-gate-and-a-symbol-of-the-program-itself-the-gate-can-pass-without-the-protection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A lint gate and a symbol of the program itself: the gate can pass without the protection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relro-gate-and-a-static-musl-program-it-passes-without-the-protection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A RELRO gate and a static musl program: it passes without the protection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-https-registry-that-leads-to-plain-http-others-can-read-what-is-sent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An https registry that leads to plain http: others can read what is sent
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-release-file-that-another-repository-signed-the-identity-does-not-say-which-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A release file that another repository signed: the identity does not say which one
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#an-exit-code-that-changes-in-30" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An exit code that changes in 3.0
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tolerances" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tolerances
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#refused-without-a-deprecation-cycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Refused without a deprecation cycle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#removed-in-200" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Removed in 2.0.0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Removed in 2.0.0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-command-line-refused-after-the-parse-exits-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A command line refused after the parse exits 2
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-output-directory-that-cannot-be-listed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An output directory that cannot be listed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-found-only-through-an-inherited-rpath" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library found only through an inherited RPATH
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#platform-with-no-value" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        $PLATFORM with no value
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A needed library in a directory whose name holds a colon
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#all-cases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        All cases
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verifying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verifying releases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison & limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#upgrade-within-2x" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrade within 2.x
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Upgrade within 2.x">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#new-in-2x" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New in 2.x
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecated-input-shapes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deprecated input shapes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Deprecated input shapes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-digest-in-the-push-reference-the-push-fails-unless-it-is-the-images-own-digest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A digest in the --push reference: the push fails unless it is the image's own digest
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-diff-argument-that-is-not-a-directory-diff-reads-a-file-as-an-empty-tree" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A diff argument that is not a directory: diff reads a file as an empty tree
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#trees-that-differ-only-in-fifos-sockets-or-devices-diff-exit-code-exits-0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trees that differ only in FIFOs, sockets or devices: diff --exit-code exits 0
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-index-sign-source-named-by-a-tag-the-signature-may-vouch-for-a-swapped-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An index --sign source named by a tag: the signature may vouch for a swapped image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-registry-request-that-moves-no-data-for-30-minutes-the-command-waits-without-end" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry request that moves no data for 30 minutes: the command waits without end
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-empty-uid-in-user-the-image-runs-as-root-or-does-not-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An empty uid in --user: the image runs as root, or does not start
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relative-workdir-many-container-runtimes-do-not-start-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative --workdir: many container runtimes do not start the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --smoke run that exits with code 125: the engine does not say that the program started
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-smoke-run-after-a-warning-that-a-file-will-not-start-the-pack-only-warns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --smoke run after a warning that a file will not start: the pack only warns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#-upx-with-sbom-or-scan-the-sbom-and-the-scan-may-miss-modules-or-crates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --upx with --sbom or --scan: the SBOM and the scan may miss modules or crates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-binary-path-that-is-a-link-to-another-name-the-program-runs-as-the-wrong-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A binary path that is a link to another name: the program runs as the wrong name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-oci-archive-path-such-as-devfd3-in-github-actions-the-archive-skips-the-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --oci-archive path such as /dev/fd/3 in GitHub Actions: the archive skips the check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-output-directory-that-another-user-can-change-the-pack-may-stage-in-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --output directory that another user can change: the pack may stage in it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relative-loader-path-the-result-depends-on-the-current-directory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative loader path: the result depends on the current directory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-loader-path-that-the-kernel-cannot-use-the-program-may-not-start-by-itself" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A loader path that the kernel cannot use: the program may not start by itself
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative --include path with pack go: it is read from a directory with a random name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A source under --sysroot with no DST: the image gets a path of the build host
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-scan-gate-that-cannot-see-the-packages-the-gate-can-pass-without-them" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A scan gate that cannot see the packages: the gate can pass without them
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-limit-of-grypes-own-and-a-file-that-grype-could-not-read-the-pack-passes-without-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A limit of grype's own and a file that grype could not read: the pack passes without it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-that-only-an-include-library-finds-the-program-cannot-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library that only an --include library finds: the program cannot start
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-of-another-architecture-the-program-can-fail-to-start-or-crash" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library of another architecture: the program can fail to start or crash
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-of-another-byte-order-or-arm-float-type-the-program-can-fail-to-start-or-get-wrong-values" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library of another byte order or ARM float type: the program can fail to start or get wrong values
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-needed-name-that-ends-in-after-a-file-the-loader-cannot-open-the-library" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A needed name that ends in / after a file: the loader cannot open the library
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-layer-entry-of-an-unknown-tar-type-docker-and-podman-refuse-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A layer entry of an unknown tar type: Docker and podman refuse the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-lint-gate-and-a-symbol-of-the-program-itself-the-gate-can-pass-without-the-protection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A lint gate and a symbol of the program itself: the gate can pass without the protection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relro-gate-and-a-static-musl-program-it-passes-without-the-protection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A RELRO gate and a static musl program: it passes without the protection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-https-registry-that-leads-to-plain-http-others-can-read-what-is-sent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An https registry that leads to plain http: others can read what is sent
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-release-file-that-another-repository-signed-the-identity-does-not-say-which-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A release file that another repository signed: the identity does not say which one
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#an-exit-code-that-changes-in-30" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An exit code that changes in 3.0
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tolerances" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tolerances
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#refused-without-a-deprecation-cycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Refused without a deprecation cycle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#removed-in-200" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Removed in 2.0.0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Removed in 2.0.0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-command-line-refused-after-the-parse-exits-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A command line refused after the parse exits 2
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-output-directory-that-cannot-be-listed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An output directory that cannot be listed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-found-only-through-an-inherited-rpath" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library found only through an inherited RPATH
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#platform-with-no-value" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        $PLATFORM with no value
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A needed library in a directory whose name holds a colon
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#all-cases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        All cases
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="deprecations">Deprecations<a class="headerlink" href="#deprecations" title="Permanent link">&para;</a></h1>
+<p>This page says what can break when you upgrade scratchsmith, and what to write instead. The promise
+behind it is in
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>. Only a major
+version can break that promise, with two exceptions: a
+<a href="#refused-without-a-deprecation-cycle">security exception</a>, and the
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">fix of a wrong exit <code>0</code></a>.</p>
+<table>
+<thead>
+<tr>
+<th>You have</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>An upgrade from one 2.x release to a newer one</td>
+<td><a href="#upgrade-within-2x">Upgrade within 2.x</a></td>
+</tr>
+<tr>
+<td>A deprecation warning</td>
+<td><a href="#deprecated-input-shapes">Deprecated input shapes</a>, or <a href="#an-exit-code-that-changes-in-30">An exit code that changes in 3.0</a> if it says that 3.0 will exit with code 2. <a href="#tolerances-ending-in-20">Tolerances</a> would be here too, but there are none now</td>
+</tr>
+<tr>
+<td>A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause</td>
+<td><a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>, and the <a href="../reference/#history-of-the-exit-codes">history of the exit codes</a> for a wrong exit <code>0</code> that became <code>1</code>. For a gate such as <code>--max-size</code> or <code>--scan-fail-on</code>, also the <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a></td>
+</tr>
+<tr>
+<td>An upgrade from 1.x</td>
+<td><a href="#removed-in-200">Removed in 2.0.0</a>, then the upgrade table</td>
+</tr>
+</tbody>
+</table>
+<p>Some sections are closed at first. Select the title of a section to open it. The full text of each
+security case is on the page <a href="../security-changes/">Security changes</a>.</p>
+<h2 id="upgrade-within-2x">Upgrade within 2.x<a class="headerlink" href="#upgrade-within-2x" title="Permanent link">&para;</a></h2>
+<p>First try the new version once in a branch, without <code>--push</code> or with a test tag:</p>
+<ul>
+<li>If the job fails or a gate gives another result, search the table for the command or flag, such as <code>verify</code>.</li>
+<li>Read the standard error. A deprecation warning names an input that 3.0 refuses or reads in
+  another way. <a href="#deprecated-input-shapes">Deprecated input shapes</a> says what to write instead. If it
+  says that 3.0 will exit with code 2, read <a href="#an-exit-code-that-changes-in-30">An exit code that changes in 3.0</a>.</li>
+</ul>
+<p>The table lists the changes that are most likely to stop a job or to change its result. Not each
+of them fails a job, so <strong>also read each row whose version is newer than the one you use
+now.</strong> From 2.6.3, for example, start at the rows for 2.6.4 and read up. Skip a row if its change needs a flag or a
+command that you do not use. That holds for most rows, which are about a flag such as <code>--scan-fail-on</code>, <code>--smoke</code> or
+<code>--sysroot</code>. But some rows that name such a flag also change a plain <code>pack</code>, such as those for 2.9.0 and 2.9.4. A
+release with no row has only rarer changes, or none. A command that fails exits <code>1</code>, unless the row names another
+code.</p>
+<p>If no row explains a failure, look for a rarer case:</p>
+<ul>
+<li><a href="../security-changes/#the-cases-by-version">the table of all security changes</a>, such as for an archive
+  that <code>tar --sparse</code> wrote</li>
+<li><a href="../reference/#history-of-the-exit-codes">History of the exit codes</a></li>
+<li>the <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a></li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>New in</th>
+<th>What changed</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2.11.0</td>
+<td>With <code>--sysroot</code> on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest, because <code>pack</code> writes its <code>ld.so.cache</code> itself, <a href="../platforms/#pack-against-a-sysroot">with one exception</a>. The image can be a few KB larger, so a tight <code>--max-size</code> can fail</td>
+<td>Update a digest that you pinned, or raise the limit</td>
+</tr>
+<tr>
+<td>2.11.0</td>
+<td>The image of a program for 32-bit x86, 32-bit ARM, riscv64, ppc64le or s390x is marked with <a href="../platforms/#the-architecture-of-the-image">its own architecture</a>, such as <code>386</code>, and not with that of the host. So it has a new digest, and <code>docker run --platform linux/amd64</code> refuses a <code>386</code> image</td>
+<td>Name the new platform, such as <code>linux/386</code>, or leave <code>--platform</code> out. If you compare the image with a pinned digest, update the digest</td>
+</tr>
+<tr>
+<td>2.11.0</td>
+<td>On Linux 7.4 or later, <a href="../pack-go/#what-the-kernel-adds"><code>pack go --cgo-confine</code></a> and <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> also stop namespaces. A build now fails if its compiler needs one, such as a wrapper that runs <code>unshare</code>. The package lookup fails if your <code>rpm</code> or <code>dpkg-query</code> is a script that needs one</td>
+<td>Set <code>CC</code> to the compiler itself. Leave <code>--cgo-confine</code> out only for code that you trust. For such a script, use <code>--packages-confine off</code></td>
+</tr>
+<tr>
+<td>2.11.0</td>
+<td><code>lint</code> reports PIE for <a href="../check-image/#check-the-hardening-of-a-binary">a program of an older linker</a>, so <code>--fail-on no-pie</code> can pass where it failed. For a <a href="../check-image/#a-static-program">static program</a>, the text report shows <code>unknown</code> for the canary and fortify, and <code>fortify_detectable</code> is <code>false</code>. The gates <code>no-canary</code> and <code>no-fortify</code> still fail it, unless it has such a symbol itself</td>
+<td>In a script that reads <code>canary</code> or <code>fortify</code>, check <code>canary_detectable</code> (new) and <code>fortify_detectable</code> first</td>
+</tr>
+<tr>
+<td>2.10.0</td>
+<td><code>pack</code>, <code>graph</code>, <code>index</code>, <code>verify</code>, <code>unpack</code> and the GitHub Action warn about more inputs that <a href="#deprecated-input-shapes">3.0 refuses or reads in another way</a>, and <code>verify</code> about <a href="#an-exit-code-that-changes-in-30">an exit code that changes in 3.0</a>. These warnings do not change the exit code. Only <code>unpack</code> refuses something new: <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">a rare kind of layer</a></td>
+<td>Read the warnings</td>
+</tr>
+<tr>
+<td>2.9.4</td>
+<td>If the program needs <code>libresolv</code> and the glibc is older than 2.34, the image holds that library once and not twice. That is the glibc of the host or of the <code>--sysroot</code> root, such as Amazon Linux 2 or Ubuntu 18.04. So the image has a new digest and is about 100 KB smaller, and <code>--max-size</code> can now pass. The report lists only the versioned file, such as <code>libresolv-2.27.so</code>. With <code>--nss none</code> or <code>--nss files</code>, nothing changes</td>
+<td>If you compare the image with a pinned digest, update the digest</td>
+</tr>
+<tr>
+<td>2.9.3</td>
+<td>With <code>--symlinks skip-unsafe</code>, an <code>--add-file</code> link that <code>pack</code> leaves out no longer <a href="../check-image/#when-the-package-records-cannot-be-written">blocks the package records</a>. One example is <code>/etc/os-release</code> on Debian, Ubuntu and Fedora. So <code>--scan-fail-on</code> also checks the packages of these images</td>
+<td>Update the packages, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.9.2</td>
+<td>With cosign 1.x and <code>COSIGN_EXPERIMENTAL=1</code>, <code>verify</code> now fails if <code>--certificate-identity</code> or <code>--certificate-oidc-issuer</code> <a href="../security-changes/#an-empty-identity-or-issuer">is empty</a>, such as from a variable that is not set. Other versions of cosign refused it before</td>
+<td>Set both values</td>
+</tr>
+<tr>
+<td>2.9.2</td>
+<td>If <code>--oci-archive</code> replaces a file and <a href="../security-changes/#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file">cannot keep its group or ACL</a>, the archive can get fewer permissions, with a warning. So a job of another user can fail to read it</td>
+<td>Set the bits with <code>chmod</code>. For one group only, first use <code>chgrp</code> to give the archive a group that you are in. Later packs normally keep both</td>
+</tr>
+<tr>
+<td>2.9.2</td>
+<td><code>unpack</code> gives a directory that no layer lists <a href="../inspect/#unpack-an-image">the mode <code>0755</code></a>. Before, your umask set it. With a umask other than <code>022</code>, <code>diff --exit-code</code> can now fail against a tree that an older version unpacked, with <code>002</code> your group can no longer write to such a directory, and with <code>077</code> other users can enter it if they can enter the target</td>
+<td>Unpack both images again with one version. Or change the modes with <code>chmod</code></td>
+</tr>
+<tr>
+<td>2.9.1</td>
+<td><code>--push</code>, <code>index</code> and <code>verify</code> can fail if your registry is behind a TLS proxy that still advertises <code>http</code>. They now refuse a registry with <code>https</code> that <a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">leads to a plain <code>http</code> address</a>: by a redirect of an upload, of a manifest push or of a manifest read by its tag, by a redirect of <code>/v2/</code> if you have a stored login, or for an anonymous token that the registry needs</td>
+<td>Make the registry, or the proxy before it, name <code>https</code> addresses</td>
+</tr>
+<tr>
+<td>2.9.0</td>
+<td>On Debian and Ubuntu, also in a <code>--sysroot</code> root of them, <code>pack</code> and <code>graph</code> search <a href="../architecture/#resolve">the default directories</a> in another order: first the multiarch directory, such as <code>/usr/lib/x86_64-linux-gnu</code>, then <code>/usr/lib</code>, then <code>/usr/lib64</code>. Before, <code>/usr/lib64</code> came first. If a library is in more than one of them, the image can hold another copy. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
+<td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.8.0</td>
+<td>With <code>--symlinks copy-unsafe</code> or <code>skip-unsafe</code>, more links of an added file stay links, because <code>pack</code> now checks if the link <a href="../configure-image/#keep-a-symlink-as-a-symlink">works in the image</a>. Before, <code>pack</code> copied the target of such a link, or left the link out. The program can now open another file, and <code>--scan-fail-on</code> or <code>--smoke</code> can fail</td>
+<td>To get the content in place of the link, add the target file itself at that path. Or change the gate</td>
+</tr>
+<tr>
+<td>2.8.0</td>
+<td>With the same two values, <code>--scan-fail-on</code> fails if a link that is now kept has a <code>..</code> part and <code>pack</code> <a href="../security-changes/#scan-with-a-dot-dot-link">cannot make a second tree</a> for the scan</td>
+<td>Set <code>TMPDIR</code> to a directory with more room</td>
+</tr>
+<tr>
+<td>2.8.0</td>
+<td>On Linux 6.10 or later, <a href="../pack-go/#what-the-kernel-adds"><code>pack go --cgo-confine</code></a> stops more, by the version of the kernel: commands to devices other than <code>/dev/null</code>, then signals and Unix sockets to processes outside the build, then UDP. A build now fails if its compiler needs something that your kernel stops. One example is a wrapper with a server on the host</td>
+<td>Set <code>CC</code> to the compiler itself. Leave <code>--cgo-confine</code> out only for code that you trust</td>
+</tr>
+<tr>
+<td>2.8.0</td>
+<td>With only a dynamic tini, <a href="../configure-image/#add-an-init"><code>--init</code></a> also stages the loader and libraries that the image lacks. So <code>--max-size</code>, <code>--deny</code> or <code>--scan-fail-on</code> can fail</td>
+<td>Install <code>tini-static</code>, or change the gate</td>
+</tr>
+<tr>
+<td>2.8.0</td>
+<td>With <code>--sysroot</code>, <code>pack</code> reads a package database <a href="../security-changes/#sysroot-package-database">behind an absolute link to a file or directory in the root</a>. So <code>--scan-fail-on</code> also checks the packages of these roots</td>
+<td>Update the packages in the root, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.8.0</td>
+<td><code>--packages image</code>, and <code>--packages sbom</code> with <code>--sbom</code> or <code>--scan</code>, fail if <a href="../reference/#up-to-277-a-dpkg-lookup-that-failed-with-exit-code-1">the dpkg lookup failed with exit code 1</a></td>
+<td>Fix what dpkg's message in the error names</td>
+</tr>
+<tr>
+<td>2.7.7</td>
+<td><code>--scan-fail-on</code> fails for an image with a Nix database if <code>$TMPDIR</code> <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">is missing or cannot be written</a></td>
+<td>Set <code>TMPDIR</code> to a writable directory with more room</td>
+</tr>
+<tr>
+<td>2.7.7</td>
+<td>With <code>--sysroot</code>, <code>pack</code> finds <a href="../platforms/#packages-from-the-database-of-the-root">the rpm database of more roots</a>, such as a Rocky Linux 9 root on a Fedora or Ubuntu host. So <code>--scan-fail-on</code> also checks the packages of these roots</td>
+<td>Update the packages in the root, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.7.7</td>
+<td><a href="../check-image/#smoke-run-the-image"><code>--smoke</code></a> fails in <a href="../reference/#up-to-276-a-smoke-run-whose-program-never-started">three more cases</a> in which the program never started</td>
+<td>Fix what the messages in the error name. If the error cuts them off, run the image yourself</td>
+</tr>
+<tr>
+<td>2.7.6</td>
+<td><code>--scan-fail-on</code> fails if a Nix database of the image <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">does not fit in <code>$TMPDIR</code></a>, or if grype could not copy a file <a href="../security-changes/#scan-fail-on-file-not-checked">for any other reason</a></td>
+<td>Set <code>TMPDIR</code> to a writable directory with more room, or on another file system</td>
+</tr>
+<tr>
+<td>2.7.6</td>
+<td>In a musl image, a library from <code>--add-binary</code> can bring <a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">the copies of its libraries that a program in the image leads it to</a>. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
+<td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.7.6</td>
+<td>With <code>--sysroot</code>, <code>pack</code> and <code>graph</code> fail if a library in the root, found through a link outside it, <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">needs a file outside the root</a> in a folder that only this library names</td>
+<td>Add the folder to the <code>RUNPATH</code> of the program as a path from <code>$ORIGIN</code>, or copy the file into a directory in the root that the library searches</td>
+</tr>
+<tr>
+<td>2.7.5</td>
+<td>In a glibc image, a library from <code>--add-binary</code> can bring <a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">another copy of a library that it needs</a>, or two copies. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
+<td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.7.5</td>
+<td>With <code>--sysroot</code>, <code>pack</code> and <code>graph</code> no longer follow <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">a link in the root to a host file</a> in three cases: for a relative <code>--include</code>, for a library that a program outside the root finds through <code>$ORIGIN</code>, and, since 2.7.4, for the path of a program or added file</td>
+<td>Use a path to the host file that goes through no link in the root</td>
+</tr>
+<tr>
+<td>2.7.4</td>
+<td><code>verify</code> ignores <a href="../security-changes/#cosign-variable-in-verify">cosign variables that replace what it checks</a>, such as <code>COSIGN_KEY</code>. A job that set it to check a signature by a key now fails</td>
+<td>Run <code>cosign verify --key</code> for that image</td>
+</tr>
+<tr>
+<td>2.7.3</td>
+<td><code>pack --sbom --sign</code> fails after the push if cosign <a href="../security-changes/#sign-with-a-private-sbom">cannot read a private folder</a> in <code>$TMPDIR</code>. This can happen if your <code>cosign</code> is a script that starts a container</td>
+<td>Mount <code>$TMPDIR</code> in that container at the same path</td>
+</tr>
+<tr>
+<td>2.7.3</td>
+<td><code>--push</code>, <code>index</code> and <code>verify</code> fail if the name of your registry redirects to another address that <a href="../security-changes/#login-after-a-second-redirect">redirects again and needs the login</a></td>
+<td>Name the real registry in the image reference, and run <code>docker login</code> for it</td>
+</tr>
+<tr>
+<td>2.7.3</td>
+<td>With cosign 3 before 3.1.6, <code>verify</code> now fails for an image that has <a href="../security-changes/#an-image-with-an-attestation-and-no-signature">an attestation and no signature</a>. Other versions of cosign refused it before</td>
+<td>Sign the digest of the image with <code>cosign sign</code></td>
+</tr>
+<tr>
+<td>2.7.3</td>
+<td>In <code>verify --certificate-identity-regexp</code>, each alternative of a pattern with <code>&#124;</code> <a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">matches only at the start of the identity</a></td>
+<td>Write what can come before it, as in <code>^(a&#124;.&#42;b)$</code></td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td>A scan gate can fail on a finding that your project's <code>.grype.yaml</code> ignored. syft and grype <a href="../security-changes/#scanner-configuration-in-the-working-directory">ignore a configuration file</a> in the directory where <code>pack</code> runs. Only the <code>fail-on-severity</code> value of that grype file still counts</td>
+<td>If you trust the project, set <code>GRYPE_CONFIG=.grype.yaml</code> or <code>SYFT_CONFIG=.syft.yaml</code></td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td>In a project with such a file, a <a href="../security-changes/#scanner-configuration-in-the-working-directory">mise or asdf shim</a> of syft or grype can fail</td>
+<td>Set the same variable, or put the real program first in <code>PATH</code></td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td><code>--scan-fail-on</code> fails if <code>pack</code> <a href="../security-changes/#scan-file-without-owner-read">cannot make a file readable</a> for the scan</td>
+<td>Give the owner read access to the source file</td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td>With <code>--symlinks preserve</code>, <code>copy-unsafe</code> or <code>skip-unsafe</code>, <code>--scan-fail-on</code> fails if a kept link has a <code>..</code> part and <code>pack</code> <a href="../security-changes/#scan-with-a-dot-dot-link">cannot make a second tree</a> for the scan</td>
+<td>Use a link with no <code>..</code>, or set <code>TMPDIR</code> to a directory with room for two copies of the image</td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td>A link at the default <code>sbom.json</code> is <a href="../security-changes/#link-at-the-default-sbom-path">replaced by a file</a></td>
+<td>To write through the link, pass <code>--sbom-file sbom.json</code></td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td>A file in a <code>--no-build</code> directory has <a href="../security-changes/#setuid-file-in-a-no-build-rootfs">no setuid, setgid or sticky bit</a></td>
+<td>Set the owner and the mode where you deploy the files</td>
+</tr>
+<tr>
+<td>2.7.1</td>
+<td>With a stored password, <code>--push</code>, <code>index</code> and <code>verify</code> fail if the registry redirects <code>/v2/</code> <a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">through an <code>http</code> address</a>, also if the token server has <code>https</code></td>
+<td>Make the registry, or the proxy before it, redirect to <code>https</code></td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td><code>--scan-fail-on</code> fails if grype <a href="../security-changes/#scan-fail-on-file-not-checked">could not unpack or copy a file</a> of the image</td>
+<td>Set <code>TMPDIR</code> to a writable directory with more room</td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td><code>--no-build</code> fails if another user <a href="../security-changes/#output-directory-that-changes-while-pack-runs">adds, replaces or removes files</a> in the output directory while <code>pack</code> runs</td>
+<td>Use a new directory that only you can change</td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td>Each <a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a> image has a new digest</td>
+<td>Update a digest that you pinned</td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td><a href="../check-image/#smoke-run-the-image"><code>--smoke</code></a> with <code>--runtime nerdctl</code> fails if the container never started</td>
+<td>Fix what the engine's message names</td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td><code>pack go --cgo</code> no longer finds a library <a href="../security-changes/#library-through-the-directory-of-a-go-build">through the temporary directory of the build</a>, such as <code>$TMPDIR/lib</code></td>
+<td>Install the library in a directory that the search path names from <code>/usr/local/bin</code>, or in <code>/usr/lib</code></td>
+</tr>
+<tr>
+<td>2.6.5</td>
+<td>Outside GitHub Actions, a <a href="../reference/#when-output-cannot-be-written">failed write to standard output</a> exits <code>1</code>. Before, it exited <code>134</code>, or <code>0</code> for an output that was open only for reading</td>
+<td>Do not close the pipe early, as a pipe into <code>head</code> does</td>
+</tr>
+<tr>
+<td>2.6.5</td>
+<td>In GitHub Actions, <code>--oci-archive /dev/stdout</code> into a pipe fails if the archive <a href="../security-changes/#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">holds the text of a workflow command</a>. A compressed layer can hold it by chance</td>
+<td>Give <code>--oci-archive</code> a file path</td>
+</tr>
+<tr>
+<td>2.6.5</td>
+<td><code>pack</code> fails if the program or, since 2.6.3, a library <a href="../security-changes/#a-library-loader-or-included-file-swapped-while-pack-runs">is written while <code>pack</code> runs</a>. A <code>touch</code> is enough</td>
+<td>Pack after the build is done</td>
+</tr>
+<tr>
+<td>2.6.4</td>
+<td>In GitHub Actions, a <a href="../reference/#when-output-cannot-be-written">failed write to standard output</a> exits <code>1</code>. With <code>pipefail</code>, a step that pipes scratchsmith into <code>head</code> can fail</td>
+<td>Write the output to a file first</td>
+</tr>
+<tr>
+<td>2.6.3</td>
+<td>The <code>push</code> input of the GitHub Action <a href="../github-action/#inputs">refuses <code>--runtime podman</code> or <code>--runtime nerdctl</code></a> in <code>args</code></td>
+<td>Remove <code>--runtime</code>, or leave <code>push</code> empty and put <code>--push &lt;ref&gt;</code> in <code>args</code></td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>--upx</code> with <code>--scan-fail-on</code> <a href="../security-changes/#upx-with-scan-fail-on-on-a-go-program">exits <code>2</code> for a Go program</a></td>
+<td>Drop <code>--upx</code>, or scan a second pack without it</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>--deny</code> and <code>--require</code> match <a href="../security-changes/#denied-library-under-another-name">the file name and each soname of a library</a>, also of one that <code>--add-binary</code> adds</td>
+<td>If a pack fails now, the image held a library that you deny. Remove it, or change the list</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>--smoke</code> fails if the loader <a href="../security-changes/#smoke-run-whose-loader-refused-a-library-version">refuses a library version</a></td>
+<td>Pack on a host that has the version in the message</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>With a stored login, <code>--push</code>, <code>index</code> and <code>verify</code> fail if the token server of your registry <a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">has only <code>http</code>, or redirects</a>. A server on <code>localhost</code> can use <code>http</code></td>
+<td>Give the token server an <code>https</code> address that does not redirect</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>pack</code> fails for a library whose soname <a href="../security-changes/#soname-with-a-dot-dot-part">has a <code>..</code> part</a>, such as <code>../lib/libx.so</code></td>
+<td>Build the library with a plain soname</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>With <code>--sysroot</code>, a link in the root that names the program or an added file <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">by its host path</a> no longer works</td>
+<td>Make the link relative, or name the real file</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>With <code>--sysroot</code> and an explicit <code>sbom</code> or <code>image</code> in <code>--packages</code>, <code>pack</code> fails if the package database <a href="../security-changes/#sysroot-package-database">has a link out of the root or a directory that it cannot list</a>. Through 2.7.7, also for an absolute link inside the root</td>
+<td>Put the file in place of the link and make the directory readable, or use <code>--packages none</code></td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>unpack</code> refuses an archive that <code>docker save</code> wrote from <a href="../security-changes/#an-oci-archive-whose-manifestjson-names-another-image">two images for one platform</a></td>
+<td>Save each image to its own archive</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>unpack</code> refuses a layer with an entry <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">beneath a symlink of a lower layer</a>, such as <code>var/run/app.pid</code> on Debian. Since 2.7.6, it unpacks again if the layer replaces the link with a directory, as podman writes</td>
+<td>Put the file at the target of the link, such as <code>run/app.pid</code></td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>In GitHub Actions, <a href="../ci/#in-ci">workflow commands</a> in the output of a hook do nothing, except <code>::add-mask::</code></td>
+<td>Write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> or <code>$GITHUB_STEP_SUMMARY</code>, or print the command in a step of its own</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>The text output of <a href="../inspect/#inspect-the-dependency-graph"><code>graph</code></a> starts with <code>binary:</code></td>
+<td>Read <code>graph --format json</code></td>
+</tr>
+<tr>
+<td>2.5.0</td>
+<td><code>--scan</code> with <code>--sbom</code> no longer counts Go vulnerabilities in code that the program does not link, so a <code>--scan-fail-on</code> gate can pass where it failed</td>
+<td>To count them too, scan the saved SBOM with <code>grype sbom:sbom.json</code></td>
+</tr>
+<tr>
+<td>2.4.0</td>
+<td><code>podman load</code> of an <code>--oci-archive</code> file names the image <code>docker.io/scratchsmith/&lt;name&gt;:packed</code>, not <code>localhost/scratchsmith/&lt;name&gt;:packed</code></td>
+<td>Use the short name, <code>scratchsmith/&lt;name&gt;:packed</code></td>
+</tr>
+<tr>
+<td>2.1.0</td>
+<td><a href="../inspect/#diff-two-builds"><code>diff --exit-code</code></a> also compares modes and empty directories. Two staged trees from builders with different umasks now differ</td>
+<td>Stage both builds on one builder, or <code>unpack</code> both images and compare those trees</td>
+</tr>
+<tr>
+<td>2.0.3</td>
+<td>With a login that is an identity token, <code>--push</code> and <code>index</code> fail if the token server <a href="../security-changes/#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">has only <code>http</code>, or redirects</a>. A server on <code>localhost</code> can use <code>http</code></td>
+<td>Give the token server an <code>https</code> address that does not redirect</td>
+</tr>
+<tr>
+<td>2.0.2</td>
+<td><code>unpack</code> refuses an image whose layers hold <a href="../security-changes/#an-image-whose-layers-decompress-past-16-gib-in-all">more than 16 GiB in all</a> once decompressed</td>
+<td><code>unpack</code> has no way around the limit</td>
+</tr>
+</tbody>
+</table>
+<p>To go from 1.x to 2.x, read <a href="#removed-in-200">Removed in 2.0.0</a> too.</p>
+<h3 id="new-in-2x">New in 2.x<a class="headerlink" href="#new-in-2x" title="Permanent link">&para;</a></h3>
+<p>The main new features, newest first. The <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a>
+has all of them.</p>
+<ul>
+<li><strong>2.11:</strong> <code>pack</code> takes <a href="../platforms/#pack-a-musl-binary">musl programs</a> on arm64 too. <code>post-pack</code>
+  <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> run with <code>pack go</code> and <code>pack github</code>.
+  <a href="../pack-go/#confine-the-build"><code>--cgo-confine</code></a> also confines a <code>pack go</code> build with cgo off.
+  <a href="../pack-go/#build-for-another-platform"><code>pack go --platform</code></a> builds for arm64 on amd64, or the other way round.
+  <code>pack github</code> can check <a href="../pack-go/#check-githubs-attestation-of-the-file">GitHub's attestation of the file</a>, and
+  <a href="../pack-go/#the-repository-of-a-signature">which repository a signature comes from</a>. <code>unpack</code> takes
+  <a href="../inspect/#the-limits-of-unpack">a layer of up to 16 GiB</a>.</li>
+<li><strong>2.10:</strong> <code>unpack</code> reads the AWS Lambda base images. With a newer cosign, <code>pack github</code> takes
+  <a href="../pack-go/#check-who-signed-the-file">more signer patterns</a>. The rest are <a href="#deprecated-input-shapes">warnings</a>
+  and fixes.</li>
+<li><strong>2.9:</strong> the <a href="../github-action/#inputs">GitHub Action</a> has the input <code>packages-confine</code>. The rest are fixes.</li>
+<li><strong>2.8:</strong> <code>pack github</code> can check <a href="../pack-go/#check-who-signed-the-file">who signed the file</a>.
+  <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> limits where the package
+  tools can write with <code>--sysroot</code>. <code>unpack</code> reports <a href="../inspect/#the-unpack-json-report">file capabilities</a>.</li>
+<li><strong>2.7:</strong> <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>pack github</code></a> packs a file of a GitHub release.
+  <a href="../pack-go/#build-with-cgo"><code>--cgo-confine</code></a> limits what a cgo build can read. The container images are
+  also on Docker Hub.</li>
+<li><strong>2.6:</strong> no large new feature. This version has mostly fixes, also for security.</li>
+<li><strong>2.5:</strong> <a href="../pack-go/#fetch-and-pack-a-go-module"><code>pack go</code></a> builds a Go module and packs it, with
+  <code>--cgo</code> if it needs cgo. <a href="../ci/#run-your-own-steps-before-and-after-a-pack">Hooks</a> run your commands
+  before and after a pack.</li>
+<li><strong>2.4:</strong> <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> reads the libraries under another root, also
+  for another architecture. <code>unpack --platform</code> picks one image of a multi-arch archive.</li>
+<li><strong>2.3:</strong> <code>pack</code> takes <a href="../platforms/#pack-a-musl-binary">musl programs</a> on x86_64.
+  <a href="../verifying/#with-scratchsmith-verify"><code>verify</code></a> checks the signature that <code>--sign</code> made.</li>
+<li><strong>2.1:</strong> <a href="../configure-image/#add-a-program-with-its-libraries"><code>--add-binary</code></a> adds a second program with
+  its libraries, and <a href="../configure-image/#add-a-writable-tmp"><code>--tmp</code></a> adds a writable <code>/tmp</code>.
+  <a href="../usage/#push-without-a-tag"><code>--push-untagged</code></a> pushes without a tag. <code>lint --format json</code> prints the
+  report as JSON.</li>
+</ul>
+<h2 id="deprecated-input-shapes">Deprecated input shapes<a class="headerlink" href="#deprecated-input-shapes" title="Permanent link">&para;</a></h2>
+<p>A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
+standard error, and exits with the same code as before. The table says what 3.0 does instead. The
+<code>--packages-confine</code> row is a changed default, which gives no warning.</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Warned since</th>
+<th>In 3.0</th>
+<th>Write this instead</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#push-digest">A digest in the <code>--push</code> reference</a> (or the <code>push</code> key), such as <code>ghcr.io/owner/app@sha256:…</code></td>
+<td>2.1.0</td>
+<td>Refused</td>
+<td>A tag, such as <code>ghcr.io/owner/app:1.0</code>, or the repository alone with <code>--push-untagged</code></td>
+</tr>
+<tr>
+<td><a href="#diff-file-argument">A <code>diff</code> argument that is not a directory</a>, such as <code>diff a.tar b.tar</code></td>
+<td>2.1.0</td>
+<td>Refused</td>
+<td>Two rootfs directories, such as from <code>pack --no-build --output</code> or <code>unpack</code></td>
+</tr>
+<tr>
+<td><a href="#diff-special-files">Two trees for <code>diff --exit-code</code> that differ only in FIFOs, sockets or devices</a></td>
+<td>2.11.0</td>
+<td>Exits <code>1</code></td>
+<td>Trees without these files, if the gate must not see them</td>
+</tr>
+<tr>
+<td><a href="#index-sign-tag-source">An <code>index --sign</code> source named by a tag</a>, such as <code>ghcr.io/owner/app:1.0-amd64</code></td>
+<td>2.6.0</td>
+<td>Refused</td>
+<td>The source by digest, such as <code>ghcr.io/owner/app@sha256:…</code>, which <code>pack --push --sign</code> reports as <code>signed</code>, or as <code>pushed</code> with <code>--push-untagged</code></td>
+</tr>
+<tr>
+<td><a href="#stalled-registry-request">A registry request that moves no data for 30 minutes</a>, in <code>--push</code>, <code>index</code> or <code>verify</code></td>
+<td>2.10.0</td>
+<td>The request ends, and the command exits <code>1</code>. 2.x goes on waiting</td>
+<td>A registry, proxy or network that answers in time. The earlier warnings alone, such as after 60 seconds, need no change</td>
+</tr>
+<tr>
+<td><a href="#user-empty-uid">An empty uid in <code>--user</code></a> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code></td>
+<td>2.6.0, 2.7.6 (with <code>--no-build</code>)</td>
+<td>Refused</td>
+<td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>
+</tr>
+<tr>
+<td><a href="#relative-workdir">A relative <code>--workdir</code></a> or <code>workdir</code> key, such as <code>--workdir data</code></td>
+<td>2.10.0</td>
+<td>Refused</td>
+<td>An absolute path, such as <code>/data</code></td>
+</tr>
+<tr>
+<td><a href="#smoke-exit-125">A <code>--smoke</code> run that exits with code 125</a> when the container did not start, or when the engine gives no clear answer</td>
+<td>2.6.0</td>
+<td>Fails the pack</td>
+<td>Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change</td>
+</tr>
+<tr>
+<td><a href="#smoke-version-gap">A <code>--smoke</code> run after the pack warned that a file will not or cannot start</a>, such as an <code>--add-binary</code> file</td>
+<td>2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a <code>$</code> token), 2.8.0 (a library that the image's loader does not find)</td>
+<td>Fails the pack</td>
+<td>Do what the warning says, or leave out the object that it names</td>
+</tr>
+<tr>
+<td><a href="#upx-with-sbom-or-scan"><code>--upx</code> (or <code>upx = true</code>) with <code>--sbom</code> or <code>--scan</code></a> (or the <code>sbom</code> and <code>scan</code> keys), and with <code>--scan-fail-on</code> (or <code>scan-fail-on</code>) for a program that is not Go</td>
+<td>2.6.0</td>
+<td>Refused</td>
+<td>Drop <code>--upx</code>, or write the SBOM and run the scan from a second pack without <code>--upx</code>. That SBOM lists the uncompressed program, and the image you ship has another digest</td>
+</tr>
+<tr>
+<td><a href="#linked-name-entrypoint">A binary path that is a link to a file of another name</a>, such as <code>/usr/bin/id</code> to <code>/bin/busybox</code>, with no <code>--entrypoint</code> (or <code>entrypoint</code> key). Not a versioned name, such as <code>python3</code> for <code>python3.13</code>, or a link to the same name in another directory</td>
+<td>2.7.0</td>
+<td>The default entrypoint becomes the path you name, not the real path</td>
+<td><code>--entrypoint</code> with the real path, such as <code>--entrypoint /bin/busybox</code>, to keep the 2.x result</td>
+</tr>
+<tr>
+<td><a href="#oci-archive-other-path">An <code>--oci-archive</code> path such as <code>/dev/fd/3</code> after <code>3&gt;&amp;1</code></a>, in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or <code>/dev/null</code></td>
+<td>2.7.0</td>
+<td>Checked as <code>/dev/stdout</code> is, so text that the runner reads as a workflow command fails the pack</td>
+<td>A file path</td>
+</tr>
+<tr>
+<td><a href="#output-staged-in-place">An <code>--output</code> directory that another user can change</a>, when the pack cannot stage in <code>$TMPDIR</code></td>
+<td>2.7.0</td>
+<td>Refused</td>
+<td><code>TMPDIR</code> set to a writable directory that syft and grype can read, and <a href="../usage/#stage-a-rootfs-directory-and-build-no-image">enough room</a> there and in the output directory</td>
+</tr>
+<tr>
+<td><a href="#relative-loader-path">A program with a relative loader path</a></td>
+<td>2.7.0</td>
+<td>Refused</td>
+<td><code>-Wl,--dynamic-linker=</code> with an absolute path</td>
+</tr>
+<tr>
+<td><a href="#loader-path-that-the-kernel-cannot-use">A program with a loader path that the kernel cannot use</a>: one with no NUL byte at its end, a relative one that is not UTF-8 (it works only if the image has that loader), or, with <code>--sysroot</code>, one that ends in <code>/</code> or <code>/.</code>. Also a tini from <code>--init</code> with such a path</td>
+<td>2.10.0</td>
+<td>Refused by <code>pack</code>, and a program also by <code>graph</code></td>
+<td><code>-Wl,--dynamic-linker=</code> with the absolute path of the loader, or another tini</td>
+</tr>
+<tr>
+<td><a href="#go-relative-include">A relative <code>--include</code> path with <code>pack go</code></a> (or in the <code>include</code> key), such as <code>--include ../../lib/libplugin.so</code>, which is read from the temporary directory of the build</td>
+<td>2.7.0</td>
+<td>Read from <code>/usr/local/bin</code></td>
+<td>The absolute path that the warning names, or with <code>--sysroot</code> and a file from outside the root, the absolute path of a copy in the root</td>
+</tr>
+<tr>
+<td><a href="#sysroot-source-no-dst">An <code>--add-file</code> or <code>--add-binary</code> source under <code>--sysroot</code> with no <code>DST</code></a> (or such a config entry), such as <code>--sysroot /srv/root --add-file /srv/root/etc/app.conf</code></td>
+<td>2.7.0</td>
+<td>Lands at <code>/etc/app.conf</code></td>
+<td><code>/srv/root/etc/app.conf:/etc/app.conf</code></td>
+</tr>
+<tr>
+<td><a href="#gate-without-package-records"><code>--scan-fail-on</code> when the scan cannot see the packages</a>, with the default <code>--packages</code>, or for an rpm database that is damaged or beside an unread dpkg one, and names no package, also with <code>sbom</code> or <code>image</code>. A limit in a project's grype file or in <a href="../check-image/#the-configuration-of-syft-and-grype">grype's own configuration</a> counts too</td>
+<td>2.8.0, 2.10.0 (a database that an I/O error hides, more kinds of link out of the <code>--sysroot</code> root to the only one, or an unread dpkg one beside an rpm one that names no package)</td>
+<td>Fails the pack</td>
+<td>Fix the cause that the warning names, or set <code>--packages report</code> to scan without the packages</td>
+</tr>
+<tr>
+<td><a href="#own-limit-missed-file">A severity limit in grype's own configuration when grype could not read a file of the image</a>, such as <code>GRYPE_FAIL_ON_SEVERITY</code> with <code>--scan</code></td>
+<td>2.10.0</td>
+<td>Fails the pack, as <code>--scan-fail-on</code> does already</td>
+<td>Fix the cause that the warning names, such as a <code>TMPDIR</code> with too little room</td>
+</tr>
+<tr>
+<td><a href="../check-image/#files-without-owner-read-access"><code>--sbom</code> or <code>--scan</code> with a file that <code>pack</code> cannot make readable</a>. The SBOM leaves the file out</td>
+<td>2.8.0</td>
+<td>Fails the pack, as a scan gate does already</td>
+<td>Give the owner read access to the source file</td>
+</tr>
+<tr>
+<td><a href="../check-image/#links-in-the-sbom-and-the-scan"><code>--sbom</code> or <code>--scan</code> with a kept link, when <code>pack</code> cannot make the tree that syft and grype read</a></td>
+<td>2.8.0</td>
+<td>Fails the pack</td>
+<td>A shorter path for the file that the warning names, <code>TMPDIR</code> set to a writable directory with room for two copies of the image, or no kept link</td>
+</tr>
+<tr>
+<td><a href="../security-changes/#library-directory-with-a-line-break">A library directory whose name holds a line break</a>, which <code>pack</code> leaves out of the image's list</td>
+<td>2.8.0</td>
+<td>Refused, but not for an image of another architecture</td>
+<td>A directory name without a line break, also in the <code>RPATH</code> or <code>RUNPATH</code> that names it</td>
+</tr>
+<tr>
+<td><a href="#start-library-of-an-include">A library that the program needs to start and that only an <code>--include</code> library finds</a></td>
+<td>2.8.0</td>
+<td>Refused if the program cannot start</td>
+<td>A copy in a directory that the loader searches for the object that needs it</td>
+</tr>
+<tr>
+<td><a href="../architecture/#the-search-rules-of-musls-loader">A library that musl's loader can miss</a>, because it reads the search path in another way</td>
+<td>2.8.0</td>
+<td>Fails if musl's own search finds no copy</td>
+<td>What the warning says: a short absolute directory in place of <code>$ORIGIN</code>, or a shorter path</td>
+</tr>
+<tr>
+<td><a href="#library-of-another-architecture">A library of another architecture</a> than the program</td>
+<td>2.8.0</td>
+<td>Refused by <code>pack</code> and <code>graph</code></td>
+<td>A copy for the program's architecture where the warning says</td>
+</tr>
+<tr>
+<td><a href="#library-of-another-byte-order">A library of another byte order, or of the other ARM float type</a> (hard or soft), than the program. Also a program from <code>--add-binary</code> or a tini from <code>--init</code> of another byte order or, if it and the program are dynamic, of the other float type</td>
+<td>2.10.0</td>
+<td>Refused by <code>pack</code> and <code>graph</code></td>
+<td>A copy of the program's byte order and float type where the warning says</td>
+</tr>
+<tr>
+<td><a href="#needed-name-that-ends-in-a-slash">A needed name that ends in <code>/</code> or <code>/.</code> after a file</a>, such as <code>/opt/lib/libx.so/</code>, with <code>--sysroot</code></td>
+<td>2.10.0</td>
+<td>Refused by <code>pack</code> and <code>graph</code></td>
+<td>The name without that end, in the program or library that the warning names</td>
+</tr>
+<tr>
+<td><a href="#layer-entry-of-an-unknown-type">An image with a layer entry of tar type <code>7</code> or of an unknown type</a>, in <code>unpack</code></td>
+<td>2.10.0</td>
+<td>Refused</td>
+<td>An image that is built again without that entry</td>
+</tr>
+<tr>
+<td><a href="#lint-gate-own-symbol">A <code>lint</code> gate that passes only through a symbol that the program defines itself</a>, with <code>--fail-on no-canary</code> or <code>no-fortify</code></td>
+<td>2.8.0</td>
+<td>The gate fails</td>
+<td>A build with that protection and without that symbol, or no such gate</td>
+</tr>
+<tr>
+<td><a href="#lint-gate-static-relro">A <code>lint</code> RELRO gate that a static program without glibc or Android's libc passes</a>, such as a musl one, with <code>--fail-on no-relro</code> or <code>partial-relro</code></td>
+<td>2.8.0</td>
+<td>The gate fails</td>
+<td>No such gate, or a link that is dynamic or with glibc 2.31 or later. For <code>partial-relro</code>, also <code>-z now</code>, and a static PIE if static</td>
+</tr>
+<tr>
+<td><a href="#https-registry-http-address">An upload to a plain <code>http</code> address</a> that a registry with <code>https</code> names, with <code>--push</code></td>
+<td>2.10.0</td>
+<td>Refused</td>
+<td>A registry, or a proxy before it, that names <code>https</code> addresses</td>
+</tr>
+<tr>
+<td><a href="#https-registry-http-address">A read by digest that is redirected to plain <code>http</code></a> from a registry with <code>https</code>: by <code>index</code>, or by <code>verify</code> of an image given by digest</td>
+<td>2.10.0</td>
+<td>Refused</td>
+<td>A registry, or a proxy before it, that redirects to <code>https</code></td>
+</tr>
+<tr>
+<td><a href="#asset-bundle-other-repository">A signature for <code>pack github --asset-bundle</code> that is not from the repository of the release</a>, with the issuer of GitHub Actions</td>
+<td>2.11.0</td>
+<td>Refused</td>
+<td><code>--asset-certificate-github-workflow-repository</code> with the repository that signs the file</td>
+</tr>
+<tr>
+<td><a href="../github-action/#args">A file name pattern in the <code>args</code> input of the GitHub Action</a> that matches files on the runner, such as <code>--config *.toml</code></td>
+<td>2.10.0</td>
+<td>Passed as written, not as the file names</td>
+<td>The file names themselves</td>
+</tr>
+<tr>
+<td><a id="packages-confine-default"></a><code>--sysroot</code> with no <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> (or <code>packages-confine</code> key)</td>
+<td>Not warned, because <code>auto</code> only warns where the limit is not possible</td>
+<td>The default becomes <code>auto</code>, not <code>off</code>. A package tool that is a script can fail under it</td>
+<td><code>--packages-confine off</code> to keep the 2.x result, or <code>auto</code> to get the 3.0 result now</td>
+</tr>
+</tbody>
+</table>
+<p>Each row links to the text that explains the problem with the input.</p>
+<details id="push-digest">
+<summary>
+<h3 id="a-digest-in-the-push-reference-the-push-fails-unless-it-is-the-images-own-digest">A digest in the <code>--push</code> reference: the push fails unless it is the image's own digest<a class="headerlink" href="#a-digest-in-the-push-reference-the-push-fails-unless-it-is-the-images-own-digest" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A registry stores a manifest only under that manifest's own digest. A push to any other digest
+fails at the registry, and nobody knows the right digest before the image is built. With
+<code>--sign</code>, scratchsmith already signs the image by the digest that the push stored. Through
+2.0.3, a push to a digest could also crash scratchsmith when the registry answered without a
+<code>Location</code> header, as AWS ECR does. That crash is fixed, and the push still goes to the digest.</p>
+</details>
+<details id="diff-file-argument">
+<summary>
+<h3 id="a-diff-argument-that-is-not-a-directory-diff-reads-a-file-as-an-empty-tree">A <code>diff</code> argument that is not a directory: <code>diff</code> reads a file as an empty tree<a class="headerlink" href="#a-diff-argument-that-is-not-a-directory-diff-reads-a-file-as-an-empty-tree" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>diff</code> compares two directory trees. It reads a file argument as an empty tree, so
+<code>diff --exit-code a.tar b.tar</code> prints no changes and exits 0 for two different archives. Through
+2.0.3 it did so with no warning. To compare two OCI archives, <code>unpack</code> each one into a directory
+and compare those.</p>
+</details>
+<details id="diff-special-files">
+<summary>
+<h3 id="trees-that-differ-only-in-fifos-sockets-or-devices-diff-exit-code-exits-0">Trees that differ only in FIFOs, sockets or devices: <code>diff --exit-code</code> exits 0<a class="headerlink" href="#trees-that-differ-only-in-fifos-sockets-or-devices-diff-exit-code-exits-0" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Through 2.10.0, <code>diff</code> skipped a FIFO, a socket or a device without a word, so it printed <code>no changes</code>
+for two trees that differ only in such files. 2.11.0 names each one that is in only one tree, or whose
+type or device number differs. <code>--exit-code</code> still exits <code>0</code> for them and prints a warning. 3.0 exits
+<code>1</code>. If the gate must not see these files, such as a socket that a running program left, delete them
+from copies of both trees first, for example with <code>find tree ! -type f ! -type d ! -type l -delete</code>.</p>
+<p>A directory that holds only such files counts as an empty directory in 2.x, so <code>--exit-code</code> already
+exits <code>1</code> if only one tree has it. 3.0 still exits <code>1</code>, but no longer lists it as empty.</p>
+</details>
+<details id="index-sign-tag-source">
+<summary>
+<h3 id="an-index-sign-source-named-by-a-tag-the-signature-may-vouch-for-a-swapped-image">An <code>index --sign</code> source named by a tag: the signature may vouch for a swapped image<a class="headerlink" href="#an-index-sign-source-named-by-a-tag-the-signature-may-vouch-for-a-swapped-image" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>index</code> reads each source's digest from the registry once, and the index lists that digest. For a
+tag source, that is whatever image the tag named at that moment, so <code>index --sign</code> vouches for an
+image that someone with push access to the tag may have swapped in after you pushed it. A source by
+digest names the image itself. The warning names the digest each tag resolved to, so you can
+compare it with the one your <code>pack --push</code> reported.</p>
+</details>
+<details id="stalled-registry-request">
+<summary>
+<h3 id="a-registry-request-that-moves-no-data-for-30-minutes-the-command-waits-without-end">A registry request that moves no data for 30 minutes: the command waits without end<a class="headerlink" href="#a-registry-request-that-moves-no-data-for-30-minutes-the-command-waits-without-end" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A registry or a proxy can keep a connection open and never answer. Then <code>--push</code>, <code>index</code> or <code>verify</code>
+can hang until someone stops it, and in CI that can be the time limit of the job. With a stored login, the
+command fails after 60 seconds if the registry does not answer the first request, so it hangs only if the
+registry goes silent later.</p>
+<p>The 30 minutes count for one request, not for the whole push. They start again when the system takes more
+of the upload, or when a part of the answer comes. scratchsmith does not see what the system still has to
+send. 2.x prints the warning at 30 minutes and goes on waiting.
+<a href="../reference/#registry-connections">Registry connections</a> has the earlier warnings and the other time limits.</p>
+</details>
+<details id="user-empty-uid">
+<summary>
+<h3 id="an-empty-uid-in-user-the-image-runs-as-root-or-does-not-start">An empty uid in <code>--user</code>: the image runs as root, or does not start<a class="headerlink" href="#an-empty-uid-in-user-the-image-runs-as-root-or-does-not-start" title="Permanent link">&para;</a></h3>
+</summary>
+<p>An empty uid is not the non-root default. The image's config keeps the empty value, and the
+container runtime runs it as uid 0. The pack warns that the image runs as root, as for
+<code>--user 0</code>. A uid of only whitespace is no uid either. Docker looks it up as a user name in the
+image's passwd, finds none, and does not start the container, so the pack does not call it root.</p>
+</details>
+<details id="relative-workdir">
+<summary>
+<h3 id="a-relative-workdir-many-container-runtimes-do-not-start-the-image">A relative <code>--workdir</code>: many container runtimes do not start the image<a class="headerlink" href="#a-relative-workdir-many-container-runtimes-do-not-start-the-image" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>pack</code> writes the path into the image as you give it. runc, which Docker uses by default, does not start
+a container with a relative one. Podman with crun starts it, and reads <code>data</code> as <code>/data</code>. Only a path
+that starts with <code>/</code> is absolute, so <code>.</code> and a space are relative too. An empty value stays accepted: the
+program starts in <code>/</code>.</p>
+</details>
+<details id="smoke-exit-125">
+<summary>
+<h3 id="a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started">A <code>--smoke</code> run that exits with code 125: the engine does not say that the program started<a class="headerlink" href="#a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started" title="Permanent link">&para;</a></h3>
+</summary>
+<p>docker and podman exit with code 125 for most failures of their own. A program can also
+exit 125 itself, and the code alone cannot tell the two apart. Since 2.7.0, scratchsmith asks the
+engine whether the container started. If it did, the 125 is the program's own: the smoke run
+passes with no warning, in 3.0 too. If it did not, or if the engine gives no clear answer,
+scratchsmith warns, and 3.0 fails the pack.</p>
+</details>
+<details id="smoke-version-gap">
+<summary>
+<h3 id="a-smoke-run-after-a-warning-that-a-file-will-not-start-the-pack-only-warns">A <code>--smoke</code> run after a warning that a file will not start: the pack only warns<a class="headerlink" href="#a-smoke-run-after-a-warning-that-a-file-will-not-start-the-pack-only-warns" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>pack</code> warns that a file will not start when the image lacks one of these:</p>
+<ul>
+<li>a glibc, libstdc++ or libgcc_s version that the file needs, and not only weakly</li>
+<li>every file that the loader can open for a needed name with <code>$ORIGIN</code>, <code>$LIB</code> or <code>$PLATFORM</code>, if
+  <code>pack</code> found the library at the name as written, for example in a directory that is itself named
+  <code>$ORIGIN</code></li>
+</ul>
+<p>It warns that a program cannot start when the image's loader does not find a library that the program
+needs to start.</p>
+<p>If that file is the program that the smoke run starts, or a library that it loads at the start, the
+pack <a href="../security-changes/#smoke-run-whose-loader-refused-a-library-version">already fails</a>, because the loader refuses it.
+Otherwise, a smoke run that passes only warns until 3.0. That can be an <code>--add-binary</code> file, an
+<code>--include</code> library, or the binary itself when <code>--entrypoint</code> starts another program.</p>
+</details>
+<details id="upx-with-sbom-or-scan">
+<summary>
+<h3 id="-upx-with-sbom-or-scan-the-sbom-and-the-scan-may-miss-modules-or-crates"><code>--upx</code> with <code>--sbom</code> or <code>--scan</code>: the SBOM and the scan may miss modules or crates<a class="headerlink" href="#-upx-with-sbom-or-scan-the-sbom-and-the-scan-may-miss-modules-or-crates" title="Permanent link">&para;</a></h3>
+</summary>
+<p>syft and grype read the program that the image ships. After <code>--upx</code>, that is the compressed
+program, and they may not find what it was built from inside it: a Go program's module list, or
+the crate list that <code>cargo auditable</code> writes into a Rust program. The SBOM can then leave those
+out, and the scan never counts their vulnerabilities. For a Go program the gate pair is already
+refused (see
+<a href="../security-changes/#upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program</a>), except for a
+<code>fail-on-severity</code> in the grype file of a project, which only warns until 3.0. For a
+Rust program built with <code>cargo auditable</code>, the gate still runs until 3.0, and it may miss crates.
+Drop <code>--upx</code> for such a program now.</p>
+</details>
+<details id="linked-name-entrypoint">
+<summary>
+<h3 id="a-binary-path-that-is-a-link-to-another-name-the-program-runs-as-the-wrong-name">A binary path that is a link to another name: the program runs as the wrong name<a class="headerlink" href="#a-binary-path-that-is-a-link-to-another-name-the-program-runs-as-the-wrong-name" title="Permanent link">&para;</a></h3>
+</summary>
+<p>In 3.0, the default entrypoint for a link that <code>pack</code> warns about becomes the path you name, and the
+image keeps that path as a link to the binary. Any other link keeps the real path.
+<a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a> explains the problem and has the rules of the
+warning.</p>
+<ul>
+<li>To keep the 2.x result in 3.0, set the real path: <code>--entrypoint /bin/busybox</code>.</li>
+<li>To get the 3.0 result now, set <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>.</li>
+</ul>
+<p>Either one stops the warning.</p>
+</details>
+<details id="oci-archive-other-path">
+<summary>
+<h3 id="an-oci-archive-path-such-as-devfd3-in-github-actions-the-archive-skips-the-check">An <code>--oci-archive</code> path such as <code>/dev/fd/3</code> in GitHub Actions: the archive skips the check<a class="headerlink" href="#an-oci-archive-path-such-as-devfd3-in-github-actions-the-archive-skips-the-check" title="Permanent link">&para;</a></h3>
+</summary>
+<p>In GitHub Actions, scratchsmith checks an archive that it writes to <code>/dev/stdout</code> or <code>/dev/stderr</code>
+(see <a href="../ci/#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a>).
+After <code>3&gt;&amp;1</code>, <code>/dev/fd/3</code> leads to the same stream but skips that check. If the stream is the
+runner's log, a workflow command in the archive, for example in a label, acts on the job. Until 3.0,
+the pack writes the archive as before, and then prints the warning on standard error. After <code>3&gt;&amp;2</code>,
+that is the same stream, so it holds the archive and then the warning.</p>
+</details>
+<details id="output-staged-in-place">
+<summary>
+<h3 id="an-output-directory-that-another-user-can-change-the-pack-may-stage-in-it">An <code>--output</code> directory that another user can change: the pack may stage in it<a class="headerlink" href="#an-output-directory-that-another-user-can-change-the-pack-may-stage-in-it" title="Permanent link">&para;</a></h3>
+</summary>
+<p>When <code>pack --no-build</code> cannot use a <a href="../usage/#stage-a-rootfs-directory-and-build-no-image">private folder</a>,
+such as when a tool cannot work on the tree there, it stages in the output directory. Then another
+user can <a href="../security-changes/#output-directory-that-changes-while-pack-runs">change the tree during the pack</a>, if the
+directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
+link on the way to it.</p>
+<p>A directory of yours that only its group can write to, as with umask <code>002</code>, does not count if a directory
+above it is yours and closed to all others, such as a home directory of mode <code>700</code>. An ACL that the
+pack can see on either one makes it count. The pack cannot see a member of the group who reaches the
+directory another way, such as through a container that mounts it.</p>
+</details>
+<details id="relative-loader-path">
+<summary>
+<h3 id="a-relative-loader-path-the-result-depends-on-the-current-directory">A relative loader path: the result depends on the current directory<a class="headerlink" href="#a-relative-loader-path-the-result-depends-on-the-current-directory" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The kernel reads such a path (<code>PT_INTERP</code>) from the working directory of the program, and
+scratchsmith from the directory you run it in. <code>pack</code> also warns when <code>--workdir</code> keeps the program
+from starting.</p>
+</details>
+<details id="loader-path-that-the-kernel-cannot-use">
+<summary>
+<h3 id="a-loader-path-that-the-kernel-cannot-use-the-program-may-not-start-by-itself">A loader path that the kernel cannot use: the program may not start by itself<a class="headerlink" href="#a-loader-path-that-the-kernel-cannot-use-the-program-may-not-start-by-itself" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A path (<code>PT_INTERP</code>) with no NUL byte at its end usually comes from a tool that edited the file. The kernel
+refuses it with <code>Exec format error</code>. A path that only lost its NUL mostly fails already, because <code>pack</code> reads it without its
+last letter. The other two usually come from a wrong <code>-Wl,--dynamic-linker=</code> value. The kernel opens no file by a path
+that ends in <code>/</code> or <code>/.</code>. Without <code>--sysroot</code>, such a program already fails the pack. <code>pack</code> and <code>graph</code> do not
+read a relative path that is not UTF-8, so the image can lack that loader.</p>
+<p>In 2.x, an image that starts the loader itself, with the program as its argument, can still work. 3.0 refuses
+that too. An <code>--add-binary</code> file with such a path gets a plain warning. So does a program whose loader path
+leads to a file that names a loader itself, as a program does. That is probably no loader, but a custom one can
+work.</p>
+</details>
+<details id="go-relative-include">
+<summary>
+<h3 id="a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name">A relative <code>--include</code> path with <code>pack go</code>: it is read from a directory with a random name<a class="headerlink" href="#a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>--include</code> reads a relative path from the directory of the binary. <code>pack go</code> builds the program in
+a new directory under <code>$TMPDIR</code>, or <code>/tmp</code>, so <code>../../lib/libplugin.so</code> is <code>/tmp/lib/libplugin.so</code> by
+default. Every local user can put a file there. 2.x still reads the path only there, with or without
+<code>--cgo</code>, and warns when it names a file. A path that names the program itself does nothing. 3.0
+reads the path from <code>/usr/local/bin</code>, the program's directory in the image, as <code>pack github</code> does.</p>
+<p>An absolute path has the same meaning in 2.x and 3.0. With <code>--sysroot</code>, it is read under the root,
+so first copy a file from outside the root into it. For a file that is already in the root, the
+absolute path puts the library only at its path in the root. Unless <code>$TMPDIR</code> is in the root too, the
+relative path also gives the image a link at the library's path on the host.</p>
+</details>
+<details id="sysroot-source-no-dst">
+<summary>
+<h3 id="a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host">A source under <code>--sysroot</code> with no <code>DST</code>: the image gets a path of the build host<a class="headerlink" href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" title="Permanent link">&para;</a></h3>
+</summary>
+<p>With the command in the table, the file lands at <code>/srv/root/etc/app.conf</code> in the image, where no
+program looks for it.</p>
+<p>One kind of program needs the path with the prefix, for
+<a href="../configure-image/#add-a-program-with-its-libraries">its <code>$ORIGIN</code></a>. A library that a program loads from such a
+path needs it too. If <code>pack</code> sees such a need, the warning says to set the <code>DST</code> to that path. Any
+other <code>DST</code> with the prefix gets a plain warning, and 3.0 does not move the file.</p>
+<p><code>pack</code> does not see every use of a file. Examples are a library that a program loads with <code>dlopen</code> or
+finds through <code>LD_LIBRARY_PATH</code>, and a file that a script opens. So any other advice starts with "If
+nothing in the image opens it at this path". If something does, set the <code>DST</code> to the path with the
+prefix.</p>
+<p>Otherwise, if the image already holds the path without the prefix, as it holds its own <code>/etc/passwd</code>,
+choose another <code>DST</code> or leave the entry out.</p>
+</details>
+<details id="gate-without-package-records">
+<summary>
+<h3 id="a-scan-gate-that-cannot-see-the-packages-the-gate-can-pass-without-them">A scan gate that cannot see the packages: the gate can pass without them<a class="headerlink" href="#a-scan-gate-that-cannot-see-the-packages-the-gate-can-pass-without-them" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Without the package records, the scan does not see glibc or OpenSSL as packages, so the gate can pass
+although they have known vulnerabilities. A limit of grype's own, such as <code>GRYPE_FAIL_ON_SEVERITY</code>, is a
+gate here too, if grype reports it: it gives the same warning, and 3.0 fails the pack. The warning comes
+for a dpkg or rpm database if:</p>
+<ul>
+<li>This host has no <code>dpkg-query</code> or <code>rpm</code> that works, as in the <code>:toolbox</code> image, and <code>pack</code> reads no other
+  database. Pack on a host that has it.</li>
+<li>The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
+  <code>--packages report</code> to scan without the packages.</li>
+<li><code>rpm</code> finds a package in a damaged database but names none for the bundled files, also with an
+  explicit <code>sbom</code> or <code>image</code>. Restore the database, or pack on another host.
+  <a href="../check-image/#hosts-with-no-package-database">Other damage</a> can give no such warning.</li>
+<li>An I/O error, such as one of the disk, hides the database. Check the disk or the network share.</li>
+<li>A link in a <code>--sysroot</code> root leads to the database on this host, and <code>pack</code> reads no other one. Put the real
+  file or directory in place of the link. If the root also has an apk database, this warning comes only if <code>pack</code>
+  <a href="../platforms/#packages-from-the-database-of-the-root">refuses the link</a>, such as <code>var/lib/dpkg</code>, a directory
+  above it, or <code>status</code> in it.</li>
+<li><code>pack</code> reads an rpm database and leaves out a dpkg one, which needs <code>dpkg-query</code> or is behind such a link,
+  and <code>rpm</code> names no package, not even for the C library. This also counts with an explicit <code>sbom</code> or
+  <code>image</code>. Install <code>dpkg-query</code>, or replace the link. If <code>rpm</code> names a package, 3.0 does not fail the pack
+  for the dpkg database.</li>
+<li>An <code>--add-file</code> or a kept link is at the path of the records. Give it another path in the image. At a
+  directory that leads to them, it <a href="../check-image/#when-the-package-records-cannot-be-written">fails most of these packs</a>
+  already.</li>
+</ul>
+<p>The warning names any other cause.</p>
+</details>
+<details id="own-limit-missed-file">
+<summary>
+<h3 id="a-limit-of-grypes-own-and-a-file-that-grype-could-not-read-the-pack-passes-without-it">A limit of grype's own and a file that grype could not read: the pack passes without it<a class="headerlink" href="#a-limit-of-grypes-own-and-a-file-that-grype-could-not-read-the-pack-passes-without-it" title="Permanent link">&para;</a></h3>
+</summary>
+<p>With <code>--scan-fail-on</code>, a pack fails if grype
+<a href="../check-image/#files-that-syft-and-grype-copy-to-tmpdir">could not unpack or copy a file of the image</a>, or can
+miss a Nix database. It also fails if an entry that grype can read as its configuration, or in place of the
+image, <a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">came into the directory</a>
+where you run <code>pack</code> during the scan. With a limit such as <code>GRYPE_FAIL_ON_SEVERITY</code>, the pack goes on. In 3.0,
+both fail.</p>
+<p>The warning comes only if grype reports its limit. A damaged file fails neither of the two, also in 3.0.
+Nor does a failed update of grype's database if grype can go on with the one that it has.</p>
+</details>
+<details id="start-library-of-an-include">
+<summary>
+<h3 id="a-library-that-only-an-include-library-finds-the-program-cannot-start">A library that only an <code>--include</code> library finds: the program cannot start<a class="headerlink" href="#a-library-that-only-an-include-library-finds-the-program-cannot-start" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A program loads all that it needs before it opens an <code>--include</code> library, so it cannot use the search path
+of that library. <a href="../configure-image/#library-only-an-include-finds">An example</a> is with <code>--include</code>. 3.0
+still packs a program that starts, as when the image's <code>/etc/ld.so.cache</code> leads to the library.</p>
+</details>
+<details id="library-of-another-architecture">
+<summary>
+<h3 id="a-library-of-another-architecture-the-program-can-fail-to-start-or-crash">A library of another architecture: the program can fail to start or crash<a class="headerlink" href="#a-library-of-another-architecture-the-program-can-fail-to-start-or-crash" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The glibc loader does not load such a file. musl can refuse it, crash as it loads it, or load it, and then
+the program crashes when it uses the library. This is also true for a library that only an <code>--include</code>
+library or an added file needs. If the program works without that one, you can leave it out.</p>
+</details>
+<details id="library-of-another-byte-order">
+<summary>
+<h3 id="a-library-of-another-byte-order-or-arm-float-type-the-program-can-fail-to-start-or-get-wrong-values">A library of another byte order or ARM float type: the program can fail to start or get wrong values<a class="headerlink" href="#a-library-of-another-byte-order-or-arm-float-type-the-program-can-fail-to-start-or-get-wrong-values" title="Permanent link">&para;</a></h3>
+</summary>
+<p>No loader loads a library of another byte order. For a 32-bit ARM program, the loader of Debian and Ubuntu
+also refuses a library of the other float type (hard or soft). Another glibc loader can load it, and then
+floating-point values can be wrong. If the search for a glibc program finds a copy that fits, <code>pack</code> and
+<code>graph</code> take that one and do not warn. In 2.x, they keep the other one only
+<a href="../architecture/#resolve">if a library is missing or refused without it</a>.</p>
+<p><code>pack</code> also warns of such a program or library from <code>--add-binary</code>, of such a tini from <code>--init</code>, and of
+such an NSS module beside libc. For an added program or a tini, the float type
+counts only if both it and the packed program are dynamic. Beside a static program, <code>pack</code> can warn of a
+library that does not fit a dynamic tini of the other float type. If that library fits the program, the
+warning does not name 3.0.</p>
+</details>
+<details id="needed-name-that-ends-in-a-slash">
+<summary>
+<h3 id="a-needed-name-that-ends-in-after-a-file-the-loader-cannot-open-the-library">A needed name that ends in <code>/</code> after a file: the loader cannot open the library<a class="headerlink" href="#a-needed-name-that-ends-in-after-a-file-the-loader-cannot-open-the-library" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The kernel opens a path with that end only if it is a directory. With <code>--sysroot</code>, <code>pack</code> and <code>graph</code> find
+the file, so the image holds a library that the program cannot load. Without <code>--sysroot</code>, the library is
+already missing.</p>
+</details>
+<details id="layer-entry-of-an-unknown-type">
+<summary>
+<h3 id="a-layer-entry-of-an-unknown-tar-type-docker-and-podman-refuse-the-image">A layer entry of an unknown tar type: Docker and podman refuse the image<a class="headerlink" href="#a-layer-entry-of-an-unknown-tar-type-docker-and-podman-refuse-the-image" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>unpack</code> writes a plain file for an entry of tar type <code>7</code> (a contiguous file) or of an unknown type, so it
+shows an image that Docker and podman do not load. The warning names the first such entry. A whiteout of
+such a type gives no warning, because runtimes read it by its name.</p>
+</details>
+<details id="lint-gate-own-symbol">
+<summary>
+<h3 id="a-lint-gate-and-a-symbol-of-the-program-itself-the-gate-can-pass-without-the-protection">A <code>lint</code> gate and a symbol of the program itself: the gate can pass without the protection<a class="headerlink" href="#a-lint-gate-and-a-symbol-of-the-program-itself-the-gate-can-pass-without-the-protection" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>lint</code> looks for names such as <code>__stack_chk_fail</code> and <code>__printf_chk</code>. A function of the program itself with
+such a name, for example <code>my_own_chk</code>, does not show that the compiler added the protection. If
+libc has a function of that name, the program also calls its own one instead. So rename or remove it,
+and build with <code>-fstack-protector-strong</code>, or with <code>-O2 -D_FORTIFY_SOURCE=2</code>. On musl, drop <code>no-fortify</code>, which cannot be
+checked there. For a <a href="../check-image/#a-static-program">static program</a>, drop both gates.</p>
+</details>
+<details id="lint-gate-static-relro">
+<summary>
+<h3 id="a-relro-gate-and-a-static-musl-program-it-passes-without-the-protection">A RELRO gate and a static musl program: it passes without the protection<a class="headerlink" href="#a-relro-gate-and-a-static-musl-program-it-passes-without-the-protection" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The loader makes the RELRO range read-only. A static program has none, and musl's start code does not do it.
+In 3.0, <code>hardening.relro</code> in the JSON report becomes <code>"none"</code>. A static glibc program passes
+<code>partial-relro</code> only as a static PIE: link it with <code>-static-pie -Wl,-z,relro,-z,now</code>.</p>
+</details>
+<details id="https-registry-http-address">
+<summary>
+<h3 id="an-https-registry-that-leads-to-plain-http-others-can-read-what-is-sent">An <code>https</code> registry that leads to plain <code>http</code>: others can read what is sent<a class="headerlink" href="#an-https-registry-that-leads-to-plain-http-others-can-read-what-is-sent" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Anyone on the network path can read what goes over plain <code>http</code>. This happens in two cases:</p>
+<ul>
+<li><strong>An upload:</strong> the registry answers the start or a later step of an upload with the address for the next
+  step. If that address has <code>http</code>, the layer or the end of the upload goes there. A registry behind a TLS
+  proxy can do this if it does not know that its clients use <code>https</code>.</li>
+<li><strong>A read by digest:</strong> the registry redirects the read of a manifest by its digest, or of the image config
+  that <code>index</code> reads. scratchsmith compares the bytes with the digest, so nobody can swap them unseen.</li>
+</ul>
+<p>The login does not go to such an address. The warning names the first address of each case, without its
+query. Many registries name <code>https</code> addresses if the proxy sends the header <code>X-Forwarded-Proto: https</code>.
+A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> has <code>http</code> itself, so it gives no warning, and 3.0 changes
+nothing for it. scratchsmith <a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">already refuses</a>
+the other redirects to plain <code>http</code>.</p>
+</details>
+<details id="asset-bundle-other-repository">
+<summary>
+<h3 id="a-release-file-that-another-repository-signed-the-identity-does-not-say-which-one">A release file that another repository signed: the identity does not say which one<a class="headerlink" href="#a-release-file-that-another-repository-signed-the-identity-does-not-say-which-one" title="Permanent link">&para;</a></h3>
+</summary>
+<p>With <code>--asset-bundle</code>, <code>pack github</code> checks the identity and the issuer of the signer. In GitHub Actions, the
+identity is the file of the workflow. If repositories share a reusable workflow, it is the same for all of
+them, so <a href="../pack-go/#the-repository-of-a-signature">it does not say which repository</a> the signature comes from.</p>
+<p>Since 2.11.0, the pack warns if the issuer is that of GitHub Actions and cosign does not confirm the repository of
+the release. 3.0 refuses such a file. That can also be a good file, if a project builds and signs in one
+repository and releases in another, or if the repository had another name then.</p>
+<p>Find out which repository signs the files of the project, for example from its documentation. If you trust that
+repository, name it with <code>--asset-certificate-github-workflow-repository</code>, or with
+<code>asset-certificate-github-workflow-repository</code> in <code>[fetch]</code>. Then cosign checks that one, and the warning is gone.
+A signature with another issuer, such as Google's, gives no warning, and 3.0 does not change it.</p>
+</details>
+<h2 id="an-exit-code-that-changes-in-30">An exit code that changes in 3.0<a class="headerlink" href="#an-exit-code-that-changes-in-30" title="Permanent link">&para;</a></h2>
+<p><code>verify</code> already refuses the input below and exits <code>1</code>, the same code as for an image that is not signed.
+Since 2.10.0 it also prints a warning with that refusal. 3.0 exits <code>2</code>, before any request to the registry.</p>
+<p>With <code>--sbom</code>, 2.x first looks for cosign and reads the image. If that fails, <code>verify</code> exits <code>1</code> with that
+error and no warning, but 3.0 exits <code>2</code> there too. A command that already exits <code>2</code> gives no warning.</p>
+<table>
+<thead>
+<tr>
+<th>Input of <code>verify</code></th>
+<th>Write this instead</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>An empty <code>--certificate-identity</code> or <code>--certificate-oidc-issuer</code>, such as from a variable that is not set</td>
+<td><a href="../verifying/#with-scratchsmith-verify">Both values</a></td>
+</tr>
+<tr>
+<td>A <code>--certificate-identity-regexp</code> pattern that starts with <code>^</code> and has a <code>)</code> that closes no group, such as <code>^a)</code></td>
+<td><code>\)</code> for the character itself, or the missing <code>(</code></td>
+</tr>
+</tbody>
+</table>
+<p>If a script reads the exit code, let it also take <code>2</code> as a failure. A pattern that only cosign refuses,
+such as <code>^a(</code>, still exits <code>1</code> in 3.0.</p>
+<p><a id="tolerances-ending-in-20"></a></p>
+<h2 id="tolerances">Tolerances<a class="headerlink" href="#tolerances" title="Permanent link">&para;</a></h2>
+<p>A tolerance is different from a deprecated input shape. It is input that Scratchsmith accepts but
+cannot use in full, so the result can be an image with a part absent. The next major version
+reports it as an error. Until then, each tolerance prints one warning line to standard error, and
+the exit code stays the same.</p>
+<p>No tolerance is listed now. Version 2.0.0 ended the 1.x tolerances, and the list
+<a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
+<h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
+<p>Some changes close a security hole, so they do not wait for a major version. The
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
+in COMPATIBILITY.md lets a minor or patch release refuse input that is the attack itself, that
+scratchsmith cannot tell from the attack, or that goes past a limit that stops the attack. It also lets
+one fail a gate that would pass what it did not check, stop using a file that the user did not name, or
+make a result safe that is itself the hazard. Each case says what the old versions did, and what
+scratchsmith does now. If a refusal can also hit rare valid input, the case names that input, and a way
+around the refusal if there is one. The cases are in eight groups, by what the case is about:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Commands</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../security-changes/#the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules</a></td>
+<td><code>pack</code>, <code>graph</code>, <code>lint</code></td>
+</tr>
+<tr>
+<td><a href="../security-changes/#a-sysroot">A sysroot</a></td>
+<td><code>pack</code>, <code>graph</code></td>
+</tr>
+<tr>
+<td><a href="../security-changes/#other-flags-of-pack">Other flags of <code>pack</code></a></td>
+<td><code>pack</code></td>
+</tr>
+<tr>
+<td><a href="../security-changes/#a-registry-login">A registry login</a></td>
+<td><code>pack --push</code>, <code>index</code>, <code>verify</code></td>
+</tr>
+<tr>
+<td><a href="../security-changes/#the-checks-of-verify">The checks of <code>verify</code></a></td>
+<td><code>verify</code></td>
+</tr>
+<tr>
+<td><a href="../security-changes/#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
+<td><code>unpack</code></td>
+</tr>
+<tr>
+<td><a href="../security-changes/#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a></td>
+<td><code>unpack</code></td>
+</tr>
+<tr>
+<td><a href="../security-changes/#a-scratchsmith-release">A scratchsmith release</a></td>
+<td>The GitHub Action, <code>install.sh</code></td>
+</tr>
+</tbody>
+</table>
+<p>The cases are on the page <a href="../security-changes/">Security changes</a>, which also lists them
+<a href="../security-changes/#the-cases-by-version">by version</a>. <a href="#all-cases">All cases</a> has one line for each case.</p>
+<h2 id="removed-in-200">Removed in 2.0.0<a class="headerlink" href="#removed-in-200" title="Permanent link">&para;</a></h2>
+<p>This list shows what version 2.0.0 changed. Most inputs in it now fail, and one gets a new
+default.</p>
+<p>A row with "Not warned" changed with no warning first.</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Warned since</th>
+<th>Now</th>
+<th>Write this instead</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--label NAME</code> with no <code>=</code></td>
+<td>1.5.0</td>
+<td>A usage error, exit code 2</td>
+<td><code>--label NAME=value</code>, or <code>--label NAME=</code> for an empty value</td>
+</tr>
+<tr>
+<td><code>--env NAME</code> with no <code>=</code></td>
+<td>1.5.0</td>
+<td>A usage error, exit code 2</td>
+<td><code>--env NAME=value</code>, or <code>--env NAME=</code> for an empty value</td>
+</tr>
+<tr>
+<td>A <code>label</code> or <code>env</code> entry with no <code>=</code> in <code>scratchsmith.toml</code></td>
+<td>1.5.0</td>
+<td>A usage error, exit code 2</td>
+<td><code>"NAME=value"</code>, or <code>"NAME="</code> for an empty value</td>
+</tr>
+<tr>
+<td>A nested <code>[profile.a.profile.b]</code> table</td>
+<td>1.5.0</td>
+<td>An error. <code>pack</code> exits <code>1</code></td>
+<td>A top-level <code>[profile.b]</code> table, with the keys it relied on repeated</td>
+</tr>
+<tr>
+<td><code>--packages</code> (the <code>packages</code> key) with no value</td>
+<td>1.9.0, only when <code>--sbom</code> or <code>--scan</code> ran on a host with a dpkg or rpm database</td>
+<td>The default is <code>report,sbom</code>, so <code>--sbom</code> and <code>--scan</code> see the packages and a <code>--scan-fail-on</code> gate can find more</td>
+<td><code>--packages report</code> (or <code>packages = ["report"]</code>) for the 1.x result</td>
+</tr>
+<tr>
+<td><a href="#a-command-line-refused-after-the-parse-exits-2">A command line refused after the parse</a>, such as <code>--watch --format json</code></td>
+<td>Not warned</td>
+<td>A usage error, exit code 2. 1.x exited 1</td>
+<td>Fix the command line. A script that tests for exactly <code>1</code> must also accept <code>2</code></td>
+</tr>
+<tr>
+<td><code>pack --no-build --output DIR</code> into a <code>DIR</code> that is not empty</td>
+<td>1.6.0</td>
+<td>An error before any file is staged. <code>pack</code> exits <code>1</code></td>
+<td>A new or empty directory, or <code>rm -rf DIR</code> first</td>
+</tr>
+<tr>
+<td><code>pack --no-build --output DIR</code> into <a href="#an-output-directory-that-cannot-be-listed">a <code>DIR</code> that cannot be listed</a></td>
+<td>Not warned</td>
+<td>An error. <code>pack</code> exits <code>1</code></td>
+<td>A directory that you can read, or a new one</td>
+</tr>
+<tr>
+<td>A library that starts like an ELF and cannot be parsed</td>
+<td>1.6.0</td>
+<td>An error. <code>pack</code> and <code>graph</code> exit <code>1</code> and name the file. 1.x did not warn for a file that is not a regular file, such as a FIFO named with <code>--include</code>. <code>graph</code> now fails on it with no earlier warning. <code>pack</code> already refused it in 1.x</td>
+<td>Replace the damaged file with an intact copy</td>
+</tr>
+<tr>
+<td>A program interpreter (<code>PT_INTERP</code>) that starts like an ELF and cannot be parsed</td>
+<td>1.8.0</td>
+<td>An error. <code>pack</code> and <code>graph</code> exit <code>1</code> and name the file</td>
+<td>Replace the damaged loader with an intact copy</td>
+</tr>
+<tr>
+<td><a href="#a-library-found-only-through-an-inherited-rpath">A library found only through an inherited <code>RPATH</code></a>, by an object that has <code>RUNPATH</code></td>
+<td>1.6.0</td>
+<td>Reported as missing, and <code>pack</code> and <code>graph</code> fail</td>
+<td>Give that object the directory in its own <code>RUNPATH</code></td>
+</tr>
+<tr>
+<td><a href="#platform-with-no-value"><code>$PLATFORM</code> in a search path</a>, on an architecture with no value for it</td>
+<td>1.6.0</td>
+<td>An error. <code>pack</code> and <code>graph</code> exit <code>1</code> and name the file that holds the search path</td>
+<td>Write the directory name in the path</td>
+</tr>
+<tr>
+<td>A <code>DT_NEEDED</code> library only in a directory whose name holds <code>:</code>, which <a href="#a-needed-library-in-a-directory-whose-name-holds-a-colon"><code>ldconfig</code> does not cache</a></td>
+<td>Not warned</td>
+<td>Missing. <code>pack</code> and <code>graph</code> exit <code>1</code>, and a <code>note:</code> line names the directory. 1.x exited 0, and the image exited 127 at start. An <code>--include</code> file there still stages</td>
+<td>Move the library to a directory with no <code>:</code> in its name</td>
+</tr>
+<tr>
+<td>The program or an <code>--include</code> library at a package record path on the host. This applies to an explicit <code>image</code> in <code>--packages</code>, or an explicit <code>sbom</code> with <code>--sbom</code> or <code>--scan</code></td>
+<td>Not warned</td>
+<td>An error. <code>pack</code> exits <code>1</code> and names the path. 1.x exited 0, and the record replaced the file. With <code>sbom</code>, the pack then also deleted it</td>
+<td>Remove <code>sbom</code> and <code>image</code> from <code>--packages</code>, or move the file on the host</td>
+</tr>
+</tbody>
+</table>
+<p>Five rows have a section below with more detail.</p>
+<details>
+<summary>
+<h3 id="a-command-line-refused-after-the-parse-exits-2">A command line refused after the parse exits 2<a class="headerlink" href="#a-command-line-refused-after-the-parse-exits-2" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Scratchsmith refuses some command lines only after the parse, because the refusal needs a
+second flag or the config. Examples are <code>--watch --format json</code>, <code>pack</code> with no binary, and one
+<code>--add-file</code> image path given twice. The 1.x contract promised only a non-zero code for these
+refusals.</p>
+</details>
+<details>
+<summary>
+<h3 id="an-output-directory-that-cannot-be-listed">An output directory that cannot be listed<a class="headerlink" href="#an-output-directory-that-cannot-be-listed" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>pack --no-build --output DIR</code> checks that <code>DIR</code> is empty. In 1.x the check skipped a <code>DIR</code>
+that it had no permission to list, so it printed no warning and packed into it. Version 2.0.0
+refuses that <code>DIR</code>, because it cannot prove that the directory is empty. This change had no
+warning before 2.0. Give the pack a directory that you can read, or a new one.</p>
+</details>
+<details>
+<summary>
+<h3 id="a-library-found-only-through-an-inherited-rpath">A library found only through an inherited <code>RPATH</code><a class="headerlink" href="#a-library-found-only-through-an-inherited-rpath" title="Permanent link">&para;</a></h3>
+</summary>
+<p>An <code>RPATH</code> is inherited: a library that the program loads also searches the program's <code>RPATH</code>.
+A library that has its own <code>RUNPATH</code> does not search any inherited <code>RPATH</code> for the libraries
+that it needs. Scratchsmith now applies that rule with no fallback, so the library is missing,
+as it is for the loader. A <code>note:</code> line on stderr names the directory and the library that
+needs the file. To fix it, link the library that needs the file with a <code>RUNPATH</code> that holds the
+directory:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="gp">$ </span>cc<span class="w"> </span>-shared<span class="w"> </span>-fPIC<span class="w"> </span>-Wl,--enable-new-dtags<span class="w"> </span>-Wl,-rpath,/opt/app/lib<span class="w"> </span>-o<span class="w"> </span>libmid.so<span class="w"> </span>mid.c<span class="w"> </span>-lleaf
+</code></pre></div>
+</details>
+<details>
+<summary>
+<h3 id="platform-with-no-value"><code>$PLATFORM</code> with no value<a class="headerlink" href="#platform-with-no-value" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A library search path is an <code>RPATH</code> or a <code>RUNPATH</code> entry in the binary, or in a library that the
+binary needs. It can contain the token <code>$PLATFORM</code>, and the loader replaces that token with the
+name of the processor type. Scratchsmith knows that name for <code>x86_64</code> and <code>aarch64</code> only.</p>
+<p>On any other architecture, the token has no value. Through 1.9, scratchsmith removed the token
+and searched what was left, so <code>/opt/app/lib/$PLATFORM</code> became the parent directory
+<code>/opt/app/lib/</code>. A library with the same name in that directory then shipped in place of the
+correct one. Now <code>pack</code> and <code>graph</code> stop with exit <code>1</code> where 1.x warned, and the error names the
+file that holds the search path. A search path that the loader never reads still passes, for
+example an <code>RPATH</code> in a file that also has <code>RUNPATH</code>. When you link that file, write the
+directory name in the search path and do not use the token:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="gp">$ </span>cc<span class="w"> </span>-Wl,-rpath,/opt/app/lib/riscv64<span class="w"> </span>-o<span class="w"> </span>myapp<span class="w"> </span>main.c
+</code></pre></div>
+</details>
+<details>
+<summary>
+<h3 id="a-needed-library-in-a-directory-whose-name-holds-a-colon">A needed library in a directory whose name holds a colon<a class="headerlink" href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A library that sits only in such a directory, for example in <code>x:y</code> from <code>RUNPATH</code> <code>$ORIGIN/x:y</code>, is
+missing if <code>ldconfig</code> does not cache it under the needed name. A name that <code>ldconfig</code> skips is still
+found, with a warning from <code>pack</code>. Architecture has
+<a href="../architecture/#empty-entries-and-a-directory-whose-name-holds-a-colon">the rules of <code>ldconfig</code></a>.</p>
+</details>
+<h2 id="all-cases">All cases<a class="headerlink" href="#all-cases" title="Permanent link">&para;</a></h2>
+<p>This list has one line for each group and each case of
+<a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>.</p>
+<div class="moved">
+<ul>
+<li><a id="the-cases-by-version"></a><a href="../security-changes/#the-cases-by-version">The cases by version</a></li>
+<li><a id="the-binary-its-libraries-and-the-nss-modules"></a><a href="../security-changes/#the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules</a><ul>
+<li><a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a><a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a><a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a><a href="../security-changes/#a-library-or-an-nss-module-that-is-not-a-regular-file">A library, loader or NSS module that the image's loader cannot load</a></li>
+<li><a id="an-elf-whose-names-exceed-what-any-loader-opens"></a><a href="../security-changes/#an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens</a></li>
+<li><a id="soname-with-a-dot-dot-part"></a><a id="a-library-whose-soname-has-a--part"></a><a id="a-library-whose-soname-has-a-part"></a><a href="../security-changes/#soname-with-a-dot-dot-part">A library whose soname has a <code>..</code> part</a></li>
+<li><a id="library-directory-with-a-line-break"></a><a id="a-library-directory-whose-name-holds-a-line-break"></a><a href="../security-changes/#library-directory-with-a-line-break">A library directory whose name holds a line break</a></li>
+<li><a id="an-elf-with-more-than-65536-dt_soname-entries-to-check"></a><a href="../security-changes/#an-elf-with-more-than-65536-dt_soname-entries-to-check">An ELF with more than 65536 <code>DT_SONAME</code> entries to check</a></li>
+<li><a id="a-library-loader-or-included-file-swapped-while-pack-runs"></a><a id="a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs"></a><a href="../security-changes/#a-library-loader-or-included-file-swapped-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a></li>
+<li><a id="library-through-the-directory-of-a-go-build"></a><a id="a-library-found-through-the-temporary-directory-of-a-go-build"></a><a href="../security-changes/#library-through-the-directory-of-a-go-build">A library found through the temporary directory of a Go build</a></li>
+<li><a id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable"></a><a href="../security-changes/#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable">A binary whose later <code>PT_GNU_STACK</code> entry makes the stack executable</a></li>
+<li><a id="a-binary-whose-relro-entry-protects-no-page"></a><a href="../security-changes/#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
+<li><a id="a-binary-that-loads-by-another-layout-than-it-declares"></a><a id="an-elf-that-the-loader-can-read-in-another-way"></a><a href="../security-changes/#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a></li>
+</ul>
+</li>
+<li><a id="a-sysroot"></a><a href="../security-changes/#a-sysroot">A sysroot</a><ul>
+<li><a id="sysroot-path-that-leads-out-of-the-root"></a><a id="a---sysroot-path-that-leads-out-of-the-root"></a><a id="a-sysroot-path-that-leads-out-of-the-root"></a><a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a></li>
+<li><a id="sysroot-package-database"></a><a id="a---sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a href="../security-changes/#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a></li>
+<li><a id="sysroot-package-lookup-past-its-limit"></a><a href="../security-changes/#sysroot-package-lookup-past-its-limit">A <code>--sysroot</code> package lookup or <code>os-release</code> past its limit</a></li>
+<li><a id="sysroot-musl-path-file-past-its-limit"></a><a href="../security-changes/#sysroot-musl-path-file-past-its-limit">A <code>--sysroot</code> search path file of musl's loader past its limit</a></li>
+</ul>
+</li>
+<li><a id="other-flags-of-pack"></a><a href="../security-changes/#other-flags-of-pack">Other flags of <code>pack</code></a><ul>
+<li><a id="smoke-run-whose-loader-refused-a-library-version"></a><a id="a---smoke-run-whose-loader-refused-a-library-version"></a><a id="a-smoke-run-whose-loader-refused-a-library-version"></a><a href="../security-changes/#smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version</a></li>
+<li><a id="denied-library-under-another-name"></a><a id="a-library-on---deny-that-ships-under-another-name"></a><a id="a-library-on-deny-that-ships-under-another-name"></a><a href="../security-changes/#denied-library-under-another-name">A library on <code>--deny</code> that ships under another name</a></li>
+<li><a id="upx-with-scan-fail-on-on-a-go-program"></a><a id="--upx-with---scan-fail-on-on-a-go-program"></a><a id="-upx-with-scan-fail-on-on-a-go-program"></a><a href="../security-changes/#upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program</a></li>
+<li><a id="scan-fail-on-file-not-checked"></a><a id="--scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"></a><a id="-scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"></a><a href="../security-changes/#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a></li>
+<li><a id="scan-file-without-owner-read"></a><a id="--sbom-or---scan-with-a-file-that-its-owner-cannot-read"></a><a id="-sbom-or-scan-with-a-file-that-its-owner-cannot-read"></a><a href="../security-changes/#scan-file-without-owner-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read</a></li>
+<li><a id="a-nix-database-that-does-not-fit-in-tmpdir"></a><a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">A Nix database that does not fit in <code>$TMPDIR</code></a></li>
+<li><a id="nix-database-that-an-io-error-can-hide"></a><a href="../security-changes/#nix-database-that-an-io-error-can-hide">A Nix database that an I/O error can hide</a></li>
+<li><a id="scan-with-a-dot-dot-link"></a><a id="--scan-fail-on-with-a-kept-link-that-has-a--in-its-value"></a><a id="-scan-fail-on-with-a-kept-link-that-has-a-in-its-value"></a><a href="../security-changes/#scan-with-a-dot-dot-link"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value</a></li>
+<li><a id="scanner-configuration-in-the-working-directory"></a><a id="a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs"></a><a href="../security-changes/#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a></li>
+<li><a id="a-project-entry-that-grype-reads-in-place-of-the-image"></a><a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image</a></li>
+<li><a id="link-at-the-default-sbom-path"></a><a id="a-link-at-the-default-sbom-path"></a><a href="../security-changes/#link-at-the-default-sbom-path">A link at the default SBOM path</a></li>
+<li><a id="sign-with-a-private-sbom"></a><a id="--sbom---sign-with-a-cosign-that-cannot-read-the-private-folder"></a><a id="-sbom-sign-with-a-cosign-that-cannot-read-the-private-folder"></a><a href="../security-changes/#sign-with-a-private-sbom"><code>--sbom --sign</code> with a cosign that cannot read the private folder</a></li>
+<li><a id="an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions"></a><a href="../security-changes/#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">An OCI archive with a workflow command, written to a stream in GitHub Actions</a></li>
+<li><a id="an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file"></a><a href="../security-changes/#an-oci-archive-that-cannot-keep-the-group-or-acl-of-the-old-file">An OCI archive that cannot keep the group or ACL of the old file</a></li>
+<li><a id="output-directory-that-changes-while-pack-runs"></a><a id="an---output-directory-that-something-else-changes-while-pack-runs"></a><a id="an-output-directory-that-something-else-changes-while-pack-runs"></a><a href="../security-changes/#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a></li>
+<li><a id="setuid-file-in-a-no-build-rootfs"></a><a id="a-setuid-setgid-or-sticky-file-in-a---no-build-rootfs"></a><a id="a-setuid-setgid-or-sticky-file-in-a-no-build-rootfs"></a><a href="../security-changes/#setuid-file-in-a-no-build-rootfs">A setuid, setgid or sticky file in a <code>--no-build</code> rootfs</a></li>
+</ul>
+</li>
+<li><a id="a-registry-login"></a><a href="../security-changes/#a-registry-login">A registry login</a><ul>
+<li><a id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect"></a><a id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect"></a><a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry login sent to an <code>http</code> realm, or across a redirect</a></li>
+<li><a id="a-registry-login-challenge-with-a-hidden-or-repeated-realm"></a><a href="../security-changes/#a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm</a></li>
+<li><a id="login-after-a-second-redirect"></a><a id="a-login-at-an-address-behind-a-second-redirect"></a><a href="../security-changes/#login-after-a-second-redirect">A login at an address behind a second redirect</a></li>
+<li><a id="an-https-registry-that-leads-to-a-plain-http-address"></a><a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">An <code>https</code> registry that leads to a plain <code>http</code> address</a></li>
+<li><a id="a-manifest-or-image-config-over-16-mib-from-a-registry"></a><a href="../security-changes/#a-manifest-or-image-config-over-16-mib-from-a-registry">A manifest or image config over 16 MiB from a registry</a></li>
+<li><a id="sign-with-another-digest-in-the-header"></a><a id="--sign-when-the-registrys-header-names-another-digest"></a><a id="-sign-when-the-registrys-header-names-another-digest"></a><a href="../security-changes/#sign-with-another-digest-in-the-header"><code>--sign</code> when the registry's header names another digest</a></li>
+</ul>
+</li>
+<li><a id="the-checks-of-verify"></a><a href="../security-changes/#the-checks-of-verify">The checks of <code>verify</code></a><ul>
+<li><a id="an-image-with-an-attestation-and-no-signature"></a><a href="../security-changes/#an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature</a></li>
+<li><a id="an-identity-pattern-with-an-alternative-that-is-not-anchored"></a><a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored</a></li>
+<li><a id="cosign-variable-in-verify"></a><a href="../security-changes/#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
+<li><a id="an-empty-identity-or-issuer"></a><a href="../security-changes/#an-empty-identity-or-issuer">An empty identity or issuer</a></li>
+</ul>
+</li>
+<li><a id="the-archive-that-unpack-reads"></a><a href="../security-changes/#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a><ul>
+<li><a id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way"></a><a href="../security-changes/#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a></li>
+<li><a id="an-oci-archive-whose-tar-headers-docker-load-reads-another-way"></a><a href="../security-changes/#an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way</a></li>
+<li><a id="an-archive-whose-first-bytes-are-compressed-data"></a><a href="../security-changes/#an-archive-whose-first-bytes-are-compressed-data">An archive whose first bytes are compressed data</a></li>
+<li><a id="an-oci-archive-whose-manifestjson-names-another-image"></a><a href="../security-changes/#an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image</a></li>
+<li><a id="an-oci-archive-with-two-images-for-one-platform-under-two-names"></a><a href="../security-changes/#an-oci-archive-with-two-images-for-one-platform-under-two-names">An OCI archive with two images for one platform under two names</a></li>
+<li><a id="image-json-with-a-key-in-another-case-or-a-key-given-twice"></a><a href="../security-changes/#image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice</a></li>
+<li><a id="an-archive-entry-or-a-piped-archive-with-no-size-limit"></a><a href="../security-changes/#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a></li>
+<li><a id="an-image-index-manifest-or-config-over-4-mib"></a><a href="../security-changes/#an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB</a></li>
+<li><a id="an-archive-file-that-changes-while-unpack-runs"></a><a href="../security-changes/#an-archive-file-that-changes-while-unpack-runs">An archive file that changes while <code>unpack</code> runs</a></li>
+</ul>
+</li>
+<li><a id="the-layers-that-unpack-applies"></a><a href="../security-changes/#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a><ul>
+<li><a id="a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says"></a><a href="../security-changes/#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says">A layer whose bytes are compressed another way than its media type says</a></li>
+<li><a id="a-layer-that-the-image-config-does-not-name"></a><a href="../security-changes/#a-layer-that-the-image-config-does-not-name">A layer that the image config does not name</a></li>
+<li><a id="a-gzip-layer-of-more-than-one-member"></a><a href="../security-changes/#a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member</a></li>
+<li><a id="a-layer-with-data-after-its-end-or-cut-short"></a><a href="../security-changes/#a-layer-with-data-after-its-end-or-cut-short">A layer with data after its end, or cut short</a></li>
+<li><a id="a-sparse-entry-in-a-layer"></a><a href="../security-changes/#a-sparse-entry-in-a-layer">A sparse entry in a layer</a></li>
+<li><a id="a-malformed-repeated-or-empty-pax-record-in-a-layer"></a><a href="../security-changes/#a-malformed-repeated-or-empty-pax-record-in-a-layer">A malformed, repeated or empty PAX record in a layer</a></li>
+<li><a id="a-layer-entry-that-a-container-runtime-reads-another-way"></a><a href="../security-changes/#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a></li>
+<li><a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a><a id="a-pax-global-header-between-an-extension-header-and-its-entry"></a><a href="../security-changes/#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
+<li><a id="a-pax-global-header-whose-name-a-runtime-acts-on"></a><a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header whose name a runtime acts on</a></li>
+<li><a id="a-hard-link-that-differs-from-its-aufs-file"></a><a href="../security-changes/#a-hard-link-that-differs-from-its-aufs-file">A hard link that differs from its AUFS file</a></li>
+<li><a id="a-character-device-with-the-number-00"></a><a href="../security-changes/#a-character-device-with-the-number-00">A character device with the number 0:0</a></li>
+<li><a id="a-whiteout-that-climbs-above-the-image-root"></a><a href="../security-changes/#a-whiteout-that-climbs-above-the-image-root">A whiteout that climbs above the image root</a></li>
+<li><a id="a-whiteout-or-entry-that-runtimes-place-differently"></a><a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently</a></li>
+<li><a id="an-image-whose-layers-decompress-past-16-gib-in-all"></a><a id="an-image-whose-layers-decompress-past-16-gib-in-all-or-a-manifest-of-more-than-500-layers"></a><a href="../security-changes/#an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers</a></li>
+<li><a id="an-image-that-makes-more-files-or-longer-paths-than-any-image-holds"></a><a href="../security-changes/#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a></li>
+<li><a id="a-target-directory-that-another-user-changes-while-unpack-runs"></a><a href="../security-changes/#a-target-directory-that-another-user-changes-while-unpack-runs">A target directory that another user changes while <code>unpack</code> runs</a></li>
+<li><a id="a-setuid-file-that-a-later-layer-links-again"></a><a href="../security-changes/#a-setuid-file-that-a-later-layer-links-again">A setuid file that a later layer links again</a></li>
+</ul>
+</li>
+<li><a id="a-scratchsmith-release"></a><a href="../security-changes/#a-scratchsmith-release">A scratchsmith release</a><ul>
+<li><a id="checksums-signed-from-another-branch"></a><a id="a-checksumstxt-signed-from-another-branch-than-main"></a><a href="../security-changes/#checksums-signed-from-another-branch">A <code>checksums.txt</code> signed from another branch than <code>main</code></a></li>
+</ul>
+</li>
+</ul>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      MIT
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.top", "navigation.sections", "navigation.tracking", "toc.follow", "content.code.copy", "search.suggest", "search.highlight"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../assets/extra.js"></script>
+      
+    
+  </body>
+</html>

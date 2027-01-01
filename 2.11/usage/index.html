@@ -1,0 +1,2278 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+      
+      
+        <meta name="author" content="schubydoo">
+      
+      
+        <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/2.11/usage/">
+      
+      
+        <link rel="prev" href="../installation/">
+      
+      
+        <link rel="next" href="../configure-image/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+  
+    
+      
+        <title>Usage - Scratchsmith</title>
+      
+    
+  
+
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  
+    
+  
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Scratchsmith">
+  <meta property="og:title" content="Usage - Scratchsmith">
+  <meta property="og:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta property="og:image" content="https://schubydoo.github.io/scratchsmith/2.11/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Scratchsmith">
+  <meta property="og:url" content="https://schubydoo.github.io/scratchsmith/2.11/usage/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Usage - Scratchsmith">
+  <meta name="twitter:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta name="twitter:image" content="https://schubydoo.github.io/scratchsmith/2.11/assets/og-card.png">
+  <meta name="twitter:image:alt" content="Scratchsmith">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#usage" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're reading docs for an unreleased or older version of Scratchsmith.
+  <a href="../.."><strong>Go to the latest release →</strong></a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL(".."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Scratchsmith" class="md-header__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Scratchsmith
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Usage
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Scratchsmith" class="md-nav__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    Scratchsmith
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Usage
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Usage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick start
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Quick start">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-full-rule-for-the-image-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The full rule for the image name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#find-your-task" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Find your task
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#choose-where-the-image-goes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Choose where the image goes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Choose where the image goes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#load-the-image-into-a-container-engine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Load the image into a container engine
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Load the image into a container engine">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#nerdctl-rootless-containerd-and-the-namespace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        nerdctl: rootless containerd and the namespace
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stage-a-rootfs-directory-and-build-no-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stage a rootfs directory and build no image
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Stage a rootfs directory and build no image">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The private folder, and when the pack stages in the output directory itself
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#write-an-oci-archive" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write an OCI archive
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Write an OCI archive">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#an-archive-on-a-stream-or-a-link-such-as-standard-output" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive on a stream or a link, such as standard output
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#push-to-a-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push to a registry
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Push to a registry">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-registry-on-your-own-machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry on your own machine
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blobs-that-the-registry-already-has" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Blobs that the registry already has
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sign-the-pushed-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign the pushed image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#push-without-a-tag" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push without a tag
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Troubleshooting
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Troubleshooting">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-pack-fails" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The pack fails
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The pack fails">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#nothing-is-missing-in-graph-or-the-missing-name-is-a-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Nothing is (missing) in graph, or the missing name is a path
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-container-does-not-start-or-stops" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The container does not start, or stops
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The container does not start, or stops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#which-versions-pack-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which versions pack checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#moved-sections" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Moved sections
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-action/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GitHub Action
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verifying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verifying releases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison & limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick start
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Quick start">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-full-rule-for-the-image-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The full rule for the image name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#find-your-task" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Find your task
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#choose-where-the-image-goes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Choose where the image goes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Choose where the image goes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#load-the-image-into-a-container-engine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Load the image into a container engine
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Load the image into a container engine">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#nerdctl-rootless-containerd-and-the-namespace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        nerdctl: rootless containerd and the namespace
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stage-a-rootfs-directory-and-build-no-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stage a rootfs directory and build no image
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Stage a rootfs directory and build no image">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The private folder, and when the pack stages in the output directory itself
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#write-an-oci-archive" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write an OCI archive
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Write an OCI archive">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#an-archive-on-a-stream-or-a-link-such-as-standard-output" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive on a stream or a link, such as standard output
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#push-to-a-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push to a registry
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Push to a registry">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-registry-on-your-own-machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry on your own machine
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blobs-that-the-registry-already-has" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Blobs that the registry already has
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sign-the-pushed-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign the pushed image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#push-without-a-tag" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push without a tag
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Troubleshooting
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Troubleshooting">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-pack-fails" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The pack fails
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The pack fails">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#nothing-is-missing-in-graph-or-the-missing-name-is-a-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Nothing is (missing) in graph, or the missing name is a path
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-container-does-not-start-or-stops" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The container does not start, or stops
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The container does not start, or stops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#which-versions-pack-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which versions pack checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#moved-sections" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Moved sections
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="usage">Usage<a class="headerlink" href="#usage" title="Permanent link">&para;</a></h1>
+<p>This page shows how to pack a program and where the image can go. To install scratchsmith, see
+<a href="../installation/">Installation</a>.</p>
+<p>Some sections are closed at first. Select the title of a section to open it.</p>
+<h2 id="quick-start">Quick start<a class="headerlink" href="#quick-start" title="Permanent link">&para;</a></h2>
+<p>You need a compiled Linux program and a running Docker. Pack the program, and run the image:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>scratchsmith/app:packed<span class="w"> </span>--version
+</code></pre></div>
+<p>The words after the image name are arguments for your program. If it has no <code>--version</code>, leave that
+out. To try scratchsmith without a program of your own, pack <code>/usr/bin/id</code> and run
+<code>scratchsmith/id:packed</code>.</p>
+<p>The program sees a file of your host only with <code>-v</code>, and piped input only with <code>-i</code>. The program runs as user
+<code>65532</code>, which must be able to read the file:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cat<span class="w"> </span>input.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-i<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/data.json:/data.json"</span><span class="w"> </span>scratchsmith/app:packed<span class="w"> </span>/data.json
+</code></pre></div>
+<p>What you get:</p>
+<ul>
+<li><strong>The name.</strong> The image is <code>scratchsmith/&lt;name&gt;:packed</code>. <code>&lt;name&gt;</code> is the file name in lowercase,
+  with <code>-</code> for a character that an image name cannot hold. <code>pack</code> has no flag for another local
+  name. Use <code>docker tag scratchsmith/app:packed you/app:1.0</code>, or push with <code>--push &lt;reference&gt;</code>.</li>
+<li><strong>The libraries.</strong> They come from the host that runs <code>pack</code>. If the program runs on this host, you can
+  normally pack it here. If the C or C++ libraries of the host (glibc, libstdc++, libgcc_s) are older than
+  the ones that the program was built with, the container can fail with
+  <code>version `GLIBC_2.38' not found</code>.</li>
+<li><strong>The user.</strong> The program runs as user <code>65532</code>, not as root.</li>
+<li><strong>Not in it.</strong> The image has no shell, no CA certificates and no <code>/tmp</code>. Your configuration files
+  and plugins are not in it. The table below shows how to add them. Besides the program and its
+  libraries, the image has only small system files, such as <code>/etc/passwd</code>, and for glibc the modules
+  for name lookups.</li>
+</ul>
+<p><code>pack</code> loads the image into Docker. To send it to another place, see
+<a href="#choose-where-the-image-goes">Choose where the image goes</a>. If something fails, see
+<a href="#troubleshooting">Troubleshooting</a>.</p>
+<details>
+<summary>
+<h4 id="the-full-rule-for-the-image-name">The full rule for the image name<a class="headerlink" href="#the-full-rule-for-the-image-name" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>&lt;name&gt;</code> is the file name in lowercase. Each character that an image name cannot hold becomes <code>-</code>. A
+run of separators that an image name cannot hold becomes one <code>-</code>, and a separator at the start or
+the end is dropped. If no letter or digit is left, <code>&lt;name&gt;</code> is <code>image</code>.</p>
+</details>
+<h3 id="find-your-task">Find your task<a class="headerlink" href="#find-your-task" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Section</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Add CA certificates, for a program that uses HTTPS (<code>--ca-certs</code>)</td>
+<td><a href="../configure-image/#add-ca-certificates-or-the-time-zone">Add CA certificates or the time zone</a></td>
+</tr>
+<tr>
+<td>Add a file, a program or a <code>/tmp</code></td>
+<td><a href="../configure-image/">Configure the image</a></td>
+</tr>
+<tr>
+<td>Find and add a plugin that the program opens (<code>--include</code>)</td>
+<td><a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a></td>
+</tr>
+<tr>
+<td>Set the entrypoint, the arguments, the environment or the user</td>
+<td><a href="../configure-image/#image-metadata-and-entrypoint">Image metadata and entrypoint</a></td>
+</tr>
+<tr>
+<td>Keep the settings in a file</td>
+<td><a href="../configuration/">Configuration</a></td>
+</tr>
+<tr>
+<td>Pack a service that listens on a port</td>
+<td><a href="../configuration/#pack-a-service">Pack a service</a></td>
+</tr>
+<tr>
+<td>Make the image of a Rust, Go or other program smaller (<code>--strip</code>, <code>--upx</code>), or limit its size</td>
+<td><a href="../configure-image/#make-the-image-smaller">Make the image smaller</a>, <a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a></td>
+</tr>
+<tr>
+<td>Load with podman or nerdctl (<code>--runtime</code>)</td>
+<td><a href="#load-the-image-into-a-container-engine">Load the image into a container engine</a></td>
+</tr>
+<tr>
+<td>Write a directory or an archive, with no Docker (<code>--no-build</code>, <code>--oci-archive</code>)</td>
+<td><a href="#stage-a-rootfs-directory-and-build-no-image">Stage a rootfs directory</a>, <a href="#write-an-oci-archive">Write an OCI archive</a></td>
+</tr>
+<tr>
+<td>Push and sign (<code>--push</code>, <code>--sign</code>, <code>--push-untagged</code>)</td>
+<td><a href="#push-to-a-registry">Push to a registry</a>, <a href="#sign-the-pushed-image">Sign the pushed image</a>, <a href="#push-without-a-tag">Push without a tag</a></td>
+</tr>
+<tr>
+<td>Check that the image starts (<code>--smoke</code>)</td>
+<td><a href="../check-image/#smoke-run-the-image">Smoke-run the image</a></td>
+</tr>
+<tr>
+<td>Write an SBOM, or scan the image</td>
+<td><a href="../check-image/#write-an-sbom">Write an SBOM</a>, <a href="../check-image/#scan-for-vulnerabilities">Scan for vulnerabilities</a></td>
+</tr>
+<tr>
+<td>Fail a CI job on a vulnerability, a library or a size</td>
+<td><a href="../check-image/#security-gates-in-ci">Security gates in CI</a></td>
+</tr>
+<tr>
+<td>Pack your own Go code</td>
+<td><a href="../pack-go/#pack-your-own-go-code">Pack your own Go code</a></td>
+</tr>
+<tr>
+<td>Build a published Go module and pack it</td>
+<td><a href="../pack-go/#fetch-and-pack-a-go-module">Fetch and pack a Go module</a></td>
+</tr>
+<tr>
+<td>Build a published Go module for arm64 on amd64, or the other way round</td>
+<td><a href="../pack-go/#build-for-another-platform">Build for another platform</a></td>
+</tr>
+<tr>
+<td>Pack a program from a GitHub release</td>
+<td><a href="../pack-go/#fetch-and-pack-a-github-release-file">Fetch and pack a GitHub release file</a></td>
+</tr>
+<tr>
+<td>Pack a program from Alpine</td>
+<td><a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a></td>
+</tr>
+<tr>
+<td>Pack for arm64 on amd64, or the other way round</td>
+<td><a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a></td>
+</tr>
+<tr>
+<td>Publish two architectures under one tag</td>
+<td><a href="../platforms/#multi-arch-images">Multi-arch images</a></td>
+</tr>
+<tr>
+<td>See which libraries go into the image, or compare two builds</td>
+<td><a href="../inspect/">Inspect and compare</a></td>
+</tr>
+<tr>
+<td>Look into an image that you did not build</td>
+<td><a href="../inspect/#unpack-an-image">Unpack an image</a></td>
+</tr>
+<tr>
+<td>Pack in GitHub Actions</td>
+<td><a href="../github-action/">GitHub Action</a>, <a href="../github-action/#push-to-ghcr-and-sign">Push to GHCR and sign</a></td>
+</tr>
+<tr>
+<td>Pack in GitLab CI, Jenkins or another CI system</td>
+<td><a href="../ci/#other-ci-systems-gitlab-ci-jenkins">Other CI systems</a></td>
+</tr>
+<tr>
+<td>Pack in a container, pack again on each change, or run your own commands</td>
+<td><a href="../ci/">CI and automation</a></td>
+</tr>
+<tr>
+<td>Read the JSON report or the exit code in a script</td>
+<td><a href="../reference/">Reference</a></td>
+</tr>
+<tr>
+<td>Move the temporary files of a pack (<code>$TMPDIR</code>)</td>
+<td><a href="../reference/#temporary-directories">Temporary directories</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="choose-where-the-image-goes">Choose where the image goes<a class="headerlink" href="#choose-where-the-image-goes" title="Permanent link">&para;</a></h2>
+<p>The sink is where <code>pack</code> delivers the image: a container engine, an OCI archive, a registry or a
+rootfs directory.</p>
+<table>
+<thead>
+<tr>
+<th>Sink</th>
+<th>Flags</th>
+<th>Section</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A container engine, which is the default</td>
+<td>None for Docker, or <code>--runtime</code> for podman or nerdctl</td>
+<td><a href="#load-the-image-into-a-container-engine">Load the image into a container engine</a></td>
+</tr>
+<tr>
+<td>A rootfs directory, with no image</td>
+<td><code>--no-build --output</code></td>
+<td><a href="#stage-a-rootfs-directory-and-build-no-image">Stage a rootfs directory and build no image</a></td>
+</tr>
+<tr>
+<td>An OCI archive</td>
+<td><code>--oci-archive</code></td>
+<td><a href="#write-an-oci-archive">Write an OCI archive</a></td>
+</tr>
+<tr>
+<td>A registry</td>
+<td><code>--push</code>, with <code>--sign</code> and <code>--push-untagged</code> as options</td>
+<td><a href="#push-to-a-registry">Push to a registry</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="load-the-image-into-a-container-engine">Load the image into a container engine<a class="headerlink" href="#load-the-image-into-a-container-engine" title="Permanent link">&para;</a></h3>
+<p>The default sink loads into the container engine, which is Docker unless you choose another. To
+load with podman or nerdctl instead (and run <code>--smoke</code> with it), pass <code>--runtime</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--runtime<span class="w"> </span>podman<span class="w"> </span>./app
+</code></pre></div>
+<p><code>pack</code> loads the image with the engine's own command, <code>docker</code>, <code>podman</code> or <code>nerdctl</code>, so that
+command must already work for your user. If <code>docker images</code>, <code>podman images</code> or <code>nerdctl images</code>
+fails, the load fails too, and the error quotes the engine's messages. If the command is not on
+<code>PATH</code>, the error names the command and says <code>No such file or directory</code>.</p>
+<details>
+<summary>
+<h4 id="nerdctl-rootless-containerd-and-the-namespace">nerdctl: rootless containerd and the namespace<a class="headerlink" href="#nerdctl-rootless-containerd-and-the-namespace" title="Permanent link">&para;</a></h4>
+</summary>
+<p>nerdctl talks to containerd. As a user who is not root, it needs rootless containerd, which
+nerdctl's <code>containerd-rootless-setuptool.sh install</code> sets up. Without that, run the pack as root
+with <code>sudo</code>. <code>pack</code> passes its environment to the engine, so <code>CONTAINERD_NAMESPACE</code> chooses the
+nerdctl namespace that gets the image:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>sudo<span class="w"> </span>env<span class="w"> </span><span class="nv">CONTAINERD_NAMESPACE</span><span class="o">=</span><span class="nb">test</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span><span class="nb">command</span><span class="w"> </span>-v<span class="w"> </span>scratchsmith<span class="k">)</span><span class="s2">"</span><span class="w"> </span>pack<span class="w"> </span>--runtime<span class="w"> </span>nerdctl<span class="w"> </span>./app
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>sudo<span class="w"> </span>nerdctl<span class="w"> </span>--namespace<span class="w"> </span><span class="nb">test</span><span class="w"> </span>images
+</code></pre></div>
+</details>
+<h3 id="stage-a-rootfs-directory-and-build-no-image">Stage a rootfs directory and build no image<a class="headerlink" href="#stage-a-rootfs-directory-and-build-no-image" title="Permanent link">&para;</a></h3>
+<p>Write the files of the image to a directory, with no Docker daemon:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>./rootfs<span class="w"> </span>./app<span class="w">    </span><span class="c1"># or -n -o ./rootfs</span>
+</code></pre></div>
+<ul>
+<li><strong>A new or empty directory.</strong> Give <code>--output</code> one of these. Scratchsmith does not empty the directory. A directory that holds
+  anything is an error, and nothing is staged. So is a file, or a directory that scratchsmith cannot
+  list.</li>
+<li><strong>After a failed pack.</strong> A pack that fails after it starts to stage, for example on <code>--deny</code>, leaves
+  the partial tree in the directory, so you can see what it staged. Remove the directory before you
+  run the pack again.</li>
+<li><strong>A directory that only you can write to.</strong> If something else changes the output directory while
+  the pack runs, the pack
+  <a href="../security-changes/#output-directory-that-changes-while-pack-runs">can fail</a>. In some cases the pack
+  works in the output directory itself, and then it does not look for such changes. That is
+  <a href="../deprecations/#output-staged-in-place">deprecated</a> when another user can change the directory.</li>
+</ul>
+<p>To run the program with <code>chroot</code>, mount <code>/proc</code> on a new <code>proc</code> directory in the rootfs, or the
+loader can miss a library found through <code>$ORIGIN</code>.</p>
+<details>
+<summary>
+<h4 id="the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself">The private folder, and when the pack stages in the output directory itself<a class="headerlink" href="#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Scratchsmith stages in a <a href="../reference/#temporary-directories">private folder</a> first, and then copies the tree.
+syft and grype read it in the private folder. If your syft or grype runs in a container and sees
+only some folders, set <code>TMPDIR</code> to one of them, or the pack runs twice. Name such a folder by its path,
+not by <code>$PWD</code>: they <a href="../check-image/#the-configuration-of-syft-and-grype">can start in another directory</a>.
+syft gets <code>dir:</code> and the path of the tree. grype gets the path with <code>--from dir</code>, and after a failure the
+<code>dir:</code> form.</p>
+<p>The pack warns and stages in the output directory itself in these cases:</p>
+<ul>
+<li><code>$TMPDIR</code> is the output directory, or the pack cannot make the private folder.</li>
+<li>strip, upx, ldconfig, syft or grype fails on the tree in the private folder. The pack then runs a
+  second time, and a tool that fails again fails the pack. If strip or ldconfig fails on the files of
+  <a href="../configure-image/#add-an-init">a dynamic tini</a>, the pack only warns. There is no second run after a time limit,
+  for a missing tool, or when <code>--scan-fail-on</code> or a severity limit in grype's own configuration
+  refuses the tree.</li>
+<li>An entry of your own takes a name of the tree before the pack copies it, in a directory that neither
+  another user nor your group can change.</li>
+</ul>
+<p>It also does so if there is too little room for:</p>
+<ul>
+<li>the tree in the private folder, at its size before <code>--strip</code> or <code>--upx</code>, with a second copy of a
+  file that they rewrite</li>
+<li>four more copies of the tree and 16 MiB in <code>$TMPDIR</code>, with <code>--sbom</code>, <code>--scan</code> or
+  <code>--packages image</code>. syft and grype <a href="../check-image/#files-that-syft-and-grype-copy-to-tmpdir">copy files there</a>,
+  and on an rpm host, rpmdb builds the database of the package records there.</li>
+<li>the copy in the output directory</li>
+</ul>
+<p>A second run does not build or download the program of <code>pack go</code> or <code>pack github</code> again. The program
+itself has no fallback to the output directory. Without a writable <code>$TMPDIR</code> that
+<a href="../reference/#temporary-directories">has room for it</a>, the pack exits <code>1</code>.</p>
+</details>
+<h3 id="write-an-oci-archive">Write an OCI archive<a class="headerlink" href="#write-an-oci-archive" title="Permanent link">&para;</a></h3>
+<p>Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
+Docker daemon):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>./app.oci.tar<span class="w"> </span>./app
+</code></pre></div>
+<p>For a regular file, scratchsmith writes the archive to a temporary file beside the target, and
+then renames it. A failed pack never leaves half an archive under the name that you gave. The
+directory of the archive must be writable. A pack that is interrupted can leave one
+<code>.scratchsmith-oci-*.tmp</code> file there, which is safe to delete. A directory as the destination is
+an error.</p>
+<p>A new archive gets the file mode that your umask gives, so other users can usually read it. The
+archive can hold <code>--add-file</code> content. For a private image, write the archive to a directory that
+only you can open.</p>
+<p>A replaced archive keeps the permission bits, the group and the access ACL of the old file, also while
+it is written. It gets no setuid, setgid or sticky bit, and no ACL from the directory. Its owner is that
+of a new file. If <code>pack</code> cannot keep the group or the ACL, for example because you are not in the group,
+the new archive has no ACL. Its group and all other users then both get only the permissions that all of
+these had in the old file: its group, all other users, and each user and group that its ACL names. So <code>0644</code>
+stays, and <code>0640</code> and <code>0604</code> become <code>0600</code>. If the ACL shut out one user, or <code>pack</code> cannot read it, only
+the owner keeps access.</p>
+<p>If this changes the bits, a warning names the archive, and the exit code is the same. To give access
+again, set the bits with <code>chmod</code>. For one group only, first use <code>chgrp</code> to give the archive a group that
+you are in. Later packs normally keep both.</p>
+<details>
+<summary>
+<h4 id="an-archive-on-a-stream-or-a-link-such-as-standard-output">An archive on a stream or a link, such as standard output<a class="headerlink" href="#an-archive-on-a-stream-or-a-link-such-as-standard-output" title="Permanent link">&para;</a></h4>
+</summary>
+<p>A destination that already exists as a stream or a link is different. Examples are
+<code>/dev/stdout</code>, a FIFO and a symbolic link. Scratchsmith writes straight into it, with no
+temporary file and no rename.</p>
+<p>Outside GitHub Actions, standard output can go to a file. Then scratchsmith writes an archive at a
+path to standard output, such as <code>/dev/stdout</code>, through standard output itself. So with
+<code>--oci-archive /dev/stdout &gt; image.tar</code>, the file holds the archive and then the text report. A tar
+reader stops at the archive's end, so it reads the archive. With <code>&gt;&gt;</code>, the archive and the report
+go after what the file held, and a file that held text is then not a tar. For a file that holds
+only the archive, for example to compare its checksum, name that file as the destination.</p>
+<p>With <code>--oci-archive /dev/stdout</code>, in GitHub Actions too, each round of <code>--watch</code> adds its archive and
+its report to the file, and a tar reader reads only the first archive.</p>
+<p>Outside GitHub Actions, a standard output that is open only for reading (<code>1&lt; file</code>) cannot take the
+archive, so scratchsmith still opens that path again. The file then holds the archive, but the report
+is lost. The pack exits 1, or with <code>--watch</code> prints the error and goes on.</p>
+<p>Standard output or standard error can also be a socket, which no program can open by its path. An
+archive at <code>/dev/stdout</code> or <code>/dev/stderr</code> then goes through the stream itself. If the socket is
+non-blocking and its reader is slow, the pack fails, with exit 1.</p>
+</details>
+<h3 id="push-to-a-registry">Push to a registry<a class="headerlink" href="#push-to-a-registry" title="Permanent link">&para;</a></h3>
+<p>Push straight to a registry, with no Docker daemon. Run <code>docker login</code> once, then push. For GitHub's
+<code>ghcr.io</code>, log in with a token that has <code>write:packages</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$GHCR_TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>docker<span class="w"> </span>login<span class="w"> </span>ghcr.io<span class="w"> </span>-u<span class="w"> </span>YOUR_GH_USERNAME<span class="w"> </span>--password-stdin
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>./app
+</code></pre></div>
+<p>The login comes from your Docker configuration. In CI, you can write <code>config.json</code> yourself and set
+<code>DOCKER_CONFIG</code> to its directory, as the <a href="../ci/#gitlab-ci">GitLab job</a> does.</p>
+<ul>
+<li>With no login for the registry, <code>--push</code>, <code>index</code> and <code>verify</code> go on anonymously.</li>
+<li>A Docker configuration file that cannot be read or parsed counts as no login, with a warning. A missing
+  one gives no warning.</li>
+<li>If a credential helper fails, the command stops and names the registry.</li>
+<li>A registry on another machine needs HTTPS. Scratchsmith has no option for an insecure remote registry.</li>
+</ul>
+<p>Scratchsmith checks the <code>--push</code> reference before it stages anything. A malformed reference
+exits 2. <code>index</code> checks its target and source references the same way.</p>
+<p>In <code>scratchsmith.toml</code>, the <code>push</code> key sets the reference. <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code>
+on the command line replaces it. With one of the last two, a <code>sign</code> or <code>push-untagged</code> key has no
+push target, and the pack exits <code>2</code>.</p>
+<p><a href="../reference/#registry-connections">Registry connections</a> has the time limits, the token rules and the
+certificate rules of <code>--push</code>, <code>index</code> and <code>verify</code>.</p>
+<h4 id="a-registry-on-your-own-machine">A registry on your own machine<a class="headerlink" href="#a-registry-on-your-own-machine" title="Permanent link">&para;</a></h4>
+<p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> is reached over plain HTTP, as Docker does. Any other
+address needs HTTPS.</p>
+<p>Use <code>127.0.0.1</code> and not <code>localhost</code>, which can also mean <code>::1</code>. If the registry listens on IPv4
+only, another local user can answer on <code>[::1]</code> at the same port, and then gets the login stored for
+<code>localhost</code>. Run <code>docker login</code> with the new address too, such as <code>127.0.0.1:5000</code>: scratchsmith does
+not use a login stored for <code>localhost:5000</code> there. If the registry names a token server on your
+machine, give that server a <code>127.0.0.1</code> address as well.</p>
+<details>
+<summary>
+<h4 id="blobs-that-the-registry-already-has">Blobs that the registry already has<a class="headerlink" href="#blobs-that-the-registry-already-has" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Scratchsmith asks the registry about each blob before it uploads it. A blob that the registry already
+has is not uploaded again, such as an unchanged layer on a re-run or a new tag.</p>
+<p>That check is a pull. When the check for a blob fails, scratchsmith uploads that blob. The check
+fails, for example, in these cases:</p>
+<ul>
+<li>The login can push but not pull.</li>
+<li>The push is anonymous, and the registry's token server gives no pull token without a login.</li>
+<li>The registry does not answer the check (405).</li>
+<li>A registry with <code>https</code> redirects the check to a plain <code>http</code> address.</li>
+</ul>
+<p>Add <code>--verbose</code> to see the answer for each blob, or why its check failed.</p>
+</details>
+<h3 id="sign-the-pushed-image">Sign the pushed image<a class="headerlink" href="#sign-the-pushed-image" title="Permanent link">&para;</a></h3>
+<p>Add <code>--sign</code> to sign the digest of the pushed image with cosign. This is keyless signing: on your own
+machine, you log in with a browser. In <a href="../github-action/#push-to-ghcr-and-sign">GitHub Actions</a> and on
+<a href="../ci/#sign-the-image-on-gitlabcom">gitlab.com</a>, the job needs a token. Elsewhere,
+<a href="../ci/#sign-with-your-own-key">sign with your own key</a>. Add <code>--sbom --sign</code> to attach the SBOM as a signed
+attestation:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>--sbom<span class="w"> </span>--sign<span class="w"> </span>./app
+</code></pre></div>
+<p><code>--sign</code> signs the digest of the manifest that scratchsmith sent:</p>
+<ul>
+<li>Before anything is pushed, <code>--sign</code> checks that cosign runs.</li>
+<li>If the registry reports no digest, scratchsmith still signs the digest it sent.</li>
+<li>If the registry reports a different <code>sha256:</code> digest, in the <code>Location</code> or the
+  <code>Docker-Content-Digest</code> header of its answer, <code>--sign</code> refuses to sign. Without <code>--sign</code>, a
+  different digest does not fail the push. The report gets a warning that names both digests.</li>
+<li>A digest of another algorithm there, such as a <code>sha512:</code> one, counts as not reported.</li>
+<li>If signing fails after the push, the error says that the image was pushed but is not signed.</li>
+<li>cosign attests a private copy of the SBOM that <code>pack</code> made, so a later change to the file at the
+  SBOM path does not change the attestation. The copy is in a
+  <a href="../reference/#temporary-directories">private folder</a> in <code>$TMPDIR</code>, which cosign must be able to read.</li>
+<li>cosign gets your <code>COSIGN_*</code> variables, such as <code>COSIGN_KEY</code>, but not <code>COSIGN_UPLOAD</code>,
+  <code>COSIGN_PAYLOAD</code> and <code>COSIGN_ATTACHMENT</code>, or for the SBOM attestation <code>COSIGN_NO_UPLOAD</code>.</li>
+</ul>
+<p><code>index --sign</code> works the same way. Give <code>index --sign</code> its sources by digest: a tag source warns,
+as <a href="../platforms/#multi-arch-images">Multi-arch images</a> explains.</p>
+<p>cosign signs and attests with your terminal's standard input, and scratchsmith shows its messages on
+standard error as they come, each line behind <code>|</code>, with <a href="../reference/#how-an-error-quotes-the-messages-of-a-tool">its
+escapes</a>. Outside CI, keyless signing prints a login
+URL there and can ask for a code, and you answer it as you would when you run cosign yourself.
+cosign's standard output stays captured, so <code>--format json</code> stays parseable. A failed cosign run is
+reported with its exit status, and its own messages are above.</p>
+<p>To check the signature later, against the signer you expect, run <code>scratchsmith verify</code>. See
+<a href="../verifying/#with-scratchsmith-verify">Verifying an image you signed with <code>pack</code></a>.</p>
+<h3 id="push-without-a-tag">Push without a tag<a class="headerlink" href="#push-without-a-tag" title="Permanent link">&para;</a></h3>
+<p>A reference with no tag pushes to <code>latest</code>, as it always has. To push the image without
+creating or moving an image tag, add <code>--push-untagged</code> and name only the repository:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app<span class="w"> </span>--push-untagged<span class="w"> </span>--sign<span class="w"> </span>./app
+</code></pre></div>
+<p>The manifest goes up under its own digest. The report gives the pushed
+<code>ghcr.io/you/app@sha256:...</code> reference (the <code>pushed</code> field in <code>--format json</code>), and <code>--sign</code>
+signs that digest. cosign still stores the signature, and the SBOM attestation if there is one,
+under a <code>sha256-&lt;hex&gt;</code> tag in the same repository, so <code>--sign</code> adds those tags. No image tag is
+created or moved. A tag or a digest in the reference is a usage error with exit code 2. Tag
+the image later, for example after a review, with <code>crane tag</code> or <code>oras tag</code>.</p>
+<h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
+<p>Find your message, or the nearest one.</p>
+<h3 id="the-pack-fails">The pack fails<a class="headerlink" href="#the-pack-fails" title="Permanent link">&para;</a></h3>
+<p><strong><code>docker load failed</code>, or <code>running docker load (is the docker engine running?)</code></strong></p>
+<p>Read the end of the message, which gives the reason. Usually <code>pack</code> cannot reach Docker. Run
+<code>docker images</code>. If that fails too, install or start Docker, or give your user access to it. To pack
+without Docker, <a href="#write-an-oci-archive">write an OCI archive</a> or
+<a href="#push-to-a-registry">push to a registry</a>. For podman or nerdctl, pass
+<a href="#load-the-image-into-a-container-engine"><code>--runtime</code></a>.</p>
+<p><strong><code>not a valid ELF binary</code></strong></p>
+<p>The file is not a compiled Linux program. It is often a script. Run <code>file -L ./app</code>: a compiled program shows
+<code>ELF</code> right after the file name, and a script shows the word <code>script</code>. Pack the compiled program.</p>
+<p><a id="unresolved-dependencies"></a><strong><code>cannot pack: unresolved dependencies:</code></strong></p>
+<p>A library is not found: the program needs it, and <code>pack</code> does not see it. The program can still run on your
+host, because <code>pack</code> does not read <code>LD_LIBRARY_PATH</code> or the host's <code>/etc/ld.so.cache</code>. <code>--include</code> does not
+help here. It is for a library that the program opens later. If the missing name is the value of your own
+<code>--include</code>, give the absolute path of that library instead.</p>
+<p>If you build the program yourself, link it again with a search path. For a library beside the program:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>main.o<span class="w"> </span>-L.<span class="w"> </span>-lfoo<span class="w"> </span>-Wl,-rpath,<span class="s1">'$ORIGIN'</span>
+</code></pre></div>
+<p>If you did not build the program:</p>
+<ul>
+<li><strong>A package has the library.</strong> Install that package on the host. The library must be in a default
+  directory: <code>/lib</code>, <code>/usr/lib</code>, <code>/lib64</code>, <code>/usr/lib64</code>, or the multiarch directory below <code>/lib</code> or
+  <code>/usr/lib</code>, such as <code>/usr/lib/x86_64-linux-gnu</code>. For a glibc program, <code>/usr/local/lib</code> does not count.
+  For a musl program, the defaults are <code>/lib</code>, <code>/usr/local/lib</code> and <code>/usr/lib</code>.</li>
+<li>
+<p><strong>The program has its own library directory, and a start script sets <code>LD_LIBRARY_PATH</code>.</strong> Write that
+  directory into a copy of the program with <code>patchelf</code>, a separate tool. Install it first, for example with
+  <code>apt-get install patchelf</code>. For the directory <code>lib</code> beside a glibc program:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>cp<span class="w"> </span>app<span class="w"> </span>app-packed
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>patchelf<span class="w"> </span>--force-rpath<span class="w"> </span>--set-rpath<span class="w"> </span><span class="s1">'$ORIGIN/lib'</span><span class="w"> </span>app-packed
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app-packed
+</code></pre></div>
+<p>Keep <code>--force-rpath</code>. Without it, the loader does not use the directory for a library that another
+library needs. <code>--set-rpath</code> replaces a search path that the program already has. The start script is
+not in the image, so set its other variables with <code>--env</code>.</p>
+<p>A program that checks its own file can refuse the changed copy. Then leave the program as it is, and
+copy its libraries into a default directory of the host that packs, such as <code>/usr/lib</code>. Do this in a
+container that you use only for the pack, so that your own system does not change. On Debian or Ubuntu, a
+library that the container also has in the multiarch directory, such as <code>/usr/lib/x86_64-linux-gnu</code>, is
+taken from there. Use that directory if the program needs its own copy.</p>
+</li>
+<li>
+<p><strong>A plugin that you added with <code>--include</code> needs the library.</strong> A second <code>--include</code> for that library gives
+  the same error. For a glibc program:</p>
+<ol>
+<li>Write the directory of that library into a copy of the program, as above.</li>
+<li>Run <code>graph</code> on the copy, with the same <code>--include</code>. If the library is no longer <code>(missing)</code>, pack the copy.</li>
+<li>If <code>graph</code> prints a note with <code>has RUNPATH</code>, the plugin has a search path of its own, and the copy does
+   not help. Pack the original program in a container that you use only for the pack, and copy the library
+   into a default directory there, such as <code>/usr/lib</code>. On Debian or Ubuntu, read the note on the multiarch
+   directory in the bullet above.</li>
+</ol>
+</li>
+<li>
+<p><strong>You have a root directory with the library.</strong> Pack a glibc program against it, with
+  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>.</p>
+</li>
+</ul>
+<p>To see where <code>pack</code> looked, run <code>graph</code> with the same <code>--include</code> and <code>--sysroot</code> as the pack. It
+marks each library that it did not find <code>(missing)</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
+</code></pre></div>
+<p>See <a href="../inspect/#inspect-the-dependency-graph">Inspect the dependency graph</a> and
+<a href="../inspect/#see-each-decision-with-the-verbose-flag">See each decision with the verbose flag</a>.</p>
+<details>
+<summary>
+<h4 id="nothing-is-missing-in-graph-or-the-missing-name-is-a-path">Nothing is <code>(missing)</code> in <code>graph</code>, or the missing name is a path<a class="headerlink" href="#nothing-is-missing-in-graph-or-the-missing-name-is-a-path" title="Permanent link">&para;</a></h4>
+</summary>
+<p>If the tree has no <code>(missing)</code>, run <code>graph</code> on each <code>--add-binary</code> file too, with the same
+<code>--sysroot</code> but no <code>--include</code>. For a musl shared library, use the names in the pack's error
+instead, because <code>graph</code> reads that file by glibc's rules.</p>
+<p>If the missing library's name is a relative path, such as <code>plugins/libplugin.so.1</code>, the error of
+<code>pack</code> and <code>graph</code> also gives the path that scratchsmith read. That path starts at the directory of
+the file that needs the library, with links followed, and not at the current directory:</p>
+<ul>
+<li>For an <code>--include</code>, that file is the binary.</li>
+<li>If that file is the program of <code>pack go</code> or <code>pack github</code>, its directory is <code>/usr/local/bin</code>. A
+  relative <code>--include</code> with <code>pack go</code> starts at the temporary directory of the build
+  <a href="../deprecations/#go-relative-include">until 3.0</a>.</li>
+<li>If a glibc library needs a name that starts with <code>$ORIGIN/</code>, the path starts at the directory where
+  the loader finds that library, which can hold only a link to it.</li>
+<li>For a library path in a <code>--sysroot</code> root, absolute names included, the error gives the path as that
+  root sees it, and names the root.</li>
+</ul>
+</details>
+<p><a id="push-401"></a><strong>A push fails with <code>401</code> or <code>403</code></strong></p>
+<ol>
+<li>Run <a href="#push-to-a-registry"><code>docker login</code></a> for the exact registry host in the reference, with its port if it
+   has one.</li>
+<li>Check that the token may write. GHCR needs <code>write:packages</code>.</li>
+<li>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
+   valid JSON. A file that <code>pack</code> cannot read or parse counts as no login, with a warning.</li>
+</ol>
+<p>If the push still fails, read the case that fits your job:</p>
+<ul>
+<li>
+<p><strong>No Docker in the job.</strong> List the hosts in the login file. This needs <code>jq</code>, which the GitLab example
+  does not install.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>jq<span class="w"> </span><span class="s1">'{auths: (.auths // {} | keys), credsStore, credHelpers}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">DOCKER_CONFIG</span><span class="k">:-</span><span class="nv">$HOME</span><span class="p">/.docker</span><span class="si">}</span><span class="s2">/config.json"</span>
+</code></pre></div>
+<p>If the job wrote the login into this file, as in the examples for
+<a href="../ci/#other-ci-systems-gitlab-ci-jenkins">GitLab and Jenkins</a>, the host of your reference must be in
+<code>auths</code>, with its port if it has one. For Docker Hub, the entry is <code>https://index.docker.io/v1/</code>. If
+<code>credsStore</code> or <code>credHelpers</code> is not null, the login can be in that helper and need not be in <code>auths</code>.</p>
+</li>
+<li>
+<p><strong>Docker on the host.</strong> Test the stored login. Run <code>docker login &lt;host&gt;</code> again, with the same
+  <code>DOCKER_CONFIG</code> as the pack:</p>
+<ul>
+<li>It prints <code>Login Succeeded</code> and asks for nothing. Then the login is good, but it may have no right to
+  push (step 2).</li>
+<li>It asks for a user or a password, or it prints <code>cannot perform an interactive login from a non-TTY
+  device</code>. Then the host has no stored login, or the registry refused it. Log in again.</li>
+</ul>
+</li>
+<li><strong>Your own registry.</strong> Run the push with <code>--verbose</code>. Look for a line that says <code>asks for no login at /v2/,
+  so the stored login for it is not used</code>:<ul>
+<li>The line is there: configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code> header.</li>
+<li>The line is not there: check the login as in the first or second case. If it is good, or if the error
+  names a realm, check that the registry follows the rules in
+  <a href="../reference/#logins-and-token-servers">Logins and token servers</a>.</li>
+</ul>
+</li>
+</ul>
+<p><strong>The scan fails, or finds nothing</strong></p>
+<p>See <a href="../check-image/#security-gates-in-ci">Security gates in CI</a>, which shows how to list the findings, and
+for an empty result <a href="../check-image/#hosts-with-no-package-database">Hosts with no package database</a>.</p>
+<p><strong>A script needs the exit code or the JSON report</strong></p>
+<p>See <a href="../reference/#for-scripts">For scripts</a> and <a href="../reference/#exit-codes">Exit codes</a>.</p>
+<h3 id="the-container-does-not-start-or-stops">The container does not start, or stops<a class="headerlink" href="#the-container-does-not-start-or-stops" title="Permanent link">&para;</a></h3>
+<p><strong><code>version `GLIBC_2.38' not found</code> or <code>version `GLIBCXX_3.4.32' not found</code></strong></p>
+<p>The program was built against a newer library than the one in the image. The libraries in the image
+come from the host that ran <code>pack</code>. Pack on a host whose libraries are as new as the ones that the
+program was built with. Or pack against a newer root, with
+<a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>.</p>
+<p>The pack already warned about this. The text report prints it on standard output as <code>warning: …</code>, and
+<code>--format json</code> lists it in <code>warnings</code>. The pack still succeeds, unless <code>--smoke</code> finds that the
+loader refuses the program.</p>
+<details>
+<summary>
+<h4 id="which-versions-pack-checks">Which versions <code>pack</code> checks<a class="headerlink" href="#which-versions-pack-checks" title="Permanent link">&para;</a></h4>
+</summary>
+<p>For a glibc program, <code>pack</code> reads the versions that the program, each <code>--add-binary</code> file and each
+library need. It reads four kinds: <code>GLIBC_</code>, <code>GLIBCXX_</code> and <code>CXXABI_</code> (both of libstdc++), and <code>GCC_</code>
+(of libgcc_s). When the library in the image does not define a needed version, <code>pack</code> prints one
+warning for each object and each kind, with the highest missing version. If the image holds two copies
+of a library, <code>pack</code> checks each object against the copy that it found for that object. The loader in the
+image can take another one, and <code>pack</code> then warns if it can tell. A version that is needed only weakly
+does not count, because the program starts without it.</p>
+</details>
+<p><strong><code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code> (musl), but the pack
+succeeded</strong></p>
+<p>Read the warnings of the pack. If one names a fix, such as a <code>--workdir</code> to set, do what it says.</p>
+<p>Otherwise the program probably opens the library while it runs. See
+<a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</p>
+<p><strong>A host name is not found: <code>Name or service not known</code>, <code>Temporary failure in name resolution</code>,
+<code>Name does not resolve</code>, <code>Could not resolve host</code> or <code>no such host</code></strong></p>
+<p>The image may have no module for DNS, or the container cannot reach a DNS server.</p>
+<ul>
+<li>Check <code>--nss</code>, and the key <code>nss</code> in <code>scratchsmith.toml</code>. They choose the
+  <a href="../configure-image/#trim-the-nss-modules">modules for name lookups</a>. The value <code>files</code> leaves DNS
+  out. Remove it, or write <code>--nss files,dns</code>, or <code>nss = ["files", "dns"]</code> in the file. If the program looks up
+  users or groups, keep <code>files</code>.</li>
+<li>If <code>--nss</code> is not the cause, check the host name, and the network and the DNS server of the container. To
+  test them without your image, run <code>docker run --rm busybox nslookup example.com</code>, with the same
+  <code>--network</code> and <code>--dns</code> options.</li>
+</ul>
+<p>A musl program uses no module for DNS, so skip the check of <code>--nss</code> for it. A Go program built without cgo needs
+none either, but it reads the file that <code>--nss</code> writes, so do both checks.</p>
+<p><strong>A certificate error, such as <code>curl: (77) error setting certificate file</code> or <code>x509: certificate
+signed by unknown authority</code></strong></p>
+<p>The image has no CA certificates by default. Add
+<a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a>.</p>
+<p><strong><code>exec: "sh": executable file not found in $PATH</code></strong></p>
+<p>The image has no shell, so <code>docker exec … sh</code> and <code>--entrypoint sh</code> cannot work. Start the program
+directly, with no <code>sh -c</code>.</p>
+<p><strong><code>Error opening terminal: xterm</code></strong></p>
+<p>A full-screen program needs a file that describes the terminal. On the host, it is normally
+<code>/usr/share/terminfo/x/xterm</code> or <code>/lib/terminfo/x/xterm</code>. Add the one that exists, and run the image with <code>-it</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--add-file<span class="w"> </span>/usr/share/terminfo/x/xterm<span class="w"> </span>/usr/bin/htop
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-it<span class="w"> </span>scratchsmith/htop:packed
+</code></pre></div>
+<p><strong>The program starts, then stops with its own error</strong></p>
+<p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
+it does not, list the files that the program opens on the host, as in
+<a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>, and add what the image lacks:</p>
+<ul>
+<li>a library with <a href="../configure-image/#add-a-library-loaded-with-dlopen"><code>--include</code></a></li>
+<li>any other file with <a href="../configure-image/#add-a-host-file"><code>--add-file</code></a></li>
+<li>a <code>/tmp</code> with <a href="../configure-image/#add-a-writable-tmp"><code>--tmp</code></a></li>
+</ul>
+<p>If <code>pack</code> warned that a program, or a library that it opens, loads another library than the one it found,
+follow the fix in that warning.</p>
+<p>If the program uses glibc and opens the library by its name, the loader can also show which library it looks
+for in the image:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
+</code></pre></div>
+<p>Look for the last <code>find library=</code> before the error. In this shortened output, the loader looks for
+<code>libplug.so.1</code> and tries each directory. Each real line starts with the process ID:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>find library=libplug.so.1 [0]; searching
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a> search cache=/etc/ld.so.cache
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>  trying file=/usr/lib/libplug.so.1
+</code></pre></div>
+<p>If the loader could load the library, a later line with <code>calling init:</code> names it. If there is no such line, the
+library is missing, unless the error gives another reason, such as <code>undefined symbol</code>.
+For a library that the program opens by a path, look for the path in its error or in the list from the host.
+musl has no <code>LD_DEBUG</code>.</p>
+<p><strong><code>--smoke</code> passed, but the image does not work</strong></p>
+<p>A pass normally means that the program started. A program that starts and then stops with its own
+error usually still passes. Run the image and test what you need.</p>
+<p>If the smoke run printed a warning, read it. It says when the program may
+not have run or probably crashed. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
+<p><strong>You want to know at pack time whether the image starts</strong></p>
+<p>Add <code>--smoke</code>. It runs the image once, and the pack fails if the program cannot start:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
+</code></pre></div>
+<h2 id="moved-sections">Moved sections<a class="headerlink" href="#moved-sections" title="Permanent link">&para;</a></h2>
+<p>These sections were on this page before.</p>
+<div class="moved">
+<ul>
+<li><a id="an-archive-on-a-stream-in-github-actions"></a><a href="../ci/#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a></li>
+<li><a id="configure-the-image"></a><a href="../configure-image/">Configure the image</a></li>
+<li><a id="image-metadata-and-entrypoint"></a><a href="../configure-image/#image-metadata-and-entrypoint">Image metadata and entrypoint</a></li>
+<li><a id="the-warning-for-a-binary-path-that-is-a-link-to-another-name"></a><a href="../configure-image/#the-warning-for-a-binary-path-that-is-a-link-to-another-name">The warning for a binary path that is a link to another name</a></li>
+<li><a id="add-ca-certificates-or-the-time-zone"></a><a href="../configure-image/#add-ca-certificates-or-the-time-zone">Add CA certificates or the time zone</a></li>
+<li><a id="add-a-writable-tmp"></a><a href="../configure-image/#add-a-writable-tmp">Add a writable /tmp</a></li>
+<li><a id="add-an-init"></a><a href="../configure-image/#add-an-init">Add an init</a></li>
+<li><a id="add-a-host-file"></a><a href="../configure-image/#add-a-host-file">Add a host file</a></li>
+<li><a id="add-a-program-with-its-libraries"></a><a href="../configure-image/#add-a-program-with-its-libraries">Add a program with its libraries</a></li>
+<li><a id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run"></a><a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">An added shared library: its libc, its libraries and the smoke run</a></li>
+<li><a id="add-a-library-loaded-with-dlopen"></a><a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a></li>
+<li><a id="library-only-an-include-finds"></a><a href="../configure-image/#library-only-an-include-finds">A library that only an <code>--include</code> library finds</a></li>
+<li><a id="keep-a-symlink-as-a-symlink"></a><a href="../configure-image/#keep-a-symlink-as-a-symlink">Keep a symlink as a symlink</a></li>
+<li><a id="stage-a-locale"></a><a href="../configure-image/#stage-a-locale">Stage a locale</a></li>
+<li><a id="trim-the-nss-modules"></a><a href="../configure-image/#trim-the-nss-modules">Trim the NSS modules</a></li>
+<li><a id="supply-chain-output-smoke-run-and-size-gates"></a><a id="check-the-image-sbom-scan-smoke-run-and-gates"></a><a href="../check-image/">Check the image: SBOM, scan, smoke run and gates</a></li>
+<li><a id="scan-for-vulnerabilities"></a><a href="../check-image/#scan-for-vulnerabilities">Scan for vulnerabilities</a></li>
+<li><a id="files-that-syft-and-grype-copy-to-tmpdir"></a><a href="../check-image/#files-that-syft-and-grype-copy-to-tmpdir">Files that syft and grype copy to <code>$TMPDIR</code></a></li>
+<li><a id="files-without-owner-read-access"></a><a href="../check-image/#files-without-owner-read-access">Files without owner read access</a></li>
+<li><a id="links-in-the-sbom-and-the-scan"></a><a href="../check-image/#links-in-the-sbom-and-the-scan">Links in the SBOM and the scan</a></li>
+<li><a id="the-configuration-of-syft-and-grype"></a><a href="../check-image/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a></li>
+<li><a id="compress-with-upx"></a><a href="../configure-image/#compress-with-upx">Compress with UPX</a></li>
+<li><a id="name-the-packages-behind-the-bundled-files"></a><a href="../check-image/#name-the-packages-behind-the-bundled-files">Name the packages behind the bundled files</a></li>
+<li><a id="the-report"></a><a id="the-packages-list-in-the-json-report"></a><a href="../check-image/#the-report">The <code>packages</code> list in the JSON report</a></li>
+<li><a id="the-sbom-and-the-image"></a><a id="the-package-records-for-the-sbom-and-the-image"></a><a href="../check-image/#the-sbom-and-the-image">The package records for the SBOM and the image</a></li>
+<li><a id="when-the-package-records-cannot-be-written"></a><a href="../check-image/#when-the-package-records-cannot-be-written">When the package records cannot be written</a></li>
+<li><a id="hosts-with-no-package-database"></a><a href="../check-image/#hosts-with-no-package-database">Hosts with no package database</a></li>
+<li><a id="smoke-run-the-image"></a><a href="../check-image/#smoke-run-the-image">Smoke-run the image</a></li>
+<li><a id="check-the-hardening-of-a-binary"></a><a href="../check-image/#check-the-hardening-of-a-binary">Check the hardening of a binary</a></li>
+<li><a id="gate-on-libraries"></a><a href="../check-image/#gate-on-libraries">Gate on libraries</a></li>
+<li><a id="limit-the-size-of-the-image"></a><a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a></li>
+<li><a id="other-programs-and-platforms"></a><a href="../platforms/">Other programs and platforms</a></li>
+<li><a id="pack-a-musl-binary"></a><a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a></li>
+<li><a id="fetch-and-pack-a-go-module"></a><a href="../pack-go/#fetch-and-pack-a-go-module">Fetch and pack a Go module</a></li>
+<li><a id="how-pack-go-builds-environment-time-limit-and-signals"></a><a href="../pack-go/#how-pack-go-builds-environment-time-limit-and-signals">How <code>pack go</code> builds: environment, time limit and signals</a></li>
+<li><a id="build-with-cgo"></a><a href="../pack-go/#build-with-cgo">Build with cgo</a></li>
+<li><a id="fetch-and-pack-a-github-release-file"></a><a href="../pack-go/#fetch-and-pack-a-github-release-file">Fetch and pack a GitHub release file</a></li>
+<li><a id="pack-against-a-sysroot"></a><a href="../platforms/#pack-against-a-sysroot">Pack against a sysroot</a></li>
+<li><a id="how-scratchsmith-reads-paths-under-the-root"></a><a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">How scratchsmith reads paths under the root</a></li>
+<li><a id="packages-from-the-database-of-the-root"></a><a href="../platforms/#packages-from-the-database-of-the-root">Packages from the database of the root</a></li>
+<li><a id="a-root-from-a-distro-image"></a><a href="../platforms/#a-root-from-a-distro-image">A root from a distro image</a></li>
+<li><a id="pack-for-another-architecture"></a><a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a></li>
+<li><a id="multi-arch-images"></a><a href="../platforms/#multi-arch-images">Multi-arch images</a></li>
+<li><a id="check-the-child-images-before-you-sign-the-index"></a><a href="../platforms/#check-the-child-images-before-you-sign-the-index">Check the child images before you sign the index</a></li>
+<li><a id="the-index-json-report"></a><a href="../platforms/#the-index-json-report">The <code>index</code> JSON report</a></li>
+<li><a id="inspect-and-compare"></a><a href="../inspect/">Inspect and compare</a></li>
+<li><a id="inspect-the-dependency-graph"></a><a href="../inspect/#inspect-the-dependency-graph">Inspect the dependency graph</a></li>
+<li><a id="the-graph-json-report"></a><a href="../inspect/#the-graph-json-report">The <code>graph</code> JSON report</a></li>
+<li><a id="see-each-decision-with-verbose"></a><a id="see-each-decision-with-the-verbose-flag"></a><a href="../inspect/#see-each-decision-with-verbose">See each decision with the verbose flag</a></li>
+<li><a id="diff-two-builds"></a><a href="../inspect/#diff-two-builds">Diff two builds</a></li>
+<li><a id="the-diff-json-report"></a><a href="../inspect/#the-diff-json-report">The <code>diff</code> JSON report</a></li>
+<li><a id="file-modes-in-a-staged-tree-and-in-the-image-layer"></a><a href="../inspect/#file-modes-in-a-staged-tree-and-in-the-image-layer">File modes in a staged tree and in the image layer</a></li>
+<li><a id="unpack-an-image"></a><a href="../inspect/#unpack-an-image">Unpack an image</a></li>
+<li><a id="platform-names-aliases-variants-and-the-errors"></a><a href="../inspect/#platform-names-aliases-variants-and-the-errors">Platform names: aliases, variants and the errors</a></li>
+<li><a id="what-unpack-refuses-in-a-layer-or-an-archive"></a><a href="../inspect/#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a></li>
+<li><a id="the-limits-of-unpack"></a><a href="../inspect/#the-limits-of-unpack">The limits of <code>unpack</code></a></li>
+<li><a id="the-unpack-json-report"></a><a href="../inspect/#the-unpack-json-report">The <code>unpack</code> JSON report</a></li>
+<li><a id="temporary-files-and-the-disk-space-that-unpack-needs"></a><a href="../inspect/#temporary-files-and-the-disk-space-that-unpack-needs">Temporary files and the disk space that <code>unpack</code> needs</a></li>
+<li><a id="an-archive-that-also-holds-a-manifestjson-for-docker-load"></a><a href="../inspect/#an-archive-that-also-holds-a-manifestjson-for-docker-load">An archive that also holds a <code>manifest.json</code> for <code>docker load</code></a></li>
+<li><a id="how-unpack-applies-the-layers-and-the-links-that-it-refuses"></a><a href="../inspect/#how-unpack-applies-the-layers-and-the-links-that-it-refuses">How <code>unpack</code> applies the layers, and the links that it refuses</a></li>
+<li><a id="automate-the-pack"></a><a href="../ci/">Automate the pack</a></li>
+<li><a id="pack-again-on-every-change"></a><a href="../ci/#pack-again-on-every-change">Pack again on every change</a></li>
+<li><a id="run-your-own-steps-before-and-after-a-pack"></a><a href="../ci/#run-your-own-steps-before-and-after-a-pack">Run your own steps before and after a pack</a></li>
+<li><a id="in-ci"></a><a href="../ci/#in-ci">Workflow commands in GitHub Actions</a></li>
+<li><a id="the-wait-at-the-end-of-a-run-and-a-lost-last-line"></a><a href="../ci/#the-wait-at-the-end-of-a-run-and-a-lost-last-line">The wait at the end of a run, and a lost last line</a></li>
+<li><a id="run-pack-in-a-container-the-toolbox-image"></a><a href="../ci/#run-pack-in-a-container-the-toolbox-image">Run <code>pack</code> in a container: the <code>:toolbox</code> image</a></li>
+<li><a id="registry-certificates-in-the-from-scratch-release-image"></a><a href="../ci/#registry-certificates-in-the-from-scratch-release-image">Registry certificates in the <code>FROM scratch</code> release image</a></li>
+<li><a id="reference"></a><a href="../reference/">Reference</a></li>
+<li><a id="the-pack-json-report"></a><a href="../reference/#the-pack-json-report">The <code>pack</code> JSON report</a></li>
+<li><a id="the-timings-object-the-time-of-each-phase"></a><a href="../reference/#the-timings-object-the-time-of-each-phase">The <code>timings</code> object: the time of each phase</a></li>
+<li><a id="exit-codes"></a><a href="../reference/#exit-codes">Exit codes</a></li>
+<li><a id="when-output-cannot-be-written"></a><a href="../reference/#when-output-cannot-be-written">When output cannot be written</a></li>
+<li><a id="how-scratchsmith-escapes-a-path-in-its-messages"></a><a href="../reference/#how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages</a></li>
+<li><a id="the-escapes-and-the-exceptions"></a><a href="../reference/#the-escapes-and-the-exceptions">The escapes and the exceptions</a></li>
+<li><a id="the-tools-that-scratchsmith-runs"></a><a href="../reference/#the-tools-that-scratchsmith-runs">The tools that scratchsmith runs</a></li>
+<li><a id="how-scratchsmith-passes-a-signal-on-to-a-running-tool"></a><a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">How scratchsmith passes a signal on to a running tool</a></li>
+<li><a id="how-an-error-quotes-the-messages-of-a-tool"></a><a href="../reference/#how-an-error-quotes-the-messages-of-a-tool">How an error quotes the messages of a tool</a></li>
+<li><a id="registry-connections"></a><a href="../reference/#registry-connections">Registry connections</a></li>
+<li><a id="logins-and-token-servers"></a><a href="../reference/#logins-and-token-servers">Logins and token servers</a></li>
+<li><a id="temporary-directories"></a><a href="../reference/#temporary-directories">Temporary directories</a></li>
+</ul>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      MIT
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.top", "navigation.sections", "navigation.tracking", "toc.follow", "content.code.copy", "search.suggest", "search.highlight"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../assets/extra.js"></script>
+      
+    
+  </body>
+</html>
