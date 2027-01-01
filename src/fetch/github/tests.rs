@@ -1,7 +1,7 @@
 use super::*;
 use crate::error::is_usage;
 use crate::image::hex;
-use crate::test_support::required;
+use crate::test_support::{required, tcp_limits, TcpLimits};
 use sha2::Sha256;
 use tar::EntryType;
 use wiremock::matchers::{method, path};
@@ -1622,6 +1622,26 @@ fn is_ended_while_cosign_runs() {
 }
 
 const COSIGN_PID: &str = "SCRATCHSMITH_TEST_GITHUB_COSIGN_PID";
+
+// TASK-1180. With a user timeout, one lost keepalive probe ends a download before `READ_TIMEOUT`.
+#[test]
+fn tcp_ends_no_download_before_the_read_timeout() {
+    let limits = tcp_limits(|host| {
+        block_on(async {
+            client()
+                .unwrap()
+                .get(format!("http://{host}/"))
+                .send()
+                .await
+        })
+        .unwrap();
+    });
+    let want = TcpLimits {
+        user_timeout: 0,
+        keepalive: [1, 15, 15, 3],
+    };
+    assert_eq!(limits, want);
+}
 
 // The copy of the release file for cosign has a name, and it can be large.
 #[test]
