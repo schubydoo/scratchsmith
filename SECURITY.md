@@ -77,15 +77,17 @@ Report security-relevant behavior such as the following:
   `--sbom` or `--scan`, the warning says that they do not cover it.
 
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
-toolchain on code you named, as you. Only `--cgo-confine` limits that build. With cgo off too,
-assembly code can read a text file of yours, and parts of it can reach the build log or the image,
-so use `pack go` only for a module you trust. Report any of these for `pack go`:
+toolchain on code you named, as you. Only `--cgo-confine` limits that build, from 2.11 also with cgo
+off. Without it, also with cgo off, assembly code can read a text file of yours, and parts of it can
+reach the build log or the image, so use `pack go` only for a module you trust. Report any of these for `pack go`:
 
 - a version that is not exact and is still built
 - a module that the Go checksum database did not check, with no warning in the report
 - a `GOOS`, `GOARCH`, `GOFLAGS`, `GOTOOLCHAIN` or `CGO_ENABLED` setting of yours that reaches
   the build
 - a program that lands anywhere in the image but `/usr/local/bin/<name>`
+- with `--cgo-confine`, a build that runs unconfined, or that passes a limit named in
+  [Confine the build](docs/pack-go.md#confine-the-build)
 
 With `--cgo`, the host's C compiler also runs on the build's cgo code: the module's, its
 dependencies' and Go's own. It runs within the compiler flags Go lets a module set. Your `CC` and
@@ -94,8 +96,6 @@ purpose. Report any of these for `--cgo`:
 
 - a build that runs host code beyond that compiler scope
 - a cgo build that starts without `--cgo` or `cgo = true`
-- with `--cgo-confine`, a build that runs unconfined, or that passes a limit named in
-  [Build with cgo](docs/pack-go.md#build-with-cgo)
 
 Without `--cgo-confine`, that C code can copy any file you can read into the image, and nothing in
 the report, the lint or the SBOM shows it. So use `--cgo` only for a module whose code and

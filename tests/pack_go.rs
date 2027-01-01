@@ -874,8 +874,16 @@ fn cgo_builds_a_dynamic_program_and_packs_its_libraries() {
 
 // Whether this host can run a confined cgo build. CI has all three.
 fn can_confine() -> bool {
-    if !tool_available_go() || !cc_available() {
-        skip_required("no go or no C compiler for a cgo build");
+    if !cc_available() {
+        skip_required("no C compiler for a cgo build");
+        return false;
+    }
+    can_confine_without_cgo()
+}
+
+fn can_confine_without_cgo() -> bool {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
         return false;
     }
     if !landlock_available() {
@@ -899,10 +907,22 @@ fn pack_cgo_with(
     extra: &[&str],
     out_dir: &str,
 ) -> (Output, PathBuf) {
+    let extra = [&["--cgo"], extra].concat();
+    pack_module_with(change, tmp, package, &extra, out_dir)
+}
+
+// The same with cgo off, unless `extra` has `--cgo`.
+fn pack_module_with(
+    change: impl FnOnce(&mut Command),
+    tmp: &Path,
+    package: &str,
+    extra: &[&str],
+    out_dir: &str,
+) -> (Output, PathBuf) {
     let out_dir = tmp.join(out_dir);
     let modcache = tmp.join("modcache");
     let mut pack = scratchsmith();
-    pack.args(["pack", "go", &format!("{package}@v1.0.0"), "--cgo"])
+    pack.args(["pack", "go", &format!("{package}@v1.0.0")])
         .args(extra)
         .args(["--packages", "none", "-n", "-o"])
         .arg(&out_dir)
@@ -1244,6 +1264,93 @@ fn a_confined_cgo_build_cannot_copy_a_file_into_the_program() {
         assert!(said.contains("With --cgo-confine"), "{package}: {said}");
         assert!(!program.exists(), "{package}");
     }
+}
+
+// TASK-827. With cgo off, the Go assembler still reads any text file that an assembly file includes.
+// The errors of a failed build then show words of it, and a `#define` in it reaches the program.
+#[test]
+fn a_confined_build_with_cgo_off_cannot_include_a_file() {
+    const WORDS: [&str; 2] = ["fakepassword", "FAKETOKEN"];
+    const VALUE: &str = "4242424242";
+    if !can_confine_without_cgo() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    std::fs::write(at("words.txt"), format!("{}\n", WORDS.join(" x\n"))).unwrap();
+    std::fs::write(at("define.txt"), format!("#define SECRETVALUE {VALUE}\n")).unwrap();
+    let proxy = at("proxy");
+    let main = "package main\n\nvar value uint64\n\nfunc main() { println(value) }\n";
+    for (module, file, value) in [
+        ("example.com/words", "words.txt", "1"),
+        ("example.com/define", "define.txt", "SECRETVALUE"),
+    ] {
+        let asm = format!(
+            "#include \"{}\"\nDATA \u{b7}value+0(SB)/8, ${value}\nGLOBL \u{b7}value(SB), 16, $8\n",
+            at(file).display()
+        );
+        let files = [("main.go", main), ("value.s", &asm)];
+        publish(&proxy, module, "v1.0.0", "1.21", &files);
+        std::fs::write(proxy.join(module).join("@v/list"), "v1.0.0\n").unwrap();
+    }
+    let goenv = format!("GOPROXY=file://{}\n", proxy.display());
+    std::fs::write(at("goenv"), goenv).unwrap();
+    let pack = |module: &str, extra: &[&str], out_dir: &str| {
+        let (out, program) = pack_module_with(|_| {}, tmp.path(), module, extra, out_dir);
+        (out.status.code(), stderr(&out), program)
+    };
+
+    let (code, said, _) = pack("example.com/words", &[], "free-words");
+    assert_eq!(code, Some(1), "{said}");
+    for word in WORDS {
+        assert!(said.contains(word), "no leak without the flag: {said}");
+    }
+    let (code, said, program) = pack("example.com/define", &[], "free-define");
+    assert_eq!(code, Some(0), "{said}");
+    let ran = Command::new(&program).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stderr), format!("{VALUE}\n"));
+
+    for (module, file) in [
+        ("example.com/words", "words.txt"),
+        ("example.com/define", "define.txt"),
+    ] {
+        let (code, said, program) = pack(module, &["--cgo-confine"], "confined");
+        assert_eq!(code, Some(1), "{module}: {said}");
+        assert!(said.contains(file), "{module}: {said}");
+        assert!(said.contains("With --cgo-confine"), "{module}: {said}");
+        for secret in WORDS.iter().chain(&[VALUE]) {
+            assert!(!said.contains(secret), "{module}: {said}");
+        }
+        assert!(!program.exists(), "{module}");
+    }
+}
+
+// TASK-827. `os/user` links libc if cgo is on, so the same bytes also show that it is off.
+#[test]
+fn a_confined_build_with_cgo_off_gives_the_same_program() {
+    if !can_confine_without_cgo() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    std::fs::write(tmp.path().join("goenv"), format!("GOPROXY={proxy}\n")).unwrap();
+    let pack = |extra: &[&str], out_dir: &str| {
+        let extra = [extra, &["--format", "json"]].concat();
+        let package = "example.com/hello";
+        let (out, program) = pack_module_with(|_| {}, tmp.path(), package, &extra, out_dir);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(report["interpreter"].is_null(), "{report}");
+        assert_eq!(report["source"]["cgo"], false, "{report}");
+        let confinement = report["source"]["confinement"].clone();
+        (confinement, std::fs::read(program).unwrap())
+    };
+    let (confinement, confined) = pack(&["--cgo-confine"], "confined");
+    let landlock = serde_json::json!({"landlock": landlock_in_use(), "extra_read": []});
+    assert_eq!(confinement, landlock);
+    let (confinement, free) = pack(&[], "free");
+    assert!(confinement.is_null(), "{confinement}");
+    assert!(confined == free, "the programs differ");
 }
 
 // TASK-391. Landlock lets a process read a pipe that it inherits, such as that of
@@ -1633,7 +1740,7 @@ fn a_confined_build_runs_a_compiler_from_a_folder_that_the_user_names() {
 #[test]
 fn the_folders_of_a_confined_build_are_checked_before_the_build() {
     const PASSED: (i32, &str) = (1, "go not found");
-    const NOT_CONFINED: (i32, &str) = (2, "--cgo-confine is off. Add --cgo and --cgo-confine");
+    const NOT_CONFINED: (i32, &str) = (2, "--cgo-confine is off. Add --cgo-confine, or drop it");
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("cc")).unwrap();
     std::fs::write(tmp.path().join("file"), "").unwrap();
@@ -1664,6 +1771,13 @@ fn the_folders_of_a_confined_build_are_checked_before_the_build() {
         (key("missing"), vec![], missing),
         (key("missing"), flag("cc").into(), PASSED),
         (key("cc"), flag("missing").into(), missing),
+        // With cgo off too.
+        (
+            "cgo-confine = true\ncgo-confine-read = [\"cc\"]".into(),
+            vec![],
+            PASSED,
+        ),
+        ("cgo-confine = true".into(), flag("missing").into(), missing),
         // Not confined.
         ("cgo-confine-read = [\"cc\"]".into(), vec![], NOT_CONFINED),
         ("cgo = true".into(), flag("cc").into(), NOT_CONFINED),
@@ -1673,7 +1787,10 @@ fn the_folders_of_a_confined_build_are_checked_before_the_build() {
         (
             on.into(),
             [&source[..], &["--cgo"], &flag("cc")].concat(),
-            (2, "a `cgo-confine = true` in it included. Add --cgo and"),
+            (
+                2,
+                "a `cgo-confine = true` in it included. Add --cgo-confine,",
+            ),
         ),
         // Nothing to build.
         (
@@ -1681,7 +1798,7 @@ fn the_folders_of_a_confined_build_are_checked_before_the_build() {
             [&["./app"][..], &flag("cc")].concat(),
             (
                 2,
-                "Drop --cgo-confine-read, or build from the module: pack go",
+                "pack go <package>@<version> --cgo-confine --cgo-confine-read <DIR>",
             ),
         ),
         (
@@ -1813,18 +1930,22 @@ fn a_confined_build_without_landlock_fails_before_the_download() {
          esac",
         ran.display()
     );
-    let mut pack = scratchsmith();
-    pack.args(["pack", "go", "example.com/m@v1.0.0", "--cgo"])
-        .env("PATH", fake_tools(tmp.path(), &[("go", &go)]));
-    refuse_system_call(&mut pack, libc::SYS_landlock_create_ruleset, libc::ENOSYS);
-    let out = pack.arg("--cgo-confine").output().unwrap();
-    let said = stderr(&out);
-    assert_eq!(out.status.code(), Some(1), "{said}");
-    assert!(
-        said.contains("needs Landlock version 4, from Linux 6.7"),
-        "{said}"
-    );
-    assert!(!ran.exists(), "go ran past `go env`");
+    let path = fake_tools(tmp.path(), &[("go", &go)]);
+    for cgo in [Some("--cgo"), None] {
+        let mut pack = scratchsmith();
+        pack.args(["pack", "go", "example.com/m@v1.0.0"])
+            .args(cgo)
+            .env("PATH", &path);
+        refuse_system_call(&mut pack, libc::SYS_landlock_create_ruleset, libc::ENOSYS);
+        let out = pack.arg("--cgo-confine").output().unwrap();
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{cgo:?}: {said}");
+        assert!(
+            said.contains("needs Landlock version 4, from Linux 6.7"),
+            "{cgo:?}: {said}"
+        );
+        assert!(!ran.exists(), "{cgo:?}: go ran past `go env`");
+    }
 }
 
 // The same for `--packages-confine on`, whose limit the pack would find missing only after the build.
@@ -2122,59 +2243,36 @@ fn a_go_in_the_go_root_that_cannot_run_is_named_go_install() {
     assert!(said.contains(error), "{said}");
 }
 
-// The confinement is of a cgo build, so with cgo off it is refused, not ignored. The flag and the
-// key each work with cgo from the other place: with no Go on PATH, such a pack stops after the
-// flag checks.
+// The flag and the key each work with cgo from either place, and with cgo off (TASK-827). With no Go
+// on PATH, such a pack stops after the flag checks.
 #[test]
-fn the_confinement_needs_cgo_from_either_place() {
+fn the_confinement_works_with_cgo_from_either_place_and_without() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("c.toml");
     let config_arg = config.to_str().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let passed = (1, "go not found");
     let go = ["go", "a.com/b@v1.0.0", "--cgo-confine"];
-    for (key, args, code, says) in [
+    for (key, args, (code, says)) in [
         (
             "cgo",
             &["--config", config_arg, "--cgo-confine"][..],
-            1,
-            "go not found",
+            passed,
         ),
-        (
-            "cgo-confine",
-            &["--config", config_arg, "--cgo"],
-            1,
-            "go not found",
-        ),
-        (
-            "cgo-confine",
-            &["--config", config_arg],
-            2,
-            "is not confined",
-        ),
-        ("", &go, 2, "is not confined"),
-        // The key is there, and the source drops it with the whole table.
-        (
-            "cgo",
-            &[
-                "go",
-                "a.com/b@v1.0.0",
-                "--cgo-confine",
-                "--config",
-                config_arg,
-            ],
-            2,
-            "replaces the whole [fetch] table, a `cgo = true` in it included. Add --cgo,",
-        ),
+        ("cgo-confine", &["--config", config_arg, "--cgo"], passed),
+        ("cgo-confine", &["--config", config_arg], passed),
+        ("", &go, passed),
+        // A static program takes no library of this host, so a root fits.
+        ("", &[&go[..], &["--sysroot", root]].concat(), passed),
         (
             "",
             &["./app", "--cgo-confine"],
-            2,
-            "pack go <package>@<version> --cgo --cgo-confine",
+            (2, "pack go <package>@<version> --cgo-confine"),
         ),
         (
             "",
             &["./app", "--cgo", "--cgo-confine"],
-            2,
-            "Drop --cgo --cgo-confine, or build from the module",
+            (2, "Drop --cgo --cgo-confine, or build from the module"),
         ),
     ] {
         let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"";
@@ -2190,21 +2288,34 @@ fn the_confinement_needs_cgo_from_either_place() {
     }
 }
 
-// A source on the command line replaces the whole `[fetch]` table, so a `cgo-confine` there is
-// dropped. That must not be silent.
+// A source on the command line replaces the whole `[fetch]` table. That must not be silent if the
+// build then is not confined, or if a confined one has cgo off (TASK-827).
 #[test]
-fn a_dropped_cgo_confine_key_gets_a_warning() {
+fn a_dropped_fetch_key_gets_a_warning() {
+    const NOT_CONFINED: Option<(&str, &str)> = Some((
+        "cgo-confine",
+        "This build is not confined. Add --cgo-confine to confine it",
+    ));
+    const NO_CGO: Option<(&str, &str)> = Some((
+        "cgo",
+        "This confined build has cgo off. Add --cgo to build with cgo",
+    ));
+    let both = "cgo = true\ncgo-confine = true\n";
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("c.toml");
-    let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = true\n";
-    for (key, flags, warns) in [
-        ("cgo-confine = true", &["--cgo"][..], true),
-        ("cgo-confine = true", &["--cgo", "--cgo-confine"], false),
-        // With cgo off, no C code is compiled.
-        ("cgo-confine = true", &[], false),
-        ("", &["--cgo"], false),
+    let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\n";
+    for (keys, flags, warns) in [
+        (both, &["--cgo"][..], NOT_CONFINED),
+        (both, &[], NOT_CONFINED),
+        ("cgo-confine = true\n", &[], NOT_CONFINED),
+        (both, &["--cgo-confine"], NO_CGO),
+        ("cgo = true\n", &["--cgo-confine"], NO_CGO),
+        (both, &["--cgo", "--cgo-confine"], None),
+        ("cgo-confine = true\n", &["--cgo-confine"], None),
+        ("cgo = true\n", &["--cgo"], None),
+        ("cgo = true\n", &[], None),
     ] {
-        std::fs::write(&config, format!("{fetch}{key}\n")).unwrap();
+        std::fs::write(&config, format!("{fetch}{keys}")).unwrap();
         let out = scratchsmith()
             .args(["pack", "go", "a.com/b@v1.0.0", "--config"])
             .arg(&config)
@@ -2213,10 +2324,19 @@ fn a_dropped_cgo_confine_key_gets_a_warning() {
             .output()
             .unwrap();
         let said = stderr(&out);
-        assert_eq!(out.status.code(), Some(1), "{key} {flags:?}: {said}");
-        assert!(said.contains("go not found"), "{key} {flags:?}: {said}");
-        let warned = said.contains("warning: `cgo-confine = true` in ");
-        assert_eq!(warned, warns, "{key} {flags:?}: {said}");
+        assert_eq!(out.status.code(), Some(1), "{keys} {flags:?}: {said}");
+        assert!(said.contains("go not found"), "{keys} {flags:?}: {said}");
+        let count = said.matches("warning: ").count();
+        assert_eq!(
+            count,
+            usize::from(warns.is_some()),
+            "{keys} {flags:?}: {said}"
+        );
+        if let Some((key, result)) = warns {
+            let start = format!("warning: `{key} = true` in ");
+            assert!(said.contains(&start), "{keys} {flags:?}: {said}");
+            assert!(said.contains(result), "{keys} {flags:?}: {said}");
+        }
     }
 }
 

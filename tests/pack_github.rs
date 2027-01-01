@@ -66,7 +66,7 @@ fn refusals_exit_2_before_any_request() {
         ),
         (
             &[&github, &tool, &hash, &["--cgo-confine"]],
-            "confines the cgo build of a Go program, and this is pack github. Drop --cgo-confine,",
+            "confines the build of a Go program, and this is pack github. Drop --cgo-confine,",
         ),
         (
             &[&github, &tool, &hash, &["--cgo", "--cgo-confine"]],
@@ -403,7 +403,7 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
     assert!(stderr(&out).contains("--asset <NAME>"), "{}", stderr(&out));
     // So a key set there would not help.
     assert!(!stderr(&out).contains("[fetch]"), "{}", stderr(&out));
-    // Also a `cgo-confine` key. No cgo build runs here, so there is nothing to warn about.
+    // Also a `cgo-confine` key. No Go build runs here, so there is nothing to warn about.
     std::fs::write(&config, format!("{go}cgo = true\ncgo-confine = true\n")).unwrap();
     let out = scratchsmith()
         .args(["pack", "github", "o/r@v2", "--asset", "t"])
