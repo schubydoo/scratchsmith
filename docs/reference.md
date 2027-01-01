@@ -621,7 +621,8 @@ SIGINT and 143 for SIGTERM. Ctrl-Z does nothing there.
 
 These tools quote their messages in the error when they fail:
 
-- syft, grype, `cosign version`, `cosign verify`, `cosign verify-attestation` and `cosign verify-blob`
+- syft, grype, `cosign version`, `cosign verify`, `cosign verify-attestation`, `cosign verify-blob` and
+  `cosign verify-blob-attestation`
 - `strip`, `upx`, `ldconfig` and `localedef`
 - `dpkg-query`, `rpm` and `rpmdb`
 - the engine's `load`
@@ -635,7 +636,7 @@ rules:
 - It holds the last 20 lines of the messages. For syft and grype, these are the
   [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
 - For syft, grype, `ldconfig`, `cosign version`, `cosign verify`, `cosign verify-attestation`,
-  `cosign verify-blob` or `go install -n` stopped at its time limit, it holds the last 10 lines.
+  `cosign verify-blob`, `cosign verify-blob-attestation` or `go install -n` stopped at its time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,

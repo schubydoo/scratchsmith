@@ -1465,7 +1465,18 @@ fn only_a_logged_build_provenance_is_read() {
                    repository that is private when the file is built, and scratchsmith does not \
                    support that";
     let sbom = attestation("https://spdx.dev/Document\n", "o/r").to_string();
+    // A statement that is no good JSON in a field that is not read: no UTF-8, and half a character.
+    let statement = |kind: &[u8]| {
+        use base64::Engine as _;
+        let end = format!("\",\"predicateType\":\"{PROVENANCE}\"}}");
+        let text = [b"{\"_type\":\"", kind, end.as_bytes()].concat();
+        base64::engine::general_purpose::STANDARD.encode(text)
+    };
+    let payload = |kind: &[u8]| with("/dsseEnvelope/payload", statement(kind).into());
+    assert!(provenance_bundle(&payload(b"x")).is_ok());
     for (packed, says) in [
+        (payload(b"\xd1"), other),
+        (payload(b"\\ud800"), other),
         (
             packed(sbom),
             "it is no build provenance (https://slsa.dev/provenance/v1), but \

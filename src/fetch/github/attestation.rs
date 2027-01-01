@@ -238,6 +238,9 @@ pub fn provenance_bundle(packed: &[u8]) -> Result<Vec<u8>> {
                 .decode(payload)
                 .ok()
         })
+        // serde skips the text of a field that `Statement` has not, also if it is no UTF-8. cosign
+        // could read such a statement in another way.
+        .filter(|payload| serde_json::from_slice::<Object>(payload).is_ok())
         .and_then(|payload| serde_json::from_slice::<Statement>(&payload).ok());
     let Some(Statement { predicate_type }) = statement else {
         bail!("it is not a Sigstore bundle with an in-toto attestation");
