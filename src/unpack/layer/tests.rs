@@ -25,6 +25,7 @@ fn a_marker_naming_no_file_is_no_deletion() {
             },
             Path::new("d"),
             OsStr::new(stripped),
+            None,
             &mut Applied::default(),
         )
         .unwrap_or_else(|e| panic!("{stripped:?}: {e:#}"));
@@ -1055,6 +1056,7 @@ fn whiteout_refuses_to_delete_through_a_symlink_out_of_dest() {
             },
             Path::new("etc"),
             OsStr::new(stripped),
+            None,
             &mut Applied::default(),
         )
         .unwrap();
@@ -1118,6 +1120,7 @@ fn a_whiteout_follows_an_image_symlink_with_dest_as_root() {
             },
             Path::new(dir),
             OsStr::new(name),
+            None,
             &mut Applied::default(),
         )
         .unwrap();
@@ -1150,6 +1153,7 @@ fn a_whiteout_through_a_link_clears_the_record_where_it_deleted() {
         },
         Path::new("lib"),
         OsStr::new("su"),
+        None,
         &mut applied,
     )
     .unwrap();
@@ -1199,6 +1203,7 @@ fn a_symlink_loop_in_a_whiteout_path_deletes_nothing() {
         },
         Path::new("loop"),
         OsStr::new("x"),
+        None,
         &mut Applied::default(),
     )
     .unwrap();
@@ -3619,7 +3624,20 @@ fn a_directory_that_a_link_leads_to_a_deleted_path_refuses_the_layer() {
         (&[to_a, plain, opaque, remade], ["z/i/", "/a/i"]),
         (&[to_a, plain, ("a/i/.wh.q", ""), remade], ["z/i/", "/a/i"]),
     ];
-    let wrong = not_refused(&LOWER, &cases, "a whiteout of the same layer deletes");
+    let lost = "a whiteout of the same layer deletes";
+    let wrong = not_refused(&LOWER, &cases, lost);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // One of two files is back.
+    let two: &[Shape] = &[
+        to_a,
+        also,
+        ("a/i/.wh.x", ""),
+        file,
+        ("y/i/", ""),
+        ("a/i/.wh.y", ""),
+    ];
+    let lower = [&LOWER[..], &[("a/i/y", "")]].concat();
+    let wrong = not_refused(&lower, &[(two, ["y/i/", "/a/i"])], lost);
     assert!(wrong.is_empty(), "{wrong:#?}");
     // A link of a lower layer is refused before the layer changes anything.
     let lower = [&LOWER[..], &[to_a]].concat();
@@ -3664,10 +3682,28 @@ fn a_replaced_lower_directory_that_is_a_directory_again_refuses_the_layer() {
     ];
     wrong.extend(not_refused(&LOWER, &above, &lost("a")));
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // A lower file whose place the directory of a whiteout takes counts as one in the directory.
+    // A lower file whose place the directory of a whiteout takes counts as one in the directory, also if an
+    // entry needs that directory too, and a directory that the file system cannot hold does not.
+    let long = "n".repeat(256);
+    let beneath = |at: &str| -> &'static str { format!("{at}/{long}/.wh.q").leak() };
     let lower: [Shape; 2] = [("a/i/f", ""), ("k/y", "")];
-    let layer: &[Shape] = &[to_a, ("a/i/f/.wh.q", ""), ("z/i", ""), dir];
-    let wrong = not_refused(&lower, &[(layer, ["a/i/", "/a/i"])], &lost("z/i"));
+    let again = ["a/i/", "/a/i"];
+    let layers: [(&[Shape], [&str; 2]); 4] = [
+        (&[to_a, ("a/i/f/.wh.q", ""), ("z/i", ""), dir], again),
+        (
+            &[
+                to_a,
+                ("a/i/f/", ""),
+                ("a/i/f/m/.wh.q", ""),
+                ("z/i", ""),
+                dir,
+            ],
+            again,
+        ),
+        (&[to_a, (beneath("a/i/f"), ""), ("z/i", ""), dir], again),
+        (&[to_a, (beneath("a/i/d"), ""), ("z/i", ""), dir], again),
+    ];
+    let wrong = not_refused(&lower, &layers, &lost("z/i"));
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
@@ -3757,6 +3793,53 @@ fn a_layer_that_brings_back_no_lower_file_unpacks() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    for (lower, layer) in ELSEWHERE {
+        let outcome = over(lower, &shapes(layer)).0;
+        assert!(outcome.is_ok(), "{layer:?}: {outcome:?}");
+    }
+}
+
+// Each a lower layer and one over it, in which the directory of a whiteout takes the place of a lower file
+// elsewhere. The directory that is replaced and made again holds only what the layer made.
+const ELSEWHERE: [(&[Shape], &[Shape]); 3] = [
+    (
+        &[("q/f", ""), ("a/i/", "")],
+        &[
+            ("z", "a"),
+            ("a/i/d/.wh.q", ""),
+            ("q/f/.wh.n", ""),
+            ("z/i", ""),
+            ("a/i/", ""),
+        ],
+    ),
+    (
+        &[("a/", ""), ("a/c/", ""), ("b", "")],
+        &[
+            ("z", "a"),
+            ("y", "a"),
+            ("b/.wh.q", ""),
+            ("a/c/m/.wh.q", ""),
+            ("z/c", ""),
+            ("y/c/", ""),
+        ],
+    ),
+    (
+        &[("a/i/x", ""), ("a/x", ""), ("k/y", "")],
+        &[
+            ("z", "a"),
+            ("y", "a"),
+            ("k/y/.wh.q", ""),
+            ("a/n/m/.wh.q", ""),
+            ("z/n", ""),
+            ("y/n/", ""),
+        ],
+    ),
+];
+
+#[test]
+fn a_directory_with_only_files_of_its_own_layer_can_be_replaced_and_made_again() {
+    let (to_a, file, dir, remade) = (("z", "a"), ("a/i", ""), ("a/i/", ""), ("z/i/", ""));
+    let plain = ("a/.wh.i", "");
     // No file of a lower layer lies there: it is absent, an empty directory, a file or a link.
     let layers = [
         shapes(&[to_a, plain, remade]),
@@ -3782,15 +3865,42 @@ fn a_layer_that_brings_back_no_lower_file_unpacks() {
 }
 
 #[test]
+fn only_directories_that_are_back_count_toward_a_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut applied = Applied::default();
+    apply_layer(Cursor::new(&shapes(&LOWER)), tmp.path(), &mut applied).unwrap();
+    applied.recorded = MAX_RECORD_BYTES;
+    let layer = shapes(&[("a/i", ""), ("q", ""), ("q", "")]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
+
+    let canon = tmp.path().canonicalize().unwrap();
+    let dest = Dest {
+        canon: &canon,
+        given: tmp.path(),
+    };
+    let added = Added::default();
+    let mut dropped = Dropped::new(&added);
+    dropped.deleted.insert(PathBuf::from("/a"), 0);
+    let (path, image) = (Path::new("z/"), Path::new("/a"));
+    dropped.back_bytes = MAX_RECORD_BYTES - 2;
+    dropped.made_dir(dest, path, image, 1).unwrap();
+    dropped.made_dir(dest, path, image, 1).unwrap();
+    dropped.back.clear();
+    let err = dropped.made_dir(dest, path, image, 1).unwrap_err();
+    assert!(err.to_string().contains("refusing entry \"z/\""), "{err}");
+}
+
+#[test]
 fn whiteouts_that_overlay_storage_cannot_make_together_clash() {
     let clash = |markers: &[&str]| {
         let markers: Vec<PathBuf> = markers.iter().map(PathBuf::from).collect();
-        whiteouts_clash(&markers)
+        whiteouts_clash(&markers_by_path(&markers))
     };
     assert!(clash(&["a/.wh.i", "b/.wh.i", "a/.wh.i"]));
     assert!(clash(&["a/.wh.i", "a/i/.wh..wh..opq"]));
     assert!(clash(&["a/i/j/.wh.x", "a/.wh.i"]));
     assert!(!clash(&["a/.wh.i", "a/.wh.j", "a/i-b/.wh.x", "b/i/.wh.x"]));
     assert!(!clash(&["a/.wh..wh..opq", "a/.wh.i"]));
+    assert!(!clash(&["a/.wh..wh.i", "a/.wh.i"]));
     assert!(!clash(&["a/i/.wh..wh..opq", "a/i/.wh..wh..opq"]));
 }

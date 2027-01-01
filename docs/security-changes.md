@@ -1411,8 +1411,8 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 - **Changed in:** 2.6.0, 2.7.5, 2.7.6 and 2.10.0
 - **Before:** container runtimes place some whiteouts and entries differently, so no single tree is the
   image that runs. Through 2.5.0, `unpack` accepted them, and the attributes below through 2.7.4. Through
-  2.9.5, it compared a whiteout only with the names of the entries, and not with where a link of the same
-  layer leads them. If an entry replaced a lower directory, it did not look at what the layer then put there.
+  2.9.5, it did not check where a link of the same layer leads an entry, or what a layer puts in place of a
+  directory that it replaced.
 - **Now:** `unpack` exits `1` for these, among others, normally before it writes or deletes any file for
   the layer:
     - an entry or whiteout beneath a symlink from a lower layer, such as Debian's `var/run -> /run`. It
@@ -1422,14 +1422,13 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
       the image root
     - since 2.10.0, a lower directory that is not empty, if the layer deletes it with a whiteout or replaces it
       with a file, link or device, and a later entry makes it a directory again. For example, the layer has
-      `z -> a`, then the whiteout `a/.wh.i` or a file `a/i`, and then the directory `z/i/`: overlay storage
-      can then show the lower files in `a/i`, and other runtimes leave them out. It needs no link if the layer
-      has the file `a/i` and then the directory `a/i/`, or the same with `a` and `a/`. It also goes for an
-      opaque whiteout, if a file replaces its directory. Some of these layers only got a warning before.
-      `unpack` finds this only as it writes the layer, so the whiteouts and entries of the layer are
-      already applied. The layer still unpacks if no directory comes after the file or whiteout, if the path is
-      a file again at the end, or if the lower directory is empty. If only a whiteout after the directory
-      deletes the lower files, `unpack` warns, as before.
+      `z -> a`, then the whiteout `a/.wh.i` or a file `a/i`, and then the directory `z/i/`. Overlay storage can
+      then show the lower files in `a/i`, and other runtimes leave them out. The file `a/i` and then the
+      directory `a/i/` need no link. An opaque whiteout counts if a file replaces its directory. Some of these
+      layers only got a warning before. `unpack` finds this only as it writes the layer, so its whiteouts and
+      entries are already applied. The layer still unpacks if the path is no directory at the end, or if the
+      lower directory is empty. If only a whiteout after the directory deletes the lower files, `unpack` warns,
+      as before.
     - an extended attribute with which overlay storage hides or replaces files: `trusted.overlay.` or
       `user.overlay.` with `opaque`, `redirect`, `whiteout`, `whiteouts` or `metacopy`, or
       `user.fuseoverlayfs.opaque`
@@ -1437,12 +1436,11 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
     Old images with files in AUFS directories, such as `.wh..wh.plnk`, unpack with a warning.
 
 - **Also hits:** a layer from a tool that does not see the layers below, or from GNU tar with `--xattrs`
-  over the upper directory of an overlay mount. A tar to which someone appended entries, as with `tar -r`,
-  can hold a path first as a file and then as a directory. Podman 1.7 may have written
+  over the upper directory of an overlay mount. After `tar -r`, a tar can hold a path as a file and
+  then as a directory. Podman 1.7 may have written
   `user.fuseoverlayfs.opaque`.
 - **What to do:** put the file at the target of the link, such as `run/app.pid` for `var/run/app.pid`. For a
-  directory that replaces a lower one, write an opaque whiteout in it, and one entry for it, with the real
-  path. In place of an `opaque` attribute, write a `.wh..wh..opq` marker in that directory. In place of
+  directory that replaces a lower one, write an opaque whiteout in it, and one entry with its real path. In place of an `opaque` attribute, write a `.wh..wh..opq` marker in that directory. In place of
   `metacopy`, write the full file. Build a Podman 1.7 image again.
 
 </details>

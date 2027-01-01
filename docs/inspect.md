@@ -377,9 +377,9 @@ error for each one in the final image, with its path and type. It also warns abo
   show other files than the unpacked tree. `unpack` prints one line, also for several such attributes,
   or if the image has more of them than it can check.
 - A whiteout that some container runtimes read in another way, so that a container can show other files. We
-  know of no tool that writes one. If a later directory entry can bring the deleted files back, `unpack`
-  [refuses the layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently). Otherwise it
-  mostly does what overlay storage does, and prints one line for the image, for:
+  know of no tool that writes one. Unless it
+  [refuses the layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), `unpack` mostly
+  does what overlay storage does, and prints one line for the image, for:
     - an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
       before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that. The entry stays.
     - a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.
@@ -400,11 +400,11 @@ error for each one in the final image, with its path and type. It also warns abo
       layer, and so does Docker with the classic image store. Docker with the containerd image store can use it,
       unless a layer above the lowest one holds a whiteout twice that is not opaque. `unpack` lets the last
       entry win, but it
-      [refuses a directory entry](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
-      after a file or link that replaced a lower directory with files. A path with a leading `/`
-      and the same path without it load as two entries. So if the files and directories of a layer have paths
-      of both forms, `unpack` does not warn for them, and if its
-      whiteouts do, it does not check the opaque ones. It still warns about `.wh.a` beside `/.wh.a`: overlay
+      [refuses a directory](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) after a
+      file, link or device that replaced a lower directory with files. A path with a leading `/` and the same
+      path without it load as two entries. So if the files and directories of a layer have paths of both
+      forms, `unpack` does not check them for this warning, and if its whiteouts do, it does not check the
+      opaque ones. It still warns about `.wh.a` beside `/.wh.a`: overlay
       storage cannot make that whiteout twice, and storage without overlay loads the layer.
 - A directory whose mode is not `0755`, if a later layer has a file or a whiteout in it and no entry for the
   directory. Podman, and Docker with the classic image store, then show it with the mode `0755` on overlay
@@ -507,18 +507,14 @@ It refuses these whiteouts:
 - a whiteout that names no file (`.wh.`, `.wh..` or `.wh...`)
 - an opaque whiteout at the image root
 - a whiteout and an entry for the same path or beneath it
-- a whiteout of a lower directory that a later entry makes again through a link of the same layer, if lower
-  files [can then stay](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
-  (found only as `unpack` writes the layer)
 - a whiteout beneath a file or symlink that the same layer adds, even when the layer also adds a
   directory at that path
 - a character device with the number 0:0, which the overlay storage of Docker reads as a whiteout
 
 It refuses these too:
 
-- a layer in which a file, link or device replaces a lower directory that is not empty, and a later entry makes
-  it a directory again, so that lower files
-  [can stay](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
+- a layer that deletes a lower directory with files, or replaces it with a file, link or device, and then
+  [makes it a directory again](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
   (found only as `unpack` writes the layer)
 - a layer whose first bytes are a compression format that its media type does not name, because
   runtimes decompress by those bytes
@@ -566,7 +562,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | The path of one entry or PAX global header, before or after its symlinks resolve | 64 KiB |
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
-| The setuid, setgid, restricted directory, replaced directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
+| The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
 | The paths of files with capabilities, 128 bytes for each, and 32 for each capability | 64 MiB |
 | The paths of directories with another mode than `0755`, and 128 bytes for each. Past it, `unpack` checks no more of them, and can warn | 16 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |

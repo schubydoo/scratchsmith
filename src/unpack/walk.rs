@@ -287,7 +287,7 @@ fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
         }
         let new = new.with_context(opening)?;
         if new == 1 {
-            root.count(at).with_context(opening)?;
+            root.count(at, 1).with_context(opening)?;
         }
         made += new;
         let fd = open_dir_handle(at, name).with_context(opening)?;
@@ -330,7 +330,7 @@ pub(super) fn make_marker_dir(
             }
             made.last = end;
             if new == 1 {
-                root.count(at)?;
+                root.count(at, 1)?;
             }
             #[cfg(test)]
             MARKER_DIRS_MADE.with(|n| n.set(n.get() + new));
@@ -373,25 +373,25 @@ thread_local!(pub(super) static MARKER_DIRS_MADE: std::cell::Cell<usize> =
 pub(super) struct Root<'a> {
     pub(super) path: &'a Path,
     pub(super) fd: BorrowedFd<'a>,
-    // Where a walk counts the directories that it makes, if the caller needs that.
+    // Where a walk counts the directories that it makes or removes, if the caller needs that.
     pub(super) added: Option<&'a Added>,
 }
 
 impl Root<'_> {
-    fn count(&self, parent: BorrowedFd<'_>) -> rustix::io::Result<()> {
-        self.added.map_or(Ok(()), |added| added.count(parent))
+    pub(super) fn count(&self, parent: BorrowedFd<'_>, by: isize) -> rustix::io::Result<()> {
+        self.added.map_or(Ok(()), |added| added.add(parent, by))
     }
 }
 
 // How many names a layer added to each directory, where none was before. A new directory can get the number
 // of a removed one, but then all its names are the layer's.
 #[derive(Debug, Default)]
-pub(super) struct Added(RefCell<HashMap<DirId, usize>>);
+pub(super) struct Added(RefCell<HashMap<DirId, isize>>);
 
 impl Added {
-    pub(super) fn count(&self, parent: impl AsFd) -> rustix::io::Result<()> {
+    pub(super) fn add(&self, parent: impl AsFd, by: isize) -> rustix::io::Result<()> {
         let id = DirId::of(&rustix::fs::fstat(parent)?);
-        *self.0.borrow_mut().entry(id).or_default() += 1;
+        *self.0.borrow_mut().entry(id).or_default() += by;
         Ok(())
     }
 
@@ -403,16 +403,12 @@ impl Added {
             if matches!(entry?.file_name().to_bytes(), b"." | b"..") {
                 continue;
             }
-            if own == 0 {
+            if own <= 0 {
                 return Ok(true);
             }
             own -= 1;
         }
         Ok(false)
-    }
-
-    pub(super) fn clear(&self) {
-        self.0.borrow_mut().clear();
     }
 }
 
@@ -744,7 +740,7 @@ fn make_and_open(
     let new = make_dir(at, name).with_context(&opening)?;
     let fd = open_path(at, name).with_context(&opening)?;
     if new == 1 {
-        root.count(at).with_context(&opening)?;
+        root.count(at, 1).with_context(&opening)?;
         set_dir_mode(at, &fd, true, UNLISTED_DIR, Path::new(name)).with_context(opening)?;
     }
     Ok((new, fd))
@@ -973,7 +969,11 @@ pub(super) fn remove_empty_dirs(root: Root<'_>, path: &[u8], ends: &[usize]) -> 
             _ => break,
         }
         match rustix::fs::unlinkat(&up, name, AtFlags::REMOVEDIR) {
-            Ok(()) | Err(Errno::NOENT) => below = Some(up),
+            Ok(()) => {
+                root.count(up.as_fd(), -1).with_context(removing)?;
+                below = Some(up);
+            }
+            Err(Errno::NOENT) => below = Some(up),
             Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOTDIR) => break,
             Err(e) => return Err(e).with_context(removing),
         }
