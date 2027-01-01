@@ -801,6 +801,7 @@ pub(crate) fn elf(
         no_open: false,
         plain_loader: true,
         loader_fault: None,
+        musl_fault: None,
         libc: None,
     }
 }

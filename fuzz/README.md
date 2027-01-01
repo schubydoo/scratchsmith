@@ -61,8 +61,8 @@ fail before the walk starts. Its line-break assertions exercise the search-path 
 missing-library text, with the paths built from them. The name of a real file is always a safe one,
 but one directory that holds libraries has an escape in its name.
 
-With `musl` set, the binary loads through `/lib/ld-musl-x86_64.so.1`, so the same graph runs
-the musl walk instead. `musl_path_file` writes the bytes of musl's search path file, and the
+With `musl` set, the binary loads through `/lib/ld-musl-x86_64.so.1` or, for an odd machine number,
+`/lib/ld-musl-aarch64.so.1`, so the same graph runs the musl walk instead. `musl_path_file` writes the bytes of musl's search path file, and the
 target first checks that `parse_musl_path_file` splits them into absolute entries, each
 listed once, with no `:`, newline or NUL. The musl walk's note quotes a search path string, so
 the target checks that no note carries a character that breaks a line.
@@ -128,7 +128,7 @@ A target whose entry point parses a concrete format starts from a seed corpus. T
 
 - `parse_elf_info`, `glibc_versions` and `analyze_hardening`: a real dynamic executable plus link-variant ELFs
   (RPATH, RUNPATH with `$ORIGIN`, a shared object, a static PIE, and a full-RELRO build), plus
-  two musl-shaped ELFs (x86_64 and aarch64), one with two `PT_GNU_RELRO` entries, a static
+  three musl-shaped ELFs (x86_64, aarch64, and an x86_64 one with the aarch64 loader), one with two `PT_GNU_RELRO` entries, a static
   program with glibc's ABI note, and three with a segment whose file offset is at the top of the address
   range.
 - `unpack`: a real OCI-layout archive whose blob digests match.

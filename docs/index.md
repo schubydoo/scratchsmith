@@ -21,7 +21,7 @@ docker run --rm scratchsmith/app:packed
 The same `id` program, in two images: `debian:trixie-slim` takes 120 MB of disk in Docker 29, and the packed image 4.77 MB. `--sbom` needs syft.
 
 - It finds the libraries by the rules of the program's own loader. The program can use glibc, or musl
-  on x86_64. A static program works too.
+  on x86_64 and arm64. A static program works too.
 - The program runs as a non-root user.
 - It can also build a published Go module and pack it, as in
   `scratchsmith pack go example.com/tool@v1.2.3`. Or it downloads a file of a GitHub release, checks
