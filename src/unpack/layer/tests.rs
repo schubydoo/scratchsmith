@@ -3520,3 +3520,205 @@ fn a_layer_that_holds_a_path_twice_gets_a_warning() {
     let evil = report_of(vec![vec![raw(EVIL), raw(EVIL)]]);
     assert_escaped(&anyhow::anyhow!(evil.warnings.concat()));
 }
+
+// An entry of a layer for the tests below: a directory ends in `/`, and a link has a target.
+type Shape = (&'static str, &'static str);
+
+fn shapes(entries: &[Shape]) -> Vec<u8> {
+    use tar::EntryType::{Directory, Regular, Symlink};
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|&(name, target)| match target {
+            "" if name.ends_with('/') => (name, Directory, 0o755, ""),
+            "" => (name, Regular, 0o644, ""),
+            _ => (name, Symlink, 0o777, target),
+        })
+        .collect();
+    tar_entries(&entries)
+}
+
+// The result of `layer` over a layer with `lower`, and the tree.
+fn over(lower: &[Shape], layer: &[u8]) -> (Result<Vec<String>>, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut applied = Applied::default();
+    apply_layer(Cursor::new(&shapes(lower)), tmp.path(), &mut applied).unwrap();
+    let outcome = apply_layer(Cursor::new(layer), tmp.path(), &mut applied);
+    let warnings = outcome.map(|_| applied.warnings(tmp.path()).unwrap().collect());
+    (warnings, tmp)
+}
+
+const LOWER: [Shape; 5] = [
+    ("a/", ""),
+    ("a/i/", ""),
+    ("a/i/x", ""),
+    ("a/x", ""),
+    ("k/y", ""),
+];
+
+// TASK-1185: overlay storage brings the lower files back here, seen with Docker 29 and podman 5 and 6.
+#[test]
+fn a_directory_that_a_link_leads_to_a_deleted_path_refuses_the_layer() {
+    let plain = ("a/.wh.i", "");
+    let opaque = ("a/i/.wh..wh..opq", "");
+    let (to_a, also) = (("z", "a"), ("y", "a"));
+    let cases: [(&[Shape], [&str; 2]); 9] = [
+        (&[to_a, plain, ("z/i/", "")], ["z/i/", "/a/i"]),
+        (&[plain, to_a, ("z/i/", "")], ["z/i/", "/a/i"]),
+        (&[("z", "/a"), plain, ("z/i/", "")], ["z/i/", "/a/i"]),
+        (&[also, ("z", "y"), plain, ("z/i/", "")], ["z/i/", "/a/i"]),
+        (
+            &[("a/", ""), ("a/z", "."), plain, ("a/z/z/i/", "")],
+            ["a/z/z/i/", "/a/i"],
+        ),
+        // A file or link there first.
+        (
+            &[to_a, also, plain, ("z/i", ""), ("y/i/", "")],
+            ["y/i/", "/a/i"],
+        ),
+        (
+            &[to_a, also, plain, ("z/i", "/k"), ("y/i/", "")],
+            ["y/i/", "/a/i"],
+        ),
+        // An opaque whiteout goes with its directory.
+        (
+            &[to_a, also, opaque, ("z/i", ""), ("y/i/", "")],
+            ["y/i/", "/a/i"],
+        ),
+        (&[to_a, opaque, ("z/i", ""), ("a/i/", "")], ["a/i/", "/a/i"]),
+    ];
+    let mut wrong = Vec::new();
+    for (layer, [entry, made]) in cases {
+        let want = format!(
+            "refusing entry \"{entry}\" in a layer: it makes the directory \"{made}\", whose lower files a \
+             whiteout of the same layer deletes, and runtimes disagree on whether they stay"
+        );
+        match over(&LOWER, &shapes(layer)).0 {
+            Err(err) if format!("{err:#}") == want => {}
+            other => wrong.push((layer, other)),
+        }
+    }
+    // A hard link to the link.
+    let layer = tar_entries(&[
+        ("y", tar::EntryType::Symlink, 0o777, "a"),
+        ("z", tar::EntryType::Link, 0o777, "y"),
+        ("a/.wh.i", tar::EntryType::Regular, 0o644, ""),
+        ("z/i/", tar::EntryType::Directory, 0o755, ""),
+    ]);
+    let outcome = over(&LOWER, &layer).0;
+    if !matches!(&outcome, Err(err) if format!("{err:#}").contains("the directory \"/a/i\"")) {
+        wrong.push((&[], outcome));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A link of a lower layer is refused before the layer changes anything.
+    let lower = [&LOWER[..], &[to_a]].concat();
+    let (outcome, tmp) = over(&lower, &shapes(&[plain, ("z/i/", "")]));
+    let err = format!("{:#}", outcome.unwrap_err());
+    assert!(err.contains("symlink from a lower layer"), "{err}");
+    assert!(tmp.path().join("a/i/x").exists());
+}
+
+// Decision-298 refuses none of these. Those with the warning keep it (decision-297).
+#[test]
+fn an_entry_through_a_link_that_brings_back_no_lower_file_unpacks() {
+    let plain = ("a/.wh.i", "");
+    let opaque = ("a/i/.wh..wh..opq", "");
+    let (to_a, also, remade) = (("z", "a"), ("y", "a"), ("z/i/", ""));
+    let cases: [(&[Shape], &[&str], bool); 21] = [
+        (&[to_a, plain, ("z/k/", "")], &["a/k"], false),
+        (&[to_a, plain, ("z/i", "")], &["a/i"], false),
+        (&[to_a, plain, ("z/i", "/k")], &["a/i"], false),
+        (&[to_a, plain, ("z/i/n", "")], &["a/i/n"], false),
+        (&[to_a, plain, ("z/i/n", ""), remade], &["a/i/n"], false),
+        (&[to_a, also, plain, remade, ("y/i", "")], &["a/i"], false),
+        (
+            &[("z", "."), ("y", "a"), plain, ("y/i/", ""), ("z/a", "")],
+            &["a"],
+            false,
+        ),
+        // This replaces the directory above, also without a whiteout.
+        (
+            &[("z", "."), ("y", "."), plain, ("z/a", ""), ("y/a/", "")],
+            &["a"],
+            false,
+        ),
+        // The directory of an opaque whiteout stays.
+        (&[to_a, ("a/i/", ""), opaque, remade], &["a/i"], false),
+        (&[to_a, opaque, remade], &["a/i"], false),
+        // The directory above is cleared too, and stays.
+        (
+            &[
+                to_a,
+                also,
+                ("a/i/", ""),
+                opaque,
+                ("a/.wh..wh..opq", ""),
+                ("z/i", ""),
+                ("y/i/", ""),
+            ],
+            &["a/i"],
+            false,
+        ),
+        // Two whiteouts for one path, which overlay storage cannot make.
+        (&[to_a, opaque, plain, remade], &["a/i"], false),
+        (&[to_a, ("a/i/.wh.q", ""), plain, remade], &["a/i"], false),
+        // The whiteout comes after the directory.
+        (&[to_a, remade, plain], &["a/i"], true),
+        (&[to_a, remade, opaque], &["a/i"], true),
+        (&[to_a, plain, remade, opaque], &["a/i"], true),
+        (
+            &[to_a, plain, remade, ("a/.wh..wh..opq", "")],
+            &["a/i"],
+            true,
+        ),
+        // A whiteout after another entry beneath a link, or in a directory that the layer deletes.
+        (&[to_a, ("z/q", ""), plain, remade], &["a/i", "a/q"], true),
+        (
+            &[to_a, also, ("z/i", ""), opaque, ("y/i/", "")],
+            &["a/i"],
+            true,
+        ),
+        (&[to_a, plain, opaque, remade], &["a/i"], true),
+        (&[to_a, plain, ("a/i/.wh.q", ""), remade], &["a/i"], true),
+    ];
+    let mut wrong = Vec::new();
+    for (layer, there, warned) in cases {
+        let (outcome, tmp) = over(&LOWER, &shapes(layer));
+        let warnings = outcome.as_deref().unwrap_or_default();
+        let of_it = |w: &String| w.contains("can show other files than the unpacked tree holds");
+        let right = outcome.is_ok()
+            && warnings.len() == usize::from(warned)
+            && warnings.iter().all(of_it)
+            && there
+                .iter()
+                .all(|path| tmp.path().join(path).symlink_metadata().is_ok())
+            && !tmp.path().join("a/i/x").exists();
+        if !right {
+            wrong.push((layer, outcome));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // No file of a lower layer lies there: it is absent, an empty directory, a file or a link.
+    let layer = shapes(&[to_a, plain, remade]);
+    let unpacks = |at: &[Shape]| {
+        let lower = [&[("a/", ""), ("k/y", "")][..], at].concat();
+        let (outcome, tmp) = over(&lower, &layer);
+        let kept = tmp.path().join("a/i").is_dir() && tmp.path().join("k/y").exists();
+        kept && outcome.is_ok_and(|warnings| warnings.is_empty())
+    };
+    let lower: [&[Shape]; 4] = [&[], &[("a/i/", "")], &[("a/i", "")], &[("a/i", "/k")]];
+    assert_eq!(lower.map(unpacks), [true; 4]);
+}
+
+#[test]
+fn whiteouts_that_overlay_storage_cannot_make_together_clash() {
+    let clash = |markers: &[&str]| {
+        let markers: Vec<PathBuf> = markers.iter().map(PathBuf::from).collect();
+        whiteouts_clash(&markers)
+    };
+    assert!(clash(&["a/.wh.i", "b/.wh.i", "a/.wh.i"]));
+    assert!(clash(&["a/.wh.i", "a/i/.wh..wh..opq"]));
+    assert!(clash(&["a/i/j/.wh.x", "a/.wh.i"]));
+    assert!(!clash(&["a/.wh.i", "a/.wh.j", "a/i-b/.wh.x", "b/i/.wh.x"]));
+    assert!(!clash(&["a/.wh..wh..opq", "a/.wh.i"]));
+    assert!(!clash(&["a/i/.wh..wh..opq", "a/i/.wh..wh..opq"]));
+}

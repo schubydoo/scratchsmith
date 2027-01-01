@@ -16,6 +16,7 @@ do. The last column is the exit code for such an input since that version. `none
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
+| 2.10.0 | `unpack` | [A whiteout of a path where a link of the same layer leads a directory](#a-whiteout-or-entry-that-runtimes-place-differently) | `1` |
 | 2.9.4 | `pack` | `--scan-fail-on`: [a Nix database that an I/O error can hide](#nix-database-that-an-io-error-can-hide) | `1` |
 | 2.9.3 | `graph` | With `--sysroot`, a [search path file of musl's loader over 1 MiB](#sysroot-musl-path-file-past-its-limit) | `1` |
 | 2.9.2 | `verify` | [An empty identity or issuer](#an-empty-identity-or-issuer), whatever version of cosign you have | `1` |
@@ -1407,9 +1408,11 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 
 </summary>
 
-- **Changed in:** 2.6.0, 2.7.5 and 2.7.6
+- **Changed in:** 2.6.0, 2.7.5, 2.7.6 and 2.10.0
 - **Before:** container runtimes place some whiteouts and entries differently, so no single tree is the
-  image that runs. Through 2.5.0, `unpack` accepted them, and the attributes below through 2.7.4.
+  image that runs. Through 2.5.0, `unpack` accepted them, and the attributes below through 2.7.4. Through
+  2.9.5, it compared a whiteout only with the names of the entries, and not with where a link of the same
+  layer leads them.
 - **Now:** `unpack` exits `1` for these, among others, normally before it writes or deletes any file for
   the layer:
     - an entry or whiteout beneath a symlink from a lower layer, such as Debian's `var/run -> /run`. It
@@ -1417,6 +1420,13 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
       for each directory there that it uses.
     - a whiteout and an entry for the same path in one layer, or an opaque whiteout (`.wh..wh..opq`) at
       the image root
+    - since 2.10.0, a whiteout of a lower directory with files, and a directory that a link of the same layer
+      leads to that path. For example, a layer with `z -> a`, the whiteout `a/.wh.i` and then the directory
+      `z/i/`: overlay storage then shows the lower files in `a/i`, and other runtimes delete them. The same
+      goes for an opaque whiteout, if a file first replaces its directory.
+      `unpack` finds this only as it writes the layer, so the whiteouts and entries of the layer are
+      already applied. A file at `z/i` or a directory beside it, such as `z/k/`, still unpacks. So does a
+      layer that gets the warning that runtimes can show other files than the unpacked tree holds.
     - an extended attribute with which overlay storage hides or replaces files: `trusted.overlay.` or
       `user.overlay.` with `opaque`, `redirect`, `whiteout`, `whiteouts` or `metacopy`, or
       `user.fuseoverlayfs.opaque`
@@ -1425,7 +1435,8 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 
 - **Also hits:** a layer from a tool that does not see the layers below, or from GNU tar with `--xattrs`
   over the upper directory of an overlay mount. Podman 1.7 may have written `user.fuseoverlayfs.opaque`.
-- **What to do:** put the file at the target of the link, such as `run/app.pid` for `var/run/app.pid`. In
+- **What to do:** put the file at the target of the link, such as `run/app.pid` for `var/run/app.pid`. For a
+  directory that replaces a lower one, write an opaque whiteout in it, and its entry with the real path. In
   place of an `opaque` attribute, write a `.wh..wh..opq` marker in that directory. In place of
   `metacopy`, write the full file. Build a Podman 1.7 image again.
 

@@ -500,6 +500,9 @@ It refuses these whiteouts:
 - a whiteout that names no file (`.wh.`, `.wh..` or `.wh...`)
 - an opaque whiteout at the image root
 - a whiteout and an entry for the same path or beneath it
+- a whiteout and a directory that a link of the same layer leads to the same path, if lower files
+  [can then stay](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
+  (found only as `unpack` writes the layer)
 - a whiteout beneath a file or symlink that the same layer adds, even when the layer also adds a
   directory at that path
 - a character device with the number 0:0, which the overlay storage of Docker reads as a whiteout

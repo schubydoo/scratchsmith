@@ -2641,6 +2641,7 @@ fn layers_that_unpack() {
     whiteouts_over_a_lower_layer_unpack();
     a_whiteout_beneath_a_replaced_link_unpacks();
     a_whiteout_of_the_name_of_another_unpacks();
+    a_directory_through_a_link_meets_a_whiteout();
     a_long_path_unpacks();
     refused_types_unpack();
     a_whiteout_beneath_another_one_unpacks();
@@ -3009,6 +3010,29 @@ fn a_whiteout_of_the_name_of_another_unpacks() {
     };
     let spec = only(vec![marker(3 << 2), marker(15 << 2)]);
     assert_eq!(run(&spec).expect("the target's own files"), Ok(0));
+}
+
+// The file `a/a/a`. Then a link `b` to `a`, a whiteout of `a/a`, and the folder `b/a` or `b/b`.
+fn a_directory_through_a_link_meets_a_whiteout() {
+    let extra = |what, at, to, how| Extra { what, at, to, how };
+    let layers = |folder| {
+        vec![
+            extra(0, 0o110, 0, 0),
+            extra(0x12, 1, 0, 1),
+            extra(0x18, 0, 8 << 2, 0),
+            extra(0x11, folder, 0, 8),
+        ]
+    };
+    let outcome = run(&only(layers(0))).expect("the target's own files");
+    let err = outcome.expect_err("lower files come back");
+    assert!(
+        err.contains("the directory \"/a/a\", whose lower files"),
+        "{err}"
+    );
+    assert_eq!(
+        run(&only(layers(1))).expect("the target's own files"),
+        Ok(3)
+    );
 }
 
 // Without this, an `unpack` that refuses every PAX header with a newline in a value could pass a short

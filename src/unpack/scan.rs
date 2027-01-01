@@ -253,6 +253,11 @@ impl Entries {
         })
     }
 
+    // Whether one of them lies beneath a file or link of the layer, so can land at another path.
+    pub(super) fn go_through_link(&self) -> bool {
+        self.through_link.is_some()
+    }
+
     // The number of paths.
     pub(super) fn len(&self) -> usize {
         self.list.len()
@@ -706,7 +711,8 @@ fn global_names_two_ways<'a>(
 // - An opaque marker at the image root (TASK-321): unpack cleared every lower layer, which an
 //   overlay runtime keeps.
 // - A marker and an entry for the same path, or beneath it (TASK-330): one runtime deletes the
-//   lower files and another merges them back.
+//   lower files and another merges them back. A directory that gets there through a link of the layer is
+//   refused later, by `Deleted` (TASK-1185).
 // - A marker beneath a symlink or file that this layer adds (TASK-347): unpack applied the
 //   marker before the layer's own entries existed.
 // - A marker or entry beneath a symlink that an earlier layer made (TASK-315), unless this layer
