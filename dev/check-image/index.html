@@ -2114,7 +2114,10 @@ starts but prints a message such as <code>cannot open shared object file</code> 
 cause this.</p>
 <p>If the run prints no such message, these runs pass:</p>
 <ul>
-<li>an app that starts and exits with an error code other than 126 or 127</li>
+<li>an app that starts and exits with an error code other than 126 or 127. Exit codes <code>132</code> to <code>136</code>, <code>139</code> and
+  <code>159</code> usually mean that the program crashed. The loader can crash too, before the program's own code runs.
+  So a warning on standard error names the signal and quotes the container's messages, and the text report does
+  not say <code>smoke-run ok</code>.</li>
 <li>a binary still running after 15 seconds, which counts as started. The engine then kills it with
   SIGKILL, so it cannot clean up.</li>
 <li>a run after which the engine gives no clear answer whether the container started, for example
