@@ -127,14 +127,15 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
 | `asset_member` | null | The path of the program in the archive, or null |
 | `digest` | The `h1:` hash of the module, or null | The `sha256:` hash of the file |
 | `builder` | `host:` and the Go version that built it | `"none"` |
-| `verified` | `["go-sumdb"]` if the Go checksum database checked the module that you named, else an empty list | `["user-sha256"]`. From 2.8, `"cosign-identity"` comes after it if cosign checked [the signer](pack-go.md#check-who-signed-the-file) |
+| `verified` | `["go-sumdb"]` if the Go checksum database checked the module that you named, else an empty list | `["user-sha256"]`. From 2.8, `"cosign-identity"` comes after it if cosign checked [the signer](pack-go.md#check-who-signed-the-file). From 2.11, `"github-attestation"` comes after it if cosign checked [GitHub's attestation](pack-go.md#check-githubs-attestation-of-the-file) |
 | `signer` (from 2.8) | null | After that check of the signer, an object with the fields below, else null |
 | `cgo` (from 2.8) | `true` or `false`: whether the build had cgo on | null |
 | `confinement` (from 2.8) | With `--cgo-confine`, an object with the fields below, else null | null |
 
 - `ecosystem` and `verified` are **[open to new values](#for-scripts)**. Test if `verified` has a value, and do
   not compare the whole list.
-- `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them.
+- `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them. With
+  `"github-attestation"`, it names the signer of the attestation, which is the workflow that built the file.
 - `confinement` has `landlock`, the version of
   [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as `6`, and `extra_read`, the
   real paths of the `--cgo-confine-read` folders.
@@ -502,7 +503,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
 | `--sign`, `verify` | cosign |
-| `pack github` with [a check of the signer](pack-go.md#check-who-signed-the-file) | cosign 2.6 or later |
+| `pack github` with [a check of the signer](pack-go.md#check-who-signed-the-file) or [of GitHub's attestation](pack-go.md#check-githubs-attestation-of-the-file) | cosign 2.6 or later |
 | `--strip` | `strip`. For a program of another architecture, its own, such as `aarch64-linux-gnu-strip`, or `llvm-strip` |
 | `--upx` | upx |
 | `--init` | [tini](configure-image.md#add-an-init) |
@@ -530,7 +531,7 @@ ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For the files of
 [a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,
-`cosign verify-attestation` and `cosign verify-blob`), the stop also ends every process in the tool's
+`cosign verify-attestation`, `cosign verify-blob` and `cosign verify-blob-attestation`), the stop also ends every process in the tool's
 process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
@@ -847,7 +848,7 @@ remove it, which is a warning. You can remove it.
 so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 With [the check of the signer](pack-go.md#check-who-signed-the-file), there must also be room for a second
-copy of the release file while cosign runs. That copy has a name, in `scratchsmith-signature-*`, and it is
+copy of the release file while cosign runs, but not with `--asset-attestation`. That copy has a name, in `scratchsmith-signature-*`, and it is
 gone before the program is taken out.
 
 If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the directory of the

@@ -96,6 +96,10 @@ libc = "0.2"
 # The ordered, bounded fetch of an index's sources (src/registry.rs). Already in the tree
 # through oci-client and reqwest.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+# Read GitHub's attestation of a release file (src/fetch/github/attestation.rs): stored in the snappy
+# format, with its statement in base64. base64 is already in the build through oci-client.
+snap = "1.1.2"
+base64 = "0.23"
 
 [dev-dependencies]
 # Deterministic mock registry for the identity-token exchange test (no live network).

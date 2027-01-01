@@ -239,6 +239,7 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
         certificate_identity_regexp: fetch.asset_certificate_identity_regexp,
         certificate_oidc_issuer: fetch.asset_certificate_oidc_issuer,
         bundle: fetch.asset_bundle,
+        attestation: fetch.asset_attestation,
     };
     match fetch.ecosystem {
         Ecosystem::Go => {
@@ -565,7 +566,7 @@ pub struct PackArgs {
     #[arg(long, value_name = "HEX")]
     pub sha256: Option<String>,
     /// Check with cosign that this exact identity (an email, or a workflow URL) signed the --asset
-    /// file. Needs --asset-certificate-oidc-issuer and --asset-bundle.
+    /// file. Needs --asset-bundle and --asset-certificate-oidc-issuer, or --asset-attestation.
     #[arg(long, value_name = "ID")]
     pub asset_certificate_identity: Option<String>,
     /// As --asset-certificate-identity, with a pattern that the identity must match. It must start
@@ -580,6 +581,11 @@ pub struct PackArgs {
     /// name: a Sigstore bundle, as `cosign sign-blob --bundle` writes it.
     #[arg(long, value_name = "NAME")]
     pub asset_bundle: Option<String>,
+    /// In place of --asset-bundle, check GitHub's own attestation of the --asset file, for a public
+    /// repository: a workflow run of that repository, with this identity, built the file. The issuer
+    /// is that of GitHub Actions, if --asset-certificate-oidc-issuer names no other.
+    #[arg(long)]
+    pub asset_attestation: bool,
     /// Skip the `[hooks]` commands of the config file for this pack.
     #[arg(long)]
     pub no_hooks: bool,
@@ -1068,6 +1074,7 @@ fn resolve_target(
                 certificate_identity_regexp: args.asset_certificate_identity_regexp.take(),
                 certificate_oidc_issuer: args.asset_certificate_oidc_issuer.take(),
                 bundle: args.asset_bundle.take(),
+                attestation: args.asset_attestation,
             },
         },
         file.binary.take(),

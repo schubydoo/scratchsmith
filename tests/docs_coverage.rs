@@ -172,6 +172,7 @@ fn every_documented_pack_github_command_parses() {
             certificate_identity_regexp: pack.asset_certificate_identity_regexp,
             certificate_oidc_issuer: pack.asset_certificate_oidc_issuer,
             bundle: pack.asset_bundle,
+            attestation: pack.asset_attestation,
         };
         Request::new(&pack.source.unwrap(), options, NamedIn::CommandLine)
             .unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -215,6 +216,7 @@ fetch.asset-certificate-identity = "me@example.com"
 fetch.asset-certificate-identity-regexp = "^me@"
 fetch.asset-certificate-oidc-issuer = "https://accounts.example.com"
 fetch.asset-bundle = "tool.sigstore.json"
+fetch.asset-attestation = true
 entrypoint = "/usr/bin/tool"
 cmd = ["--serve"]
 env = ["FOO=bar"]

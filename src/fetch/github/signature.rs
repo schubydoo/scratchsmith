@@ -1,6 +1,7 @@
 //! The check of who signed a release file: the `--asset-certificate-*` options, the cosign bundle
-//! from the same release, and the run of `cosign verify-blob` on the two.
+//! from the same release or GitHub's attestations of the file, and the run of cosign on them.
 
+use super::attestation::{only_newest, Attestations, PREDICATE_TYPE};
 use super::{is_safe_name, NamedIn, Options};
 use crate::display::{escape_if_line_breaking, quoted};
 use crate::supplychain::CertificateIdentity;
@@ -8,7 +9,10 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::fs::File;
 use std::io::Seek;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The issuer of each workflow of github.com, and the default with `--asset-attestation`.
+const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
 
 /// How long `cosign version --json` may take. It normally takes under a second.
 pub(super) const VERSION_LIMIT: Duration = Duration::from_mins(1);
@@ -26,12 +30,20 @@ pub struct Signer {
     pub issuer: String,
 }
 
+/// What shows who signed the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum By {
+    /// The release file of this name, which holds the signature (`--asset-bundle`).
+    Bundle(String),
+    /// The build provenance that GitHub has for the file (`--asset-attestation`).
+    Attestation,
+}
+
 /// The checked options of a signature check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Check {
-    /// The release file that holds the signature.
-    pub(super) bundle: String,
-    signer: Signer,
+    pub(super) by: By,
+    pub(super) signer: Signer,
     /// What cosign gets: a pattern is anchored as a whole.
     identity: CertificateIdentity,
     /// Why the pattern needs a cosign built with a newer Go, until `check_installed_cosign` found one.
@@ -48,12 +60,18 @@ impl Check {
         const REGEXP: &str = "--asset-certificate-identity-regexp";
         const ISSUER: &str = "--asset-certificate-oidc-issuer";
         const BUNDLE: &str = "--asset-bundle";
+        const ATTESTATION: &str = "--asset-attestation";
         // The key of a flag is its name.
         let key = |flag: &'static str| flag.trim_start_matches('-');
         let named = |flag| named_in.flag(flag, key(flag));
+        let proof = if options.attestation {
+            "attestation"
+        } else {
+            "signature"
+        };
         let missing = |flag, value: &str| {
             format!(
-                "the check of the release file's signature also needs {value}. Pass {flag}{}",
+                "the check of the release file's {proof} also needs {value}. Pass {flag}{}",
                 named_in.or_set(key(flag))
             )
         };
@@ -61,8 +79,15 @@ impl Check {
         let regexp = &options.certificate_identity_regexp;
         let issuer = &options.certificate_oidc_issuer;
         let bundle = &options.bundle;
-        if [exact, regexp, issuer, bundle].iter().all(|o| o.is_none()) {
+        if [exact, regexp, issuer, bundle].iter().all(|o| o.is_none()) && !options.attestation {
             return Ok(None);
+        }
+        if options.attestation && bundle.is_some() {
+            return Err(format!(
+                "{} and {} both name the proof of the signer. Keep one of them",
+                named(ATTESTATION),
+                named(BUNDLE)
+            ));
         }
         let given = match (exact, regexp) {
             (Some(_), Some(_)) => {
@@ -81,49 +106,39 @@ impl Check {
         };
         let issuer = issuer
             .clone()
+            .or_else(|| options.attestation.then(|| GITHUB_ISSUER.to_string()))
             .ok_or_else(|| missing(ISSUER, "the issuer of the signer's certificate"))?;
-        let bundle = bundle.clone().ok_or_else(|| {
-            missing(
-                BUNDLE,
-                "the name of the release file that holds the signature",
-            )
-        })?;
-        let by = if exact.is_some() { EXACT } else { REGEXP };
-        for (flag, value) in [(by, given.value()), (ISSUER, &issuer)] {
+        let by = match bundle {
+            _ if options.attestation => By::Attestation,
+            Some(bundle) => By::Bundle(bundle.clone()),
+            None => {
+                let value = format!(
+                    "the name of the release file that holds the signature, or {ATTESTATION} for \
+                     the file's attestation on GitHub"
+                );
+                return Err(missing(BUNDLE, &value));
+            }
+        };
+        let id_flag = if exact.is_some() { EXACT } else { REGEXP };
+        for (flag, value) in [(id_flag, given.value()), (ISSUER, &issuer)] {
             if value.is_empty() {
                 return Err(format!("{} is empty", named(flag)));
             }
         }
-        if !is_safe_name(&bundle) {
-            return Err(format!(
-                "{} takes the plain name of a release file, not {}",
-                named(BUNDLE),
-                quoted(&bundle)
-            ));
+        if let By::Bundle(bundle) = &by {
+            if !is_safe_name(bundle) {
+                return Err(format!(
+                    "{} takes the plain name of a release file, not {}",
+                    named(BUNDLE),
+                    quoted(bundle)
+                ));
+            }
         }
         crate::verify::check_anchored(&given, REGEXP).map_err(|e| e.to_string())?;
         let identity = crate::verify::anchor_whole(&given).map_err(|e| e.to_string())?;
-        let mut needs_newer_go = None;
-        if let CertificateIdentity::Regexp(pattern) = &given {
-            let shown = escape_if_line_breaking(pattern);
-            let misread = super::pattern::check(pattern).map_err(|reason| {
-                format!(
-                    "{} does not take the pattern {shown}: {}",
-                    named(REGEXP),
-                    escape_if_line_breaking(&reason)
-                )
-            })?;
-            needs_newer_go = misread.map(|part| {
-                format!(
-                    "{} takes the pattern {shown} only with a cosign built with a release of Go \
-                     from 1.26.0 on, because an older Go may match something else with {} there",
-                    named(REGEXP),
-                    escape_if_line_breaking(part)
-                )
-            });
-        }
+        let needs_newer_go = needs_newer_go(&given, &named(REGEXP))?;
         Ok(Some(Self {
-            bundle,
+            by,
             signer: Signer {
                 identity: given.value().to_string(),
                 identity_is_regexp: matches!(given, CertificateIdentity::Regexp(_)),
@@ -167,14 +182,17 @@ impl Check {
     }
 
     /// Have cosign check that the signer signed the content of `file`, which is the release file
-    /// `asset`. `bundle` is the content of the bundle, which passed `require_file_signature`.
-    pub(super) fn run(&self, asset: &str, file: &mut File, bundle: &[u8]) -> Result<Signer> {
+    /// `asset`. `bundle` is the content of the release file `name`, which passed `require_file_signature`.
+    pub(super) fn run(
+        &self,
+        asset: &str,
+        file: &mut File,
+        name: &str,
+        bundle: &[u8],
+    ) -> Result<()> {
         // cosign gets copies under names of our own, which are gone before anything is unpacked, and
         // which a signal that ends scratchsmith removes too.
-        let dir = crate::proc::DirAtSignal::new(|| {
-            crate::tempdir::private_tempdir("scratchsmith-signature-")
-        })
-        .context("creating a directory for the signature check")?;
+        let dir = private_dir()?;
         let blob = dir.path().join("file");
         file.rewind().context("reading the download")?;
         File::create(&blob)
@@ -191,13 +209,97 @@ impl Check {
                     "the signature check of {} failed, so nothing was packed. It needs a \
                      signature in {} by {}, issued by {}",
                     quoted(asset),
-                    quoted(&self.bundle),
+                    quoted(name),
                     escape_if_line_breaking(identity),
                     escape_if_line_breaking(issuer)
                 )
-            })?;
-        Ok(self.signer.clone())
+            })
     }
+
+    /// Have cosign check that one of the attestations in `found` is by the signer, from a workflow run
+    /// of the release's own repository, and for a file with the SHA-256 `digest`. All runs together
+    /// get `limit`.
+    // The identity is that of the workflow file, which can be in another repository than the run. So the
+    // repository is always checked too.
+    pub(super) fn run_attestations(
+        &self,
+        asset: &str,
+        digest: &str,
+        found: &Attestations,
+        limit: Duration,
+    ) -> Result<()> {
+        let dir = private_dir()?;
+        let path = dir.path().join("bundle.json");
+        let started = Instant::now();
+        let mut newest = None;
+        for bundle in &found.bundles {
+            std::fs::write(&path, bundle).context("writing the attestation")?;
+            let checked = crate::supplychain::cosign_verify_blob_attestation(
+                digest,
+                &path,
+                PREDICATE_TYPE,
+                &found.repository,
+                &self.identity,
+                &self.signer.issuer,
+                limit.saturating_sub(started.elapsed()),
+            );
+            let Err(e) = checked else { return Ok(()) };
+            if started.elapsed() >= limit {
+                return Err(e).with_context(|| {
+                    format!(
+                        "the attestation check of {} took longer than {} in all, so nothing was packed",
+                        quoted(asset),
+                        crate::proc::limit_text(limit)
+                    )
+                });
+            }
+            newest = newest.or(Some(e));
+        }
+        let e = newest.context("there is no attestation to check")?;
+        Err(e).with_context(|| {
+            format!(
+                "the attestation check of {} failed, so nothing was packed. It needs a build \
+                 provenance attestation by {}, issued by {}, from a workflow run of {}{}. The newest \
+                 of {} failed",
+                quoted(asset),
+                escape_if_line_breaking(&self.signer.identity),
+                escape_if_line_breaking(&self.signer.issuer),
+                found.repository,
+                only_newest(found.more),
+                found.bundles.len()
+            )
+        })
+    }
+}
+
+// See `Check::needs_newer_go`. `flag` names the pattern. An error when cosign may not read it at all.
+fn needs_newer_go(
+    given: &CertificateIdentity,
+    flag: &str,
+) -> std::result::Result<Option<String>, String> {
+    let CertificateIdentity::Regexp(pattern) = given else {
+        return Ok(None);
+    };
+    let shown = escape_if_line_breaking(pattern);
+    let misread = super::pattern::check(pattern).map_err(|reason| {
+        format!(
+            "{flag} does not take the pattern {shown}: {}",
+            escape_if_line_breaking(&reason)
+        )
+    })?;
+    Ok(misread.map(|part| {
+        format!(
+            "{flag} takes the pattern {shown} only with a cosign built with a release of Go from \
+             1.26.0 on, because an older Go may match something else with {} there",
+            escape_if_line_breaking(part)
+        )
+    }))
+}
+
+// What is in it is removed by a signal that ends scratchsmith too.
+fn private_dir() -> Result<crate::proc::DirAtSignal> {
+    crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir("scratchsmith-signature-"))
+        .context("creating a directory for the signature check")
 }
 
 /// Check that `json` is a Sigstore bundle with a signature of a file. Whether that signature is

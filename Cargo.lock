@@ -1755,6 +1755,7 @@ name = "scratchsmith"
 version = "2.10.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "clap",
  "clap_complete",
  "docker_credential",
@@ -1774,6 +1775,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "signal-hook",
+ "snap",
  "tar",
  "tempfile",
  "tokio",
@@ -1792,12 +1794,14 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "arbitrary",
+ "base64 0.23.1",
  "flate2",
  "http-auth",
  "libfuzzer-sys",
  "scratchsmith",
  "serde_json",
  "sha2",
+ "snap",
  "tar",
  "tempfile",
  "url",
@@ -1996,6 +2000,12 @@ name = "smallvec"
 version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+
+[[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "socket2"

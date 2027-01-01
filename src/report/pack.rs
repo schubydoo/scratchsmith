@@ -115,11 +115,16 @@ fn source_lines(source: &crate::fetch::SourceReport) -> String {
             } else {
                 "the identity"
             };
-            let _ = writeln!(out, "  signed by {by} {}", shown(&signer.identity));
+            let attested = source.verified.iter().any(|v| v == "github-attestation");
+            let did = if attested { "attested" } else { "signed" };
+            let _ = writeln!(out, "  {did} by {by} {}", shown(&signer.identity));
             let _ = writeln!(out, "  issued by {}", shown(&signer.issuer));
-            out.push_str(
-                "note: this proves who signed the release file. It does not prove who built it.\n",
-            );
+            out.push_str(if attested {
+                "note: this proves which workflow built the release file. It does not prove that the \
+                 file is from this tag, or that it is safe.\n"
+            } else {
+                "note: this proves who signed the release file. It does not prove who built it.\n"
+            });
         }
         return out;
     }

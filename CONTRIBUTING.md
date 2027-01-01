@@ -81,7 +81,8 @@ On your own machine, the tools in this list are optional. If one is absent, its 
 - Docker: the end-to-end pack/run tests
 - `strip` (binutils): the `--strip` test
 - `upx`: the compression tests
-- `cosign` with `sign --signing-config`: the test that signs a pushed image with a local key
+- `cosign` with `sign --signing-config`: the test that signs a pushed image with a local key. From cosign
+  2.6 on, also the test that checks a real GitHub attestation
 - `tini`: the `--init` tests. With `tini` absent, a companion test instead checks that
   `--init` *fails loudly*.
 - `jq`: the test of the documented comparison of two `unpack` reports
@@ -111,7 +112,7 @@ runner.
 <details>
 <summary>What must be present in CI</summary>
 
-- a `cosign` with `sign --signing-config`
+- a `cosign` with `sign --signing-config` and `verify-blob-attestation --digest`
 - `cc` with a static libc (`libc.a`), `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
 - `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `openssl`, `setsid`, `skopeo`, `sleep`,
   `syft`, `timeout`, `unshare -r`, `unshare -Urpf --mount-proc` and a `ramfs` mount under `unshare -rm`

@@ -288,10 +288,11 @@ pub struct SourceReport {
     pub builder: String,
     /// The integrity checks that applied: `go-sumdb` when the Go command checked the module
     /// against the checksum database, `user-sha256` when the release file had the hash that the
-    /// user gave, `cosign-identity` when it also had a signature by `signer`.
+    /// user gave, `cosign-identity` when it also had a signature by `signer`, `github-attestation`
+    /// when GitHub had a build provenance attestation of it by `signer` from the same repository.
     pub verified: Vec<String>,
-    /// Who signed the release file, when cosign checked that (`--asset-certificate-identity`). It
-    /// does not say who built the program.
+    /// Who signed the release file or its attestation, when cosign checked that
+    /// (`--asset-certificate-identity`). A signature of the file does not say who built the program.
     pub signer: Option<github::Signer>,
     /// Whether the build had cgo on (`go`). `None` for a release file, which was not built here.
     pub cgo: Option<bool>,

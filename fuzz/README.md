@@ -39,6 +39,7 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `github_spec` | `fetch::github::parse_release_spec`, `release_url`, `Request::new`, `Request::check_cosign_version` | What the user names for `pack github`: the source spec with the API address made from it, the release file, the program in it, the hash, the signer's pattern with the bundle, and the output of `cosign version --json`. Asserts that the address stays on the API's host, and that the tag is one path segment that reads back as given. An accepted request holds 64 hex digits. The program it names, if it names one, is one plain file for `/usr/local/bin`. An accepted pattern starts with `^`, and the bundle has a plain name. Only a request with a pattern can need another cosign, and one built with Go 1.26.0 is good for each. An archive with no member given names none: `github_archive` covers that pick. No refusal holds a character that breaks a line. |
 | `github_release` | `fetch::github::parse_release`, `Release::asset` | The reader of the GitHub API's release JSON, and the pick of a file by name. Asserts that the pick has the name asked for, and that no error holds a character that breaks a line. |
 | `github_bundle` | `fetch::github::require_file_signature` | The check of the signature bundle that `pack github --asset-bundle` downloads, before cosign reads it. Asserts that an accepted bundle holds a signature of a file, no attestation and no key of cosign's older form, and that no error holds a character that breaks a line. |
+| `github_attestations` | `fetch::github::parse_attestations`, `provenance_bundle` | What `pack github --asset-attestation` reads before cosign does: the API's list of attestations, and a stored bundle. Asserts that each address in an accepted list is an https one in the domain where GitHub stores them, that an accepted bundle holds a build provenance and an entry in the transparency log, and that no error holds a character that breaks a line. |
 | `github_archive` | `fetch::github::extract_member` | The pick of one program out of a release's tar: paths, entry types, PAX records and cut-off archives. Asserts that the program's name is one plain file name, that its path is the one asked for, if any, and that no error holds a character that breaks a line. For an input with no PAX record, no sparse or raw entry type and at most 1024 bytes cut off, it also asserts that the program's bytes are those of the one regular file at that path. Structured input. |
 | `go_build_info` | `fetch::parse_build_info` | The reader of `go version -m` output for a program that `pack go` built: the Go version, the package path, the main module with its version and hash, and the dependencies. Asserts that each value equals the field of the line it comes from: the last `path` line, the last `mod` line, and every `dep` line in order. |
 | `bearer_realm` | `registry::bearer_in`, `registry::extract_challenge_param` | The read of a `WWW-Authenticate` line for the Bearer realm that a login asks for a token. Compares it with http-auth, the parser oci-client uses: where oci-client finds a Bearer challenge with a realm, scratchsmith must find a Bearer challenge with the same realm and service. On a miss, a password login goes to the registry as Basic auth, with no token exchange. Through 2.7.0, oci-client sent it to that realm with no https check. |
@@ -147,6 +148,7 @@ A target whose entry point parses a concrete format starts from a seed corpus. T
   tag with a slash, and a file with a signer.
 - `github_release`: a release with the file that the target asks for, and one without it.
 - `github_bundle`: a signature of a file, an attestation, and a bundle of cosign's older form.
+- `github_attestations`: a list with one address, the JSON of a bundle, and a statement.
 - `go_build_info`: the output for a tagged module with a hash and dependencies, and for a
   program built from a checkout.
 - `bearer_realm`: a registry's Bearer challenge, a Basic challenge before a Bearer one in one
@@ -196,6 +198,7 @@ cargo +nightly fuzz run source_spec -- -max_total_time=60
 cargo +nightly fuzz run github_spec -- -max_total_time=60
 cargo +nightly fuzz run github_release -- -max_total_time=60
 cargo +nightly fuzz run github_bundle -- -max_total_time=60
+cargo +nightly fuzz run github_attestations -- -max_total_time=60
 cargo +nightly fuzz run go_build_info -- -max_total_time=60
 cd ..
 cargo llvm-cov --test fuzz_corpus_replay -- --ignored

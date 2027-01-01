@@ -1,11 +1,14 @@
 //! `pack github <owner>/<repo>@<tag>`: download one file of a GitHub release, prove its SHA-256
 //! against the hash the user gave, and take the program out of it. The hash is compared before
 //! anything reads the file's content. The spec, the release's JSON and the archive are untrusted
-//! input, so each has a fuzz target. With a signer named, cosign checks the file too, in `signature`.
+//! input, so each has a fuzz target. With a signer named, cosign checks the file too, in `signature`,
+//! by a file of the release or by GitHub's attestation, which `attestation` gets.
 
+mod attestation;
 mod pattern;
 mod signature;
 
+pub use attestation::{parse_attestations, provenance_bundle};
 pub use signature::{require_file_signature, Signer};
 
 use super::{is_safe_name, size_of, Ecosystem, Fetched, PackedSource, SourceReport, IMAGE_BIN_DIR};
@@ -16,6 +19,7 @@ use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, LOCATION};
 use reqwest::{Response, StatusCode, Url};
 use serde::Deserialize;
 use sha2::Digest;
+use signature::By;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -128,6 +132,7 @@ pub struct Options {
     pub certificate_identity_regexp: Option<String>,
     pub certificate_oidc_issuer: Option<String>,
     pub bundle: Option<String>,
+    pub attestation: bool,
 }
 
 impl Options {
@@ -141,6 +146,11 @@ impl Options {
         if self.certificate_identity.is_some() || self.certificate_identity_regexp.is_some() {
             base.certificate_identity = None;
             base.certificate_identity_regexp = None;
+        }
+        // Two proofs of the signer, so either flag replaces both keys too.
+        if self.bundle.is_some() || self.attestation {
+            base.bundle = None;
+            base.attestation = false;
         }
         // A file that is no archive has no member, and no flag can clear the key.
         if self.asset.as_deref().is_some_and(|a| !is_archive(a)) {
@@ -158,6 +168,7 @@ impl Options {
                 .certificate_oidc_issuer
                 .or(base.certificate_oidc_issuer),
             bundle: self.bundle.or(base.bundle),
+            attestation: self.attestation || base.attestation,
         }
     }
 }
@@ -303,6 +314,8 @@ fn is_archive(asset: &str) -> bool {
 #[derive(Debug, Deserialize)]
 pub struct Release {
     pub tag_name: String,
+    /// Its page, `https://github.com/<owner>/<repo>/releases/...`.
+    pub html_url: Option<String>,
     pub assets: Vec<Asset>,
 }
 
@@ -331,6 +344,24 @@ pub fn parse_release(json: &[u8]) -> Result<Release> {
 }
 
 impl Release {
+    // The repository's name as GitHub writes it. GitHub ignores the case of the name in a request, and
+    // cosign does not when it compares the name in a certificate.
+    fn repository(&self, spec: &ReleaseSpec) -> Result<String> {
+        let given = format!("{}/{}", spec.owner, spec.repo);
+        self.html_url
+            .as_deref()
+            .and_then(|url| url.strip_prefix("https://github.com/"))
+            .and_then(|path| path.split_once("/releases/"))
+            .map(|(name, _)| name.to_string())
+            .filter(|name| name.eq_ignore_ascii_case(&given))
+            .with_context(|| {
+                format!(
+                    "GitHub's description of the release does not say that it is in {given}, so its \
+                     attestations were not read"
+                )
+            })
+    }
+
     /// The file named exactly `name`.
     ///
     /// # Errors
@@ -388,17 +419,21 @@ struct Server {
     api: Url,
     /// Whether the API may send the download on to this address.
     may_follow: fn(&Url) -> bool,
+    /// Whether the API may name this address for an attestation.
+    may_read_bundle: fn(&Url) -> bool,
     /// The most a release's JSON may hold. The 683 files of the release 20250918 of
     /// astral-sh/python-build-standalone take more than 1 MB.
     release_max: u64,
     /// The most a release file may hold.
     asset_max: u64,
-    /// The most a signature bundle may hold.
+    /// The most a signature bundle, a stored attestation or the list of attestations may hold.
     bundle_max: u64,
     /// The most an archive may unpack to.
     unpacked_max: u64,
     /// How long all requests together may take.
     limit: Duration,
+    /// How long cosign may check the attestations, all together.
+    check_limit: Duration,
 }
 
 impl Server {
@@ -406,11 +441,13 @@ impl Server {
         Self {
             api: Url::parse("https://api.github.com").expect("a constant address"),
             may_follow: is_asset_host,
+            may_read_bundle: attestation::is_bundle_host,
             release_max: 16_000_000,
             asset_max: 500_000_000,
             bundle_max: 1_000_000,
             unpacked_max: 2_000_000_000,
             limit: Duration::from_mins(30),
+            check_limit: Duration::from_mins(10),
         }
     }
 }
@@ -418,13 +455,15 @@ impl Server {
 // GitHub sends a download on to a host of this domain, such as `release-assets.`. The rule is the
 // domain, so another host name in it still works.
 fn is_asset_host(url: &Url) -> bool {
+    is_https_in(url, ".githubusercontent.com")
+}
+
+fn is_https_in(url: &Url, domain: &str) -> bool {
     url.scheme() == "https"
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-        && url
-            .host_str()
-            .is_some_and(|host| host.ends_with(".githubusercontent.com"))
+        && url.host_str().is_some_and(|host| host.ends_with(domain))
 }
 
 /// Download the release file that `request` names, check its hash, and take the program out of it.
@@ -485,7 +524,7 @@ fn fetch_from(
             crate::stderr::line(format_args!("warning: {warning}"));
         }
     }
-    let (digest, bundle) = downloaded?;
+    let (digest, proof) = downloaded?;
     if digest != request.sha256 {
         bail!(
             "the SHA-256 of {} is {digest}, not the {} you gave. The file was not opened. Check \
@@ -498,10 +537,10 @@ fn fetch_from(
     let mut verified = vec!["user-sha256".to_string()];
     let signer = match &request.signature {
         Some(check) => {
-            let bundle = bundle.context("the signature bundle was not downloaded")?;
-            let signer = check.run(asset, &mut file, &bundle)?;
-            verified.push("cosign-identity".to_string());
-            Some(signer)
+            let proof = proof.context("the proof of the signer was not downloaded")?;
+            let verified_by = proof.check(server, check, asset, &digest, &mut file)?;
+            verified.push(verified_by.to_string());
+            Some(check.signer.clone())
         }
         None => None,
     };
@@ -616,7 +655,38 @@ fn client() -> Result<reqwest::Client> {
     Ok(client)
 }
 
-// Write the release file to `out`, and return its SHA-256 and the signature bundle, if one is asked
+// What shows who signed the file, before cosign checked it.
+enum Proof {
+    /// The release's signature bundle: its name and its content.
+    Bundle(String, Vec<u8>),
+    Attestations(attestation::Attestations),
+}
+
+impl Proof {
+    // Have cosign check it for the release file `asset`, with its content and its SHA-256. The result is
+    // the report's name for the check.
+    fn check(
+        &self,
+        server: &Server,
+        check: &signature::Check,
+        asset: &str,
+        digest: &str,
+        file: &mut File,
+    ) -> Result<&'static str> {
+        match self {
+            Self::Bundle(name, bundle) => {
+                check.run(asset, file, name, bundle)?;
+                Ok("cosign-identity")
+            }
+            Self::Attestations(found) => {
+                check.run_attestations(asset, digest, found, server.check_limit)?;
+                Ok("github-attestation")
+            }
+        }
+    }
+}
+
+// Write the release file to `out`, and return its SHA-256 and the proof of its signer, if one is asked
 // for.
 async fn download(
     server: &Server,
@@ -624,10 +694,10 @@ async fn download(
     request: &Request,
     token: Option<&HeaderValue>,
     out: &mut File,
-) -> Result<(String, Option<Vec<u8>>)> {
+) -> Result<(String, Option<Proof>)> {
     let spec = &request.spec;
     let url = release_url(&server.api, spec);
-    let json = get(client, url, "application/vnd.github+json", token).await?;
+    let json = get(client, url, "application/vnd.github+json", token, None).await?;
     if json.status().is_redirection() {
         bail!(
             "the repository {}/{} has moved. Pass the name it has now",
@@ -654,16 +724,20 @@ async fn download(
     let asset = release.asset(&request.asset)?;
     let what = format!("the release file {}", quoted(&request.asset));
     check_size(asset.size, server.asset_max, &what)?;
-    // First, so that a release with no good bundle fails before the larger download.
-    let bundle = match &request.signature {
-        Some(check) => {
-            let asset = release.asset(&check.bundle)?;
-            let what = format!("the signature bundle {}", quoted(&check.bundle));
+    // First, so that a file with no usable proof fails before the larger download.
+    let proof = match request.signature.as_ref().map(|check| &check.by) {
+        Some(By::Bundle(name)) => {
+            let asset = release.asset(name)?;
+            let what = format!("the signature bundle {}", quoted(name));
             let response = open(server, client, spec, asset, &what, token).await?;
             let mut body = Vec::new();
             save(response, &mut body, server.bundle_max, &what).await?;
             require_file_signature(&body).with_context(|| format!("reading {what}"))?;
-            Some(body)
+            Some(Proof::Bundle(name.clone(), body))
+        }
+        Some(By::Attestation) => {
+            let found = attestation::find(server, client, request, &release, token).await?;
+            Some(Proof::Attestations(found))
         }
         None => None,
     };
@@ -674,7 +748,7 @@ async fn download(
         hash: sha2::Sha256::new(),
     };
     save(response, &mut hashed, server.asset_max, &what).await?;
-    Ok((crate::image::hex(hashed.hash.finalize()), bundle))
+    Ok((crate::image::hex(hashed.hash.finalize()), proof))
 }
 
 // Ask for one file of a release, `what` in an error.
@@ -693,7 +767,7 @@ async fn open(
         .extend(["repos", &spec.owner, &spec.repo, "releases", "assets"])
         .push(&asset.id.to_string());
     let binary = "application/octet-stream";
-    let mut response = get(client, url.clone(), binary, token).await?;
+    let mut response = get(client, url.clone(), binary, token, None).await?;
     let mut asked = Asked::Api {
         with_token: token.is_some(),
     };
@@ -713,7 +787,7 @@ async fn open(
             );
         }
         // The address carries its own signature, and the token is for the API only.
-        response = get(client, to, binary, None).await?;
+        response = get(client, to, binary, None, None).await?;
         asked = Asked::Files;
         if response.status().is_redirection() {
             bail!("the server of {what} sent it on again, which scratchsmith does not follow");
@@ -744,11 +818,15 @@ async fn get(
     url: Url,
     accept: &'static str,
     token: Option<&HeaderValue>,
+    api_version: Option<&'static str>,
 ) -> Result<Response> {
     let host = url.host_str().unwrap_or_default().to_string();
     let mut request = client.get(url).header(ACCEPT, accept);
     if let Some(token) = token {
         request = request.header(AUTHORIZATION, token);
+    }
+    if let Some(version) = api_version {
+        request = request.header("x-github-api-version", version);
     }
     request
         .send()

@@ -39,7 +39,8 @@ fn refusals_exit_2_before_any_request() {
     let issuer = ["--asset-certificate-oidc-issuer", "https://i.example"];
     let bundle = ["--asset-bundle", "tool.sigstore.json"];
     let pattern = |pattern| ["--asset-certificate-identity-regexp", pattern];
-    let cases: [(&[&[&str]], &str); 26] = [
+    let attestation = ["--asset-attestation"];
+    let cases: [(&[&[&str]], &str); 31] = [
         (&[&github], "--asset <NAME>"),
         (&[&github, &hash], "--asset <NAME>"),
         (&[&github, &tool], "--sha256 <HEX>"),
@@ -88,7 +89,28 @@ fn refusals_exit_2_before_any_request() {
         ),
         (
             &[&github, &tool, &hash, &signer, &issuer],
-            "also needs the name of the release file that holds the signature. Pass --asset-bundle",
+            "also needs the name of the release file that holds the signature, or \
+             --asset-attestation for the file's attestation on GitHub. Pass --asset-bundle",
+        ),
+        (
+            &[&github, &tool, &hash, &signer, &bundle, &attestation],
+            "--asset-attestation and --asset-bundle both name the proof of the signer. Keep one",
+        ),
+        (
+            &[&github, &tool, &hash, &attestation],
+            "the check of the release file's attestation also needs the signer's identity",
+        ),
+        (
+            &[&github, &tool, &hash, &pattern("me@"), &attestation],
+            "the pattern me@ does not start with ^",
+        ),
+        (
+            &[&["go", "a.com/b@v1.0.0"], &attestation],
+            "this is pack go. Drop them",
+        ),
+        (
+            &[&["./app"], &attestation],
+            "is a file to pack, not a source",
         ),
         (
             &[&github, &tool, &hash, &signer, &bundle],
@@ -297,7 +319,11 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
     let connects = "connecting to api.github.com";
     let signer =
         "asset-certificate-identity-regexp = \"^me@\"\nasset-certificate-oidc-issuer = \"i\"\n";
-    let cases: [(String, &[&str], i32, &str); 19] = [
+    let attested = format!(
+        "{pinned}asset-certificate-identity-regexp = \"^https://github\"\nasset-attestation = true\n"
+    );
+    let no_cosign = "needs cosign, so nothing was downloaded: cosign not found";
+    let cases: [(String, &[&str], i32, &str); 23] = [
         (pinned.clone(), &[], 1, connects),
         (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
         (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
@@ -374,6 +400,26 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
             &[],
             2,
             "are for `github`",
+        ),
+        (
+            format!("{go}asset-attestation = true\n"),
+            &[],
+            2,
+            "are for `github`",
+        ),
+        // The issuer has a default only with an attestation, and either flag replaces both keys.
+        (attested.clone(), &[], 1, no_cosign),
+        (
+            attested,
+            &["--asset-bundle", "b"],
+            2,
+            "Pass --asset-certificate-oidc-issuer",
+        ),
+        (
+            format!("{pinned}{signer}asset-bundle = \"t.json\"\n"),
+            &["--asset-attestation"],
+            1,
+            no_cosign,
         ),
     ];
     for (body, args, code, says) in cases {
@@ -489,4 +535,88 @@ fn a_ca_file_that_cannot_be_read_is_not_replaced_by_the_bundled_roots() {
     let stderr = stderr(&out);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("SSL_CERT_FILE is set, so"), "{stderr}");
+}
+
+// The attestation of scratchsmith 2.10.0 as GitHub stores it, and the public roots of Sigstore, so the
+// real cosign checks it with no network.
+#[test]
+fn cosign_takes_an_attestation_only_for_its_file_repository_and_signer() {
+    use common::{rerun, skip_required};
+    use scratchsmith::supplychain::{cosign_verify_blob_attestation, CertificateIdentity};
+    const CHILD: &str = "SCRATCHSMITH_TEST_REAL_ATTESTATION";
+    const DIGEST: &str = "e902315b3c60e74b98b63a378a6d6b89a026ed4bfd754a22feccbddc666e1b58";
+    const REPOSITORY: &str = "schubydoo/scratchsmith";
+    const IDENTITY: &str = "https://github.com/schubydoo/scratchsmith/.github/workflows/\
+                            release-binaries.yml@refs/heads/main";
+    const ISSUER: &str = "https://token.actions.githubusercontent.com";
+    let help = Command::new("cosign")
+        .args(["verify-blob-attestation", "--help"])
+        .output()
+        .map_or_else(|_| Vec::new(), |out| out.stdout);
+    if !String::from_utf8_lossy(&help).contains("--digest=") {
+        skip_required("no cosign that takes the digest of a file");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        let root = tmp.path().join("root.json");
+        std::fs::write(
+            &root,
+            include_bytes!("github_attestation/trusted_root.json"),
+        )
+        .unwrap();
+        rerun(
+            "cosign_takes_an_attestation_only_for_its_file_repository_and_signer",
+            [
+                (CHILD, "1".into()),
+                ("COSIGN_TRUSTED_ROOT", root.into_os_string()),
+                // With it, cosign takes an attestation of any other file.
+                ("COSIGN_CHECK_CLAIMS", "false".into()),
+                ("HTTPS_PROXY", "http://127.0.0.1:1".into()),
+            ],
+        )
+        .unwrap();
+        return;
+    }
+    let stored = include_bytes!("github_attestation/bundle.json");
+    let packed = snap::raw::Encoder::new().compress_vec(stored).unwrap();
+    let bundle = tmp.path().join("bundle.json");
+    let json = scratchsmith::fetch::github::provenance_bundle(&packed).unwrap();
+    std::fs::write(&bundle, json).unwrap();
+    let check = |digest: &str, repository: &str, identity: &str, issuer: &str| {
+        cosign_verify_blob_attestation(
+            digest,
+            &bundle,
+            "https://slsa.dev/provenance/v1",
+            repository,
+            &CertificateIdentity::Exact(identity.into()),
+            issuer,
+            std::time::Duration::from_mins(1),
+        )
+        .map_err(|e| format!("{e:#}"))
+    };
+    check(DIGEST, REPOSITORY, IDENTITY, ISSUER).unwrap();
+    let other = IDENTITY.replace("/main", "/other");
+    for (digest, repository, identity, issuer, says) in [
+        (HASH, REPOSITORY, IDENTITY, ISSUER, "digest"),
+        (
+            DIGEST,
+            "evil/scratchsmith",
+            IDENTITY,
+            ISSUER,
+            "evil/scratchsmith",
+        ),
+        (DIGEST, REPOSITORY, &*other, ISSUER, "refs/heads/other"),
+        (
+            DIGEST,
+            REPOSITORY,
+            IDENTITY,
+            "https://i.example",
+            "https://i.example",
+        ),
+    ] {
+        let err = check(digest, repository, identity, issuer).unwrap_err();
+        assert!(err.starts_with("cosign failed:"), "{err}");
+        assert!(err.contains(says), "{says}: {err}");
+    }
 }
