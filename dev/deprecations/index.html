@@ -1911,6 +1911,11 @@ unless the row names another code.</p>
 <tbody>
 <tr>
 <td>2.11.0</td>
+<td>On Linux 7.4 or later, <a href="../pack-go/#what-the-kernel-adds"><code>pack go --cgo-confine</code></a> and <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> also stop namespaces. A build now fails if its compiler needs one, such as a wrapper that runs <code>unshare</code>. The package lookup fails if your <code>rpm</code> or <code>dpkg-query</code> is a script that needs one</td>
+<td>Set <code>CC</code> to the compiler itself. Leave <code>--cgo-confine</code> out only for code that you trust. For such a script, use <code>--packages-confine off</code></td>
+</tr>
+<tr>
+<td>2.11.0</td>
 <td><code>lint</code> reports PIE for <a href="../check-image/#check-the-hardening-of-a-binary">a program of an older linker</a>, so <code>--fail-on no-pie</code> can pass where it failed. For a <a href="../check-image/#a-static-program">static program</a>, the text report shows <code>unknown</code> for the canary and fortify, and <code>fortify_detectable</code> is <code>false</code>. The gates <code>no-canary</code> and <code>no-fortify</code> still fail it, unless it has such a symbol itself</td>
 <td>In a script that reads <code>canary</code> or <code>fortify</code>, check <code>canary_detectable</code> (new) and <code>fortify_detectable</code> first</td>
 </tr>

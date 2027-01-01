@@ -1365,11 +1365,16 @@ says whether cgo was on.</p>
 <td>7.2</td>
 <td>Use UDP</td>
 </tr>
+<tr>
+<td>12 (from 2.11)</td>
+<td>7.4</td>
+<td>Make or join a namespace, such as a user namespace, also as root</td>
+</tr>
 </tbody>
 </table>
 <p>The processes of the build can still send signals to each other. A build fails if its compiler
-needs something that your kernel stops. One example is a wrapper with a server on the host. Set
-<code>CC</code> to the compiler itself.</p>
+needs something that your kernel stops. Examples are a wrapper with a server on the host, and one
+that starts the compiler in a namespace, as <code>unshare</code> does. Set <code>CC</code> to the compiler itself.</p>
 </li>
 <li>
 <p><a id="a-compiler-outside-the-system-folders"></a><strong>A compiler outside the system folders.</strong>
@@ -1395,8 +1400,8 @@ below the folder.</p>
 <li>accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix</li>
 <li>use Multipath TCP</li>
 <li>on a kernel without the rule in <a href="#what-the-kernel-adds">the table above</a>, send signals to your
-  other processes, use UDP and Unix sockets, and act outside the confinement through a socket
-  such as Docker's</li>
+  other processes, use UDP and Unix sockets, make or join a namespace, and act outside the
+  confinement through a socket such as Docker's</li>
 </ul>
 <p>A later minor release can stop more of these (see
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>). The

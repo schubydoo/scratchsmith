@@ -1425,7 +1425,7 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
 <li>The limit is not possible if <code>LD_PRELOAD</code> is set, as under <code>fakeroot</code> or <code>faketime</code>, because that library
   can need more.</li>
 <li>If your <code>rpm</code> or <code>dpkg-query</code> is a script, it can fail under the limit, for example if it uses <code>sudo</code>,
-  mounts something or writes a log. Then use <code>--packages-confine off</code>.</li>
+  mounts something, makes a namespace or writes a log. Then use <code>--packages-confine off</code>.</li>
 </ul>
 <h3 id="a-root-from-a-distro-image">A root from a distro image<a class="headerlink" href="#a-root-from-a-distro-image" title="Permanent link">&para;</a></h3>
 <p>A distro's container image makes a good root: you can pin it by digest, and it holds the
