@@ -1,6 +1,6 @@
 //! `--verbose`: one stderr line for each resolver and stager decision and each blob check of a
 //! push, one for a stored registry login that is not used, one for each refused registry token
-//! that was replaced, and one for the variables that a confined cgo build does not get as the
+//! that was replaced, and one for the variables that a confined Go build does not get as the
 //! user set them.
 //! Off by default, so a run without the flag prints exactly what it printed before (TASK-011).
 //!

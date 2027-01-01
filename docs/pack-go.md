@@ -70,11 +70,21 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   `--add-binary` library, the pack stages no NSS module, since a static program links no libc, and
   prints a warning that says so. That warning is expected. The image still gets `/etc/passwd` and `/etc/group`.
 - **Code you trust.** Every `pack go` build runs the Go tools as you on files that the authors of
-  the module and its dependencies wrote, and only [`--cgo --cgo-confine`](#build-with-cgo) limits
-  what they can read. So with cgo off too, an assembly file in a module can `#include` any text file
-  that you can read. The build log can then show parts of that file, such as the first word of a line.
-  Values that fit the assembler's syntax, such as a number or a quoted string, can also end up in
-  the program, and so in the image, with no message.
+  the module and its dependencies wrote, and only [`--cgo-confine`](#confine-the-build) limits
+  what they can read. Without it, also with cgo off, an assembly file in a module can `#include` any
+  text file that you can read. The build log can then show parts of that file, such as the first word
+  of a line. Values that fit the assembler's syntax, such as a number or a quoted string, can also end
+  up in the program, and so in the image, with no message.
+- **Confine the build.** From 2.11, `--cgo-confine` also works without `--cgo`, and cgo then stays off:
+
+    ```sh
+    scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --cgo-confine
+    ```
+
+    The build then fails at an `#include` of a file outside
+    [the folders that it can read](#confine-the-build). It compiles everything again, so it takes longer
+    than with a warm build cache. The text report says `confined build, cgo off`. If the program needs
+    cgo, add `--cgo`: some packages, such as SQLite drivers, fail only when the program runs.
 - **The checksum database.** Go checks each module against a public checksum database, which
   records the hash of each module version. `GOSUMDB` names that database, and the default is
   `sum.golang.org`. Go skips the check in these cases:
@@ -101,9 +111,12 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   `source` object, and `timings.fetch_ms` counts the build.
 - **Not with `--watch`.** A program from a source has no file to watch, so `--watch`
   with `pack go` or `[fetch]` exits `2`.
-- **Not with hooks yet.** A [hook](ci.md#run-your-own-steps-before-and-after-a-pack) could change
-  the program after its source was checked, so a `[hooks]` table that lists a command exits
-  `2` with `pack go` or `[fetch]` until you pass `--no-hooks` or set `enabled = false`.
+- **Only `post-pack` hooks.** A `post-pack` [hook](ci.md#run-your-own-steps-before-and-after-a-pack)
+  runs after the image is delivered. A `pre-pack` hook could change the program after its source
+  was checked, so a `[hooks]` table that lists one exits `2` with `pack go` or `[fetch]`, before the
+  build. Use a configuration file without `pre-pack`, or turn off all hooks with `--no-hooks`.
+  Do not run the built program in a hook:
+  [someone else may have written it](ci.md#the-variables-that-a-hook-gets).
 
 The `[fetch]` table of `scratchsmith.toml` can name the same build, with `ecosystem = "go"`,
 `source`, `cgo`, `cgo-confine` and `cgo-confine-read` (see [Configuration](configuration.md)). A path, `pack go`
@@ -208,8 +221,9 @@ through Go's own resolver.
   lint or the SBOM shows it. So use `--cgo` only for a module whose code and dependencies you
   would run as you, or run the pack in an account or container that holds no secrets. There,
   write the image with `--oci-archive` and push it from where your registry login lives. A build
-  with cgo off compiles no C code, but [it is not confined either](#fetch-and-pack-a-go-module).
-- **Confine the build.** With `--cgo-confine` too, the kernel's Landlock limits the build:
+  with cgo off compiles no C code, but [it can read your files too](#fetch-and-pack-a-go-module).
+- <a id="confine-the-build"></a>**Confine the build.** With `--cgo-confine`, the kernel's Landlock
+  limits the build, with `--cgo` or (from 2.11) without it:
     - It reads only `/usr`, `/bin`, `/lib`, `/lib64`, the loader's library settings in `/etc`,
       clang's settings in `/etc/clang` or a versioned folder such as `/etc/clang23`, the Go root, the
       module cache, Go's checksum database files,
@@ -223,8 +237,8 @@ through Go's own resolver.
     - It gets only a part of your environment, so no token such as `GITHUB_TOKEN`. See
       [the lists below](#the-environment-of-a-confined-build).
 
-    It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
-    cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
+    It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. Up to
+    2.10, it exits `2` with cgo off. A compiler, header or library elsewhere, as with Nix, Homebrew or
     conda, fails the build. You can [let it read the folder](#a-compiler-outside-the-system-folders),
     but a wrapper can still fail for lack of
     [an environment variable](#the-environment-of-a-confined-build).
@@ -268,8 +282,9 @@ through Go's own resolver.
     a secret below home, another user's home, or a second path to your home or a host root mounted
     below the folder.
 
-- **What the confinement does not stop.** The C code can still copy what the build reads, such
-  as a private module in your module cache. If code gets past the compiler flags that Go allows
+- **What the confinement does not stop.** The build can still read the system's folders such as `/usr`,
+  the module cache, the Go root and each `--cgo-confine-read` folder. C code can copy a file from there into the image, such as
+  one of a private module in your module cache, and with cgo off an assembly file can `#include` it. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:
     - read the environment variables that the build gets, and see that a file exists
     - change a file's metadata, such as its permissions and times
@@ -354,9 +369,10 @@ move the program.
 
 The labels and the image name work as with `pack go`, with the repository and tag as source and
 version. `latest` exits `2`, because it names no exact release. `--watch`, and a `[hooks]` table that
-lists a command, are refused in the same way.
+lists a `pre-pack` command, are refused in the same way. `post-pack` hooks run.
 
-Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
+Set `GITHUB_TOKEN` for a private repository or a higher rate limit. scratchsmith sends it only to `api.github.com`.
+A `post-pack` hook gets it too, with the rest of your environment.
 If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
 The limits are 500 MB for the file, 1 MB for [its signature file](#check-who-signed-the-file), 2 GB

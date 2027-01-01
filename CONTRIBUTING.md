@@ -447,7 +447,8 @@ reviewed major change. Each check has gaps, and the maintainer reviews those by 
   cases. Review such changes by hand.
 - **Hook environment**: `hook_variable_names_are_stable` pins the two names, and
   `hooks_run_around_the_pack_and_keep_stdout_the_report` in `tests/hooks.rs` checks what each
-  holds.
+  holds. For a program from a source, the `a_post_pack_hook_gets_*` tests in `tests/pack_go.rs` and
+  `tests/pack_github.rs` do.
 - **GitHub Action**: the `usage diff (CLI contract)` CI job also runs
   `scripts/check_action_contract.py`. It compares `action.yml` with `tests/action.released.yml`,
   the `action.yml` of the last release. It fails on a removed or renamed input or output, a changed

@@ -9,7 +9,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-/// The absolute path of the binary to pack, set for both stages.
+/// The absolute path of the binary to pack, set for both stages. With a program from a source it is
+/// in a temporary folder that goes when the pack ends.
 pub const BINARY_ENV: &str = "SCRATCHSMITH_BINARY";
 /// A file holding the pack report as JSON, set for post-pack only.
 pub const REPORT_ENV: &str = "SCRATCHSMITH_REPORT";
