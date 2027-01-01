@@ -179,6 +179,10 @@ pub struct Fetch {
     /// The issuer of the signer's certificate (`--asset-certificate-oidc-issuer`). `github` only.
     #[serde(rename = "asset-certificate-oidc-issuer")]
     pub asset_certificate_oidc_issuer: Option<String>,
+    /// The GitHub repository whose workflow run made the signature in `asset-bundle`
+    /// (`--asset-certificate-github-workflow-repository`). `github` only.
+    #[serde(rename = "asset-certificate-github-workflow-repository")]
+    pub asset_certificate_github_workflow_repository: Option<String>,
     /// The release file that holds the signature (`--asset-bundle`). `github` only.
     #[serde(rename = "asset-bundle")]
     pub asset_bundle: Option<String>,

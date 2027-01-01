@@ -171,7 +171,9 @@ fn replay_github_spec() {
         let pattern = parts.next().filter(|pattern| !pattern.is_empty());
         let bundle = parts.next().unwrap_or("tool.sigstore.json");
         let version = parts.next().unwrap_or_default();
+        let repository = parts.next().filter(|_| pattern.is_some());
         let options = Options {
+            certificate_github_workflow_repository: repository.map(Into::into),
             asset: Some(asset.into()),
             member: member.map(Into::into),
             sha256: Some(sha256.map_or_else(|| "0".repeat(64), Into::into)),

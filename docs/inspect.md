@@ -145,6 +145,8 @@ The command then prints one line on standard error for each decision, each start
   because the registry asks for no login
 - for `pack --push`, `index` and `verify`: that the registry refused a token, and scratchsmith got a
   new one
+- for `pack github --asset-bundle`: why cosign did not confirm
+  [the repository of the signature](pack-go.md#the-repository-of-a-signature)
 - for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
   with another value
 

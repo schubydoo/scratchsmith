@@ -33,6 +33,7 @@
   --asset  value=true  multiple=false  required=false
   --asset-attestation  value=false  multiple=false  required=false
   --asset-bundle  value=true  multiple=false  required=false
+  --asset-certificate-github-workflow-repository  value=true  multiple=false  required=false
   --asset-certificate-identity  value=true  multiple=false  required=false
   --asset-certificate-identity-regexp  value=true  multiple=false  required=false
   --asset-certificate-oidc-issuer  value=true  multiple=false  required=false
