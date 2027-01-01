@@ -1,0 +1,1982 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+      
+      
+        <meta name="author" content="schubydoo">
+      
+      
+        <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/2.10/ci/">
+      
+      
+        <link rel="prev" href="../inspect/">
+      
+      
+        <link rel="next" href="../github-action/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+  
+    
+      
+        <title>CI and automation - Scratchsmith</title>
+      
+    
+  
+
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  
+    
+  
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Scratchsmith">
+  <meta property="og:title" content="CI and automation - Scratchsmith">
+  <meta property="og:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta property="og:image" content="https://schubydoo.github.io/scratchsmith/2.10/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Scratchsmith">
+  <meta property="og:url" content="https://schubydoo.github.io/scratchsmith/2.10/ci/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="CI and automation - Scratchsmith">
+  <meta name="twitter:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta name="twitter:image" content="https://schubydoo.github.io/scratchsmith/2.10/assets/og-card.png">
+  <meta name="twitter:image:alt" content="Scratchsmith">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#ci-and-automation" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're reading docs for an unreleased or older version of Scratchsmith.
+  <a href="../.."><strong>Go to the latest release →</strong></a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL(".."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Scratchsmith" class="md-header__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Scratchsmith
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              CI and automation
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Scratchsmith" class="md-nav__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    Scratchsmith
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Usage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#other-ci-systems-gitlab-ci-jenkins" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other CI systems (GitLab CI, Jenkins)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Other CI systems (GitLab CI, Jenkins)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#gitlab-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        GitLab CI
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="GitLab CI">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#sign-the-image-on-gitlabcom" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign the image on gitlab.com
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#jenkins-and-others" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Jenkins and others
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sign-with-your-own-key" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign with your own key
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-toolbox-image-as-the-job-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The toolbox image as the job image
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pack-again-on-every-change" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack again on every change
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#run-your-own-steps-before-and-after-a-pack" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run your own steps before and after a pack
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run your own steps before and after a pack">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-variables-that-a-hook-gets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The variables that a hook gets
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#workflow-commands-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workflow commands in GitHub Actions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Workflow commands in GitHub Actions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-wait-at-the-end-of-a-run-and-a-lost-last-line" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The wait at the end of a run, and a lost last line
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-archive-on-a-stream-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive on a stream in GitHub Actions
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#run-pack-in-a-container-the-toolbox-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run pack in a container: the :toolbox image
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run pack in a container: the :toolbox image">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#registry-certificates-in-the-from-scratch-release-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Registry certificates in the FROM scratch release image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-it-with-as-few-rights-as-possible" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run it with as few rights as possible
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-action/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GitHub Action
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verifying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verifying releases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison & limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#other-ci-systems-gitlab-ci-jenkins" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other CI systems (GitLab CI, Jenkins)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Other CI systems (GitLab CI, Jenkins)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#gitlab-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        GitLab CI
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="GitLab CI">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#sign-the-image-on-gitlabcom" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign the image on gitlab.com
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#jenkins-and-others" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Jenkins and others
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sign-with-your-own-key" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign with your own key
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-toolbox-image-as-the-job-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The toolbox image as the job image
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pack-again-on-every-change" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack again on every change
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#run-your-own-steps-before-and-after-a-pack" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run your own steps before and after a pack
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run your own steps before and after a pack">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-variables-that-a-hook-gets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The variables that a hook gets
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#workflow-commands-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workflow commands in GitHub Actions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Workflow commands in GitHub Actions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-wait-at-the-end-of-a-run-and-a-lost-last-line" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The wait at the end of a run, and a lost last line
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-archive-on-a-stream-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive on a stream in GitHub Actions
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#run-pack-in-a-container-the-toolbox-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run pack in a container: the :toolbox image
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run pack in a container: the :toolbox image">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#registry-certificates-in-the-from-scratch-release-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Registry certificates in the FROM scratch release image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-it-with-as-few-rights-as-possible" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run it with as few rights as possible
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="ci-and-automation">CI and automation<a class="headerlink" href="#ci-and-automation" title="Permanent link">&para;</a></h1>
+<ul>
+<li>On GitHub, start with the <a href="../github-action/">GitHub Action</a>.</li>
+<li>For GitLab CI, Jenkins and others, see <a href="#other-ci-systems-gitlab-ci-jenkins">Other CI systems</a>.</li>
+<li>To fail a job on a vulnerability, a library or a size, see
+  <a href="../check-image/#security-gates-in-ci">Security gates in CI</a>.</li>
+<li>For a pack after each build on your own machine, see
+  <a href="#pack-again-on-every-change">Pack again on every change</a>.</li>
+</ul>
+<p>Some sections are closed at first. Select the title of a section to open it.</p>
+<h2 id="other-ci-systems-gitlab-ci-jenkins">Other CI systems (GitLab CI, Jenkins)<a class="headerlink" href="#other-ci-systems-gitlab-ci-jenkins" title="Permanent link">&para;</a></h2>
+<p>Scratchsmith is one program, so it can run in a CI job on Linux (amd64 or arm64). The steps are the
+same in each system:</p>
+<ol>
+<li>Pack in the image that built the program, because scratchsmith copies the libraries from there.</li>
+<li>Install a fixed version of scratchsmith. The
+   <a href="https://github.com/schubydoo/scratchsmith/releases">releases page</a> lists the tags.</li>
+<li>Write the registry login to a Docker configuration file.</li>
+<li>Run <code>pack --push</code>. It needs no Docker daemon.</li>
+</ol>
+<h3 id="gitlab-ci">GitLab CI<a class="headerlink" href="#gitlab-ci" title="Permanent link">&para;</a></h3>
+<p>This job builds a program in a Debian image, packs it, and pushes it to the container registry of
+the project. It runs for each tag:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">pack</span><span class="p">:</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">debian:trixie</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">rules</span><span class="p">:</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">if</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">$CI_COMMIT_TAG</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span><span class="nt">variables</span><span class="p">:</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="nt">SCRATCHSMITH_VERSION</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v&lt;ver&gt;</span><span class="w">              </span><span class="c1"># the newest tag on the releases page</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span><span class="nt">before_script</span><span class="p">:</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apt-get update</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">curl -fsSLO "https://raw.githubusercontent.com/schubydoo/scratchsmith/$SCRATCHSMITH_VERSION/install.sh"</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">VERSION="$SCRATCHSMITH_VERSION" BIN_DIR=/usr/local/bin bash install.sh</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">  </span><span class="nt">script</span><span class="p">:</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">make</span><span class="w">                                      </span><span class="c1"># build ./app here</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">export DOCKER_CONFIG="$(mktemp -d)"</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">AUTH="$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')"</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$AUTH" &gt; "$DOCKER_CONFIG/config.json"</span>
+<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scratchsmith pack --push "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" --format json ./app &gt; report.json</span>
+<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="w">  </span><span class="nt">artifacts</span><span class="p">:</span>
+<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="w">    </span><span class="nt">paths</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">report.json</span><span class="p p-Indicator">]</span>
+</code></pre></div>
+<p>GitLab sets the <code>CI_</code> variables. The <code>CI_REGISTRY</code> ones are there only if the container registry is
+on. The commands of this job were tested in a <code>debian:trixie</code> container with a test registry, not on
+a GitLab runner.</p>
+<ul>
+<li>To use your own job image, it needs <code>bash</code>, <code>curl</code>, CA certificates, <code>tar</code>, <code>gzip</code>, <code>sha256sum</code> and
+  <code>base64</code>, <code>ldconfig</code> for a glibc program, and the libraries of your program. GitLab itself needs a
+  shell and <code>grep</code> in it.</li>
+<li><code>--sbom</code> needs <code>syft</code> in the job image, and <code>--scan</code> needs <code>grype</code>.</li>
+<li>If the login file is missing, <code>pack</code> goes on with no login and no warning. If the file cannot be read or is
+  not valid JSON, it warns and goes on. A registry that needs a login then refuses the push with the code <code>401</code>.</li>
+<li>For a registry whose certificate comes from a private CA, set <code>SSL_CERT_FILE</code> to a file with that CA and
+  the public ones. <code>cosign</code> and <code>crane</code> read it too. See <a href="../reference/#registry-connections">Registry connections</a>.</li>
+</ul>
+<h4 id="sign-the-image-on-gitlabcom">Sign the image on gitlab.com<a class="headerlink" href="#sign-the-image-on-gitlabcom" title="Permanent link">&para;</a></h4>
+<p>This section is for gitlab.com. On your own GitLab server, push without <code>--sign</code>, or
+<a href="#sign-with-your-own-key">sign with your own key</a>.</p>
+<p>cosign can sign with a token that GitLab gives to the job, so you need no key. Make three changes
+to the job:</p>
+<ol>
+<li>Add <code>cosign</code> to the <code>apt-get install</code> line. <code>install.sh</code> then also checks the signature of the
+   scratchsmith release. Without cosign, it checks only the SHA-256.</li>
+<li>
+<p>Add the token:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="w">  </span><span class="nt">id_tokens</span><span class="p">:</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">    </span><span class="nt">SIGSTORE_ID_TOKEN</span><span class="p">:</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">      </span><span class="nt">aud</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sigstore</span>
+</code></pre></div>
+</li>
+<li>
+<p>Add <code>--sign</code> to the <code>pack</code> command. The field <code>signed</code> in <code>report.json</code> then holds the image with
+   its digest.</p>
+</li>
+</ol>
+<p>If the signing fails, the tag is already in the registry. To add it only after the signature, replace the
+<code>pack</code> line of the job with these two:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scratchsmith pack --push "$CI_REGISTRY_IMAGE" --push-untagged --sign --format json ./app &gt; report.json</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">crane tag "$(jq -r .signed report.json)" "$CI_COMMIT_TAG"</span>
+</code></pre></div>
+<p>They need <code>jq</code> and <code>crane</code>. <a href="#jenkins-and-others">The Jenkins section</a> has the commands that install both.</p>
+<p>To check the signature, name the project, the CI file and the tag. The machine that checks needs cosign 2.6.3 or
+newer, or for cosign 3, <a href="../verifying/#verifying-releases">3.1.6 or later</a>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>scratchsmith<span class="w"> </span>verify<span class="w"> </span>registry.gitlab.com/you/app@sha256:...<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s1">'https://gitlab.com/you/app//.gitlab-ci.yml@refs/tags/v1.0.0'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://gitlab.com
+</code></pre></div>
+<p>The two slashes before <code>.gitlab-ci.yml</code> are correct.</p>
+<p>The signed job, and the form that adds the tag last, were not tested. The token and the identity come from
+<a href="https://docs.gitlab.com/ci/yaml/signing_examples/">GitLab's page on Sigstore</a>. The
+job must be in the CI file of the project itself: GitLab does not support this for Auto DevOps, a CI file
+from another repository or a child pipeline.</p>
+<h3 id="jenkins-and-others">Jenkins and others<a class="headerlink" href="#jenkins-and-others" title="Permanent link">&para;</a></h3>
+<p>This script does all steps in a shell on Linux. It signs with <a href="#sign-with-your-own-key">your own key</a>, because
+many systems do not give a job the identity token that signing without a key needs. It pushes the image with
+no tag, signs it, and adds the tag last. So a failed signature leaves no tag. The script calls <code>cosign</code>
+itself. <code>--sign</code> with <code>COSIGN_KEY</code> works too, as the next section shows.</p>
+<p>First install the tools, for example in the Dockerfile of your agent image. Debian has no package for <code>crane</code>,
+which adds the tag. As root in <code>debian:trixie</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>apt-get<span class="w"> </span>update
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>apt-get<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>--no-install-recommends<span class="w"> </span>ca-certificates<span class="w"> </span>curl<span class="w"> </span>gcc<span class="w"> </span>libc6-dev<span class="w"> </span>make<span class="w"> </span>jq<span class="w"> </span>cosign
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="nv">CRANE_VERSION</span><span class="o">=</span>vX.Y.Z<span class="w">    </span><span class="c1"># the newest tag on github.com/google/go-containerregistry/releases</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="nv">base</span><span class="o">=</span><span class="s2">"https://github.com/google/go-containerregistry/releases/download/</span><span class="nv">$CRANE_VERSION</span><span class="s2">"</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="nv">file</span><span class="o">=</span>go-containerregistry_Linux_x86_64.tar.gz<span class="w">    </span><span class="c1"># on arm64: go-containerregistry_Linux_arm64.tar.gz</span>
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"</span><span class="nv">$base</span><span class="s2">/</span><span class="nv">$file</span><span class="s2">"</span>
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"</span><span class="nv">$base</span><span class="s2">/checksums.txt"</span>
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>sha256sum<span class="w"> </span>--ignore-missing<span class="w"> </span>--strict<span class="w"> </span>-c<span class="w"> </span>checksums.txt<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>tar<span class="w"> </span>-xzf<span class="w"> </span><span class="s2">"</span><span class="nv">$file</span><span class="s2">"</span><span class="w"> </span>-C<span class="w"> </span>/usr/local/bin<span class="w"> </span>crane
+</code></pre></div>
+<p>Another job image also needs the tools that the <a href="#gitlab-ci">GitLab section</a> lists. Then run the script:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nb">set</span><span class="w"> </span>-eu
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="nb">set</span><span class="w"> </span>+x<span class="w">    </span><span class="c1"># Jenkins prints each command, and some of them hold the login</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="c1"># Set these in the job:</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="c1">#   SCRATCHSMITH_VERSION=v&lt;ver&gt;           the newest tag on the releases page</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="c1">#   REGISTRY=registry.example.com</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="c1">#   IMAGE=registry.example.com/you/app    with no tag</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="c1">#   TAG=v1.0.0</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="c1"># Take these from the credentials store:</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="c1">#   REGISTRY_USER, REGISTRY_PASSWORD, SIGNING_KEY (the path of the key file), COSIGN_PASSWORD</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://raw.githubusercontent.com/schubydoo/scratchsmith/</span><span class="nv">$SCRATCHSMITH_VERSION</span><span class="s2">/install.sh"</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="nv">VERSION</span><span class="o">=</span><span class="s2">"</span><span class="nv">$SCRATCHSMITH_VERSION</span><span class="s2">"</span><span class="w"> </span><span class="nv">BIN_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/bin"</span><span class="w"> </span>bash<span class="w"> </span>install.sh
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="nb">export</span><span class="w"> </span><span class="nv">PATH</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/bin:</span><span class="nv">$PATH</span><span class="s2">"</span>
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>make<span class="w">                                      </span><span class="c1"># build ./app here</span>
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a><span class="nv">DOCKER_CONFIG</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span><span class="s2">"</span>
+<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a><span class="nb">export</span><span class="w"> </span>DOCKER_CONFIG
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a><span class="nb">trap</span><span class="w"> </span><span class="s1">'rm -rf "${DOCKER_CONFIG:?}"'</span><span class="w"> </span>EXIT
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a><span class="nb">trap</span><span class="w"> </span><span class="s1">'exit 1'</span><span class="w"> </span>HUP<span class="w"> </span>INT<span class="w"> </span>TERM<span class="w">    </span><span class="c1"># without this, dash leaves the login behind if the job is aborted</span>
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a><span class="nv">AUTH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span><span class="nb">printf</span><span class="w"> </span><span class="s1">'%s:%s'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY_USER</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY_PASSWORD</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span>-d<span class="w"> </span><span class="s1">'\n'</span><span class="k">)</span><span class="s2">"</span>
+<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a><span class="nb">printf</span><span class="w"> </span><span class="s1">'{"auths":{"%s":{"auth":"%s"}}}'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$REGISTRY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$DOCKER_CONFIG</span><span class="s2">/config.json"</span>
+<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>
+<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--push-untagged<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span>&gt;<span class="w"> </span>report.json
+<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a><span class="nv">image</span><span class="o">=</span><span class="k">$(</span>jq<span class="w"> </span>-r<span class="w"> </span>.pushed<span class="w"> </span>report.json<span class="k">)</span>
+<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>cosign<span class="w"> </span>sign<span class="w"> </span>--yes<span class="w"> </span>--key<span class="w"> </span><span class="s2">"</span><span class="nv">$SIGNING_KEY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$image</span><span class="s2">"</span>
+<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>crane<span class="w"> </span>tag<span class="w"> </span><span class="s2">"</span><span class="nv">$image</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span>
+</code></pre></div>
+<ul>
+<li>
+<p>In Jenkins, save the script as a file, such as <code>ci/pack.sh</code>. Set the first four variables in the job, and
+  give the script the four secrets with <code>withCredentials</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">withCredentials</span><span class="o">([</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="n">usernamePassword</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'registry'</span><span class="o">,</span><span class="w"> </span><span class="nl">usernameVariable:</span><span class="w"> </span><span class="s1">'REGISTRY_USER'</span><span class="o">,</span><span class="w"> </span><span class="nl">passwordVariable:</span><span class="w"> </span><span class="s1">'REGISTRY_PASSWORD'</span><span class="o">),</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="n">file</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'cosign-key'</span><span class="o">,</span><span class="w"> </span><span class="nl">variable:</span><span class="w"> </span><span class="s1">'SIGNING_KEY'</span><span class="o">),</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="n">string</span><span class="o">(</span><span class="nl">credentialsId:</span><span class="w"> </span><span class="s1">'cosign-password'</span><span class="o">,</span><span class="w"> </span><span class="nl">variable:</span><span class="w"> </span><span class="s1">'COSIGN_PASSWORD'</span><span class="o">)</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="o">])</span><span class="w"> </span><span class="o">{</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">  </span><span class="n">sh</span><span class="w"> </span><span class="s1">'sh ci/pack.sh'</span>
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="o">}</span>
+</code></pre></div>
+<p>Your build also sees these secrets. If it runs code that you do not trust, build in an earlier step,
+outside <code>withCredentials</code>, and remove the <code>make</code> line of the script.</p>
+</li>
+<li>
+<p>By default, cosign records the signature in Sigstore's public log.</p>
+</li>
+<li>For Docker Hub, set <code>REGISTRY=https://index.docker.io/v1/</code> and <code>IMAGE=docker.io/you/app</code>. cosign and
+  crane look for the login under that address.</li>
+<li>To push with no signature, replace the last four lines with
+  <code>scratchsmith pack --push "$IMAGE:$TAG" ./app</code>.</li>
+</ul>
+<p>The install commands were tested on amd64. The script was tested in a <code>debian:trixie</code> container with a test
+registry, and with no entry in Sigstore's public log. The values for Docker Hub were tested with a local registry in its place. No
+Jenkins job and no push to Docker Hub was tested.</p>
+<h3 id="sign-with-your-own-key">Sign with your own key<a class="headerlink" href="#sign-with-your-own-key" title="Permanent link">&para;</a></h3>
+<p>If you have no key, make one on your own machine:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>cosign<span class="w"> </span>generate-key-pair
+</code></pre></div>
+<p>It asks for a password and writes two files. <code>cosign.key</code> is the secret key for the job. <code>cosign.pub</code> is for
+everyone who checks the signature.</p>
+<p>Install <code>cosign</code> in the job. Name the key file in <code>COSIGN_KEY</code>, put its password in <code>COSIGN_PASSWORD</code>, and add
+<code>--sign</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nv">COSIGN_KEY</span><span class="o">=</span>cosign.key<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>registry.example.com/you/app:v1.0.0<span class="w"> </span>--sign<span class="w"> </span>./app
+</code></pre></div>
+<p>In GitLab, make a CI/CD variable <code>COSIGN_KEY</code> of the type File, and a masked variable <code>COSIGN_PASSWORD</code>. GitLab
+sets both in the job, so add only <code>--sign</code> to the command, with no <code>COSIGN_KEY=</code>:</p>
+<ul>
+<li>
+<p>Protect both variables, and protect the release tags too. Only protected branches and tags get a protected
+  variable. On any other tag, the job pushes the image, and cosign tries to sign without your key:</p>
+<ul>
+<li>In a job with no <code>id_tokens</code> entry, the signing fails after up to 10 minutes, because cosign waits for a
+  Sigstore login in a browser.</li>
+<li>With an <code>id_tokens</code> entry, the job can pass, but the signature is not from your key.</li>
+</ul>
+</li>
+<li>
+<p>Every command of the job sees both variables. So do not build code that you do not trust in it.</p>
+</li>
+<li>Use scratchsmith v2.7.4 or later. An older <code>install.sh</code> also reads <code>COSIGN_KEY</code> and can refuse a good release.</li>
+</ul>
+<p>With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To
+add it only after the signature, use <code>jq</code> and <a href="#jenkins-and-others"><code>crane</code></a>. In GitLab, leave out
+<code>COSIGN_KEY=cosign.key</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nv">COSIGN_KEY</span><span class="o">=</span>cosign.key<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>registry.example.com/you/app<span class="w"> </span>--push-untagged<span class="w"> </span>--sign<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span>&gt;<span class="w"> </span>report.json
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>crane<span class="w"> </span>tag<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>jq<span class="w"> </span>-r<span class="w"> </span>.signed<span class="w"> </span>report.json<span class="k">)</span><span class="s2">"</span><span class="w"> </span>v1.0.0
+</code></pre></div>
+<p>The GitLab variables and this last form were not tested.</p>
+<p>By default, cosign also records the signature in Sigstore's public log. <a href="../usage/#push-without-a-tag">Push without a
+tag</a> says what the push and the signature add to the repository.</p>
+<p>Check this signature with <code>cosign verify --key cosign.pub</code>. <code>scratchsmith verify</code> does not take a key.
+It checks only a signature that carries an identity.</p>
+<h3 id="the-toolbox-image-as-the-job-image">The toolbox image as the job image<a class="headerlink" href="#the-toolbox-image-as-the-job-image" title="Permanent link">&para;</a></h3>
+<p>The <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a> has the tools that <code>pack</code> uses,
+but not the libraries of your program. So use it for a static program, for one whose libraries the
+toolbox also has, or with <code>--sysroot</code>. Its entrypoint is <code>scratchsmith</code>, and a CI job runs a shell. So clear the entrypoint first. In
+GitLab:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nt">image</span><span class="p">:</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/schubydoo/scratchsmith:&lt;ver&gt;-toolbox</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span><span class="nt">entrypoint</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">""</span><span class="p p-Indicator">]</span>
+</code></pre></div>
+<h2 id="pack-again-on-every-change">Pack again on every change<a class="headerlink" href="#pack-again-on-every-change" title="Permanent link">&para;</a></h2>
+<p>While you develop the program that you pack, <code>--watch</code> packs it again after each build. It
+packs one time, and then packs again each time the binary changes:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--watch<span class="w"> </span>./target/release/app
+</code></pre></div>
+<p>Scratchsmith looks at the binary two times each second. After a change, it waits until the file
+is the same on two looks in a row. That keeps most half-written binaries out. If the linker
+stalls for longer, the pack of the half-written file fails, and the finished file packs next.
+If the binary is gone for five seconds, scratchsmith says so one time and continues to watch.</p>
+<p>A new size or modification time starts a pack. If only the inode or the change time is new, as after
+<code>cp -p</code>, <code>mv</code> or <code>chmod</code>, scratchsmith reads the file and packs it only if its content is new.</p>
+<p>Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith passes the interrupt to a
+running tool or hook, then ends by it. So the exit status is the one your shell gives a process
+that Ctrl-C ended.</p>
+<p>Only the binary is watched. A change to a library or to an <code>--add-file</code> source does not start a
+pack. The next pack that the binary starts picks it up. A change to the configuration file is
+not picked up at all, because scratchsmith reads that file one time. Stop the watch and start it
+again.</p>
+<p>If the first pack fails, the command exits with an error, the same as a pack with no <code>--watch</code>.
+If a later pack fails, scratchsmith prints the error and continues to watch. A build that fails
+halfway does not end the watch.</p>
+<p>If standard output does not take a report, as with a full disk, scratchsmith prints <code>error: writing
+stdout failed:</code> with the reason on standard error and continues to watch. The next pack tries to
+print its report again. Under GitHub Actions, scratchsmith does not print that line while it watches,
+and it drops the reports after the first failed write.</p>
+<p><code>--watch</code> works with the default load and with <code>--oci-archive</code>. It refuses five things:</p>
+<ul>
+<li><code>--push</code>, and a <code>push</code> key from the configuration file unless <code>--oci-archive</code> replaces it. A
+  registry is not the place for an image from every save.</li>
+<li><code>--no-build</code>. That sink writes into one directory, and a second pack into the same directory
+  is an error, because the directory is no longer empty.</li>
+<li><code>--format json</code>. Each pack prints a text report.</li>
+<li>A program from a source (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>). It has no file on the host to
+  watch.</li>
+<li><a href="#run-your-own-steps-before-and-after-a-pack">Hooks</a> from the configuration file, when
+  <code>[hooks]</code> lists a command to run. A hook that writes the binary would start the next pack.
+  Pass <code>--no-hooks</code>, or set <code>enabled = false</code> in <code>[hooks]</code>.</li>
+</ul>
+<p><code>--watch</code> is a command-line flag only. It has no key in the configuration file and no input on
+the GitHub Action.</p>
+<h2 id="run-your-own-steps-before-and-after-a-pack">Run your own steps before and after a pack<a class="headerlink" href="#run-your-own-steps-before-and-after-a-pack" title="Permanent link">&para;</a></h2>
+<p>The <code>[hooks]</code> table of the <a href="../configuration/#hooks">configuration file</a> runs your own
+commands around <code>pack</code>: <code>pre-pack</code> before it, such as a build, and <code>post-pack</code> after it, such
+as a notice or an upload. Each command is a list that starts with the program, run with no
+shell, in the order the list gives:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>
+<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="k">[hooks]</span>
+<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
+<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">]]</span>
+</code></pre></div>
+<p>A config file with hooks makes this host run its commands. Pass <code>--config</code> only for a file you
+trust. In CI, do not pass it a file from a pull request you have not read.</p>
+<ul>
+<li>
+<p><strong>When.</strong> <code>pre-pack</code> runs after every check of the flags and the configuration file, before
+  the pack reads the binary, so a hook can write the binary. A pack refused for its flags or
+  its configuration file runs no hook. Some checks run after <code>pre-pack</code>:</p>
+<ul>
+<li>the checks that read the binary or the <code>--sysroot</code> root, such as a dynamic musl binary
+  with <code>--nss</code>, or <code>--upx --scan-fail-on</code> on a Go program</li>
+<li>the check that the <code>-o</code> directory is empty</li>
+</ul>
+<p>So <code>pre-pack</code> has already run when one of them refuses the pack. The check that the
+<code>--sysroot</code> directory exists comes before <code>pre-pack</code>, so a hook cannot create the root.
+<code>post-pack</code> runs only when the pack succeeded, after every delivery step: the load or push,
+the archive, the signature and the smoke run.</p>
+</li>
+<li>
+<p><strong>Where.</strong> A hook runs in the directory where you run scratchsmith, with scratchsmith's
+  environment and the variables in the <a href="#the-variables-that-a-hook-gets">table below</a>.</p>
+</li>
+<li><strong>Output.</strong> A hook reads no input. Its output goes to standard error, so standard output stays the report,
+  and <code>--format json</code> stays one JSON value.</li>
+<li><strong>Secrets.</strong> Pass a secret to a hook in an environment variable, not in its command. Scratchsmith prints each
+  command on standard error before it runs, so the hook cannot mask it in time.</li>
+<li><strong>In GitHub Actions.</strong> A workflow command in hook output does nothing, except a line that starts with
+  <code>::add-mask::</code> (see <a href="#in-ci">Workflow commands</a>). Scratchsmith writes out its own earlier lines before it
+  starts a hook, and the whole output of the hook before it goes on, however slow the reader is.
+  <code>timeout-secs</code> does not count the first wait. If a hook leaves a process running, send the output of that
+  process to a file. Otherwise it can delay the pack by 5 to 10 seconds after the hook and, if it writes later,
+  <a href="#the-wait-at-the-end-of-a-run-and-a-lost-last-line">once more at the end</a> or before an archive on the same
+  stream.</li>
+<li><strong>Time.</strong> Each command may run for <code>timeout-secs</code> seconds, 600 by default. A command past its
+  limit is killed with every process in its process group. A process that left the group, as with
+  <code>setsid</code>, runs on. A signal to scratchsmith, such as Ctrl-C, acts on a hook as on
+  <a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">any running tool</a>.</li>
+<li><strong>Failures.</strong> A command that fails, cannot start or runs past its limit stops the hooks
+  after it, and the pack exits <code>1</code>. A failed <code>pre-pack</code> hook stops the pack before it starts.
+  After a failed <code>post-pack</code> hook the image is already delivered (or, with <code>--no-build</code>,
+  staged): the report still prints, and the error says where the image went.</li>
+<li><strong>Turning them off.</strong> <code>--no-hooks</code> skips the hooks for one pack. <code>enabled = false</code> in
+  <code>[hooks]</code> turns them off in the file, and in a profile it turns off the base's. The values
+  are still checked: <code>timeout-secs = 0</code> or an empty command exits <code>2</code> even with the hooks off.</li>
+<li><strong>Not yet.</strong> Hooks run only for <code>pack</code>, and in this version not with a program from a
+  source (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>) or with <code>--watch</code>. Each of those fails with exit
+  code <code>2</code> when <code>[hooks]</code> lists a command to run, until you pass <code>--no-hooks</code> or set
+  <code>enabled = false</code>.</li>
+</ul>
+<h3 id="the-variables-that-a-hook-gets">The variables that a hook gets<a class="headerlink" href="#the-variables-that-a-hook-gets" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Set for</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SCRATCHSMITH_BINARY</code></td>
+<td><code>pre-pack</code> and <code>post-pack</code></td>
+<td>The absolute path of the binary to pack.</td>
+</tr>
+<tr>
+<td><code>SCRATCHSMITH_REPORT</code></td>
+<td><code>post-pack</code> only</td>
+<td>The path of a file in <code>$TMPDIR</code> that holds the pack report, as <code>--format json</code> prints it.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>The report file is removed when the <code>post-pack</code> hooks finish, so copy it to keep it. If
+  scratchsmith is killed while a <code>post-pack</code> hook runs, the file stays behind.</li>
+<li>With the text report, the <code>packages</code> field of that file is <code>null</code>, unless <code>--packages</code> or the
+  <code>packages</code> key names <code>report</code>. The text report leaves <code>report</code> out unless you name it.</li>
+<li>A later minor release can add a variable. Its name starts with <code>SCRATCHSMITH_</code>.</li>
+</ul>
+<p><a id="in-ci"></a></p>
+<h2 id="workflow-commands-in-github-actions">Workflow commands in GitHub Actions<a class="headerlink" href="#workflow-commands-in-github-actions" title="Permanent link">&para;</a></h2>
+<p>A workflow command is a line, such as <code>::error::</code>, that the GitHub Actions runner acts on. When
+<code>GITHUB_ACTIONS</code> is <code>true</code>, as on every GitHub Actions runner, scratchsmith rewrites the
+runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow
+commands</a> in
+its output. It also rewrites them in the output of every program it runs, hooks included. Its
+output can hold names from the packed binary and its libraries. Without the rewrite, a line such
+as <code>::error::</code> there acts on the job.</p>
+<p>A <code>::</code> at the start of a line, after any leading whitespace, becomes <code>:\u003a</code>. <code>##[</code> anywhere
+becomes <code>#\u0023[</code>. In <code>--format json</code> the change is inside a string, where it reads back as the
+same text. So a JSON parser sees the same values. An OCI archive at <code>/dev/stdout</code> or
+<code>/dev/stderr</code> is one exception: it goes past the filter, as
+<a href="#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a> explains.</p>
+<p>In a hook's output, on standard output or standard error, a line that starts with
+<code>::add-mask::</code> (in lowercase), after any leading whitespace, passes through unchanged.
+Every other workflow command, such as <code>::group::</code> and <code>::notice::</code>, is rewritten.</p>
+<p>scratchsmith's own output, and that of the other programs it runs, keeps no command,
+<code>::add-mask::</code> included. A mask hides its value inside any text. Without this rule, a name that
+printed <code>::add-mask::sha256:</code> blanks every job output that holds a digest.</p>
+<p>Each line goes out whole, so a hook's line and scratchsmith's never join into one line. A line
+longer than 64 KiB is ended there, but not in a JSON report. The other programs that scratchsmith runs
+can share its standard error, so a message there over 4096 bytes can mix with their output.</p>
+<p>The filter does not stop a <a href="https://github.com/actions/toolkit/blob/main/docs/problem-matchers.md">problem
+matcher</a>, which an earlier step
+such as <code>actions/setup-go</code> can register: it can turn any line of the output into an annotation, so
+check the log before you trust an annotation on a scratchsmith step.</p>
+<p>If the filter cannot start, scratchsmith prints a warning and goes on without it.</p>
+<p>File commands still work: a hook can still write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and
+<code>$GITHUB_STEP_SUMMARY</code>.</p>
+<p>A failed write to standard output fails the step, as <a href="../reference/#when-output-cannot-be-written">When output cannot be
+written</a> explains. With <code>| head</code> or <code>| grep -q</code>, the step fails only
+where <code>pipefail</code> is set, as with <code>shell: bash</code>. A step with no <code>shell:</code> key and no
+<code>defaults.run.shell</code> runs <code>bash -e {0}</code> (or <code>sh -e {0}</code> where there is no bash), which has no
+<code>pipefail</code>.</p>
+<p>A container that a <code>run:</code> step starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code>
+image</a>, does not see the runner's variables, so pass
+<code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code> or a <code>uses: docker://</code> step gets the variable
+from the runner.</p>
+<p>At the end, scratchsmith waits for its workflow-command filter to write the rest of the output, for
+as long as a slow reader takes. So once the output no longer fits in the pipe, a reader that never
+reads holds the run until the step's timeout. When a signal to scratchsmith ends the run,
+<a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">the wait is short</a>.</p>
+<details>
+<summary>
+<h3 id="the-wait-at-the-end-of-a-run-and-a-lost-last-line">The wait at the end of a run, and a lost last line<a class="headerlink" href="#the-wait-at-the-end-of-a-run-and-a-lost-last-line" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A process that scratchsmith started can outlive the run and keep the stream open.
+<a href="../reference/#the-end-of-the-output-under-github-actions">The end of the output under GitHub Actions</a> says
+how long scratchsmith then waits, when text is lost, and what the exit code is. If the process stayed
+silent since an earlier wait, such as the one after its hook, there is no second wait.</p>
+</details>
+<details>
+<summary>
+<h3 id="an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions<a class="headerlink" href="#an-archive-on-a-stream-in-github-actions" title="Permanent link">&para;</a></h3>
+</summary>
+<p>In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
+commands (see <a href="#in-ci">Workflow commands in GitHub Actions</a>). An archive at a path that opens the filter's
+own pipe does not go through that filter, because a change breaks the archive. Such paths are <code>/dev/stdout</code>,
+<code>/dev/stderr</code>, <code>/dev/fd/1</code> and <code>/dev/fd/2</code>.</p>
+<p>Another path can lead to the real stream too, such as <code>/dev/fd/3</code> after <code>3&gt;&amp;1</code>. An archive there
+skips the check and the wait below. When the stream goes to a file, the archive replaces what the
+file held, with <code>&gt;&gt;</code> too, and later text on that stream comes after the archive. So with
+<code>--oci-archive /dev/fd/3 &gt; image.tar 3&gt;&amp;1</code>, the file holds the archive and then the text report.
+When the stream goes anywhere but to a file or <code>/dev/null</code>, such a path is deprecated (see
+<a href="../deprecations/#oci-archive-other-path">Deprecations</a>), and the pack prints a warning on standard
+error after the archive.</p>
+<p>When the step sends standard output or standard error to a file, as with <code>&gt; image.tar</code>, or to
+<code>/dev/null</code>, it gets the exact archive. When the stream goes anywhere else, such as a pipe,
+scratchsmith checks each part of the archive before it writes it. The runner's log is a pipe too,
+and the runner acts on a workflow command there. So scratchsmith stops before the write that holds
+the first text that the filter changes. The pack then fails with exit 1 and the error
+<code>error: writing the OCI archive /dev/stdout:</code>, and the archive on that stream is incomplete.</p>
+<p>The compressed layer is random-looking data, so it can hold <code>##[</code> or a line that starts with <code>::</code> by
+chance. For such data, that comes to about one hit in each 5 to 6 MiB of archive. So in GitHub
+Actions, an archive on a pipe suits only a very small image. A label that holds <code>##[</code> is one more
+cause. The dependable choice is a file path for <code>--oci-archive</code>. A stream sent to a file also gets
+the exact archive, but the wait below still applies to it. A stream sent to <code>/dev/null</code> needs no
+wait.</p>
+<p>Before the archive, scratchsmith waits for the filter to write out the text that came before it, for as
+long as the reader takes. A process that scratchsmith started can still hold the stream open. When the
+filter gets text from that process, or gets no text and writes none for 5 seconds, scratchsmith prints a
+warning on standard error that starts with <code>warning: before the archive, the output filter</code>, and then
+writes the archive. With the archive at <code>/dev/stderr</code>, that warning comes before it on the same stream.</p>
+<p>If that process writes to the stream between two parts of the archive, the archive is broken, and
+the pack fails with exit 1. The pack also fails when the filter held the start of a line, which can
+be scratchsmith's own text, and writes it out at that time. With <code>2&gt;&amp;1</code>, both streams are one, so a
+process that holds either of them can do this. A redirect to a file does not avoid it, so name a
+file path for <code>--oci-archive</code>.</p>
+</details>
+<h2 id="run-pack-in-a-container-the-toolbox-image">Run <code>pack</code> in a container: the <code>:toolbox</code> image<a class="headerlink" href="#run-pack-in-a-container-the-toolbox-image" title="Permanent link">&para;</a></h2>
+<p>The <code>FROM scratch</code> release image carries the binary and nothing else: no shell, no tools, and no
+certificate store. It runs every subcommand that needs no external tool. That is <code>lint</code>,
+<code>doctor</code>, <code>graph</code>, <code>diff</code>, <code>unpack</code>, and <code>index</code> without <code>--sign</code>, plus the <code>--version</code> and
+<code>--completions</code> flags.
+<code>doctor</code> is the one that looks like an exception: it probes for each external tool and reports
+every one as missing, which is the right answer on an image that carries none.</p>
+<p><code>verify</code> does not run there, because it needs cosign. <code>pack</code> needs ldconfig for a dynamic glibc
+binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
+grype for the options that use them. So there it works only in simple cases, such as a static program
+with <code>--oci-archive</code> or <code>--push</code>. Add <code>--tmpfs /tmp</code> to <code>docker run</code>, because the image has no <code>/tmp</code>,
+and let the image's user, 65532, write to the directory of the archive. The <code>:toolbox</code> image below
+runs both.</p>
+<details>
+<summary>
+<h3 id="registry-certificates-in-the-from-scratch-release-image">Registry certificates in the <code>FROM scratch</code> release image<a class="headerlink" href="#registry-certificates-in-the-from-scratch-release-image" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>index</code> reaches a registry over HTTPS. This image has no certificate store, so scratchsmith uses the
+<a href="../reference/#registry-connections">Mozilla root certificates</a> that are compiled into the binary, and
+prints one warning. They change only with a newer scratchsmith release. To use your own certificates,
+mount a PEM file and set <code>SSL_CERT_FILE</code> to its path. A registry behind a proxy that inspects TLS needs
+that.</p>
+<p>If <code>SSL_CERT_FILE</code> or <code>SSL_CERT_DIR</code> is set, scratchsmith never uses the compiled-in
+certificates. If the path that you set gives no certificates, the command fails and names the
+variable.</p>
+</details>
+<p>The <code>:toolbox</code> image bundles the <code>pack</code> toolchain (ldconfig, strip, syft, grype, cosign,
+upx, tini, the docker CLI) on a Wolfi base. With it, <code>pack</code> itself runs inside a container.
+Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. That
+image has no dpkg and no rpm database, so <code>--packages</code> has no data there. The <code>packages</code> field
+is <code>null</code>. An <code>image</code> output that you set fails. If <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> output
+that you set fails too. With a scan gate, the default warns about the apk database of
+the toolbox or of a <code>--sysroot</code>. For a <code>--sysroot</code> with a dpkg or rpm database, it gives a
+<a href="../deprecations/#gate-without-package-records">deprecation</a>. A <code>--sysroot</code> with no database stays quiet.
+The toolbox has no Go either, so <code>pack go</code> exits <code>1</code> there and names the missing <code>go</code>. Build the program
+on a host with Go and pack its path, or run <code>pack go</code> on that host.</p>
+<p>The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
+and the docker CLI. So the toolbox images of two releases can hold different versions of a tool.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1"># Daemonless — no socket needed; write an OCI archive or push straight to a registry.</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
+<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.docker:/docker:ro"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">DOCKER_CONFIG</span><span class="o">=</span>/docker<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
+</code></pre></div>
+<p>Inside the container, <code>pack</code> reads the program's loader and libraries from the toolbox image, not
+from your host. So these examples work as written for a static program, or for one whose
+libraries the toolbox also has. A dynamic program built on your host usually needs libraries that
+the toolbox lacks, and the pack fails with <code>unresolved dependencies</code>. Mount the host's root
+read-only and pack against it with <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>-v<span class="w"> </span>/:/host:ro<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
+</code></pre></div>
+<p>The image then gets the host's loader and libraries. To pack a program that is on the host but
+not under <code>/w</code>, name it under the mount, such as <code>/host/usr/bin/curl</code>. <code>--packages</code> still names no
+packages here, because the toolbox has no <code>dpkg-query</code> or <code>rpm</code> to read the host's database. With a scan
+gate, that is <a href="../deprecations/#gate-without-package-records">deprecated</a>, so set <code>--packages report</code>. The
+mount lets the container read every file on the host, so run only an image that you trust this way, or
+mount less, as in <a href="#run-it-with-as-few-rights-as-possible">Run it with as few rights as possible</a>.</p>
+<p><code>--push</code> reads the registry login from the Docker config, so mount one that holds the
+credentials themselves. A credential helper on the host is not available inside the container.</p>
+<p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The default sink loads into
+a container engine on the host, so mount its socket. That socket is <strong>root-equivalent on the
+host</strong>, so use it only where you trust the workflow:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
+</code></pre></div>
+<p>Tags: <code>:toolbox</code> (the latest <code>vX.Y.Z</code> release), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its
+signature as the <a href="../verifying/#the-toolbox-image">verifying docs</a> show for the toolbox tags.</p>
+<h3 id="run-it-with-as-few-rights-as-possible">Run it with as few rights as possible<a class="headerlink" href="#run-it-with-as-few-rights-as-possible" title="Permanent link">&para;</a></h3>
+<p>A pack with <code>--oci-archive</code> or <code>--push</code> needs no root user, no capability and no container engine. Run
+these steps as a normal user, in an empty folder. They pack the host's <code>id</code>. For your own program, change
+the first line, and read the notes on libraries below.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="nv">program</span><span class="o">=</span>/usr/bin/id
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="nv">name</span><span class="o">=</span><span class="k">$(</span>basename<span class="w"> </span><span class="s2">"</span><span class="nv">$program</span><span class="s2">"</span><span class="k">)</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>mkdir<span class="w"> </span>out<span class="w"> </span>cache
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a>cp<span class="w"> </span><span class="s2">"</span><span class="nv">$program</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>limited<span class="o">()</span><span class="w"> </span><span class="o">{</span>
+<a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a><span class="w">  </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--read-only<span class="w"> </span>--cap-drop<span class="w"> </span>ALL<span class="w"> </span>--security-opt<span class="w"> </span>no-new-privileges<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="w">    </span>--user<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>id<span class="w"> </span>-u<span class="k">)</span><span class="s2">:</span><span class="k">$(</span>id<span class="w"> </span>-g<span class="k">)</span><span class="s2">"</span><span class="w"> </span>--tmpfs<span class="w"> </span>/tmp<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/</span><span class="nv">$name</span><span class="s2">:/</span><span class="nv">$name</span><span class="s2">:ro"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
+<a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a><span class="o">}</span>
+<a id="__codelineno-16-9" name="__codelineno-16-9" href="#__codelineno-16-9"></a>
+<a id="__codelineno-16-10" name="__codelineno-16-10" href="#__codelineno-16-10"></a><span class="c1"># Lint. The small release image has all that this needs.</span>
+<a id="__codelineno-16-11" name="__codelineno-16-11" href="#__codelineno-16-11"></a>limited<span class="w"> </span>--network<span class="w"> </span>none<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:latest<span class="w"> </span>lint<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-16-12" name="__codelineno-16-12" href="#__codelineno-16-12"></a>
+<a id="__codelineno-16-13" name="__codelineno-16-13" href="#__codelineno-16-13"></a><span class="c1"># Pack, write an SBOM and scan. The results are in out/.</span>
+<a id="__codelineno-16-14" name="__codelineno-16-14" href="#__codelineno-16-14"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-15" name="__codelineno-16-15" href="#__codelineno-16-15"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/out:/out"</span><span class="w"> </span>-w<span class="w"> </span>/out<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/cache:/cache"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">XDG_CACHE_HOME</span><span class="o">=</span>/cache<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-16" name="__codelineno-16-16" href="#__codelineno-16-16"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-17" name="__codelineno-16-17" href="#__codelineno-16-17"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>--sbom<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-16-18" name="__codelineno-16-18" href="#__codelineno-16-18"></a>
+<a id="__codelineno-16-19" name="__codelineno-16-19" href="#__codelineno-16-19"></a><span class="c1"># Push to a test registry on this host, and run the result.</span>
+<a id="__codelineno-16-20" name="__codelineno-16-20" href="#__codelineno-16-20"></a>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--rm<span class="w"> </span>--name<span class="w"> </span>test-registry<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:5000:5000<span class="w"> </span>registry:3
+<a id="__codelineno-16-21" name="__codelineno-16-21" href="#__codelineno-16-21"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-22" name="__codelineno-16-22" href="#__codelineno-16-22"></a><span class="w">  </span>--network<span class="w"> </span>container:test-registry<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-23" name="__codelineno-16-23" href="#__codelineno-16-23"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-24" name="__codelineno-16-24" href="#__codelineno-16-24"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--push<span class="w"> </span>localhost:5000/app:1.0<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+<a id="__codelineno-16-25" name="__codelineno-16-25" href="#__codelineno-16-25"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--pull<span class="w"> </span>always<span class="w"> </span>localhost:5000/app:1.0
+<a id="__codelineno-16-26" name="__codelineno-16-26" href="#__codelineno-16-26"></a>docker<span class="w"> </span>stop<span class="w"> </span>test-registry
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>What it takes away</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--read-only</code></td>
+<td>Writes to the container's own files. <code>--tmpfs /tmp</code> gives back a <code>/tmp</code> in memory, which <code>pack</code> needs.</td>
+</tr>
+<tr>
+<td><code>--cap-drop ALL</code></td>
+<td>Every root capability, such as the one to change the owner of any file.</td>
+</tr>
+<tr>
+<td><code>--security-opt no-new-privileges</code></td>
+<td>New rights through a setuid program.</td>
+</tr>
+<tr>
+<td><code>--user</code></td>
+<td>Root in the container, which is the toolbox's default. The files in <code>out/</code> belong to you.</td>
+</tr>
+<tr>
+<td><code>--network none</code></td>
+<td>The network. The scan needs it to download grype's database, and a push needs it too.</td>
+</tr>
+<tr>
+<td><code>:ro</code> on a mount</td>
+<td>Writes to that part of the host.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>The three <code>/host</code> mounts replace the mount of the whole host above, so your home and <code>/etc</code> stay out.
+  If the host has no <code>/lib64</code>, leave that mount out, because Docker would create the folder. If the
+  program's <code>RPATH</code> or <code>RUNPATH</code> names another absolute folder, such as <code>/opt/foo</code>, add
+  <code>-v /opt/foo:/host/opt/foo:ro</code>. If it uses <code>$ORIGIN</code>, add that mount too, and pack the program from there:
+  <code>/host/opt/foo/bin/app</code> in place of <code>"/$name"</code>. Otherwise the pack can fail, or take a library of the
+  toolbox. If a library is a link through <code>/etc/alternatives</code>, mount that folder too.
+  A static program needs no <code>/host</code> mount and no <code>--sysroot</code>.</li>
+<li><code>cache/</code> keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.</li>
+<li>The toolbox has no <code>dpkg-query</code> or <code>rpm</code>, so the SBOM and the scan name only what syft and grype find in
+  the files themselves. For <code>id</code> that is nothing on Debian. Read
+  <a href="../check-image/#what-the-scan-gate-can-miss">what the scan gate can miss</a> before you trust the gate. If the
+  host keeps an rpm database in <code>/usr/lib/sysimage/rpm</code>, as Fedora does, add <code>--packages report</code>, because
+  such a gate is <a href="../deprecations/#gate-without-package-records">deprecated</a>.</li>
+<li>The push packs again and does not scan. To gate it, add <code>--scan-fail-on high</code>, the cache mount and
+  <code>-e XDG_CACHE_HOME=/cache</code> there too.</li>
+<li><code>--network container:test-registry</code> makes <code>localhost</code> the registry's own. For a real registry, leave it
+  out and mount a login as in the example above.</li>
+</ul>
+<p><code>--smoke</code> runs the packed image, so it needs a container engine. Give it the socket and the socket's group.
+This command also leaves the image in the engine, here <code>scratchsmith/id:packed</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>limited<span class="w"> </span>-v<span class="w"> </span>/usr:/host/usr:ro<span class="w"> </span>-v<span class="w"> </span>/lib:/host/lib:ro<span class="w"> </span>-v<span class="w"> </span>/lib64:/host/lib64:ro<span class="w"> </span>--network<span class="w"> </span>none<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">  </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>--group-add<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>stat<span class="w"> </span>-c<span class="w"> </span>%g<span class="w"> </span>/var/run/docker.sock<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--smoke<span class="w"> </span><span class="s2">"/</span><span class="nv">$name</span><span class="s2">"</span>
+</code></pre></div>
+<p>⚠️ <strong>The socket gives away all that the options took.</strong> A process that can reach it can start a
+privileged container with the host's disk mounted, so with a normal (not rootless) engine it is root on
+the host. The engine also runs the smoke test with its own default rights, not with these limits. With
+<code>--oci-archive</code> or <code>--push</code>, and without <code>--smoke</code>, you need no socket.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      MIT
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.top", "navigation.sections", "navigation.tracking", "toc.follow", "content.code.copy", "search.suggest", "search.highlight"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../assets/extra.js"></script>
+      
+    
+  </body>
+</html>
