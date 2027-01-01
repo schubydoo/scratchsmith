@@ -1072,7 +1072,7 @@ fn lint_json_prints_the_report_then_fails_on_a_gate() {
     assert!(["full", "partial", "none"].contains(&json["hardening"]["relro"].as_str().unwrap()));
     assert_eq!(json["fail_on"], serde_json::json!([]));
     // A gate the binary fails: the whole report is still on stdout, then exit 1. A shared
-    // library is ET_DYN without DF_1_PIE, so `no-pie` fails on libc wherever it lives.
+    // library is ET_DYN without DF_1_PIE and DT_DEBUG, so `no-pie` fails on libc wherever it lives.
     let Some(libc) = [
         "/lib/x86_64-linux-gnu/libc.so.6",
         "/lib/aarch64-linux-gnu/libc.so.6",
@@ -1104,7 +1104,7 @@ fn lint_json_prints_the_report_then_fails_on_a_gate() {
 
 #[test]
 fn lint_text_prints_the_report_then_fails_on_a_gate() {
-    // A shared library is ET_DYN without DF_1_PIE, so `no-pie` fails on libc wherever it lives.
+    // A shared library is ET_DYN without DF_1_PIE and DT_DEBUG, so `no-pie` fails on libc wherever it lives.
     let Some(libc) = [
         "/lib/x86_64-linux-gnu/libc.so.6",
         "/lib/aarch64-linux-gnu/libc.so.6",
