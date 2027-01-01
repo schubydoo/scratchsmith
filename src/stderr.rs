@@ -30,9 +30,31 @@ pub fn once(text: std::fmt::Arguments) {
     }
 }
 
+/// What [`once`] wrote in this run, and each `kind` of [`first_of`]. For the fuzz targets, which check the
+/// warnings that `pack` does not return.
+#[must_use]
+pub fn said() -> Vec<String> {
+    SAID.with_borrow(|said| said.iter().cloned().collect())
+}
+
 /// [`line()`], but only the first one with this `kind` in a run.
 pub fn first_of(kind: &str, text: std::fmt::Arguments) {
     if SAID.with_borrow_mut(|said| said.insert(kind.to_owned())) {
         line(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn said_holds_the_lines_of_this_run() {
+        new_run();
+        once(format_args!("warning: a"));
+        once(format_args!("warning: a"));
+        assert_eq!(said(), ["warning: a"]);
+        new_run();
+        assert_eq!(said(), [""; 0]);
     }
 }

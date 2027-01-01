@@ -326,6 +326,7 @@ jobs:
             the_documented_comparison_shows_each_setuid_change
             the_documented_full_config_passes_every_sink_check
             the_documented_fetch_config_reaches_the_build
+            the_documented_test_fails_for_a_whiteout_that_runtimes_read_in_different_ways
           )
           # One run for each, because nextest fails when a filter matches no test.
           for t in "${tests[@]}"; do

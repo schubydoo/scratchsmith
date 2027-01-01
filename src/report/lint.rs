@@ -16,15 +16,19 @@ pub struct LintReport {
     pub violations: Vec<String>,
     /// The C library the binary loads through: `glibc`, `musl`, or `None` with no `PT_INTERP`.
     pub libc: Option<crate::resolver::Libc>,
-    /// Whether `hardening.fortify` was read from the binary. `false` for musl, whose
-    /// fortify-headers leave no symbol, so `fortify` is `false` there whatever the build did.
+    /// Whether `hardening.canary` was read from the binary. `false` for a static program, which
+    /// takes no symbol from a library, so `canary` says nothing there.
+    pub canary_detectable: bool,
+    /// The same for `hardening.fortify`. Also `false` for musl, whose fortify-headers leave no
+    /// symbol, so `fortify` is `false` there whatever the build did.
     pub fortify_detectable: bool,
 }
 
 impl TextReport for LintReport {
     /// Human-readable rendering (the `--format text` output): one row per check.
     fn to_text(&self) -> String {
-        crate::lint::text(self.hardening, self.fortify_detectable)
+        let detectable = (self.canary_detectable, self.fortify_detectable);
+        crate::lint::text(self.hardening, detectable)
     }
 }
 

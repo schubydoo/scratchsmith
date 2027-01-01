@@ -337,6 +337,8 @@ struct BareName {
 // `ORIGIN_DIRS[dir]` and the file name of a placed library.
 #[derive(Arbitrary, Debug)]
 struct OriginName {
+    // From 128 on with `/` or `/.` after the file, and from 192 on with the library's own path, which musl's
+    // walk finds too. No field of its own, as in `BareName`.
     dir: u8,
     lib: u8,
     include: bool,
@@ -604,17 +606,27 @@ fn check(scn: Scenario) -> Vec<String> {
     let sysroot = Sysroot::new(root);
     let mut includes: Vec<String> = scn.includes.into_iter().take(8).collect();
     for name in scn.origin_names.iter().take(8) {
-        let file = match placed.len() {
+        let library = match placed.len() {
             0 => None,
-            n => placed[usize::from(name.lib) % n].file_name(),
+            n => Some(&placed[usize::from(name.lib) % n]),
         };
-        let file = file.and_then(|f| f.to_str()).unwrap_or("x.so");
+        let file = library.and_then(|f| f.file_name()?.to_str());
+        let file = file.unwrap_or("x.so");
         let dir = ORIGIN_DIRS[usize::from(name.dir) % ORIGIN_DIRS.len()];
+        let end = match name.dir {
+            0..128 => "",
+            _ => ["/", "/."][usize::from(name.dir / 4 % 2)],
+        };
+        let own = library.filter(|_| name.dir >= 192);
+        let own = own.and_then(|path| path.strip_prefix(root).ok()?.to_str());
         let list = match infos.get_mut(&canonical(&exe)) {
             Some(info) if !name.include => &mut info.needed,
             _ => &mut includes,
         };
-        list.push(format!("{dir}{file}"));
+        list.push(match own {
+            Some(own) => format!("/{own}{end}"),
+            None => format!("{dir}{file}{end}"),
+        });
     }
     if let Some(info) = infos.get_mut(&canonical(&exe)) {
         for name in scn.bare_names.iter().take(8).filter(|_| !placed.is_empty()) {
@@ -866,8 +878,47 @@ fn check_rules_of_293() {
     assert!(value.contains("`$LIB` read as"), "{value}");
 }
 
+// The binary needs a library by a path with more after the file, which no loader opens.
+fn check_slashes(musl: bool, dir: u8, end: &str) {
+    let facts = || Facts {
+        is_64: true,
+        machine: 62,
+        ..Facts::default()
+    };
+    let warnings = check(Scenario {
+        root: facts(),
+        libs: vec![Lib {
+            name: "liba.so".into(),
+            dir: LibDir::AppLibs,
+            facts: facts(),
+            unreadable: false,
+            non_elf: false,
+            no_facts: false,
+        }],
+        musl,
+        place_interp: true,
+        interp_core: Some(false),
+        origin_names: vec![OriginName {
+            dir,
+            lib: 0,
+            include: false,
+        }],
+        ..Scenario::default()
+    });
+    let [warning] = &warnings[..] else {
+        panic!("not one warning for the end of a name: {warnings:?}");
+    };
+    let text = format!("liba.so{end}`, which ends in `{end}` after a file");
+    assert!(warning.contains(&text), "{warning}");
+}
+
 // Random input rarely gets to these warnings, so check that a plain case does.
 fn before_the_first_run() {
+    // `$ORIGIN/libs/`, which only glibc's loader expands, and the library's own path.
+    for (musl, dir) in [(false, 129), (false, 192), (true, 192)] {
+        check_slashes(musl, dir, "/");
+        check_slashes(musl, dir + 4, "/.");
+    }
     check_two_folders(false);
     check_two_folders(true);
     check_rules_of_293();

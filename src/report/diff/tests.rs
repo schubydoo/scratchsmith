@@ -65,6 +65,14 @@ fn diff_report_text_escapes_crafted_file_names() {
             size: 4,
         }],
         changed: vec![forged.into()],
+        special_files: vec![DiffSpecial {
+            path: forged.into(),
+            before: None,
+            after: Some(SpecialFile {
+                kind: SpecialKind::Fifo,
+                device: None,
+            }),
+        }],
         size_before: 4,
         size_after: 10,
         ..Default::default()
@@ -77,7 +85,7 @@ fn diff_report_text_escapes_crafted_file_names() {
     let shown = "lib/x\\nerror: forged\\r\\u{1b}[2J\\u{2028}\\u{2067}y";
     assert_eq!(
         text,
-        format!("+ {shown} (10 B)\n- {shown} (4 B)\n~ {shown}\nsize: 4 B -> 10 B (+6 B)")
+        format!("+ {shown} (10 B)\n- {shown} (4 B)\n~ {shown}\n+ {shown} (FIFO)\nsize: 4 B -> 10 B (+6 B)")
     );
 
     // The JSON keeps the real name: serde escapes it, and a consumer needs the bytes.
@@ -147,7 +155,8 @@ fn diff_report_schema_is_stable() {
             "mode_changed",
             "removed",
             "size_after",
-            "size_before"
+            "size_before",
+            "special_files"
         ]
     );
     assert_eq!(sorted_keys(&json["added"][0]), ["path", "size"]);
@@ -193,6 +202,44 @@ fn diff_report_text_shows_modes_and_empty_directories() {
     assert_eq!(
         report.to_text(),
         "~ bin/app (mode 0755 -> 0644)\n+ tmp/ (empty directory)\n- var/old/ (empty directory)\nsize: 0 B -> 0 B (+0 B)"
+    );
+}
+
+#[test]
+fn a_special_file_has_a_kind_and_a_device_number() {
+    let file = |kind, device: Option<&str>| {
+        let device = device.map(String::from);
+        Some(SpecialFile { kind, device })
+    };
+    let report = DiffReport {
+        special_files: vec![
+            DiffSpecial {
+                path: "dev/sda".into(),
+                before: file(SpecialKind::BlockDevice, Some("8:0")),
+                after: file(SpecialKind::CharacterDevice, Some("1:3")),
+            },
+            DiffSpecial {
+                path: "run/s".into(),
+                before: file(SpecialKind::Socket, None),
+                after: None,
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        report.to_text(),
+        "~ dev/sda (block device 8:0 -> character device 1:3)\n- run/s (socket)\nsize: 0 B -> 0 B (+0 B)"
+    );
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["special_files"],
+        serde_json::json!([
+            {
+                "path": "dev/sda",
+                "before": {"kind": "block_device", "device": "8:0"},
+                "after": {"kind": "character_device", "device": "1:3"},
+            },
+            {"path": "run/s", "before": {"kind": "socket", "device": null}, "after": null},
+        ])
     );
 }
 

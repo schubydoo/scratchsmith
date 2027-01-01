@@ -1910,7 +1910,10 @@ impl<'a> MuslWalk<'a> {
                 "{}{effect}. {REFUSED_LIBRARY} {}",
                 misfit.found, misfit.advice
             );
-            Line::new(misfit.about, text)
+            Line {
+                misfit: Some(misfit.real.clone()),
+                ..Line::new(misfit.about, text)
+            }
         };
         self.misfits.iter().map(warning).collect()
     }
