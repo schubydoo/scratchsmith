@@ -1,7 +1,7 @@
 # Scratchsmith — agent guide
 
 Daemonless supply-chain packager. It takes a prebuilt **dynamic glibc or musl** Linux ELF
-(musl on x86_64 only), or builds a Go program from its module first (`pack go`, cgo off unless
+(musl on x86_64 and arm64 only), or builds a Go program from its module first (`pack go`, cgo off unless
 `--cgo`) or downloads a GitHub release file (`pack github`), and produces a minimal, non-root
 `FROM scratch` OCI image with an SBOM and an ELF-hardening lint. With `--push --sign` it also
 signs the image with cosign. Rust CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.

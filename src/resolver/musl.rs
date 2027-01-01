@@ -2,10 +2,11 @@
 //! binary's `PT_INTERP` is musl's loader, or for an `--add-binary` library beside such a binary
 //! (`MuslOpener`), so the glibc walk in `glibc.rs` runs as before.
 
+use super::elf_info::{two_readings, TwoReadings};
 use super::glibc::not_all_found;
 use super::{
     arch_label, build_include_hint, canonical_in, dirs_for_display, exists_in, find_lib,
-    from_build, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
+    from_build, host_machine, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
     load_interpreter, loaded_at_start, locate, lookups_max, mismatch, names_of, names_token,
     note_slashes, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
     refuse_unless_regular, reroot, started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo,
@@ -881,14 +882,21 @@ fn id_of(meta: &std::fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
-/// Refuse a musl binary that v2.3 cannot pack, and give the arch its loader names. Only
-/// `ld-musl-x86_64.so.1` on a 64-bit `x86_64` ELF passes. `PT_INTERP` comes out of the packed
-/// binary and the message quotes it, so it is escaped.
+// The arches that musl packs on, by the name in the loader's file name.
+const MUSL_ARCHES: [(&str, u16); 2] = [
+    ("x86_64", goblin::elf::header::EM_X86_64),
+    ("aarch64", goblin::elf::header::EM_AARCH64),
+];
+
+/// Refuse a musl binary that cannot pack, and give the arch its loader names. Only
+/// `ld-musl-x86_64.so.1` on a 64-bit `x86_64` ELF and `ld-musl-aarch64.so.1` on a 64-bit
+/// little-endian `AARCH64` ELF pass. `PT_INTERP` comes out of the packed binary and the message
+/// quotes it, so it is escaped.
 ///
 /// # Errors
 ///
-/// Fails for a loader name of another form, and when the loader name or the ELF itself is for
-/// anything but 64-bit `x86_64`.
+/// Fails for a loader name of another form, when the loader name or the ELF itself is for any other
+/// arch, and when the two are not for the same one.
 pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str> {
     let interp = info.interpreter.as_deref().unwrap_or_default();
     let Some(arch) = musl_arch(interp) else {
@@ -899,21 +907,55 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
             escape_for_display(interp)
         );
     };
-    if arch != "x86_64" {
+    let unsupported = |on: &str| {
+        anyhow::anyhow!(
+            "{} uses musl on {on}. scratchsmith packs x86_64 and aarch64 musl binaries only.",
+            printable(path)
+        )
+    };
+    let Some((arch, machine)) = MUSL_ARCHES.into_iter().find(|(name, _)| *name == arch) else {
+        return Err(unsupported(&escape_for_display(arch)));
+    };
+    let label = arch_label(info.is_64, info.machine);
+    if !info.is_64 || !MUSL_ARCHES.iter().any(|(_, m)| *m == info.machine) {
+        return Err(unsupported(&label));
+    }
+    // musl's loader for it has the name `ld-musl-aarch64_be.so.1`.
+    if info.big_endian && info.machine == goblin::elf::header::EM_AARCH64 {
+        return Err(unsupported(&format!("big-endian {label}")));
+    }
+    if info.machine != machine {
         bail!(
-            "{} uses musl on {}. scratchsmith packs x86_64 musl binaries only.",
+            "{} is a {label} binary, but its loader {} is the one of musl for {arch}. Link it for \
+             one architecture.",
             printable(path),
-            escape_for_display(arch)
+            escape_for_display(interp)
         );
     }
-    if !info.is_64 || info.machine != goblin::elf::header::EM_X86_64 {
-        bail!(
-            "{} uses musl on {}. scratchsmith packs x86_64 musl binaries only.",
+    Ok(arch)
+}
+
+// Why the host has no loader for a program of another architecture. `pack --sysroot` is no way out.
+fn other_host_hint(path: &Path, info: &ElfInfo) -> Option<Line> {
+    let host = host_machine();
+    (info.machine != host).then(|| {
+        let hint = format!(
+            "{} is a {} musl program, and this host is {}. Pack it on a host of its own \
+             architecture, because `pack --sysroot` takes no musl program.",
             printable(path),
-            arch_label(info.is_64, info.machine)
+            arch_label(info.is_64, info.machine),
+            arch_label(true, host)
         );
+        Line::new("a musl program of another architecture", hint)
+    })
+}
+
+// Refuse an arm64 file that musl's loader could read in another way than the walk did.
+fn refuse_musl_fault(path: &Path, info: &ElfInfo) -> Result<()> {
+    match &info.musl_fault {
+        Some(why) => Err(two_readings(path, TwoReadings(why.clone()).into())),
+        None => Ok(()),
     }
-    Ok("x86_64")
 }
 
 /// What a musl program has loaded at its start, and the search path that it hands to each library it
@@ -1177,6 +1219,7 @@ fn walk_musl(
     }
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
+    refuse_musl_fault(root_path, root_info)?;
 
     let mut resolution = Resolution {
         sysroot: sysroot.root.clone(),
@@ -1204,6 +1247,11 @@ fn walk_musl(
 
     let loader = load_interpreter(&mut resolution, sysroot, interp, root_path, source, false)?
         .map(|(real, _)| real);
+    if loader.is_none() && !dlopened && is_host(root) {
+        resolution
+            .hints
+            .extend(other_host_hint(root_path, root_info));
+    }
 
     let mut visited = HashSet::new();
     visited.insert(root_path.to_path_buf());
@@ -1809,6 +1857,11 @@ impl<'a> MuslWalk<'a> {
         refuse_unless_regular(&object.obj_path, name, real, declared)?;
         let (child, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
         self.resolution.pins.insert(real.to_path_buf(), pin);
+        // An x86_64 program only gets the warning of `note_misfit`, as for any arm64 library.
+        let for_arm64 = self.root_info.machine == goblin::elf::header::EM_AARCH64;
+        if let Some(child) = child.as_ref().filter(|_| for_arm64) {
+            refuse_musl_fault(real, child)?;
+        }
         match child.as_ref().and_then(|c| c.libc) {
             // musl loads its own libc in place of any file that looks like a libc (rule 8),
             // so a glibc one means the dependency was built against glibc.

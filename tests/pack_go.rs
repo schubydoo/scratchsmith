@@ -674,22 +674,39 @@ fn pack_hello(version: &str, toolchain: &str) -> Option<Output> {
     Some(out)
 }
 
-// TASK-289: `--cgo` on a musl host that is not amd64 would build a musl program scratchsmith
-// cannot pack. Fake tools stand in for that host's Go and C compiler.
+// TASK-289: `--cgo` on a musl host that is neither amd64 nor arm64 would build a musl program
+// scratchsmith cannot pack. Fake tools stand in for that host's Go and C compiler.
 #[test]
-fn cgo_on_a_musl_host_that_is_not_amd64_exits_1_before_the_build() {
+fn cgo_on_a_musl_host_of_another_architecture_exits_1_before_the_build() {
+    let (stderr, built) = cgo_on_a_musl_host("riscv64", "riscv64-alpine-linux-musl");
+    assert!(
+        stderr.contains("on this riscv64 host builds a musl program"),
+        "{stderr}"
+    );
+    assert!(!built, "go ran past `go env`");
+}
+
+#[test]
+fn cgo_on_an_arm64_musl_host_goes_on_to_the_build() {
+    let (stderr, built) = cgo_on_a_musl_host("arm64", "aarch64-alpine-linux-musl");
+    assert!(!stderr.contains("builds a musl program"), "{stderr}");
+    assert!(built, "{stderr}");
+}
+
+// The stderr of a `pack go --cgo` that fails with exit code 1, and whether go ran past `go env`.
+fn cgo_on_a_musl_host(arch: &str, triplet: &str) -> (String, bool) {
     let tmp = tempfile::tempdir().unwrap();
     let ran = tmp.path().join("ran");
     let go = format!(
         "case \"$1\" in\n\
-         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"arm64\",\"CC\":\"alpine-cc -O2\"}}' ;;\n\
+         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"{arch}\",\"CC\":\"alpine-cc -O2\"}}' ;;\n\
          *) echo \"$1\" >> {} ; exit 1 ;;\n\
          esac",
         ran.display()
     );
     let path = fake_tools(
         tmp.path(),
-        &[("go", &go), ("alpine-cc", "echo aarch64-alpine-linux-musl")],
+        &[("go", &go), ("alpine-cc", &format!("echo {triplet}"))],
     );
     let out = scratchsmith()
         .args(["pack", "go", "example.com/m@v1.0.0", "--cgo"])
@@ -697,12 +714,7 @@ fn cgo_on_a_musl_host_that_is_not_amd64_exits_1_before_the_build() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("on this arm64 host builds a musl program"),
-        "{}",
-        stderr(&out)
-    );
-    assert!(!ran.exists(), "go ran past `go env`");
+    (stderr(&out), ran.exists())
 }
 
 #[test]

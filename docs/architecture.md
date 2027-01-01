@@ -348,9 +348,9 @@ the classic unpullable-image bug.
 The binary's program interpreter (`PT_INTERP`) picks the rules. A loader whose file name contains
 `ld-musl` or `libc.musl` selects musl's rules for the whole graph. If the loader path is not absolute,
 ends in `/` or `/.`, has no NUL at its end or takes more than 4096 bytes, a folder with such a name
-does too. Any other loader selects the glibc rules above. The musl backend supports one loader only:
-`ld-musl-x86_64.so.1` on an x86_64 binary. `pack` and `graph` refuse any other musl loader name or
-architecture with exit `1`.
+does too. Any other loader selects the glibc rules above. The musl backend supports two loaders only:
+`ld-musl-x86_64.so.1` on an x86_64 binary, and `ld-musl-aarch64.so.1` on a little-endian arm64 one.
+`pack` and `graph` refuse any other musl loader name or architecture with exit `1`.
 Platforms says what [`--sysroot`](platforms.md#pack-against-a-sysroot) refuses.
 
 musl has no NSS: it reads `/etc/passwd`, `/etc/group`, `/etc/hosts` and `/etc/resolv.conf` directly.

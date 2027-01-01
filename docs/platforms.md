@@ -8,9 +8,11 @@ Some sections are closed at first. Select the title of a section to open it.
 ## Pack a musl binary
 
 A dynamic musl program, such as one built on Alpine or with `musl-gcc`, packs the same way as a
-glibc one. Scratchsmith sees musl in the binary's loader (`/lib/ld-musl-x86_64.so.1`) and
-resolves the libraries by musl's rules, which
-[Architecture](architecture.md#the-musl-backend) lists. Only x86_64 is supported for now.
+glibc one. Scratchsmith sees musl in the binary's loader (`/lib/ld-musl-x86_64.so.1`, or
+`/lib/ld-musl-aarch64.so.1` on arm64) and resolves the libraries by musl's rules, which
+[Architecture](architecture.md#the-musl-backend) lists. Only x86_64 and arm64 are supported, and arm64
+needs scratchsmith v2.11.0 or later. The libraries come from the host, so pack an arm64 program on an
+arm64 host, such as arm64 Alpine.
 
 ```sh
 scratchsmith pack ./app                      # on Alpine, or with musl's libraries in the host root
@@ -22,8 +24,8 @@ What changes for a dynamic musl binary:
 - **No loader cache.** musl reads no `ld.so.cache`, so `pack` writes none and does not need
   `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When musl's system path
   finds a library outside its defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets a
-  path file that lists the directory: `/etc/ld-musl-x86_64.path`, or
-  `<prefix>/etc/ld-musl-x86_64.path` for a loader in `<prefix>/lib`.
+  path file that lists the directory: `/etc/ld-musl-<arch>.path`, or
+  `<prefix>/etc/ld-musl-<arch>.path` for a loader in `<prefix>/lib`. `<arch>` is `x86_64` or `aarch64`.
 - **No NSS.** musl reads `/etc/passwd` and `/etc/group` itself, so the image always gets the
   minimal pair and no NSS module. `--nss`, or an `nss` key in `scratchsmith.toml`, exits `2`.
 - **No glibc locales.** musl has a built-in C.UTF-8 and does not read compiled glibc locales, so
@@ -88,8 +90,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   how to pack an x86_64 or aarch64 binary on a host of the other one.
 - **Not yet covered.** With `pack` and a root other than `/`, a dynamic musl binary exits `2`, and so does
   a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64.
-  `graph` reads them, except a musl binary that is not x86_64 or whose loader is not
-  `ld-musl-x86_64.so.1`. `graph` refuses that one with exit `1`.
+  `graph` reads them, except a musl binary that is neither x86_64 nor arm64, or whose loader is not
+  `ld-musl-x86_64.so.1` or `ld-musl-aarch64.so.1`. `graph` refuses that one with exit `1`.
 
 <details markdown="1">
 <summary markdown="block">

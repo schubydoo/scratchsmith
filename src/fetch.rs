@@ -432,7 +432,7 @@ fn go_env_json<T: serde::de::DeserializeOwned>(command: &mut Command) -> Result<
 ///
 /// Fails when Go is missing or runs on another OS, when `go install` fails or runs past its time
 /// limit, and when it did not build the one program that `spec` names. With `cgo`, a musl host that
-/// is not `x86_64` is refused too, and so is a confined build on a kernel that cannot confine it.
+/// is neither `x86_64` nor arm64 is refused too, and so is a confined build on a kernel that cannot confine it.
 pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, folders: &[Folder]) -> Result<Fetched> {
     let started = Instant::now();
     let env = go_env()?;
@@ -513,7 +513,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, folders: &[Folder]) -> Result<Fetch
 }
 
 // Refuse a host that `pack go` does not support: not Linux, or musl with cgo on another
-// architecture than x86_64.
+// architecture than x86_64 and arm64.
 fn check_go_host(env: &GoEnv, cgo: Cgo) -> Result<()> {
     if env.gohostos != "linux" {
         bail!(
@@ -522,11 +522,12 @@ fn check_go_host(env: &GoEnv, cgo: Cgo) -> Result<()> {
             escape_if_line_breaking(&env.gohostos)
         );
     }
-    if cgo != Cgo::Off && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
+    let packs_musl = matches!(&*env.gohostarch, "amd64" | "arm64");
+    if cgo != Cgo::Off && !packs_musl && host_cc_is_musl(&env.cc) {
         bail!(
             "pack go --cgo (or `cgo = true` in [fetch]) on this {} host builds a musl program, \
-             and scratchsmith packs musl programs on x86_64 (amd64) only. Build without cgo, or \
-             on a glibc host",
+             and scratchsmith packs musl programs on x86_64 (amd64) and arm64 only. Build \
+             without cgo, or on a glibc host",
             escape_if_line_breaking(&env.gohostarch)
         );
     }
@@ -771,6 +772,7 @@ fn confine_build(
         // The library paths of the glibc and of the musl loader.
         "/etc/ld.so.cache",
         "/etc/ld-musl-x86_64.path",
+        "/etc/ld-musl-aarch64.path",
         setting(settings, "GOROOT")?,
     ]
     .map(Path::new);
