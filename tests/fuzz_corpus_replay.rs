@@ -203,3 +203,19 @@ fn replay_github_bundle() {
         let _ = scratchsmith::fetch::github::require_file_signature(&b);
     }
 }
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_github_attestations() {
+    for b in corpus("github_attestations") {
+        let Some((form, data)) = b.split_first() else {
+            continue;
+        };
+        // The target packs the other two forms first.
+        let _ = match form % 4 {
+            0 => scratchsmith::fetch::github::parse_attestations(data).map(|_| ()),
+            1 => scratchsmith::fetch::github::provenance_bundle(data).map(|_| ()),
+            _ => Ok(()),
+        };
+    }
+}

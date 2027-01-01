@@ -23,7 +23,7 @@ pub(super) fn refuse_for_sysroot(
         )));
     }
     // A foreign-arch image needs a loader cache in that machine's format, written here for
-    // the two machines an image can be stamped with.
+    // these two machines only.
     let supported = [
         goblin::elf::header::EM_X86_64,
         goblin::elf::header::EM_AARCH64,

@@ -1,0 +1,17 @@
+# libFuzzer dictionary for github_attestations: the API's list, and the keys and values that a stored
+# bundle needs.
+"{\"attestations\":[{\"bundle_url\":\""
+"https://a.blob.core.windows.net/"
+".blob.core.windows.net"
+"\"mediaType\":"
+"\"verificationMaterial\":"
+"\"tlogEntries\":[{}]"
+"\"dsseEnvelope\":"
+"\"payload\":"
+"\"payloadType\":\"application/vnd.in-toto+json\""
+"\"signatures\":"
+"\"messageSignature\":"
+"{\"predicateType\":\"https://slsa.dev/provenance/v1\"}"
+"null"
+"{}"
+","

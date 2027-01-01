@@ -3240,6 +3240,126 @@ fn an_added_musl_library_gets_what_each_program_leads_it_to() {
     assert_eq!(packed, ran(1));
 }
 
+// TASK-1198. No CPU has the level `none`, so the loader of each image must take the baseline, and a
+// copy with no baseline still loads. The holder of `glibc-hwcaps` is listed for `ldconfig` to mark the
+// copies.
+#[test]
+#[allow(clippy::too_many_lines)] // one table
+fn the_loader_takes_the_baseline_and_not_a_hwcaps_copy_of_another_level() {
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir_all(at("a/glibc-hwcaps/none")).unwrap();
+    for sub in [
+        "aa",
+        "b",
+        "e/glibc-hwcaps/none",
+        "h/glibc-hwcaps",
+        "k/glibc-hwcaps/none",
+    ] {
+        std::fs::create_dir_all(at(sub)).unwrap();
+    }
+    std::fs::write(at("lib.c"), "int value(void){return VALUE;}").unwrap();
+    std::fs::write(
+        at("main.c"),
+        "#include <dlfcn.h>\nint main(void){void*h=dlopen(\"libv.so\",RTLD_NOW);\
+         return h?((int(*)(void))dlsym(h,\"value\"))():9;}",
+    )
+    .unwrap();
+    let (copy, baseline) = (at("a/glibc-hwcaps/none/libv.so"), at("b/libv.so"));
+    let (target, own) = (at("aa/libv.so"), at("k/libv.so"));
+    for (lib, value) in [(&copy, 3), (&target, 3), (&baseline, 4), (&own, 4)] {
+        let (soname, value) = ("-Wl,-soname,libv.so", format!("-DVALUE={value}"));
+        cc(&["-shared", "-fPIC", soname, &value, "-o", lib, &at("lib.c")]);
+    }
+    let link = |to: &str, name: &str| {
+        std::os::unix::fs::symlink(to, at(name)).unwrap();
+        at(name)
+    };
+    let linked = link("../../../aa/libv.so", "e/glibc-hwcaps/none/libv.so");
+    let linked_dir = link("../../aa", "h/glibc-hwcaps/none") + "/libv.so";
+    let to_own = link("../../libv.so", "k/glibc-hwcaps/none/libv.so");
+    // The image lacks this link, so the library behind it comes from the cache.
+    link("b", "l");
+    let program =
+        |name: &str, more: &[&str]| cc(&[&["-o", &at(name), &at("main.c")], more].concat());
+    let rpath = |sub: &str| format!("-Wl,-rpath,{}", at(sub));
+    program("app", &["-ldl"]);
+    program("bare", &[&rpath("l"), "-ldl"]);
+    let needs = "-Wl,--no-as-needed";
+    program("tool", &[&rpath("b"), needs, &baseline, "-ldl"]);
+    program(
+        "level",
+        &[&rpath("a/glibc-hwcaps/none"), needs, &copy, "-ldl"],
+    );
+    let pack_with = |app: &str, includes: &[&str], added: Option<&str>, holder: &str| {
+        let rootfs = dir.join("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let opts = PackOptions {
+            includes: includes.iter().map(ToString::to_string).collect(),
+            add_binaries: added
+                .map(|path| scratchsmith::stager::AddFile::parse(path).unwrap())
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let app = dir.join(app);
+        let report = scratchsmith::pack::stage_only(&app, &rootfs, &opts).unwrap();
+        let warned = report
+            .warnings
+            .iter()
+            .any(|w| w.contains(r#" for "libv.so""#));
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let ran = in_rootfs(&rootfs, &app).output().unwrap();
+        let conf = std::fs::read_to_string(rootfs.join("etc/ld.so.conf")).unwrap();
+        let marks = conf.lines().any(|line| line == at(holder));
+        (ran.status.code(), warned, marks)
+    };
+    let pack = |includes: &[&str], holder| pack_with("app", includes, None, holder);
+    let (first, alone) = ((Some(4), false, true), (Some(3), true, false));
+    assert_eq!(pack(&[&copy, &baseline], "a"), first);
+    assert_eq!(pack(&[&copy], "a"), alone);
+    // The copy is a link, or its level directory is one.
+    assert_eq!(pack(&[&linked, &baseline], "e"), first);
+    assert_eq!(pack(&[&linked], "e"), alone);
+    assert_eq!(pack(&[&linked_dir, &baseline], "h"), first);
+    assert_eq!(pack(&[&linked_dir], "h"), alone);
+    // Without a soname, the cache holds the name of each file and link.
+    for sub in ["n/glibc-hwcaps/none", "o", "p/glibc-hwcaps/none"] {
+        std::fs::create_dir_all(at(sub)).unwrap();
+    }
+    for (lib, value) in [
+        ("n/glibc-hwcaps/none/libv.so.1.2", 3),
+        ("aa/libv-none.so", 3),
+        ("o/libv.so.1.0", 4),
+    ] {
+        let value = format!("-DVALUE={value}");
+        cc(&["-shared", "-fPIC", &value, "-o", &at(lib), &at("lib.c")]);
+    }
+    let versioned = link("libv.so.1.2", "n/glibc-hwcaps/none/libv.so");
+    let other_name = link("../../../aa/libv-none.so", "p/glibc-hwcaps/none/libv.so");
+    let no_soname = link("libv.so.1.0", "o/libv.so");
+    let unmarked = (Some(4), false, false);
+    assert_eq!(pack(&[&versioned, &no_soname], "n"), unmarked);
+    assert_eq!(pack(&[&other_name, &no_soname], "p"), unmarked);
+    // A link to the baseline itself is no copy.
+    assert_eq!(pack(&[&to_own], "k"), (Some(4), false, true));
+    // The program finds a bare name through the cache, so each CPU gets the baseline.
+    let bare = pack_with("bare", &[&copy, "libv.so"], None, "a");
+    assert_eq!(bare, (Some(4), false, false));
+    // A copy that a program needs by its own RUNPATH.
+    assert_eq!(pack_with("level", &[], None, "a"), alone);
+    // An added file does not count as the baseline, but a library that it needs does.
+    assert_eq!(pack_with("app", &[&copy], Some(&baseline), "a"), alone);
+    assert_eq!(pack_with("app", &[&copy], Some(&at("tool")), "a"), first);
+}
+
 // TASK-985. musl finds a loaded library again by its file, so the image needs the path that leads there.
 #[test]
 fn a_musl_library_that_is_needed_back_is_found_at_its_other_path() {

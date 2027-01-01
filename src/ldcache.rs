@@ -1391,6 +1391,39 @@ pub fn missed(
     missed
 }
 
+// Whether the `hwcap` field of a row marks a file from a `glibc-hwcaps` directory: `dl_cache_hwcap_extension`
+// in glibc's dl-cache.h, which wants `DL_CACHE_HWCAP_EXTENSION` (bit 62) and no other high bit, except
+// the ten of the ISA level from bit 32. An ldconfig before glibc 2.37 sets other bits for an ordinary
+// directory with a name such as `tls`, `haswell` or `x86_64`.
+fn is_level(hwcap: [u8; 8]) -> bool {
+    u64::from_le_bytes(hwcap) >> 42 == 1 << (62 - 42)
+}
+
+/// For each name in `cache`, the path that a loader for `machine` gets on a CPU with no level, which is
+/// that of the first entry without one, and `false`. If all its entries have a level, such a CPU gets no
+/// library: the path of the first entry, and `true`. A file that is no cache has no names. An entry that
+/// an old ldconfig marked for `haswell` counts as one without a level here, although an old loader skips
+/// it on a CPU without that.
+pub(crate) fn without_level(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, (Vec<u8>, bool)> {
+    // The new format can follow an old one, as in `index`.
+    let start = cache.windows(MAGIC.len()).position(|at| at == MAGIC);
+    let cache = &cache[start.unwrap_or(cache.len())..];
+    let entries = parse(cache).unwrap_or_default();
+    let table = cache
+        .get(HEADER..)
+        .unwrap_or_default()
+        .as_chunks::<ENTRY>()
+        .0;
+    let has_level = |at: usize| is_level(*table[at].last_chunk().unwrap());
+    let mut rows: Vec<_> = entries.into_iter().enumerate().collect();
+    rows.sort_by_key(|(at, _)| has_level(*at));
+    let mut paths = BTreeMap::new();
+    for (at, e) in rows.into_iter().filter(|(_, e)| e.fits(machine)) {
+        paths.entry(e.soname).or_insert((e.path, has_level(at)));
+    }
+    paths
+}
+
 /// Whether the loader reads a number in `name` as another one, because it does not fit a C `int`.
 pub(crate) fn has_long_number(name: &[u8]) -> bool {
     number_wraps(name)
@@ -3455,6 +3488,35 @@ pub(crate) mod tests {
         let mut cut = with_extension(encode(&all).unwrap());
         cut.truncate(cut.len() - 4);
         assert!(rewrite(&mut cut, &all, EM_X86_64, true).is_err());
+    }
+
+    // ldconfig from glibc 2.37 on makes only the marks of `glibc-hwcaps`.
+    #[test]
+    fn only_the_mark_of_glibc_hwcaps_is_a_level() {
+        let all = ["/a", "/b"].map(|dir| entry("liba.so", dir, 0x0303));
+        let level = 1 << 62;
+        // The mark of the first entry, and whether it is one of a level.
+        for (hwcap, is_level) in [
+            (0, false),
+            (0x2, false),                   // x86_64
+            (0x0004_0000_0000_0000, false), // haswell
+            (1 << 63, false),               // tls
+            (1 << 63 | level, false),
+            (level, true),
+            (level | 1, true),
+            (level | 4 << 32, true), // with an ISA level
+        ] {
+            let found = |entries: &[Entry]| {
+                let mut cache = encode(entries).unwrap();
+                cache[HEADER + 16..HEADER + ENTRY].copy_from_slice(&u64::to_le_bytes(hwcap));
+                without_level(&cache, EM_X86_64).remove(&b"liba.so"[..])
+            };
+            let path = |at: usize| all[at].path.clone();
+            let want = (path(0), is_level);
+            assert_eq!(found(&all[..1]), Some(want), "{hwcap:#x}");
+            let want = (path(usize::from(is_level)), false);
+            assert_eq!(found(&all), Some(want), "{hwcap:#x}");
+        }
     }
 
     #[test]

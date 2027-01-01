@@ -3734,6 +3734,56 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
     assert!(!warning.contains('\n'), "{warning}");
 }
 
+// TASK-1198. The directory that holds `glibc-hwcaps` is in no path of a library if the copy is a link
+// there, and its name must pass the same check.
+#[test]
+fn a_hwcaps_holder_with_a_line_break_adds_no_line_to_ld_so_conf() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let host = crate::resolver::host_machine();
+    let holder = "/x\ninclude /evil";
+    let (copy, own) = (
+        format!("{holder}/glibc-hwcaps/x/libf.so"),
+        format!("{holder}/libh.so"),
+    );
+    for machine in [host, foreign_machine()] {
+        let bytes =
+            |name: &str| crate::ldcache::tests::tiny_dso_bytes(machine, Some(name.as_bytes()));
+        let source = make_file(&base.join(format!("{machine}.so")), &bytes("ld.so"));
+        // Also with a library in that directory, which gives no second warning.
+        for libs in [
+            &["/aa/libf.so", "/b/libf.so"][..],
+            &["/aa/libf.so", "/b/libf.so", &own],
+        ] {
+            let dest = base.join("dest");
+            let _ = fs::remove_dir_all(&dest);
+            let lib = |path: &&str| {
+                let name = path.rsplit('/').next().unwrap();
+                make_file(&under(&dest, Path::new(path)), &bytes(name));
+                ResolvedLib {
+                    soname: (*path).into(),
+                    path: path.into(),
+                }
+            };
+            let res = Resolution {
+                libs: libs.iter().map(lib).collect(),
+                edges: vec![edge(Path::new("/app"), &copy, Path::new(libs[0]))],
+                ..with_interp("/lib/ld.so", &source)
+            };
+            let warnings = generate_ld_cache(&dest, &res).unwrap();
+            let conf = fs::read_to_string(dest.join("etc/ld.so.conf")).unwrap();
+            assert_eq!(conf, "/b\n/lib\n/aa\n", "{machine}");
+            // The cache for another architecture takes a directory of any name.
+            let left_out = warnings.iter().filter(|w| w.contains("leaves it out"));
+            assert_eq!(
+                left_out.count(),
+                usize::from(machine == host),
+                "{warnings:?}"
+            );
+        }
+    }
+}
+
 // Two copies of a soname. The needed name comes from the cache, so the directory of the resolved copy
 // goes first there, for the host's loader and for one of another architecture. A copy that a search
 // entry finds in the image asks for nothing, unless the entry leads there over a link that the image
@@ -3793,6 +3843,251 @@ fn the_cache_leads_to_the_copy_that_the_resolver_picked() {
         // What an ELF needs goes before an `--include`.
         let include = needs(system, None, false);
         assert_eq!(first(vec![include, needs(&own, None, true)]), sorted);
+    }
+}
+
+// TASK-1198. A `glibc-hwcaps` copy goes after a baseline of its soname in another directory, for the
+// host's ldconfig and for the writer here. Only ldconfig marks levels, so only its list gets `/a`.
+#[test]
+fn a_hwcaps_copy_does_not_hide_its_baseline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let host = crate::resolver::host_machine();
+    for machine in [host, foreign_machine()] {
+        let source = base.join(format!("{machine}.so"));
+        let source = make_file(
+            &source,
+            &crate::ldcache::tests::tiny_dso_bytes(machine, None),
+        );
+        // The list of directories, the paths of `libf.so` in the cache, and the warnings.
+        let staged = |libs: &[&str], opened: &[(&str, &str)]| {
+            let dest = base.join("dest");
+            let _ = fs::remove_dir_all(&dest);
+            let lib = |path: &&str| {
+                let path = PathBuf::from(path);
+                let name = path.file_name().unwrap().as_bytes();
+                let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(name));
+                make_file(&under(&dest, &path), &bytes);
+                ResolvedLib {
+                    soname: path.display().to_string(),
+                    path,
+                }
+            };
+            let need = |(name, path): &(&str, &str)| DepEdge {
+                beside_file: true,
+                declared: true,
+                ..edge(Path::new("/app"), name, Path::new(path))
+            };
+            let res = Resolution {
+                libs: libs.iter().map(lib).collect(),
+                edges: opened.iter().map(need).collect(),
+                ..with_interp("/lib/ld.so", &source)
+            };
+            let warnings = generate_ld_cache(&dest, &res).unwrap();
+            let conf = fs::read_to_string(dest.join("etc/ld.so.conf")).unwrap();
+            let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
+            // An entry with a level comes first, and only a CPU that has the level takes it.
+            let entries = crate::ldcache::parse(&cache).unwrap().into_iter().zip(0..);
+            let plain = entries.filter(|(e, at)| {
+                e.soname == b"libf.so" && cache[48 + at * 24 + 16..48 + at * 24 + 24] == [0; 8]
+            });
+            let first = plain
+                .map(|(e, _)| String::from_utf8(e.path).unwrap())
+                .next();
+            (conf.replace('\n', " "), first.unwrap_or_default(), warnings)
+        };
+        let (copy, alone) = ("/a/glibc-hwcaps/x/libf.so", "/a/glibc-hwcaps/x/libg.so");
+        let baseline = "/b/libf.so";
+        let (marked, unmarked) = (
+            "/b /lib /a /a/glibc-hwcaps/x ",
+            "/b /lib /a/glibc-hwcaps/x ",
+        );
+        let both = if machine == host { marked } else { unmarked };
+        let quiet = |conf: &str| (conf.to_owned(), baseline.to_owned(), Vec::new());
+        assert_eq!(staged(&[copy, baseline], &[]), quiet(both), "{machine}");
+        // The directory that holds `glibc-hwcaps` is listed already.
+        let listed = staged(&[copy, baseline, "/a/libh.so"], &[]);
+        assert_eq!(listed, quiet("/a /b /lib /a/glibc-hwcaps/x "), "{machine}");
+        // A program needs the baseline, so each CPU gets that one, as before.
+        let needed = staged(&[copy, baseline], &[("libf.so", baseline)]);
+        assert_eq!(needed, quiet(unmarked), "{machine}");
+        // Or that of another library in the same level directory.
+        let sibling = "/b/libg.so";
+        let libs = [copy, alone, baseline, sibling];
+        assert_eq!(staged(&libs, &[]), quiet(both), "{machine}");
+        let needed = staged(&libs, &[("libg.so", sibling)]);
+        assert_eq!(needed, quiet(unmarked), "{machine}");
+        // A baseline that sorts before the copy is first already.
+        let (conf, first, warnings) = staged(&[copy, "/0/libf.so"], &[]);
+        assert_eq!(
+            (&conf[..], &first[..], warnings.len()),
+            ("/0 /a/glibc-hwcaps/x /lib ", "/0/libf.so", 0),
+            "{machine}"
+        );
+        // `/aa` holds a copy that a link in `/e` leads to, and the baseline of the copy in `/c`.
+        let libs = [
+            "/aa/libf.so",
+            "/aa/libg.so",
+            baseline,
+            "/c/glibc-hwcaps/x/libg.so",
+        ];
+        let linked = staged(&libs, &[("/e/glibc-hwcaps/x/libf.so", libs[0])]);
+        let holder = if machine == host { "/e " } else { "" };
+        let want = format!("/b /aa /c/glibc-hwcaps/x /lib {holder}");
+        assert_eq!(linked, quiet(&want), "{machine}");
+        // A copy with no baseline does not get its holder listed, and a warning names only that copy.
+        let (conf, first, warnings) = staged(&[copy, alone, baseline], &[]);
+        assert_eq!((&conf[..], &first[..]), (unmarked, baseline), "{machine}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains(&format!(r#": "{alone}" for "libg.so". "#)),
+            "{warnings:?}"
+        );
+        // With no baseline at all, nothing moves.
+        let (conf, first, warnings) = staged(&[copy], &[]);
+        assert_eq!(
+            (&conf[..], &first[..]),
+            ("/a/glibc-hwcaps/x /lib ", copy),
+            "{machine}"
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains(&format!(r#": "{copy}" for "libf.so". "#)),
+            "{warnings:?}"
+        );
+    }
+}
+
+// TASK-1198. Each name for which the finished cache leads a CPU without a level to a level copy or to
+// no library, for both writers, and no other name.
+#[test]
+#[allow(clippy::too_many_lines)] // one table
+fn a_cache_name_that_leads_to_a_level_copy_gets_a_warning() {
+    // Each library with its soname, the links to them, a name that a program needs with its library,
+    // and the warning.
+    type Case<'a> = (
+        &'a [(&'a str, Option<&'a str>)],
+        &'a [(&'a str, &'a str)],
+        &'a [(&'a str, &'a str)],
+        &'a str,
+    );
+    let f = ("/a/glibc-hwcaps/x/libf.so", Some("libf.so"));
+    let g = ("/a/glibc-hwcaps/x/libg.so", Some("libg.so"));
+    let f_alone = r#""/a/glibc-hwcaps/x/libf.so" for "libf.so""#;
+    let both = format!(r#"{f_alone}, "/a/glibc-hwcaps/x/libg.so" for "libg.so""#);
+    let link = r#""/b/glibc-hwcaps/x/libv.so" for "libv.so""#;
+    let cases: [Case; 8] = [
+        (&[f], &[], &[], f_alone),
+        // The holder is listed, so ldconfig marks the copy, and a CPU without the level finds none.
+        (&[f, ("/a/libh.so", None)], &[], &[], f_alone),
+        // The baseline is beside the file of the copy, and holds the soname of both.
+        (
+            &[
+                ("/aa/libv.so", Some("libv.so")),
+                ("/aa/libv-v4.so", Some("libv.so")),
+            ],
+            &[("/e/glibc-hwcaps/x/libv.so", "/aa/libv-v4.so")],
+            &[],
+            "",
+        ),
+        // Only the copy has the name of its link.
+        (
+            &[
+                ("/n/glibc-hwcaps/x/libq.so.1", Some("libq.so.1")),
+                ("/o/libq.so.1", Some("libq.so.1")),
+            ],
+            &[("/n/glibc-hwcaps/x/libq.so", "/n/glibc-hwcaps/x/libq.so.1")],
+            &[],
+            r#""/n/glibc-hwcaps/x/libq.so.1" for "libq.so""#,
+        ),
+        (
+            &[
+                ("/n/glibc-hwcaps/x/libr.so.1.2", None),
+                ("/o/libr.so.1.2", None),
+            ],
+            &[("/n/glibc-hwcaps/x/libr.so", "/n/glibc-hwcaps/x/libr.so.1.2")],
+            &[],
+            r#""/n/glibc-hwcaps/x/libr.so.1.2" for "libr.so""#,
+        ),
+        // A program needs another copy of the directory, so it goes first.
+        (
+            &[
+                f,
+                g,
+                ("/b/libf.so", Some("libf.so")),
+                ("/b/libg.so", Some("libg.so")),
+            ],
+            &[],
+            &[("libg.so", "/a/glibc-hwcaps/x/libg.so")],
+            &both,
+        ),
+        // Each copy is beside the baseline of the other one, so no order serves both.
+        (
+            &[
+                ("/aa/libf.so", Some("libf.so")),
+                ("/aa/libg.so", Some("libg.so")),
+                ("/bb/libf.so", Some("libf.so")),
+                ("/bb/libg.so", Some("libg.so")),
+            ],
+            &[
+                ("/e/glibc-hwcaps/x/libf.so", "/aa/libf.so"),
+                ("/e/glibc-hwcaps/x/libg.so", "/bb/libg.so"),
+            ],
+            &[],
+            r#""/e/glibc-hwcaps/x/libg.so" for "libg.so""#,
+        ),
+        // Only a link to the baseline has the name, and ldconfig marks it.
+        (
+            &[("/b/libv.so", Some("libv.so.1"))],
+            &[("/b/glibc-hwcaps/x/libv.so", "/b/libv.so")],
+            &[],
+            link,
+        ),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    for machine in [crate::resolver::host_machine(), foreign_machine()] {
+        let bytes = |soname: Option<&str>| {
+            crate::ldcache::tests::tiny_dso_bytes(machine, soname.map(str::as_bytes))
+        };
+        let source = make_file(&base.join(format!("{machine}.so")), &bytes(None));
+        for (libs, links, needs, want) in cases {
+            let dest = base.join("dest");
+            let _ = fs::remove_dir_all(&dest);
+            let mut res = with_interp("/lib/ld.so", &source);
+            for (path, soname) in libs {
+                make_file(&under(&dest, Path::new(path)), &bytes(*soname));
+                let object = crate::resolver::Object {
+                    info: crate::resolver::parse_elf_info(&bytes(*soname)).unwrap(),
+                    versions: crate::resolver::SymbolVersions::default(),
+                    other_loads: crate::resolver::OtherLoads::default(),
+                };
+                res.objects.insert(path.into(), object);
+                res.libs.push(ResolvedLib {
+                    soname: (*path).into(),
+                    path: path.into(),
+                });
+            }
+            for (at, to) in links {
+                link_found_path(&dest, Path::new(at), Path::new(to)).unwrap();
+            }
+            res.edges = [links, needs]
+                .concat()
+                .into_iter()
+                .map(|(name, to)| DepEdge {
+                    beside_file: true,
+                    declared: true,
+                    ..edge(Path::new("/app"), name, Path::new(to))
+                })
+                .collect();
+            let warnings = generate_ld_cache(&dest, &res).unwrap().join("\n");
+            let shown = warnings.split("directory: ").nth(1).unwrap_or_default();
+            let shown = shown.split(". A program").next().unwrap();
+            // The cache written here has no marks, so there the link leads to the baseline.
+            let unmarked = want == link && machine != crate::resolver::host_machine();
+            let want = if unmarked { "" } else { want };
+            assert_eq!(shown, want, "{machine} {libs:?}: {warnings}");
+        }
     }
 }
 

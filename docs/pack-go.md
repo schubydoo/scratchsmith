@@ -375,9 +375,10 @@ Set `GITHUB_TOKEN` for a private repository or a higher rate limit. scratchsmith
 A `post-pack` hook gets it too, with the rest of your environment.
 If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
-The limits are 500 MB for the file, 1 MB for [its signature file](#check-who-signed-the-file), 2 GB
-unpacked and 30 minutes for the download. The download fails sooner if a server does not accept the
-connection within 30 seconds, or then sends nothing for 60 seconds.
+The limits are 500 MB for the file, 1 MB for [its signature file](#check-who-signed-the-file), 2 GB unpacked and
+30 minutes for the download. For [GitHub's attestations](#check-githubs-attestation-of-the-file), the limit is
+1 MB for the list and 1 MB for each. The download fails sooner if a server does not accept the connection within
+30 seconds, or then sends nothing for 60 seconds.
 
 The [`[fetch]` table](configuration.md) can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a [profile](configuration.md#profiles). A profile's
@@ -404,7 +405,7 @@ scratchsmith pack --config scratchsmith.toml --profile arm64
 ```
 
 A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
-keys. `--asset` with a file that is no archive also drops the table's `asset-member`.
+keys. So does `--asset-bundle` or `--asset-attestation` for those two keys. `--asset` with a file that is no archive also drops the table's `asset-member`.
 
 ### Check who signed the file
 
@@ -436,11 +437,72 @@ These three go together, and `--sha256` is still required. If one is missing, th
 check fails or cannot run, it exits `1`, and nothing is unpacked or packed. The one exception is a pattern that
 needs a cosign built with a newer Go, as above: without such a cosign, it exits `2`.
 
-The signature must be of the `--asset` file itself. A signature of a checksum file, an attestation, such as
-one from GitHub, and the older bundle form of cosign 2 all exit `1`.
+The signature must be of the `--asset` file itself. A signature of a checksum file, an attestation, and the
+older bundle form of cosign 2 all exit `1`. For an attestation from GitHub, see
+[the next section](#check-githubs-attestation-of-the-file).
 
 The check proves who signed these bytes, not who built them or that they are safe. The
 [JSON report](reference.md#the-pack-json-report) shows it too.
 
 The `COSIGN_*` variables that would replace the signer, the certificate, the signature or the key do not
 apply. Those for cosign's trusted roots and its transparency log do.
+
+### Check GitHub's attestation of the file
+
+Many projects have no signature file, but a
+[GitHub attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) for each
+file of a release: a signed statement by a workflow on how the file was built. From 2.11,
+`--asset-attestation` checks that in place of `--asset-bundle`. It needs cosign 2.6 or later, but not `gh`:
+
+```sh
+scratchsmith pack github cli/cli@v2.108.0 \
+  --asset gh_2.108.0_linux_amd64.tar.gz \
+  --asset-member gh_2.108.0_linux_amd64/bin/gh \
+  --sha256 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e \
+  --asset-attestation \
+  --asset-certificate-identity https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk
+```
+
+- `--asset-certificate-identity` is the URL of the workflow file, with the branch or tag that it ran from.
+  `--asset-certificate-identity-regexp` takes [a pattern](#check-who-signed-the-file) instead. Name the workflow
+  file in it: `^https://github\.com/cli/cli/` lets every workflow of that repository pass.
+  To find the identity, download the file and run the command below with
+  [`gh`](https://cli.github.com/). Then check that it is the workflow that you expect.
+- `--asset-certificate-oidc-issuer` is optional here. The default is the issuer of GitHub Actions,
+  `https://token.actions.githubusercontent.com`.
+- `--sha256` is still required. scratchsmith asks GitHub for the attestations of that hash.
+- A fine-grained `GITHUB_TOKEN` may need the permission `attestations: read`.
+
+```sh
+gh attestation verify gh_2.108.0_linux_amd64.tar.gz --repo cli/cli --format json \
+  --jq '.[].verificationResult.signature.certificate.subjectAlternativeName'
+```
+
+**What a pass proves:** a workflow run of the repository that you named attested exactly this file, with the workflow
+file and the branch or tag in the identity. scratchsmith always checks the repository of the run too.
+
+**What it does not prove:**
+
+- That the file is safe. A workflow that someone took over also makes good attestations.
+- That the workflow built the file itself. It can also attest a file that it only downloaded.
+- That the repository still has the same owner. scratchsmith compares the name, so a new owner of an old name
+  passes that part.
+- That the file was built from the release's tag. Many projects build a release from a branch, as in the
+  example.
+- Which branch started the build, if the workflow is a reusable one that another workflow calls. The
+  identity then has the file and the branch or tag of the called workflow.
+
+The pack exits `1`, and nothing is packed, if:
+
+- GitHub has no attestation of the file, or none by that identity and issuer from that repository. An
+  attestation of another kind does not count, such as one of an SBOM, or GitHub's own attestation of a release.
+- The repository was private when the file was built. Such an attestation is not in the public transparency log,
+  and scratchsmith does not support it.
+- The repository had another name when the file was built. The attestation has the old name.
+- The check cannot run, for example because cosign is missing. The one exception is a pattern that needs a cosign
+  built with a newer Go, as for [a signature file](#check-who-signed-the-file): without such a cosign, it exits `2`.
+
+It never goes on with a signature file instead. `--asset-attestation` with `--asset-bundle`, or without an identity,
+exits `2`. scratchsmith reads the 30 newest attestations, and one good one is enough. One that is too large, or that it
+cannot download, does not stop the check of the others. cosign gets 10 minutes for all
+of them together. The same `COSIGN_*` variables as above do not apply, and `COSIGN_CHECK_CLAIMS` does not either.

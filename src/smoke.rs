@@ -2,15 +2,23 @@
 //! parsers for `--label` and `--env`.
 
 use crate::image::{bare_entry_error, host_architecture, image_architecture, Runtime};
+use crate::stager::Machine;
 use anyhow::{Context, Result};
 use std::process::Command;
 
-/// The `--platform` a smoke run passes, `linux/<arch>`, when the image's architecture is not
-/// the host's. The runtime then runs it under emulation, or fails with `exec format error`.
+/// The `--platform` a smoke run and `nerdctl load` pass, `linux/<arch>`, when the image's
+/// architecture is not the host's. The runtime then runs it under emulation, or fails with
+/// `exec format error`, unless the host's CPU runs it itself, such as a `386` program on amd64.
 #[must_use]
-pub fn smoke_platform(machine: Option<u16>) -> Option<String> {
+pub fn smoke_platform(machine: Option<Machine>) -> Option<String> {
     let arch = image_architecture(machine);
     (arch != host_architecture()).then(|| format!("linux/{arch}"))
+}
+
+/// Whether the host's CPU surely runs a program for `platform` (from [`smoke_platform`]) itself, with
+/// no emulator. Some arm64 CPUs run `arm` too, but not all, so that one does not count.
+pub(crate) fn host_cpu_runs(platform: &str) -> bool {
+    host_architecture() == "amd64" && platform == "linux/386"
 }
 
 /// clap `value_parser` for `--label`: refuses a value with no `=`, so the CLI exits 2.
@@ -82,14 +90,16 @@ impl SmokeOutcome {
 
     /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
     /// host with no emulator registered for that arch (`binfmt_misc`). A program that started can
-    /// print the phrase too, so it counts only after a non-zero exit code.
+    /// print the phrase too, so it counts only after a non-zero exit code. nerdctl prints it in its
+    /// own warning when it finds no emulator by a name that it knows. The program can still start
+    /// then, so that line does not count.
     #[must_use]
     pub fn exec_format_failed(&self) -> bool {
         self.code.is_some_and(|code| code != 0)
-            && self
-                .stderr
-                .to_ascii_lowercase()
-                .contains("exec format error")
+            && self.stderr.lines().any(|line| {
+                line.to_ascii_lowercase().contains("exec format error")
+                    && !line.contains("seems incompatible with the host platform")
+            })
     }
 
     /// True when the runtime says that the kernel refused to execute `entrypoint`, such as a file
@@ -1005,22 +1015,59 @@ mod tests {
         }
     }
 
-    // A smoke run names the platform only for an image of another architecture than the
-    // host's, and a run the kernel could not exec reads as a missing emulator.
+    // A smoke run names the platform only for an image of another architecture than the host's.
     #[test]
     fn a_foreign_image_smokes_with_its_platform() {
-        use goblin::elf::header::{EM_AARCH64, EM_RISCV, EM_X86_64};
+        use goblin::elf::header::{EM_386, EM_AARCH64, EM_MIPS, EM_RISCV, EM_X86_64};
+        let smoke_platform = |number, is_64| {
+            smoke_platform(Some(Machine {
+                number,
+                is_64,
+                big_endian: false,
+            }))
+        };
         let host = crate::resolver::host_machine();
-        assert_eq!(smoke_platform(Some(host)), None);
-        assert_eq!(smoke_platform(None), None);
-        assert_eq!(smoke_platform(Some(EM_RISCV)), None);
+        assert_eq!(smoke_platform(host, true), None);
+        assert_eq!(super::smoke_platform(None), None);
+        // TASK-1196: each machine with an image architecture of its own is named too.
+        assert_eq!(
+            smoke_platform(EM_RISCV, true).as_deref(),
+            Some("linux/riscv64")
+        );
+        assert_eq!(smoke_platform(EM_386, false).as_deref(), Some("linux/386"));
+        assert_eq!(smoke_platform(EM_MIPS, false), None);
         let (other, arch) = match host {
             EM_AARCH64 => (EM_X86_64, "linux/amd64"),
             _ => (EM_AARCH64, "linux/arm64"),
         };
-        assert_eq!(smoke_platform(Some(other)).as_deref(), Some(arch));
-        let outcome = |stderr: &str| SmokeOutcome::of(Some(255), stderr);
-        assert!(outcome("exec /app: exec format error\n").exec_format_failed());
-        assert!(!outcome("exec /app: no such file or directory\n").exec_format_failed());
+        assert_eq!(smoke_platform(other, true).as_deref(), Some(arch));
+        // Only an amd64 CPU runs `386` programs itself.
+        assert_eq!(host_cpu_runs("linux/386"), host == EM_X86_64);
+        assert!(!host_cpu_runs(arch) && !host_cpu_runs("linux/arm"));
+    }
+
+    #[test]
+    fn a_foreign_image_that_the_kernel_could_not_exec_reads_as_a_missing_emulator() {
+        let failed = |code, line: &str| outcome(code, line).exec_format_failed();
+        // crun names the file that it found for a bare entrypoint, and tini the program.
+        for line in [
+            "exec /app: exec format error\n",
+            "Error: crun: exec container process `//usr/bin/app`: Exec format error: OCI runtime error",
+            "[FATAL tini (7)] exec /app failed: Exec format error",
+        ] {
+            assert!(failed(Some(1), line), "{line}");
+            assert!(!failed(Some(0), line) && !failed(None, line), "{line}");
+        }
+        assert!(!failed(Some(1), "exec /app: no such file or directory\n"));
+        // nerdctl's own warning, which it prints also if the program starts.
+        let warning =
+            "level=warning msg=\"Platform \\\"linux/arm\\\" seems incompatible with the host \
+                       platform \\\"linux/amd64\\\". If you see \\\"exec format error\\\", see \
+                       https://github.com/\"\n";
+        assert!(!failed(Some(3), warning));
+        assert!(failed(
+            Some(1),
+            &format!("{warning}exec /app: exec format error\n")
+        ));
     }
 }
