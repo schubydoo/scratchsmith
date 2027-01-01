@@ -511,8 +511,8 @@ every one as missing, which is the right answer on an image that carries none.
 
 `verify` does not run there, because it needs cosign. `pack` without `--sysroot` needs ldconfig for a dynamic glibc
 binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
-grype for the options that use them. So there it works only in simple cases, such as a static program
-with `--oci-archive` or `--push`. Add `--tmpfs /tmp` to `docker run`, because the image has no `/tmp`,
+grype for the options that use them. So there it works only in simple cases with `--oci-archive` or
+`--push`, such as a static program, or a glibc program with `--sysroot`. Add `--tmpfs /tmp` to `docker run`, because the image has no `/tmp`,
 and let the image's user, 65532, write to the directory of the archive. The `:toolbox` image below
 runs both.
 

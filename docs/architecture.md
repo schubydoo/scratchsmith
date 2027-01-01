@@ -259,14 +259,13 @@ only. With no such `libc.so.6`, the old value is the only one.
 - **The loader cache**, `ld.so.cache`, is regenerated. For a binary of the host's architecture, the
   host's `ldconfig` writes it. For [another architecture](platforms.md#pack-for-another-architecture),
   Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load. Since 2.11.0, it
-  also does so for the host's own architecture with a `--sysroot` other than `/`, on an x86_64 or arm64 host.
-  The bytes that `ldconfig` writes depend on its version, so the same root gave another image digest on
-  another host. If the image has a `glibc-hwcaps` directory, `ldconfig` still writes the cache, because
-  Scratchsmith's own cache cannot mark a library for a CPU level.
-  If the image holds
-  two copies of a library, the cache leads each program that takes the library from it to the copy that
-  Scratchsmith found, if one order of the directories can do that for each program. If none can,
-  `pack` warns.
+  also does so for the host's own architecture with a `--sysroot` other than `/`, on an x86_64 or arm64
+  host. The bytes that `ldconfig` writes depend on its version, so the same root gave another image
+  digest on another host. If a needed or `--include` library comes from a `glibc-hwcaps` directory,
+  `ldconfig` still writes the cache, because Scratchsmith's own cache cannot mark a library for a CPU
+  level. If the image holds two copies of a library, the cache leads each program that takes the library
+  from it to the copy that Scratchsmith found, if one order of the directories can do that for each
+  program. If none can, `pack` warns.
   The image can hold a library from a `glibc-hwcaps/<level>` directory and, in another directory, its
   baseline copy, from `--include` or because a program needs it. If Scratchsmith finds an order of the
   directories for it, a CPU without the level then gets the baseline from the cache. `pack` warns about each library name

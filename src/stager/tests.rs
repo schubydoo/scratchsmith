@@ -3766,6 +3766,10 @@ fn the_cache_of_a_sysroot_pack_lists_no_file_that_is_no_library() {
     make_file(&dest.join("usr/lib/libfoo.so.1"), b"no library");
     let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"libbar.so.1"));
     make_file(&dest.join("usr/lib/libbar.so.1"), &bytes);
+    // ldconfig lists this pair as `plugin.so`, a name that it does not read.
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"plugin.so"));
+    make_file(&dest.join("usr/lib/libreal.so"), &bytes);
+    make_file(&dest.join("usr/lib/plugin.so"), &bytes);
     let res = Resolution {
         libs: vec![ResolvedLib {
             soname: "libfoo.so.1.0".into(),
@@ -3777,8 +3781,8 @@ fn the_cache_of_a_sysroot_pack_lists_no_file_that_is_no_library() {
     generate_ld_cache(&dest, &res).unwrap();
     let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
     let listed = crate::ldcache::parse(&cache).unwrap();
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!(listed[0].soname, b"libbar.so.1");
+    let names: Vec<_> = listed.iter().map(|e| &e.soname[..]).collect();
+    assert_eq!(names, [&b"plugin.so"[..], b"libbar.so.1"]);
 }
 
 // TASK-1198. The directory that holds `glibc-hwcaps` is in no path of a library if the copy is a link

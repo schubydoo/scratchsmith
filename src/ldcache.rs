@@ -3,8 +3,8 @@
 //! It scans the staged directories the way `ldconfig -r` does (glibc 2.39 `elf/ldconfig.c`
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
 //! pack makes the soname links here (`link_sonames`). With `--sysroot`, it writes the cache from that
-//! scan too (`encode`), unless the image has a `glibc-hwcaps` directory. Otherwise it keeps the cache of
-//! the host's `ldconfig`, and corrects a type that depends on the file system and an order that hides
+//! scan too (`encode`), unless a needed or `--include` library is in a `glibc-hwcaps` directory. Otherwise
+//! it keeps the cache of the host's `ldconfig`, and corrects a type that depends on the file system and an order that hides
 //! names from ld.so (`rewrite`).
 //! `search_order` picks the order of the directories for both.
 
@@ -448,7 +448,7 @@ fn positions(dirs: &[PathBuf]) -> HashMap<&Path, usize> {
 /// The libraries that a scan found.
 pub(crate) struct Scan {
     /// In the order of the directories. The flags are those of the file that the path leads to, or 0
-    /// for a file that the scan does not take. For a host other than `x86_64` and `aarch64`, they name
+    /// for a file that is no library for `ldconfig`. For a host other than `x86_64` and `aarch64`, they name
     /// no type.
     pub(crate) entries: Vec<Entry>,
     /// Whether a soname in one directory has files of two types, or its name is held by a file of
@@ -635,8 +635,16 @@ fn search_dir(
             link(root, dir, &d.name, &d.soname)?;
             // A file that holds the name stays, whatever it is.
             let at = dir.join(std::ffi::OsStr::from_bytes(&d.soname));
-            if std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file()) {
-                let flags = types.get(&d.soname[..]).copied().unwrap_or(0);
+            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
+                let flags = if let Some(&flags) = types.get(&d.soname[..]) {
+                    flags
+                } else {
+                    // ldconfig lists the soname also if it does not read a file of that name, such as
+                    // `plugin.so`.
+                    if_allowed(&at, crate::resolver::read_elf(&at))?
+                        .and_then(|b| dso_soname(&b, wanted, &d.soname))
+                        .map_or(0, |(_, flags)| flags)
+                };
                 d.mixed |= d.flags != flags;
                 d.flags = flags;
             }
@@ -1444,11 +1452,13 @@ pub struct HostCache {
     /// What the scan found, in the order of the cache.
     pub entries: Vec<Entry>,
     pub cache: Vec<u8>,
+    /// The cache that a pack with `--sysroot` writes itself.
+    pub own: Vec<u8>,
 }
 
 /// For the `ld_cache` fuzz target, not a stable API: the cache steps of a pack for a loader of the
-/// host's architecture, with `machine` as that one. There the host's `ldconfig` writes the cache. Here
-/// `encode` does, in the order of the scan, and it records `types` in turn as the types of the entries.
+/// host's architecture, with `machine` as that one. `own` is the cache of a pack with `--sysroot`.
+/// Without it, the host's `ldconfig` writes the cache. Here `encode` does, in the order of the scan, and it records `types` in turn as the types of the entries.
 /// `extend` can add an extension, as a newer `ldconfig` does.
 /// It always runs `rewrite` with the types, where a pack does so only for a tree with libraries of
 /// mixed types.
@@ -1469,6 +1479,9 @@ pub fn host_cache(
     let order = search_order(dirs, &entries, machine, wishes.iter().copied());
     // Before `reorder` adds copies of its own.
     let mut written = entries.clone();
+    let mut listed = entries.clone();
+    listed.retain(|e| e.flags != 0);
+    reorder(&mut listed, &order, machine);
     reorder(&mut entries, &order, machine);
     for (e, recorded) in written.iter_mut().zip(types.iter().cycle()) {
         e.flags = *recorded;
@@ -1479,6 +1492,7 @@ pub fn host_cache(
         order,
         entries,
         cache,
+        own: encode(&listed)?,
     })
 }
 
@@ -1972,6 +1986,60 @@ pub(crate) mod tests {
         assert_eq!(cache(ours.path()), cache(theirs.path()));
     }
 
+    // The names of a cache that `pack --sysroot` writes, against those of `ldconfig -X` on the same tree.
+    #[test]
+    fn link_sonames_lists_the_names_of_ldconfig_but_for_a_file_that_is_no_library() {
+        if crate::resolver::host_machine() != EM_X86_64 {
+            crate::test_support::skip_optional("the tree is laid out for an x86_64 host");
+            return;
+        }
+        let ldconfig = required!(host_ldconfig(), "ldconfig is not installed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let wide = |soname: &str| tiny_dso(EM_X86_64, Some(soname));
+        for (name, bytes) in [
+            // A file that ldconfig does not read holds the soname, by its name or its ending.
+            ("libreal.so", wide("plugin.so")),
+            ("plugin.so", wide("plugin.so")),
+            ("libtmp.so.1.0", wide("libtmp.so.1.dpkg-new")),
+            ("libtmp.so.1.dpkg-new", wide("libtmp.so.1.dpkg-new")),
+            ("libother.so.1.0", wide("other")),
+            ("other", dso32_bytes(EM_386, "other")),
+            ("libtext.so.1.0", wide("libtext.so.1")),
+            ("libtext.so.1", b"no library".to_vec()),
+            // A directory holds it.
+            ("libdir.so.1.0", wide("libdir.so.1")),
+            ("libdir.so.1/x", Vec::new()),
+            ("libnone.so", tiny_dso(EM_X86_64, None)),
+            ("ld.so.9", wide("ld.so.9")),
+            ("libswap.so.1", wide("libswap.so.2")),
+            ("libswap.so.2", wide("libswap.so.1")),
+            ("libarm.so.1", tiny_dso(EM_AARCH64, Some("libarm.so.1"))),
+            ("unread.so", wide("unread.so")),
+        ] {
+            put(root, &format!("/a/{name}"), &bytes);
+        }
+        link(root, "/a/libdev.so", "libreal.so");
+        link(root, "/a/libnone.so.1", "libnone.so");
+        link(root, "/a/libgone.so.1", "libgone.so.1.0");
+        put(root, "/etc/ld.so.conf", b"/a\n");
+        let found = link_sonames(root, &["/a".into()], EM_X86_64).unwrap();
+        let out = std::process::Command::new(ldconfig)
+            .args(["-X", "-r"])
+            .arg(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let names = |entries: &[Entry]| -> BTreeSet<String> {
+            let lossy = |e: &Entry| String::from_utf8_lossy(&e.path).into_owned();
+            entries.iter().filter(|e| e.flags != 0).map(lossy).collect()
+        };
+        let mut theirs = names(&parse(&fs::read(root.join("etc/ld.so.cache")).unwrap()).unwrap());
+        assert!(theirs.remove("/a/libtext.so.1"));
+        assert!(theirs.contains("/a/plugin.so"));
+        assert_eq!(names(&found.entries), theirs);
+    }
+
     fn entry(soname: &str, dir: &str, flags: i32) -> Entry {
         Entry {
             soname: soname.into(),
@@ -2058,6 +2126,7 @@ pub(crate) mod tests {
         let want = ["/b", "/a"].map(|dir| entry("libz.so.1", dir, 0x0303));
         assert_eq!(made.entries, want);
         assert_eq!(parse(&made.cache).unwrap(), want);
+        assert_eq!(parse(&made.own).unwrap(), want);
     }
 
     // The byte 0xe9 sorts after the letters for a loader on arm64 and before them on x86_64, which gives
@@ -2102,6 +2171,28 @@ pub(crate) mod tests {
         let found = link_sonames(root, &conf, EM_X86_64).unwrap();
         assert!(found.mixed);
         assert_eq!(found.entries[0], entry("libz.so.1", "/a", 0x0003));
+    }
+
+    // ldconfig lists `plugin.so` for the soname of `libreal.so`, though it reads no file of that name.
+    #[test]
+    fn a_soname_held_by_a_library_that_ldconfig_does_not_read_gets_the_type_of_that_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let conf = [PathBuf::from("/a")];
+        let dso = tiny_dso(EM_X86_64, Some("plugin.so"));
+        put(root, "/a/libreal.so", &dso);
+        put(root, "/a/plugin.so", &dso);
+        let want = [entry("plugin.so", "/a", 0x0303)];
+        assert_eq!(scan(root, &conf, EM_X86_64).unwrap(), want);
+        let found = link_sonames(root, &conf, EM_X86_64).unwrap();
+        assert_eq!(found.entries, want);
+        assert!(!found.mixed);
+
+        put(root, "/a/plugin.so", &dso32_bytes(EM_386, "plugin.so"));
+        assert_eq!(scan(root, &conf, EM_X86_64).unwrap(), []);
+        let found = link_sonames(root, &conf, EM_X86_64).unwrap();
+        assert_eq!(found.entries, [entry("plugin.so", "/a", 0x0003)]);
+        assert!(found.mixed);
     }
 
     #[test]
