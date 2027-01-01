@@ -731,17 +731,17 @@ The report prints in full before a failing gate exits `1`. The six gates are:
 | `no-relro` | it has no RELRO entry, or one that [protects no page](security-changes.md#a-binary-whose-relro-entry-protects-no-page) |
 | `partial-relro` | its RELRO is not full (so it also fails with no RELRO) |
 | `no-nx` | it has no `PT_GNU_STACK` entry, or any of them marks the stack executable, even one before a clean last entry |
-| `no-canary` | it names no stack-protector guard. A [static program](#a-static-program) names none |
-| `no-fortify` | it names no `*_chk` function. A static program names none |
+| `no-canary` | it names no stack-protector guard. It cannot check a [static program](#a-static-program) |
+| `no-fortify` | it names no `*_chk` function. It cannot check a static program |
 
 `lint` reads `canary` and `fortify` only from the names in the dynamic symbol table. Any name there that
-ends in `_chk` counts. A gate that passes only through a symbol that the
-binary defines itself is [deprecated](deprecations.md#lint-gate-own-symbol).
+ends in `_chk` counts. A gate that passes only through a symbol that the binary defines itself is
+[deprecated](deprecations.md#lint-gate-own-symbol).
 
 `lint` reports PIE for a program with the `DF_1_PIE` flag. An older linker, such as gold 2.29, does not set it.
 So since 2.11.0, a program with no flag that names a loader and has a `DT_DEBUG` entry, which linkers write only
-for programs, counts as PIE too. A static PIE without the flag looks like a shared library, so `lint` still
-reports no PIE for it.
+for programs, counts as PIE too. A static PIE names no loader, so without the flag `lint` still reports no PIE
+for it.
 
 `lint` judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
 RELRO that nothing applies, for static glibc before 2.31, and
@@ -759,12 +759,12 @@ program has such a symbol itself. Without one, `--fail-on no-canary` and `--fail
 program, and `lint` warns on standard error that they cannot be checked. Do not use these two gates for a static
 program.
 
-`lint` takes a binary that names no loader for a static program if it has a fixed address or the `DF_1_PIE`
-flag. A static PIE without the flag shows `no` for both, as a shared library would.
+`lint` takes a binary that names no loader and needs no library for a static program if it has a fixed address
+or the `DF_1_PIE` flag. A static PIE without the flag shows `no` for both, as a shared library would.
 
 ### A musl program
 
-musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a musl binary the
+musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a dynamic musl binary the
 text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` without such a symbol, and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
 be checked there, so it fails a musl binary that has no `*_chk` symbol: `lint` warns on standard error
 that the gate cannot be checked, prints the report and exits `1`. A `*_chk` symbol of the program itself

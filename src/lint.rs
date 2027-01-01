@@ -84,7 +84,10 @@ fn analyze_read(path: &Path, bytes: &[u8]) -> Result<(Hardening, Hardening, bool
         );
     }
     let (hardening, next) = postures(&elf);
-    Ok((hardening, next, is_static(&elf)))
+    // One linked with `--no-dynamic-linker` names no loader either, but takes symbols from libraries.
+    let mut entries = elf.dynamic.iter().flat_map(Dynamic::entries);
+    let needs_library = entries.any(|entry| entry.d_tag == dynamic::DT_NEEDED);
+    Ok((hardening, next, is_static(&elf) && !needs_library))
 }
 
 // The posture, and the one that 3.0 will report.
@@ -113,7 +116,7 @@ fn has_pie_flag(elf: &Elf) -> bool {
     elf.header.e_type == header::ET_DYN && flags_1 & dynamic::DF_1_PIE != 0
 }
 
-/// Whether this is a program with no loader. A shared library has none either, and no `DF_1_PIE`. A
+/// Whether this is a program with no loader. Most shared libraries have none either, and no `DF_1_PIE`. A
 /// static PIE of a linker that does not set the flag reads as a library.
 fn is_static(elf: &Elf) -> bool {
     !has_loader(elf) && (elf.header.e_type == header::ET_EXEC || has_pie_flag(elf))
@@ -411,7 +414,8 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     let next: Vec<String> = next.violations(gates).into_iter().map(gate_name).collect();
     let mut turned = report.fail_on.clone();
     turned.retain(|gate| next.contains(gate) && !report.violations.contains(gate));
-    let musl_passes = !report.fortify_detectable && turned.contains(&gate_name(Gate::NoFortify));
+    let musl_passes =
+        !is_static && !report.fortify_detectable && turned.contains(&gate_name(Gate::NoFortify));
     if is_static {
         let of_symbols = [Gate::NoCanary, Gate::NoFortify].map(gate_name);
         let mut failed = report.violations.clone();
@@ -459,7 +463,7 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
                 "Rename or remove that symbol and build with the protection, or drop the gate",
             );
         }
-        if musl_passes && !is_static {
+        if musl_passes {
             advice.push("Drop no-fortify for musl binaries, which it cannot check");
         }
         crate::stderr::line(format_args!(

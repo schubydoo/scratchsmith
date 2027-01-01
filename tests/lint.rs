@@ -137,7 +137,7 @@ fn a_static_program_reports_canary_and_fortify_as_unknown() {
         ("static", program(None, &tag, &[]), true),
         ("static musl", program(None, &[], &[]), true),
         ("static PIE", program(Some(PIE), &tag, &[]), true),
-        // A static PIE without the flag cannot be told from a library.
+        // A static PIE without the flag reads as a library.
         ("library", program(Some(NOW), &tag, &[]), false),
         ("dynamic", dynamic, false),
     ] {
@@ -173,6 +173,45 @@ fn a_static_program_reports_canary_and_fortify_as_unknown() {
             );
             let error = stderr.strip_prefix(if is_static { &want } else { "" });
             assert!(error.is_some_and(|e| e.starts_with("error: ")), "{stderr}");
+        }
+    }
+}
+
+// Started as `ld.so ./app`. It names no loader, but its canary and fortified calls show.
+#[test]
+fn a_program_with_libraries_and_no_loader_is_not_static() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for pie in ["-no-pie", "-pie"] {
+        let app = compile(
+            tmp.path(),
+            "app",
+            &[
+                pie,
+                "-fPIE",
+                "-O2",
+                "-U_FORTIFY_SOURCE",
+                "-D_FORTIFY_SOURCE=2",
+                "-fstack-protector-all",
+                "-Wl,--no-dynamic-linker",
+            ],
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["lint", "--format", "json"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        for what in ["canary", "fortify"] {
+            assert_eq!(report["hardening"][what], true, "{pie}: {report}");
+            assert_eq!(
+                report[format!("{what}_detectable")],
+                true,
+                "{pie}: {report}"
+            );
         }
     }
 }
@@ -393,7 +432,8 @@ fn a_relro_gate_and_an_own_symbol_gate_give_a_line_each() {
         "-fPIE",
         "-rdynamic",
         "-fno-stack-protector",
-        "-Wl,-z,relro,-z,now",
+        "-nostdlib",
+        "-Wl,-e,main,-z,relro,-z,now",
     ];
     cc(&[&paths[..], &flags.map(ToString::to_string)].concat());
     // Without the loader's and the notes' headers, it reads as a static PIE without glibc.
