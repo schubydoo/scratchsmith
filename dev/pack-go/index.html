@@ -581,6 +581,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#check-githubs-attestation-of-the-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check GitHub's attestation of the file
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1082,6 +1093,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#check-githubs-attestation-of-the-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check GitHub's attestation of the file
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1493,9 +1515,10 @@ lists a <code>pre-pack</code> command, are refused in the same way. <code>post-p
 A <code>post-pack</code> hook gets it too, with the rest of your environment.
 If <code>GITHUB_SERVER_URL</code> or <code>GITHUB_API_URL</code> names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
-The limits are 500 MB for the file, 1 MB for <a href="#check-who-signed-the-file">its signature file</a>, 2 GB
-unpacked and 30 minutes for the download. The download fails sooner if a server does not accept the
-connection within 30 seconds, or then sends nothing for 60 seconds.</p>
+The limits are 500 MB for the file, 1 MB for <a href="#check-who-signed-the-file">its signature file</a>, 2 GB unpacked and
+30 minutes for the download. For <a href="#check-githubs-attestation-of-the-file">GitHub's attestations</a>, the limit is
+1 MB for the list and 1 MB for each. The download fails sooner if a server does not accept the connection within
+30 seconds, or then sends nothing for 60 seconds.</p>
 <p>The <a href="../configuration/"><code>[fetch]</code> table</a> can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a <a href="../configuration/#profiles">profile</a>. A profile's
 <code>[fetch]</code> table replaces the base one whole, so each has every key:</p>
@@ -1516,7 +1539,7 @@ each architecture, so give each architecture a <a href="../configuration/#profil
 <div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
 </code></pre></div>
 <p>A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
-keys. <code>--asset</code> with a file that is no archive also drops the table's <code>asset-member</code>.</p>
+keys. So does <code>--asset-bundle</code> or <code>--asset-attestation</code> for those two keys. <code>--asset</code> with a file that is no archive also drops the table's <code>asset-member</code>.</p>
 <h3 id="check-who-signed-the-file">Check who signed the file<a class="headerlink" href="#check-who-signed-the-file" title="Permanent link">&para;</a></h3>
 <p>From 2.8, <code>pack github</code> can also check who signed the release file, if the release has a signature for
 that same file. You need <a href="https://github.com/sigstore/cosign">cosign</a> 2.6 or later:</p>
@@ -1543,12 +1566,66 @@ that same file. You need <a href="https://github.com/sigstore/cosign">cosign</a>
 <p>These three go together, and <code>--sha256</code> is still required. If one is missing, the pack exits <code>2</code>. If the
 check fails or cannot run, it exits <code>1</code>, and nothing is unpacked or packed. The one exception is a pattern that
 needs a cosign built with a newer Go, as above: without such a cosign, it exits <code>2</code>.</p>
-<p>The signature must be of the <code>--asset</code> file itself. A signature of a checksum file, an attestation, such as
-one from GitHub, and the older bundle form of cosign 2 all exit <code>1</code>.</p>
+<p>The signature must be of the <code>--asset</code> file itself. A signature of a checksum file, an attestation, and the
+older bundle form of cosign 2 all exit <code>1</code>. For an attestation from GitHub, see
+<a href="#check-githubs-attestation-of-the-file">the next section</a>.</p>
 <p>The check proves who signed these bytes, not who built them or that they are safe. The
 <a href="../reference/#the-pack-json-report">JSON report</a> shows it too.</p>
 <p>The <code>COSIGN_*</code> variables that would replace the signer, the certificate, the signature or the key do not
 apply. Those for cosign's trusted roots and its transparency log do.</p>
+<h3 id="check-githubs-attestation-of-the-file">Check GitHub's attestation of the file<a class="headerlink" href="#check-githubs-attestation-of-the-file" title="Permanent link">&para;</a></h3>
+<p>Many projects have no signature file, but a
+<a href="https://docs.github.com/en/actions/concepts/security/artifact-attestations">GitHub attestation</a> for each
+file of a release: a signed statement by a workflow on how the file was built. From 2.11,
+<code>--asset-attestation</code> checks that in place of <code>--asset-bundle</code>. It needs cosign 2.6 or later, but not <code>gh</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.108.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.108.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.108.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="w">  </span>--sha256<span class="w"> </span>09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="w">  </span>--asset-attestation<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="w">  </span>--asset-certificate-identity<span class="w"> </span>https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk
+</code></pre></div>
+<ul>
+<li><code>--asset-certificate-identity</code> is the URL of the workflow file, with the branch or tag that it ran from.
+  <code>--asset-certificate-identity-regexp</code> takes <a href="#check-who-signed-the-file">a pattern</a> instead. Name the workflow
+  file in it: <code>^https://github\.com/cli/cli/</code> lets every workflow of that repository pass.
+  To find the identity, download the file and run the command below with
+  <a href="https://cli.github.com/"><code>gh</code></a>. Then check that it is the workflow that you expect.</li>
+<li><code>--asset-certificate-oidc-issuer</code> is optional here. The default is the issuer of GitHub Actions,
+  <code>https://token.actions.githubusercontent.com</code>.</li>
+<li><code>--sha256</code> is still required. scratchsmith asks GitHub for the attestations of that hash.</li>
+<li>A fine-grained <code>GITHUB_TOKEN</code> may need the permission <code>attestations: read</code>.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>gh<span class="w"> </span>attestation<span class="w"> </span>verify<span class="w"> </span>gh_2.108.0_linux_amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>cli/cli<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>--jq<span class="w"> </span><span class="s1">'.[].verificationResult.signature.certificate.subjectAlternativeName'</span>
+</code></pre></div>
+<p><strong>What a pass proves:</strong> a workflow run of the repository that you named attested exactly this file, with the workflow
+file and the branch or tag in the identity. scratchsmith always checks the repository of the run too.</p>
+<p><strong>What it does not prove:</strong></p>
+<ul>
+<li>That the file is safe. A workflow that someone took over also makes good attestations.</li>
+<li>That the workflow built the file itself. It can also attest a file that it only downloaded.</li>
+<li>That the repository still has the same owner. scratchsmith compares the name, so a new owner of an old name
+  passes that part.</li>
+<li>That the file was built from the release's tag. Many projects build a release from a branch, as in the
+  example.</li>
+<li>Which branch started the build, if the workflow is a reusable one that another workflow calls. The
+  identity then has the file and the branch or tag of the called workflow.</li>
+</ul>
+<p>The pack exits <code>1</code>, and nothing is packed, if:</p>
+<ul>
+<li>GitHub has no attestation of the file, or none by that identity and issuer from that repository. An
+  attestation of another kind does not count, such as one of an SBOM, or GitHub's own attestation of a release.</li>
+<li>The repository was private when the file was built. Such an attestation is not in the public transparency log,
+  and scratchsmith does not support it.</li>
+<li>The repository had another name when the file was built. The attestation has the old name.</li>
+<li>The check cannot run, for example because cosign is missing. The one exception is a pattern that needs a cosign
+  built with a newer Go, as for <a href="#check-who-signed-the-file">a signature file</a>: without such a cosign, it exits <code>2</code>.</li>
+</ul>
+<p>It never goes on with a signature file instead. <code>--asset-attestation</code> with <code>--asset-bundle</code>, or without an identity,
+exits <code>2</code>. scratchsmith reads the 30 newest attestations, and one good one is enough. One that is too large, or that it
+cannot download, does not stop the check of the others. cosign gets 10 minutes for all
+of them together. The same <code>COSIGN_*</code> variables as above do not apply, and <code>COSIGN_CHECK_CLAIMS</code> does not either.</p>
 
 
 

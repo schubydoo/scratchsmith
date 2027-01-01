@@ -1863,7 +1863,7 @@ cannot forge a line or change the terminal.</p>
 <tr>
 <td><code>verified</code></td>
 <td><code>["go-sumdb"]</code> if the Go checksum database checked the module that you named, else an empty list</td>
-<td><code>["user-sha256"]</code>. From 2.8, <code>"cosign-identity"</code> comes after it if cosign checked <a href="../pack-go/#check-who-signed-the-file">the signer</a></td>
+<td><code>["user-sha256"]</code>. From 2.8, <code>"cosign-identity"</code> comes after it if cosign checked <a href="../pack-go/#check-who-signed-the-file">the signer</a>. From 2.11, <code>"github-attestation"</code> comes after it if cosign checked <a href="../pack-go/#check-githubs-attestation-of-the-file">GitHub's attestation</a></td>
 </tr>
 <tr>
 <td><code>signer</code> (from 2.8)</td>
@@ -1885,7 +1885,8 @@ cannot forge a line or change the terminal.</p>
 <ul>
 <li><code>ecosystem</code> and <code>verified</code> are <strong><a href="#for-scripts">open to new values</a></strong>. Test if <code>verified</code> has a value, and do
   not compare the whole list.</li>
-<li><code>signer</code> has <code>identity</code>, <code>identity_is_regexp</code> (<code>true</code> if <code>identity</code> is a pattern) and <code>issuer</code>, as you gave them.</li>
+<li><code>signer</code> has <code>identity</code>, <code>identity_is_regexp</code> (<code>true</code> if <code>identity</code> is a pattern) and <code>issuer</code>, as you gave them. With
+  <code>"github-attestation"</code>, it names the signer of the attestation, which is the workflow that attested the file.</li>
 <li><code>confinement</code> has <code>landlock</code>, the version of
   <a href="../pack-go/#what-the-kernel-adds">the Landlock rules that confined the build</a>, such as <code>6</code>, and <code>extra_read</code>, the
   real paths of the <code>--cgo-confine-read</code> folders.</li>
@@ -2221,7 +2222,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 <td>cosign</td>
 </tr>
 <tr>
-<td><code>pack github</code> with <a href="../pack-go/#check-who-signed-the-file">a check of the signer</a></td>
+<td><code>pack github</code> with <a href="../pack-go/#check-who-signed-the-file">a check of the signer</a> or <a href="../pack-go/#check-githubs-attestation-of-the-file">of GitHub's attestation</a></td>
 <td>cosign 2.6 or later</td>
 </tr>
 <tr>
@@ -2275,7 +2276,7 @@ ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For the files of
 <a href="../configure-image/#add-an-init">a dynamic tini</a>, <code>ldconfig</code> past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of <code>verify</code> and <code>pack github</code> (<code>cosign verify</code>,
-<code>cosign verify-attestation</code> and <code>cosign verify-blob</code>), the stop also ends every process in the tool's
+<code>cosign verify-attestation</code>, <code>cosign verify-blob</code> and <code>cosign verify-blob-attestation</code>), the stop also ends every process in the tool's
 process group.
 <code>cosign sign</code> and <code>cosign attest</code> share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.</p>
@@ -2343,7 +2344,8 @@ SIGINT and 143 for SIGTERM. Ctrl-Z does nothing there.</p>
 </summary>
 <p>These tools quote their messages in the error when they fail:</p>
 <ul>
-<li>syft, grype, <code>cosign version</code>, <code>cosign verify</code>, <code>cosign verify-attestation</code> and <code>cosign verify-blob</code></li>
+<li>syft, grype, <code>cosign version</code>, <code>cosign verify</code>, <code>cosign verify-attestation</code>, <code>cosign verify-blob</code> and
+  <code>cosign verify-blob-attestation</code></li>
 <li><code>strip</code>, <code>upx</code>, <code>ldconfig</code> and <code>localedef</code></li>
 <li><code>dpkg-query</code>, <code>rpm</code> and <code>rpmdb</code></li>
 <li>the engine's <code>load</code></li>
@@ -2357,7 +2359,7 @@ rules:</p>
 <li>It holds the last 20 lines of the messages. For syft and grype, these are the
   <a href="#the-tools-that-scratchsmith-runs">warnings, errors and a crash</a>.</li>
 <li>For syft, grype, <code>ldconfig</code>, <code>cosign version</code>, <code>cosign verify</code>, <code>cosign verify-attestation</code>,
-  <code>cosign verify-blob</code> or <code>go install -n</code> stopped at its time limit, it holds the last 10 lines.</li>
+  <code>cosign verify-blob</code>, <code>cosign verify-blob-attestation</code> or <code>go install -n</code> stopped at its time limit, it holds the last 10 lines.</li>
 <li>One line stays on the error's own line. Two or more lines go on lines of their own behind <code>|</code>.</li>
 <li>Each line is cut at 512 bytes.</li>
 <li>A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -2518,7 +2520,7 @@ is 16 MiB.</p>
 <p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
 rootfs, the archive it hands the engine, the default <code>sbom.json</code> until it is whole (beside <code>sbom.json</code>, if the pack stages in the output
 directory and it can), the SBOM that <code>--sign</code> attests, the rpm database for <code>--packages</code>, the copy of the package
-database under <code>--sysroot</code>, what syft and grype unpack or copy, the release file and its signature
+database under <code>--sysroot</code>, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for <code>pack github</code>, and the program of <code>pack go</code> or <code>pack github</code>. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for
 the rootfs, a <code>--no-build</code> pack
@@ -2538,7 +2540,7 @@ remove it, which is a warning. You can remove it.</p>
 so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 With <a href="../pack-go/#check-who-signed-the-file">the check of the signer</a>, there must also be room for a second
-copy of the release file while cosign runs. That copy has a name, in <code>scratchsmith-signature-*</code>, and it is
+copy of the release file while cosign runs, but not with <code>--asset-attestation</code>. That copy has a name, in <code>scratchsmith-signature-*</code>, and it is
 gone before the program is taken out.</p>
 <p>If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the directory of the
 program (<code>scratchsmith-go-*</code> or <code>scratchsmith-github-*</code>), <code>scratchsmith-signature-*</code> and the two
