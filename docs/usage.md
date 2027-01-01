@@ -18,7 +18,8 @@ The words after the image name are arguments for your program. If it has no `--v
 out. To try scratchsmith without a program of your own, pack `/usr/bin/id` and run
 `scratchsmith/id:packed`.
 
-The program sees a file of your host only with `-v`, and piped input only with `-i`:
+The program sees a file of your host only with `-v`, and piped input only with `-i`. The program runs as user
+`65532`, which must be able to read the file:
 
 ```sh
 cat input.txt | docker run --rm -i -v "$PWD/data.json:/data.json" scratchsmith/app:packed /data.json
@@ -33,8 +34,7 @@ What you get:
   normally pack it here. If the C or C++ libraries of the host (glibc, libstdc++, libgcc_s) are older than
   the ones that the program was built with, the container can fail with
   ``version `GLIBC_2.38' not found``.
-- **The user.** The program runs as user `65532`, not as root. If you mount a file, this
-  user must be able to read it.
+- **The user.** The program runs as user `65532`, not as root.
 - **Not in it.** The image has no shell, no CA certificates and no `/tmp`. Your configuration files
   and plugins are not in it. The table below shows how to add them. Besides the program and its
   libraries, the image has only small system files, such as `/etc/passwd`, and for glibc the modules
@@ -622,8 +622,17 @@ for in the image:
 docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
 ```
 
-Look for the last `find library=` before the error. If no `calling init:` line names that library, the
-loader could not load it. It is missing, unless the error gives another reason, such as `undefined symbol`.
+Look for the last `find library=` before the error. In this shortened output, the loader looks for
+`libplug.so.1` and tries each directory. Each real line starts with the process ID:
+
+```text
+find library=libplug.so.1 [0]; searching
+ search cache=/etc/ld.so.cache
+  trying file=/usr/lib/libplug.so.1
+```
+
+If the loader could load the library, a later line with `calling init:` names it. If there is no such line, the
+library is missing, unless the error gives another reason, such as `undefined symbol`.
 For a library that the program opens by a path, look for the path in its error or in the list from the host.
 musl has no `LD_DEBUG`.
 

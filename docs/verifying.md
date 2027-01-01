@@ -41,7 +41,9 @@ cosign verify ghcr.io/schubydoo/scratchsmith:<ver> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-**Each command exits `0` if its check passed.** If one fails, do not use the file or the image.
+**Each command exits `0` if its check passed.** If one fails, do not use the file or the image. If all passed, unpack
+the archive as in [Release binary](installation.md#release-binary), and copy `scratchsmith` to a directory on your
+`PATH`.
 
 A tag can move after the check. So pull the image by the digest that cosign checked. It is in the output of
 `cosign verify`, in the field `docker-manifest-digest`:
@@ -231,9 +233,9 @@ This is only about a pattern with `|`. A cosign that was built with Go before 1.
 letter wrong. `^([Bb]c|B)` can then accept another identity, and `^(B|[Bb]c)` can miss the right one.
 `cosign version` shows `GoVersion`.
 
-An official build in [a version from the top of this page](#verifying-releases) gets it right, except 2.6.3. So
-does each official cosign 3 from 3.1.1 on. With 2.6.3 or another build, use `--certificate-identity`, or start the pattern with `^(?i)` to ignore case in all
-of it.
+Official builds of cosign get it right from 2.6.4 on, and for cosign 3 from 3.1.1 on. With an older version or
+another build, use `--certificate-identity`, or start the pattern with `^(?i)` to ignore case in all of it. For
+the check itself, still use [a version from the top of this page](#verifying-releases).
 
 </details>
 

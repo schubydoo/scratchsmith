@@ -77,6 +77,8 @@ directory of the file. The exception is `include`: a relative path there starts 
 the binary's real file. [The rules for `include`](configure-image.md#include-paths) also
 name the directory for a program from `[fetch]`, `pack go` or `pack github`.
 
+There is no key for a port. Publish it with `docker run -p`, as in [Pack a service](#pack-a-service).
+
 A config file with every top-level key, and how to run it (`[fetch]` and `[hooks]` follow below):
 
 ```toml

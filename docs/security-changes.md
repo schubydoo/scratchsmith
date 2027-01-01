@@ -1128,19 +1128,18 @@ A realm is the token server that a registry names for logins.
 - **Before:** a crafted archive could fill memory, such as with one large entry through 1.7.2, or with a
   long name in a layer through 2.7.0.
 - **Now:** `unpack` exits `1` for:
-    - a blob over 16 GiB plus 16 MiB. Up to 2.10.0, the limit was 2 GiB plus 2 MiB
-    - a layer over 16 GiB once decompressed, which is
-      [the limit for all layers together](#an-image-whose-layers-decompress-past-16-gib-in-all). Up to
-      2.10.0, a gzip layer could decompress to 2 GiB at most
+    - a blob over 16 GiB plus 16 MiB (up to 2.10.0, over 2 GiB plus 2 MiB)
+    - a layer over 16 GiB once decompressed (up to 2.10.0, a gzip layer over 2 GiB).
+      [All layers together](#an-image-whose-layers-decompress-past-16-gib-in-all) have the same limit
     - a pipe that yields more than 16 GiB in all
     - a tar name or header over 1 MiB, in the archive or in a layer
-- **Also hits:** a valid image with a larger layer, and a larger archive from a pipe. Since 2.11.0, a
-  crafted archive can take [more disk space](inspect.md#temporary-files-and-the-disk-space-that-unpack-needs)
-  for a short time: about 32 GiB, or 48 GiB from a pipe. Up to 2.10.0, it was about 18 and 34 GiB. In
-  each version, many small files take more than that. No working image needs a name or header over
-  1 MiB.
+- **Also hits:** a valid image with a larger layer, and a larger archive from a pipe. No working image
+  needs a name or header over 1 MiB.
 - **What to do:** write an archive over 16 GiB to a file, whose only total limit is its own size. There
-  is no way around the limit for one blob, and gzip does not help.
+  is no way around the limit for one blob, and gzip does not help. Unpack an archive that you do not trust
+  on a file system of its own or under a quota: since 2.11.0, it can take
+  [about 32 GiB](inspect.md#temporary-files-and-the-disk-space-that-unpack-needs) for a short time, or
+  48 GiB from a pipe. That is about 14 GiB more than up to 2.10.0, and many small files take even more.
 
 </details>
 

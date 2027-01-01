@@ -18,8 +18,16 @@ Docker for the default image load. GitHub-hosted Ubuntu runners have all of them
 release of scratchsmith the action runs:
 
 - **A release tag**, such as `v2.2.0` or the pre-release `v2.2.0-rc.1`: that release.
-- **A commit SHA or a branch**: the latest release. So with a SHA, also set `version` to the matching
-  release, for example `version: v2.2.0`.
+- **A commit SHA or a branch**: the latest release. A SHA is the safer pin, because a tag can move. With a SHA,
+  also set `version` to the matching release, in each step with this action:
+
+    ```yaml
+    - uses: schubydoo/scratchsmith@<sha>   # v2.2.0
+      with:
+        version: v2.2.0
+        binary: ./dist/app
+    ```
+
 - If you set `version`, it always wins.
 
 To push the image to a registry, see [Push to GHCR and sign](#push-to-ghcr-and-sign). To fail the job
@@ -28,7 +36,16 @@ on a vulnerability, a library or a size, see
 
 ## Push to GHCR and sign
 
-This workflow packs, pushes and signs an image for each version tag:
+This workflow packs, pushes and signs an image for each version tag. Two things to know before you copy it:
+
+- **The entrypoint is a long path.** The program keeps its path on the runner, such as
+  `/home/runner/work/app/app/dist/app`, and that path is the entrypoint of the image. A healthcheck or an
+  `entrypoint` must name it. In the workflow, write it as `${{ github.workspace }}/dist/app`. For a short path, add
+  the step `run: sudo install -m 0755 dist/app /usr/local/bin/app` after the build, and set
+  `binary: /usr/local/bin/app`. Do not do this if `readelf -d dist/app | grep ORIGIN` prints a line, because
+  the program then finds its libraries by its own place.
+- **The signature is public.** By default, cosign records it in Sigstore's public log. The entry names your
+  repository and the workflow file, also for a private repository.
 
 ```yaml
 # .github/workflows/release.yml
@@ -68,16 +85,6 @@ jobs:
 
 Use `args` for the push, as above. The `push` input cannot sign. The action installs cosign for you.
 
-**Before you copy the workflow:**
-
-- The program keeps its path on the runner, such as `/home/runner/work/app/app/dist/app`, and that path is
-  the entrypoint of the image. A healthcheck or an `entrypoint` must name it. In the workflow, write it as
-  `${{ github.workspace }}/dist/app`. For a short path, first run
-  `sudo install -m 0755 dist/app /usr/local/bin/app` and set `binary: /usr/local/bin/app`, but not if the
-  program finds its libraries through `$ORIGIN`.
-- The workflow above names tags, but a commit SHA is the safer pin, because a tag can move. With a SHA,
-  each step with the scratchsmith action also needs `version`, as the start of this page says.
-
 **Optional steps:**
 
 - To also update the tag `latest`, add this step after the one that signs. Copy all inputs from that step. In
@@ -91,8 +98,9 @@ Use `args` for the push, as above. The `push` input cannot sign. The action inst
         args: --push ghcr.io/you/app:latest
     ```
 
-    The digest is the same, so the signature counts for `latest` too. Leave the step out for a fix of
-    an older release line, or `latest` moves back.
+    The digest is the same, so the signature counts for `latest` too. If you release a fix for an older version,
+    such as v1.4.3 after v2.0.0, this step moves `latest` back to the older version. For such a tag, remove the
+    step in the commit that you tag.
 
 - `smoke` does not work with `--push`. To test the image first, add this step before the one that pushes:
 
@@ -122,9 +130,8 @@ Use `args` for the push, as above. The `push` input cannot sign. The action inst
 
     Replace these parts:
 
-    - `sha256:...`: the digest that the last step shows
-    - `you/app`: your image, and in the identity your repository. Keep the capital letters of the repository
-      there, also if the image name is in lowercase.
+    - `ghcr.io/you/app@sha256:...`: the whole line that the last step prints
+    - `you/app` in the identity: your repository, with its capital letters
     - `release.yml`: your workflow file
     - `v1.0.0`: your tag
 

@@ -6,7 +6,7 @@ The tools differ mainly in **what you feed them**.
 
 | | Input | No Dockerfile | Prebuilt **dynamic** programs | SBOM and hardening check | Builds without a daemon |
 |---|---|---|---|---|---|
-| **Scratchsmith** | a compiled Linux program, a published Go package at an exact version (`pack go`), or a GitHub release file (`pack github`) | ✅ | ✅ glibc, and musl on x86_64 and arm64. Finds the libraries for you | ✅ SBOM (via syft) and an ELF hardening lint | ✅ with `--push`, `--oci-archive` or `--no-build`. The default loads into a container engine |
+| **Scratchsmith** | a compiled Linux program, a published Go package at an exact version (`pack go`), or a GitHub release file (`pack github`) | ✅ | ✅ glibc, and musl on x86_64 and arm64. Finds the libraries for you | ✅ SBOM with `--sbom` (needs syft), and an ELF hardening lint | ✅ with `--push`, `--oci-archive` or `--no-build`. The default loads into a container engine |
 | Static binary + `FROM scratch` | source that you can link statically | ❌ needs a short one | ❌ must be static | SBOM with `docker buildx build --sbom=true`, no lint | ❌ `docker build` needs a daemon or BuildKit |
 | Docker multi-stage build | a Dockerfile, and source or a prebuilt program | ❌ | ✅ you find and copy the libraries | SBOM with `docker buildx build --sbom=true`, no lint | ❌ `docker build` needs a daemon or BuildKit |
 | [Distroless](https://github.com/GoogleContainerTools/distroless) base image | a Dockerfile and your program | ❌ | ✅ glibc is in the `base` image. You add the libraries that it lacks | as for a multi-stage build | ❌ `docker build` needs a daemon or BuildKit |
@@ -58,7 +58,12 @@ updates it. Its `base` image has glibc, libssl, CA certificates and time zone da
 with [`--sysroot`](platforms.md#pack-against-a-sysroot). The image does not get updates on its own. To
 ship a fix for a library, update that host or root, pack again, and push the new image.
 [`--scan`](check-image.md#scan-for-vulnerabilities) reports the known vulnerabilities that grype finds in what
-you pack.
+you pack. On a host with a dpkg or rpm database and the tool that reads it, it also sees packages such as glibc
+and OpenSSL. With rpm 4.11, as on CentOS 7 and Amazon Linux 2, [it does not](check-image.md#when-the-package-records-cannot-be-written).
+
+A scanner that reads only the finished image, such as one in your registry, does not see most of these packages,
+because the image has no package records by default. To keep the records in the image, add
+[`--packages report,sbom,image`](check-image.md#name-the-packages-behind-the-bundled-files).
 
 ## Why not just static-link + `FROM scratch`?
 
