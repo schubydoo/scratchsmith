@@ -8,8 +8,8 @@
 //! `check_schema_goldens`, the check of the JSON Schema goldens of the contract,
 //! `blessing`, which every golden check asks before it rewrites its golden, `rerun`, which
 //! runs one test again in a process of its own, `write_program`, which writes a file that the
-//! test then runs, `tcp_limits`, which reads the limits of an open connection, and `https_front`,
-//! which puts TLS in front of a mock server.
+//! test then runs, `tcp_limits`, which reads the limits of an open connection, `refusing_address`,
+//! an address where no one answers, and `https_front`, which puts TLS in front of a mock server.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`, and if
@@ -422,6 +422,18 @@ pub fn write_program(path: &std::path::Path, bytes: impl AsRef<[u8]>) {
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success(), "writing {}: {status}", path.display());
+}
+
+/// An address on `127.0.0.1` that refuses each connection while the socket is held. The socket is bound
+/// and never listens, so no parallel test gets its port, as it can get the port of a closed listener.
+/// A listener of std can still bind this very address, and after it the address refuses again.
+pub fn refusing_address() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    // As std does for a listener. Linux lets the two share an address only if both set it.
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = socket.local_addr().unwrap();
+    (socket, address)
 }
 
 /// An https address in front of a plain server.
