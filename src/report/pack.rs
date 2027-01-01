@@ -72,10 +72,10 @@ pub struct PackReport {
     /// Best-effort include warnings (e.g. an absent NSS module).
     pub warnings: Vec<String>,
     /// Smoke-run result: `Some(true)` if it passed, also with a warning that the program may not
-    /// have run. `None` if not run.
+    /// have run or probably crashed. `None` if not run.
     pub smoke_ok: Option<bool>,
-    /// The smoke run passed with a warning that the program may not have run. Only for the text
-    /// report: `smoke_ok` stays true.
+    /// The smoke run passed with a warning that the program may not have run or probably crashed.
+    /// Only for the text report: `smoke_ok` stays true.
     #[serde(skip)]
     pub smoke_start_unproven: bool,
     /// Path of the generated SBOM, if `--sbom` was requested.
@@ -193,7 +193,7 @@ impl TextReport for PackReport {
         }
         if self.smoke_ok == Some(true) {
             out.push_str(if self.smoke_start_unproven {
-                "smoke-run: no proof that the binary started, see the warning on standard error\n"
+                "smoke-run: the program may not have started or probably crashed, see the warning on standard error\n"
             } else {
                 "smoke-run ok: the binary starts inside the image\n"
             });

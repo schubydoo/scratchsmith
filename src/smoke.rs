@@ -137,10 +137,29 @@ impl SmokeOutcome {
             && self.engine_says_started == Some(Started::Never)
     }
 
-    /// Nothing shows that the container started, in a run that passes with a warning about it.
+    /// The signal that the exit code stands for (128 plus its number), if it is one of a crash. A
+    /// program can also exit with such a code itself, and a crash in the loader looks the same.
+    /// Not SIGKILL, SIGTERM and the like, which come from outside. A run stopped at the time limit
+    /// has no code.
+    #[must_use]
+    pub fn crash_signal(&self) -> Option<&'static str> {
+        Some(match self.code? {
+            132 => "SIGILL",
+            133 => "SIGTRAP",
+            134 => "SIGABRT",
+            135 => "SIGBUS",
+            136 => "SIGFPE",
+            139 => "SIGSEGV",
+            159 => "SIGSYS",
+            _ => return None,
+        })
+    }
+
+    /// For a run that passes: it has a warning that the program may not have started or probably crashed.
     #[must_use]
     pub fn start_unproven(&self) -> bool {
         self.runtime_failed()
+            || self.crash_signal().is_some()
             || matches!(
                 self.engine_says_started,
                 Some(Started::Never | Started::Unclear)
@@ -701,6 +720,8 @@ mod tests {
             (None, true, Some(Started::Never), true),
             (None, true, Some(Started::Yes), false),
             (Some(0), false, None, false),
+            (Some(139), false, Some(Started::Yes), true),
+            (Some(137), false, Some(Started::Yes), false),
         ] {
             (failed.code, failed.timed_out) = (code, timed_out);
             failed.engine_says_started = says;

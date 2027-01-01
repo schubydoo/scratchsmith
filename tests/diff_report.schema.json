@@ -24,7 +24,8 @@
         "dirs_added",
         "dirs_removed",
         "mode_changed",
-        "removed"
+        "removed",
+        "special_files"
       ],
       "type": "string"
     },
@@ -35,6 +36,39 @@
         },
         "before": {
           "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "after",
+        "before",
+        "path"
+      ],
+      "type": "object"
+    },
+    "DiffSpecial": {
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecialFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecialFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "path": {
           "type": "string"
@@ -63,6 +97,33 @@
         "index"
       ],
       "type": "object"
+    },
+    "SpecialFile": {
+      "properties": {
+        "device": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SpecialKind"
+        }
+      },
+      "required": [
+        "device",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SpecialKind": {
+      "enum": [
+        "block_device",
+        "character_device",
+        "fifo",
+        "socket"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -118,6 +179,12 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "special_files": {
+      "items": {
+        "$ref": "#/$defs/DiffSpecial"
+      },
+      "type": "array"
     }
   },
   "required": [
@@ -129,7 +196,8 @@
     "mode_changed",
     "removed",
     "size_after",
-    "size_before"
+    "size_before",
+    "special_files"
   ],
   "type": "object"
 }

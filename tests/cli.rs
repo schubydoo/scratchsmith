@@ -1298,6 +1298,77 @@ fn diff_warns_on_a_file_argument_and_keeps_its_exit_code() {
     assert_eq!(stderr.matches("3.0 will refuse it").count(), 2, "{stderr}");
 }
 
+// TASK-1100: 3.0 makes the exit code 1 (TASK-1192).
+#[test]
+fn diff_names_a_lone_fifo_and_warns_but_keeps_its_exit_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(b.join("pipe"))
+        .status()
+        .unwrap()
+        .success());
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+    let warning = "only FIFOs, sockets or devices differ";
+    for (args, warns) in [
+        (&["diff", "--exit-code", a, b][..], true),
+        (&["diff", a, b], false),
+        (&["diff", "--exit-code", b, b], false),
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.contains(warning), warns, "{args:?}: {stderr}");
+        assert_eq!(stderr.contains("3.0 will exit with code 1"), warns);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let named = stdout.starts_with("+ pipe (FIFO)\nsize: ");
+        assert_eq!(named, args.contains(&a), "{args:?}: {stdout}");
+    }
+    // Another difference gives exit 1 in 2.x too, so there is nothing to announce.
+    std::fs::write(tmp.path().join("b/f"), "x").unwrap();
+    let out = run(&["diff", "--exit-code", a, b]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(warning));
+}
+
+// Only root can make a device, so a mount namespace puts two of the host's own over empty files.
+#[test]
+fn diff_names_a_device_by_its_number() {
+    let mut can = Command::new("unshare");
+    can.args(["-rm", "true"]);
+    if !can.status().is_ok_and(|status| status.success()) {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let script = r#"set -e
+mkdir a b
+touch a/gone a/other a/same b/other b/same
+mount --bind /dev/null a/gone
+mount --bind /dev/null a/other
+mount --bind /dev/zero b/other
+mount --bind /dev/null a/same
+mount --bind /dev/null b/same
+exec "$0" diff --exit-code a b"#;
+    let out = Command::new("unshare")
+        .args(["-rm", "sh", "-c", script])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("3.0 will exit with code 1"), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "- gone (character device 1:3)\n\
+         ~ other (character device 1:3 -> character device 1:5)\n\
+         size: 0 B -> 0 B (+0 B)\n"
+    );
+}
+
 #[test]
 fn diff_warns_on_a_file_argument_before_the_walk_fails() {
     let tmp = tempfile::tempdir().unwrap();
@@ -7396,6 +7467,57 @@ fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
         assert_eq!(failed, code == 1, "{case}");
         assert_eq!(stderr.contains("may not have run"), warns, "{case}");
         assert!(calls.iter().any(|c| c.starts_with("rm -f ")), "{calls:?}");
+    }
+}
+
+// TASK-1179: an exit code that stands for a crash warns, and the pack passes.
+#[test]
+fn a_smoke_run_that_probably_crashed_warns_and_passes() {
+    let built = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(built.path()) else {
+        return skip_required("no program to pack");
+    };
+    let started = "2026-12-22T09:13:10.379108087Z";
+    for (code, signal) in [
+        ("132", Some("SIGILL")),
+        ("133", Some("SIGTRAP")),
+        ("134", Some("SIGABRT")),
+        ("135", Some("SIGBUS")),
+        ("136", Some("SIGFPE")),
+        ("139", Some("SIGSEGV")),
+        ("159", Some("SIGSYS")),
+        ("1", None),
+        ("129", None),
+        ("130", None),
+        ("137", None),
+        ("141", None),
+        ("143", None),
+        ("255", None),
+    ] {
+        let envs = [("FAKE_RUN", code), ("FAKE_STARTED", started)];
+        let (out, _) = fake_smoke(&bin, "docker", &envs);
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let case = format!("{code}: {stdout}{stderr}");
+        assert_eq!(out.status.code(), Some(0), "{case}");
+        assert_eq!(stdout.contains("smoke-run ok"), signal.is_none(), "{case}");
+        let Some(signal) = signal else {
+            assert_eq!(stderr, "", "{case}");
+            continue;
+        };
+        assert!(
+            stdout.contains("may not have started or probably crashed"),
+            "{case}"
+        );
+        let warning = format!(
+            "warning: the smoke-run exited {code}, which usually means that the program crashed \
+             ({signal})."
+        );
+        assert!(stderr.contains(&warning), "{case}");
+        assert!(stderr.contains("words of the run"), "{case}");
+        assert!(!stderr.contains("3.0"), "{case}");
     }
 }
 
