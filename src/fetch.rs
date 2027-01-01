@@ -328,7 +328,8 @@ pub struct Fetched {
     /// The program on the host.
     pub binary: PathBuf,
     pub source: PackedSource,
-    /// Environment settings that were ignored, and a checksum database that did not apply.
+    /// Environment settings that were ignored, a checksum database that did not apply, and a signature
+    /// that cosign did not confirm for the repository of the release.
     pub warnings: Vec<String>,
     /// Labels for the image, `KEY=VALUE`: the module or repository, and the version.
     pub labels: Vec<String>,

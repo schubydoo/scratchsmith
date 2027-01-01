@@ -405,8 +405,9 @@ scratchsmith pack --config scratchsmith.toml --profile arm64
 ```
 
 A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
-keys. So does `--asset-bundle` or `--asset-attestation` for those two keys, and `--asset-attestation` also drops
-the table's `asset-certificate-github-workflow-repository`. `--asset` with a file that is no archive also drops the table's `asset-member`.
+keys. So does `--asset-bundle` or `--asset-attestation` for those two keys, and `--asset-attestation`
+also drops the table's `asset-certificate-github-workflow-repository`. `--asset` with a file that is no
+archive also drops the table's `asset-member`.
 
 ### Check who signed the file
 
@@ -436,9 +437,9 @@ scratchsmith pack github sigstore/gitsign@v0.18.0 \
 - `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
   `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`).
 
-The identity, the issuer and the bundle go together, and `--sha256` is still required. If one is missing, the pack exits `2`. If the
-check fails or cannot run, it exits `1`, and nothing is unpacked or packed. The one exception is a pattern that
-needs a cosign built with a newer Go, as above: without such a cosign, it exits `2`.
+The identity, the issuer and the bundle go together, and `--sha256` is still required. If one is missing, the
+pack exits `2`. If the check fails or cannot run, it exits `1`, and nothing is unpacked or packed. The one
+exception is a pattern that needs a cosign built with a newer Go, as above: without such a cosign, it exits `2`.
 
 The signature must be of the `--asset` file itself. A signature of a checksum file, an attestation, and the
 older bundle form of cosign 2 all exit `1`. For an attestation from GitHub, see
@@ -471,7 +472,8 @@ From 2.11, add the repository to the command above to have cosign check it too:
   checks the repository of the source.
 
 Without the option, if the issuer is that of GitHub Actions, cosign first checks the repository of the release.
-If it cannot confirm that one but the rest of the check passes, the pack goes on with a warning.
+If it cannot confirm that one but the rest of the check passes, the pack goes on with a warning, and
+`--verbose` shows why.
 [3.0 refuses the file](deprecations.md#asset-bundle-other-repository).
 
 2.8 to 2.10 do not have the option. There, set cosign's own variable for the same check. 2.11 reads it too, if
@@ -537,6 +539,6 @@ The pack exits `1`, and nothing is packed, if:
   built with a newer Go, as for [a signature file](#check-who-signed-the-file): without such a cosign, it exits `2`.
 
 It never goes on with a signature file instead. `--asset-attestation` with `--asset-bundle` or
-`--asset-certificate-github-workflow-repository`, or without an identity, exits `2`. scratchsmith reads the 30 newest attestations, and one good one is enough. One that is too large, or that it
-cannot download, does not stop the check of the others. cosign gets 10 minutes for all
-of them together. The same `COSIGN_*` variables as above do not apply, and `COSIGN_CHECK_CLAIMS` does not either.
+`--asset-certificate-github-workflow-repository`, or without an identity, exits `2`. scratchsmith
+reads the 30 newest attestations, and one good one is enough. One that is too large, or that it cannot download,
+does not stop the check of the others. cosign gets 10 minutes for all of them together. The same `COSIGN_*` variables as above do not apply, and `COSIGN_CHECK_CLAIMS` does not either.

@@ -333,8 +333,8 @@ pub struct Cli {
     pub completions: Option<Shell>,
     /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
     /// check of a push, a stored registry login that is not used, a refused registry token that was
-    /// replaced, and the environment variables that a --cgo-confine build does not get, or gets
-    /// with another value.
+    /// replaced, the environment variables that a --cgo-confine build does not get, or gets with
+    /// another value, and why cosign did not confirm the repository of a signature (pack github).
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]
@@ -576,7 +576,8 @@ pub struct PackArgs {
     pub asset_certificate_oidc_issuer: Option<String>,
     /// With --asset-bundle: the GitHub repository whose workflow run must have made the signature, in
     /// the upper and lower case of GitHub. The identity of a reusable workflow is the same for each
-    /// repository that calls it. 3.0 will check the repository of the source by default.
+    /// repository that calls it. If the issuer is that of GitHub Actions, 3.0 will
+    /// check the repository of the source by default.
     #[arg(long, value_name = "OWNER/REPO")]
     pub asset_certificate_github_workflow_repository: Option<String>,
     /// The file of the same release that holds the signature of the --asset file, by its exact

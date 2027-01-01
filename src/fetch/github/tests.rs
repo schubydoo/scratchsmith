@@ -1182,7 +1182,8 @@ file=$8 repository=
 [ "$8" = --certificate-github-workflow-repository ] && repository=$9 file=${10}
 grep -q '"signature":"slow"' "$3" && sleep 20
 grep -q '"signature":"nap"' "$3" && sleep 3
-[ -n "$repository" ] && grep -q '"signature":"old"' "$3" && { echo 'unknown flag' >&2; exit 1; }
+[ -n "$repository" ] && grep -q '"signature":"old"' "$3" && { echo 'unknown flag
+see help' >&2; exit 1; }
 cmp -s "$file" "$SIGNED" || { echo 'Error: failed to verify signature' >&2; exit 1; }
 [ "$5" = "$IDENTITY" ] || { echo 'Error: no matching CertificateIdentity found' >&2; exit 1; }
 [ "$7" = "$ISSUER" ] || [ "$7" = https://accounts.google.com ] ||
@@ -1420,10 +1421,23 @@ fn cosign_checks_the_repository_of_the_signature() {
                 ("ISSUER", ISSUER.into()),
                 (name, value.into()),
             ];
-            crate::test_support::rerun(NAME, env).unwrap();
+            let out = crate::test_support::rerun(NAME, env).unwrap();
+            let said = String::from_utf8(out.stderr).unwrap();
+            // The reason is there with `--verbose`, and a break in it cannot start a line.
+            for reason in [
+                "Error: expected GithubWorkflowRepository to be o/r",
+                "see help",
+            ] {
+                let mut lines = said.lines().filter(|line| line.contains(reason));
+                let why =
+                    "verbose: the signature is not confirmed for the repository o/r: cosign failed:";
+                assert_eq!(lines.clone().next().is_some(), case == "unset", "{said}");
+                assert!(lines.all(|line| line.starts_with(why)), "{said}");
+            }
         }
         return;
     };
+    crate::verbose::set(true);
     let asked = std::env::var("ASKED").unwrap();
     // The repository that each check named.
     let runs = || {
@@ -1471,6 +1485,12 @@ fn cosign_checks_the_repository_of_the_signature() {
         assert_eq!(*verified, ["user-sha256", "cosign-identity"]);
         assert_eq!(runs(), ["o/r", "none"], "{repository}");
     }
+
+    let config = Request::new("o/r@v1.0.0", signed_options(), NamedIn::Config).unwrap();
+    let fetched = from("a/b").fetch(&config).unwrap();
+    let key = "-repository, or set `asset-certificate-github-workflow-repository` in [fetch]";
+    assert!(fetched.warnings[0].ends_with(key), "{:?}", fetched.warnings);
+    runs();
 
     // The failure is the one of the user's own check.
     let other = Options {

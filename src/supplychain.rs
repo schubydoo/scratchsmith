@@ -174,6 +174,9 @@ const NOT_FOR_VERIFY: [&str; 8] = [
 // Another signer, or another signature or certificate than those in the bundle. The last one can turn
 // off the reader of the bundle. `check-claims` is for an attestation: with `false`, cosign does not
 // compare its digests with the file's.
+//
+// `certificate-github-workflow-repository` stays the user's too: it only makes the check stricter.
+// `environment_names_a_repository` depends on that.
 const NOT_FOR_VERIFY_BLOB: [&str; 9] = [
     "certificate",
     "certificate-identity",

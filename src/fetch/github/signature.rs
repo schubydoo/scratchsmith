@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 /// The issuer of each workflow of github.com, and the default with `--asset-attestation`.
 const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
 
+const REPOSITORY: &str = "--asset-certificate-github-workflow-repository";
+
 /// How long `cosign version --json` may take. It normally takes under a second.
 pub(super) const VERSION_LIMIT: Duration = Duration::from_mins(1);
 
@@ -39,6 +41,11 @@ pub(super) enum By {
     Attestation,
 }
 
+// The key of a flag is its name.
+fn key(flag: &str) -> &str {
+    flag.trim_start_matches('-')
+}
+
 /// The checked options of a signature check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Check {
@@ -48,6 +55,7 @@ pub(super) struct Check {
     identity: CertificateIdentity,
     /// The GitHub repository that the user named for the signature in a bundle.
     repository: Option<String>,
+    named_in: NamedIn,
     /// Why the pattern needs a cosign built with a newer Go, until `check_installed_cosign` found one.
     pub(super) needs_newer_go: Option<String>,
 }
@@ -61,11 +69,8 @@ impl Check {
         const EXACT: &str = "--asset-certificate-identity";
         const REGEXP: &str = "--asset-certificate-identity-regexp";
         const ISSUER: &str = "--asset-certificate-oidc-issuer";
-        const REPOSITORY: &str = "--asset-certificate-github-workflow-repository";
         const BUNDLE: &str = "--asset-bundle";
         const ATTESTATION: &str = "--asset-attestation";
-        // The key of a flag is its name.
-        let key = |flag: &'static str| flag.trim_start_matches('-');
         let named = |flag| named_in.flag(flag, key(flag));
         let proof = if options.attestation {
             "attestation"
@@ -154,6 +159,7 @@ impl Check {
             },
             identity,
             repository: repository.clone(),
+            named_in,
             needs_newer_go,
         }))
     }
@@ -253,14 +259,18 @@ impl Check {
             match cosign(Some(source)) {
                 Ok(()) => return Ok(None),
                 Err(e) if started.elapsed() >= limit => return Err(e).with_context(failed),
-                // cosign can also fail for another reason, so the text does not name one.
-                Err(_) => {
+                // cosign can also fail for another reason, so the warning does not name one.
+                Err(e) => {
+                    crate::verbose::line(|| {
+                        format!("the signature is not confirmed for the repository {source}: {e:#}")
+                    });
                     warning = Some(format!(
                         "cosign did not confirm that the signature of {} is from a workflow run of \
                          {source}, the repository of the release. This is deprecated, and 3.0 will \
                          refuse the file. If another repository signs it, name that one with \
-                         --asset-certificate-github-workflow-repository",
-                        quoted(asset)
+                         {REPOSITORY}{}",
+                        quoted(asset),
+                        self.named_in.or_set(key(REPOSITORY))
                     ));
                 }
             }
