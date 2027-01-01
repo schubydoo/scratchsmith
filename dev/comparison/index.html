@@ -1268,8 +1268,8 @@ also does the static build, with cgo off.</p>
 <td>See <a href="../pack-go/#build-with-cgo">Build with cgo</a>.</td>
 </tr>
 <tr>
-<td><strong><code>pack go</code> does not run with <code>--watch</code>, or with <code>[hooks]</code> that list a command</strong> (exit <code>2</code>).</td>
-<td>Pass <code>--no-hooks</code>, or build the program yourself.</td>
+<td><strong><code>pack go</code> does not run with <code>--watch</code>, or with a <code>pre-pack</code> hook</strong> (exit <code>2</code>). <code>post-pack</code> hooks run.</td>
+<td>Use a configuration file without <code>pre-pack</code>, or build the program yourself.</td>
 </tr>
 <tr>
 <td><strong>The <code>:toolbox</code> image has no Go</strong>, so <code>pack go</code> does not work in it.</td>

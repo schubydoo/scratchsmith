@@ -1202,9 +1202,12 @@ named.</p>
   <code>source</code> object, and <code>timings.fetch_ms</code> counts the build.</li>
 <li><strong>Not with <code>--watch</code>.</strong> A program from a source has no file to watch, so <code>--watch</code>
   with <code>pack go</code> or <code>[fetch]</code> exits <code>2</code>.</li>
-<li><strong>Not with hooks yet.</strong> A <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hook</a> could change
-  the program after its source was checked, so a <code>[hooks]</code> table that lists a command exits
-  <code>2</code> with <code>pack go</code> or <code>[fetch]</code> until you pass <code>--no-hooks</code> or set <code>enabled = false</code>.</li>
+<li><strong>Only <code>post-pack</code> hooks.</strong> A <code>post-pack</code> <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hook</a>
+  runs after the image is delivered. A <code>pre-pack</code> hook could change the program after its source
+  was checked, so a <code>[hooks]</code> table that lists one exits <code>2</code> with <code>pack go</code> or <code>[fetch]</code>, before the
+  build. Use a configuration file without <code>pre-pack</code>, or turn off all hooks with <code>--no-hooks</code>.
+  Do not run the built program in a hook:
+  <a href="../ci/#the-variables-that-a-hook-gets">someone else may have written it</a>.</li>
 </ul>
 <p>The <code>[fetch]</code> table of <code>scratchsmith.toml</code> can name the same build, with <code>ecosystem = "go"</code>,
 <code>source</code>, <code>cgo</code>, <code>cgo-confine</code> and <code>cgo-confine-read</code> (see <a href="../configuration/">Configuration</a>). A path, <code>pack go</code>
@@ -1478,8 +1481,9 @@ with another value.</p>
 move the program.</p>
 <p>The labels and the image name work as with <code>pack go</code>, with the repository and tag as source and
 version. <code>latest</code> exits <code>2</code>, because it names no exact release. <code>--watch</code>, and a <code>[hooks]</code> table that
-lists a command, are refused in the same way.</p>
-<p>Set <code>GITHUB_TOKEN</code> for a private repository or a higher rate limit. It goes only to <code>api.github.com</code>.
+lists a <code>pre-pack</code> command, are refused in the same way. <code>post-pack</code> hooks run.</p>
+<p>Set <code>GITHUB_TOKEN</code> for a private repository or a higher rate limit. scratchsmith sends it only to <code>api.github.com</code>.
+A <code>post-pack</code> hook gets it too, with the rest of your environment.
 If <code>GITHUB_SERVER_URL</code> or <code>GITHUB_API_URL</code> names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
 The limits are 500 MB for the file, 1 MB for <a href="#check-who-signed-the-file">its signature file</a>, 2 GB

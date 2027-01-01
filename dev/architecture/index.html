@@ -1321,7 +1321,7 @@ private tree. Usage says
   <a href="../usage/#sign-the-pushed-image"><code>--sign</code></a> for a push.</li>
 </ul>
 <p>Your own <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> can run before Resolve, and
-after all of this.</p>
+after all of this. With a program that Fetch supplied, they can run only after the delivery.</p>
 <h3 id="fetch">Fetch<a class="headerlink" href="#fetch" title="Permanent link">&para;</a></h3>
 <p>With <code>pack go</code>, <code>go install</code> builds the program into a temporary directory. <code>pack github</code> downloads
 it there from a GitHub release instead. A <code>[fetch]</code> table can ask for either. The program is then

@@ -1458,7 +1458,8 @@ after it. Each command is a list that starts with the program, and it runs with 
 scratchsmith, not from the directory of the file. A bare name, such as <code>go</code>, is looked up in
 <code>PATH</code>. A config file with hooks makes this host run its commands, so pass <code>--config</code> only for a file
 you trust.</p>
-<p>In this release, hooks cannot run with a program from a source or <code>--watch</code>.
+<p>With a program from a source (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>), only <code>post-pack</code> hooks can run, and
+a <code>pre-pack</code> command exits <code>2</code>. With <code>--watch</code>, no hook can run.
 <a href="../ci/#run-your-own-steps-before-and-after-a-pack">CI and automation</a> says when each hook runs, what it
 is given, what a failure does, which workflow commands in its output do nothing in GitHub Actions, and
 how to turn the hooks off.</p>

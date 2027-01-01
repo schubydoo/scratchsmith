@@ -1624,9 +1624,14 @@ the archive, the signature and the smoke run.</p>
 <li><strong>Turning them off.</strong> <code>--no-hooks</code> skips the hooks for one pack. <code>enabled = false</code> in
   <code>[hooks]</code> turns them off in the file, and in a profile it turns off the base's. The values
   are still checked: <code>timeout-secs = 0</code> or an empty command exits <code>2</code> even with the hooks off.</li>
-<li><strong>Not yet.</strong> Hooks run only for <code>pack</code>, and in this version not with a program from a
-  source (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>) or with <code>--watch</code>. Each of those fails with exit
-  code <code>2</code> when <code>[hooks]</code> lists a command to run, until you pass <code>--no-hooks</code> or set
+<li><strong>With a program from a source</strong> (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>). <code>post-pack</code> runs, and
+  <code>pre-pack</code> does not: it could change the program after its source was checked. If <code>[hooks]</code>
+  lists a <code>pre-pack</code> command, the pack exits <code>2</code> before the download, also when it lists
+  <code>post-pack</code> too. Use a second configuration file without <code>pre-pack</code>, or list <code>pre-pack</code> only in a
+  <a href="../configuration/#profiles">profile</a> that such a pack does not select. A profile cannot drop the
+  <code>pre-pack</code> of the base, and <code>--no-hooks</code> and <code>enabled = false</code> turn off both stages.</li>
+<li><strong>Not supported.</strong> Hooks run only for <code>pack</code>, and not with <code>--watch</code>. With <code>--watch</code>, the pack exits
+  <code>2</code> when <code>[hooks]</code> lists a command to run, until you pass <code>--no-hooks</code> or set
   <code>enabled = false</code>.</li>
 </ul>
 <h3 id="the-variables-that-a-hook-gets">The variables that a hook gets<a class="headerlink" href="#the-variables-that-a-hook-gets" title="Permanent link">&para;</a></h3>
@@ -1652,6 +1657,14 @@ the archive, the signature and the smoke run.</p>
 </tbody>
 </table>
 <ul>
+<li>With a program from a source, <code>SCRATCHSMITH_BINARY</code> is the program that was built or downloaded,
+  before <code>--strip</code> or <code>--upx</code>. It is in a temporary folder that is removed when the pack ends, so
+  copy it to keep it.</li>
+<li>Someone else may have written such a program. Do not run it in a hook: it would run on this host,
+  as you, outside any container, with the tokens in your environment, and <code>--cgo-confine</code> does not
+  limit a hook. Run the image instead.</li>
+<li>The report of such a pack names the module or the repository, the version and the checks in its <code>source</code>
+  field.</li>
 <li>The report file is removed when the <code>post-pack</code> hooks finish, so copy it to keep it. If
   scratchsmith is killed while a <code>post-pack</code> hook runs, the file stays behind.</li>
 <li>With the text report, the <code>packages</code> field of that file is <code>null</code>, unless <code>--packages</code> or the
