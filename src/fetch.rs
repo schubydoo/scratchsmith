@@ -596,7 +596,7 @@ fn go_install(
 ) -> Result<PathBuf> {
     let confine = how.confine;
     let cross = how.goarch != env.gohostarch;
-    let bin = dir.join("bin");
+    let bin = make_dir(dir, "bin")?;
     let cgo = if how.cgo == Cgo::On { "1" } else { "0" };
     let mut settings = vec![
         ("GOOS", "linux".as_ref()),
@@ -605,19 +605,21 @@ fn go_install(
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
     if !cross {
-        make_dir(dir, "bin")?;
         settings.push(("GOBIN", bin.as_os_str()));
     }
     let mut all = BTreeMap::new();
     if cross || confine.is_some() {
         all = all_settings(&settings)?;
     }
-    let installed = if cross {
-        let gopath = make_dir(dir, "go")?;
-        install_in_own_gopath(&mut all, &gopath)?;
-        gopath.join(format!("bin/linux_{}", how.goarch))
+    // All that the build writes. For another platform, `bin` is outside it: the program is copied there
+    // by this process, which is not confined, so a confined build must not be able to change `bin`.
+    let (area, installed) = if cross {
+        let area = make_dir(dir, "build")?;
+        install_in_own_gopath(&mut all, &area)?;
+        let installed = area.join(format!("bin/linux_{}", how.goarch));
+        (area, installed)
     } else {
-        bin.clone()
+        (dir.to_path_buf(), bin.clone())
     };
     let with_settings = |command: &mut Command| {
         if cross {
@@ -632,7 +634,7 @@ fn go_install(
         dry_run.args(["install", "-n", target]);
         with_settings(&mut dry_run);
         crate::supplychain::run_captured(dry_run, "go install -n", &go_hint(), limit)?;
-        confine_build(&mut command, &all, folders, dir)?;
+        confine_build(&mut command, &all, folders, &area)?;
         let hint =
             ". With --cgo-confine the build reads little more than the system's folders such \
                     as /usr, the Go root, the module cache and the folders that --cgo-confine-read \
@@ -663,7 +665,7 @@ fn go_install(
     }
     if confine.is_some() {
         // The pack needs the room.
-        let _ = std::fs::remove_dir_all(dir.join("cache"));
+        let _ = std::fs::remove_dir_all(area.join("cache"));
     }
     let program = installed.join(name);
     let built: Vec<_> = std::fs::read_dir(&installed)
@@ -678,18 +680,12 @@ fn go_install(
     }
     let binary = bin.join(name);
     if cross {
-        // A relative --include starts at the program's directory, so that is the same in each build.
-        // A confined build can write in `dir`, and this process is not confined. So no link that the
-        // build left may lead the move out of `dir`: `bin` must be new, and the program inside.
-        make_dir(dir, "bin")?;
-        let moving = || format!("moving {}", crate::display::printable(&program));
-        let real = std::fs::canonicalize(&program).with_context(moving)?;
-        if !real.starts_with(std::fs::canonicalize(dir).with_context(moving)?) {
-            bail!(
-                "go install {target} left a link out of the directory of the build in place of {name}"
-            );
-        }
-        std::fs::rename(&real, &binary).with_context(moving)?;
+        // A relative --include starts at the program's directory, so that is the same in each build. A
+        // copy, because the build can leave a link in place of a folder or of the program.
+        std::fs::copy(&program, &binary)
+            .with_context(|| format!("copying {}", crate::display::printable(&program)))?;
+        // The pack needs the room. The build cannot replace `area`, and a link in it is not followed.
+        let _ = std::fs::remove_dir_all(&area);
     }
     Ok(binary)
 }

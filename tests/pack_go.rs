@@ -863,60 +863,96 @@ fn a_relative_include_for_another_platform_gives_the_same_image_twice() {
         .status();
 }
 
-// A confined build can write in its directory, and scratchsmith, which moves the program there, is not
-// confined. A link that the build leaves must not lead the move to a folder outside.
+// `pack go a.com/b@v1.0.0` for the other platform with a fake `go`, on PATH and in the Go root, whose
+// `go install` is the shell script `install`. It has the folder for the program in `$at`, a program in
+// `$program`, and a folder outside the build in `$outside`. `left` gets what is beside the program's
+// folder after the build.
+fn pack_foreign(tmp: &Path, program: &Path, install: &str, extra: &[&str]) -> Output {
+    let go = format!(
+        r#"program='{}'; tmp='{}'; outside="$tmp/outside"; at="$GOPATH/bin/linux_{arch}"
+case "$1 $2" in
+env*) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"{host}","GOMODCACHE":"/m","GOSUMDB":"off","GOPATH":"/p","GOROOT":"%s"}}' "$tmp/goroot" ;;
+'install -n') ;;
+install*) {install} ;;
+version*) ls -A "${{3%/*}}/.." > "$tmp/left"
+    printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\n' ;;
+esac"#,
+        program.display(),
+        tmp.display(),
+        arch = FOREIGN.0,
+        host = &HOST_PLATFORM["linux/".len()..],
+    );
+    let root = common::fake_tools_dir(&tmp.join("root"), &[("go", &go)]);
+    std::fs::create_dir_all(tmp.join("goroot/bin")).unwrap();
+    std::fs::rename(root.join("go"), tmp.join("goroot/bin/go")).unwrap();
+    std::fs::create_dir_all(tmp.join("outside")).unwrap();
+    scratchsmith()
+        .args(["pack", "go", "a.com/b@v1.0.0", "--platform"])
+        .arg(format!("linux/{}", FOREIGN.0))
+        .args(["--packages", "none", "-n", "-o"])
+        .arg(tmp.join("rootfs"))
+        .args(extra)
+        .env("PATH", fake_tools(tmp, &[("go", &go)]))
+        .output()
+        .unwrap()
+}
+
+// scratchsmith takes the program from a folder that a confined build can write in, and is not confined
+// itself. So a link that the build leaves there must change nothing in the folder that it leads to.
 #[test]
-fn a_link_that_the_build_leaves_does_not_lead_the_move_outside() {
+fn a_link_that_the_build_leaves_changes_nothing_outside() {
     let Some(fixture) = small_fixture() else {
         return skip_required("no id binary to pack");
     };
-    let arch = FOREIGN.0;
-    for (case, leave, says) in [
-        (
-            "bin",
-            r#"mkdir -p "$at"; cp "$program" "$at/b"; rm -rf "$GOPATH/../bin"; ln -s "$outside" "$GOPATH/../bin""#,
-            "error: creating ",
-        ),
-        (
-            "platform",
-            r#"mkdir "$GOPATH/bin"; cp "$program" "$outside/b"; ln -s "$outside" "$at""#,
-            "left a link out of the directory of the build in place of b",
-        ),
-        (
-            "program",
-            r#"mkdir -p "$at"; cp "$program" "$outside/b"; ln -s "$outside/b" "$at/b""#,
-            "left a link out of the directory of the build in place of b",
-        ),
+    for (case, leave) in [
+        ("platform", r#"mkdir "$GOPATH/bin"; ln -s "$outside" "$at""#),
+        ("program", r#"mkdir -p "$at"; ln -s "$outside/b" "$at/b""#),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let outside = tmp.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
-        let go = format!(
-            r#"program='{}'; outside='{}'; at="$GOPATH/bin/linux_{arch}"
-case "$1" in
-env) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"{}","GOMODCACHE":"/m","GOSUMDB":"off"}}' ;;
-install) {leave} ;;
-version) printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\n' ;;
-esac"#,
-            fixture.display(),
-            outside.display(),
-            &HOST_PLATFORM["linux/".len()..],
-        );
-        let out = scratchsmith()
-            .args(["pack", "go", "a.com/b@v1.0.0", "--platform"])
-            .arg(format!("linux/{arch}"))
-            .args(["--packages", "none", "-n", "-o"])
-            .arg(tmp.path().join("rootfs"))
-            .env("PATH", fake_tools(tmp.path(), &[("go", &go)]))
-            .output()
-            .unwrap();
+        std::fs::copy(fixture, outside.join("b")).unwrap();
+        let out = pack_foreign(tmp.path(), fixture, leave, &[]);
+        assert!(out.status.success(), "{case}: {}", stderr(&out));
         let names = std::fs::read_dir(&outside).unwrap();
         let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
-        let before: &[&str] = if case == "bin" { &[] } else { &["b"] };
-        assert_eq!(names, before, "{case}: {}", stderr(&out));
-        assert_eq!(out.status.code(), Some(1), "{case}: {}", stderr(&out));
-        assert!(stderr(&out).contains(says), "{case}: {}", stderr(&out));
+        assert_eq!(names, ["b"], "{case}");
+        let same = |path: &Path| std::fs::read(path).unwrap() == std::fs::read(fixture).unwrap();
+        assert!(same(&outside.join("b")), "{case}");
+        // The build's own folder is gone, for the room.
+        let left = std::fs::read_to_string(tmp.path().join("left")).unwrap();
+        assert_eq!(left, "bin\n", "{case}");
     }
+}
+
+// scratchsmith writes the program to a folder that the confined build cannot change: no file or link
+// of the build gets there.
+#[test]
+fn a_confined_build_cannot_write_where_the_program_goes() {
+    if !landlock_available() {
+        return skip_required("no Landlock with TCP rules (Linux 6.7)");
+    }
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no id binary to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let install = r#"mkdir -p "$at"; cp "$program" "$at/b"; bin="$GOPATH/../bin"
+    rmdir "$bin" && echo "the folder went" && mkdir "$bin"
+    echo x > "$bin/planted" && echo "a file got there"
+    ln -s "$outside" "$GOPATH/../link" && echo "a link got there"
+    true"#;
+    let out = pack_foreign(tmp.path(), fixture, install, &["--cgo-confine"]);
+    let said = stderr(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains("got there"), "{said}");
+    assert!(!said.contains("the folder went"), "{said}");
+    assert!(said.matches("ermission denied").count() >= 3, "{said}");
+    let outside = std::fs::read_dir(tmp.path().join("outside")).unwrap();
+    assert_eq!(outside.count(), 0, "{said}");
+    assert!(
+        tmp.path().join("rootfs/usr/local/bin/b").is_file(),
+        "{said}"
+    );
 }
 
 // Go would put its read-only module cache in the GOPATH of the build, which then stays behind, and it
