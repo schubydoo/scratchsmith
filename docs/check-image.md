@@ -8,7 +8,7 @@ or on the size:
 ```sh
 scratchsmith pack --sbom --strip --smoke ./app        # SBOM + stripped + auto smoke-run
 scratchsmith pack --sbom --sbom-format spdx-json --sbom-file bom.spdx.json ./app   # SPDX SBOM, custom path
-scratchsmith pack --packages sbom --scan --scan-fail-on high ./app   # grype vuln scan; fail the build on a high+ CVE
+scratchsmith pack --packages sbom --scan-fail-on high ./app   # grype vuln scan; fail the build on a high+ CVE
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
@@ -79,12 +79,27 @@ On your own machine, save the script in a file and run it with `bash`, because `
 try the gates with no registry, replace the whole `--push ... --sign \` line with
 `--oci-archive app.oci.tar \`. Keep the backslash at its end.
 
+To see a gate fail, run a pack that cannot pass:
+
+```sh
+scratchsmith pack --max-size 1KB --oci-archive app.oci.tar ./app
+echo $?
+```
+
+It writes no archive, and prints an error such as this one and then `1`:
+
+```text
+error: packed image is 2.3 MB, over the --max-size limit of 1.0 KB
+```
+
+For the scan gate, use `--scan-fail-on negligible`, which fails on every finding. With no finding, it passes.
+
 | Gate | It fails if |
 |---|---|
 | [`lint --fail-on`](#check-the-hardening-of-a-binary) | the program lacks a hardening feature that you name |
-| [`pack --scan-fail-on high`](#scan-for-vulnerabilities) | grype finds a vulnerability of severity high or critical |
+| [`pack --scan-fail-on high`](#scan-for-vulnerabilities) | grype finds a vulnerability of severity high or critical. The flag also turns the scan on |
 | [`pack --deny`](#gate-on-libraries) | the image holds a library with that file name or soname |
-| [`pack --require`](#gate-on-libraries) | the image does not hold that library, or only a dynamic tini needs it |
+| [`pack --require`](#gate-on-libraries) | the image does not hold that library |
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
 | [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
 
@@ -110,8 +125,10 @@ Which `lint` gates to use depends on the program:
 
 Do not use a RELRO gate for a static musl program. It can pass today, but nothing protects the program, whatever
 the linker flags are, and the gate [will fail in 3.0](deprecations.md#lint-gate-static-relro). For RELRO, link
-dynamically, or statically with glibc 2.31 or later. For full RELRO (`partial-relro`), also link with `-z now`, and a
-static glibc program as a static PIE.
+dynamically, or statically with glibc 2.31 or later.
+
+The gate `partial-relro` fails unless the program has full RELRO. For full RELRO, also link with `-z now`, and
+link a static glibc program as a static PIE.
 
 - **A failed gate exits `1`.** The gates of `pack`, except `--smoke`, run before the delivery. So a pack
   that fails one of them loads, writes and pushes no image. `--smoke` runs after the load, so the image
@@ -225,6 +242,10 @@ scratchsmith step. For the gates alone, leave out the `args` line:
 
     This is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
 
+    If you set `--packages sbom`, as in [the script above](#security-gates-in-ci), the pack already fails in these
+    cases and on a host with no database. Two cases still pass with a warning: the damaged rpm database, and the
+    rpm one of two databases.
+
 - The packages of a dpkg database, if there is an rpm database too and `pack` can read only that one, because
   `dpkg-query` is missing or a link leads the dpkg database out of the `--sysroot` root. If `rpm` names a package,
   the pack only warns, also in 3.0.
@@ -247,7 +268,16 @@ mostly in code the program never links, and grype warns that it may report false
 give: `negligible`, `low`, `medium`, `high` or `critical`. `negligible` blocks every finding, also
 one that grype cannot rank. The other levels ignore a finding that grype cannot rank.
 
+The scan cannot see everything, and the gate fails if grype had to leave out a file for lack of room in
+[`$TMPDIR`](#files-that-syft-and-grype-copy-to-tmpdir). Read
+[What the scan gate can miss](#what-the-scan-gate-can-miss) before you trust a pass.
+
+<details markdown="1">
+<summary markdown="block">
+
 ### Files that syft and grype copy to `$TMPDIR`
+
+</summary>
 
 syft and grype unpack archives, such as a jar, in `$TMPDIR`. They also copy some other files of the
 image there, such as the package database of an RPM system. They leave out a file that does not fit,
@@ -287,6 +317,8 @@ The pack cannot see a loss in these cases:
 - Your syft or grype is a script that changes `TMPDIR`, or runs in a container without it.
 - A damaged archive still reads as a valid one, as some jars that are cut short do.
 - A Nix database is lost in both runs for lack of room.
+
+</details>
 
 ### Files without owner read access
 
@@ -405,9 +437,10 @@ tools start in the private folder, some other things change:
 
 ## Name the packages behind the bundled files
 
-Scratchsmith copies libraries from the build host into the image. The image has no package
-database, so an SBOM of it names almost none of those libraries, and a vulnerability scan cannot
-see them. The host knows which package owns each of those paths. `--packages` records that.
+Scratchsmith copies libraries from the build host into the image. The host knows which package owns each of them,
+and `--packages` records that. By default, on a host with a dpkg or rpm database and the tool that reads it,
+`--sbom` and `--scan` see these packages. The image itself gets no package records by default. So a scanner that
+reads only the finished image sees almost none of them, unless you pack with `--packages report,sbom,image`.
 
 `--packages` takes a comma-separated list of the places the data goes:
 
@@ -742,9 +775,13 @@ ends in `_chk` counts. A gate that passes only through a symbol that the binary 
 [deprecated](deprecations.md#lint-gate-own-symbol).
 
 `lint` reports PIE for a program with the `DF_1_PIE` flag. An older linker, such as gold 2.29, does not set it.
-So since 2.11.0, a program with no flag that names a loader and has a `DT_DEBUG` entry, which linkers write only
-for programs, counts as PIE too. A static PIE names no loader, so without the flag `lint` still reports no PIE
-for it.
+So since 2.11.0, a file without the flag counts as PIE too if all of these are true:
+
+- Its ELF type is `DYN`. A program that is not PIE has the type `EXEC`.
+- It names a loader.
+- It has a `DT_DEBUG` entry, which linkers write only for programs.
+
+A static PIE names no loader, so without the flag `lint` still reports no PIE for it.
 
 `lint` judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
 RELRO that nothing applies, for static glibc before 2.31, and

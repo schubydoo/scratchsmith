@@ -136,9 +136,11 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
 
 - `ecosystem` and `verified` are **[open to new values](#for-scripts)**. Test if `verified` has a value, and do
   not compare the whole list.
-- `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them. With
-  `"github-attestation"`, it names the signer of the attestation, which is the workflow that attested the file.
-  It does not have the repository of `--asset-certificate-github-workflow-repository`.
+- `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them. If
+  you gave no issuer with `--asset-attestation`, `issuer` is that of GitHub Actions,
+  `https://token.actions.githubusercontent.com`. With `"github-attestation"`, `signer` names the
+  signer of the attestation, which is the workflow that attested the file. It does not have the repository of
+  `--asset-certificate-github-workflow-repository`.
 - `confinement` has `landlock`, the version of
   [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as `6`, and `extra_read`, the
   real paths of the `--cgo-confine-read` folders.

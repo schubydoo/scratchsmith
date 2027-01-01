@@ -48,7 +48,14 @@ docker run --rm scratchsmith/id:packed
 
 `pack` loads the image `scratchsmith/id:packed` into Docker. The container prints a line that starts with `uid=65532(nonroot)`, the non-root user of the image. Without Docker, read [Pack without a daemon](#pack-without-a-daemon).
 
-To pack your own program, give its path. When you run the image, the words after the image name are arguments for your program. The program sees no files of your host and no piped input. To mount a file, add `-v "$PWD/data.json:/data.json"` before the image name (user 65532 must be able to read it). For piped input, add `-i`. Four things to know first:
+To pack another program, give its path. This example needs `jq` on your host. The words after the image name are arguments for the program:
+
+```sh
+scratchsmith pack /usr/bin/jq
+docker run --rm scratchsmith/jq:packed --version
+```
+
+The program sees a file of your host only with `-v`, and piped input only with `-i`. [Usage](docs/usage.md#quick-start) has an example. Four things to know first:
 
 1. Pack a compiled program, not a script. To see which one you have, run `file -L` on it. A compiled program shows `ELF` right after the file name. A script shows the word `script`.
 2. If the program runs on this host, you can normally pack it here. The libraries in the image come from this host.

@@ -65,8 +65,9 @@ a GitLab runner.
 This section is for gitlab.com. On your own GitLab server, push without `--sign`, or
 [sign with your own key](#sign-with-your-own-key).
 
-cosign can sign with a token that GitLab gives to the job, so you need no key. Make three changes
-to the job:
+cosign can sign with a token that GitLab gives to the job, so you need no key. By default, cosign records the
+signature in Sigstore's public log, and the entry names your project, also a private one. Make three changes to the
+job:
 
 1. Add `cosign` to the `apt-get install` line. `install.sh` then also checks the signature of the
    scratchsmith release. Without cosign, it checks only the SHA-256.
@@ -205,7 +206,18 @@ COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app:v1.0
 ```
 
 In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. GitLab
-sets both in the job, so add only `--sign` to the command, with no `COSIGN_KEY=`:
+sets both in the job, so the command needs no `COSIGN_KEY=`. Then change two lines of the
+[GitLab job](#gitlab-ci). In `before_script`, add `cosign` to the `apt-get install` line:
+
+```yaml
+    - apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make cosign
+```
+
+In `script`, add `--sign` to the `pack` line:
+
+```yaml
+    - scratchsmith pack --push "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" --sign --format json ./app > report.json
+```
 
 - Protect both variables, and protect the release tags too. Only protected branches and tags get a protected
   variable. On any other tag, the job pushes the image, and cosign tries to sign without your key:
