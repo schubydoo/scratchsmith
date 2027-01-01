@@ -3864,6 +3864,53 @@ fn a_directory_with_only_files_of_its_own_layer_can_be_replaced_and_made_again()
     assert_eq!([&file[..3], &link[..3]], [[true; 3]; 2]);
 }
 
+// A count that stayed behind would pass to a new directory with the same inode number.
+#[test]
+fn a_lower_file_that_is_put_back_counts_as_before() {
+    let long = "n".repeat(256);
+    let marker = |at: &str| -> &'static str { format!("{at}/.wh.q").leak() };
+    let refused = marker(&format!("a/d/f/{long}"));
+    let counts = |layer: &[Shape]| {
+        let (_, tmp) = over(&[("a/d/f", "")], &shapes(&[]));
+        let scan = scan_layer(Cursor::new(&shapes(layer))).unwrap();
+        let canon = tmp.path().canonicalize().unwrap();
+        let dest = Dest {
+            canon: &canon,
+            given: tmp.path(),
+        };
+        let plan = read_paths_two_ways(&canon, &scan, &scan.markers).unwrap();
+        let (added, mut applied) = (Added::default(), Applied::default());
+        make_marker_dirs(dest, &plan.marker_dirs, &added, &mut applied).unwrap();
+        let file = tmp.path().join("a/d/f").is_file();
+        (added.counts(), file, applied.marker_dir_refused.is_some())
+    };
+    assert_eq!(counts(&[(refused, "")]), (vec![], true, true));
+    // The next marker needs the same directory.
+    let next = [(refused, ""), (marker("a/d/f/o"), "")];
+    assert_eq!(counts(&next), (vec![1], false, true));
+    // One beside the file, and one over a file whose place an entry takes.
+    let beside = marker(&format!("a/d/m/{long}"));
+    assert_eq!(counts(&[(beside, "")]), (vec![], true, true));
+    let entry = [("a/d/f/", ""), (refused, "")];
+    assert_eq!(counts(&entry), (vec![], false, true));
+    // Those that the file system takes: in place of the file, and a new name.
+    assert_eq!(counts(&[("a/d/f/.wh.q", "")]), (vec![], false, false));
+    assert_eq!(counts(&[("a/d/m/.wh.q", "")]), (vec![1], true, false));
+
+    let layer = [
+        ("z", "a"),
+        (refused, ""),
+        ("z/d", ""),
+        ("a/n/", ""),
+        ("a/n/k", ""),
+        ("a/n", ""),
+        ("a/n/", ""),
+    ];
+    let (outcome, tmp) = over(&[("a/d/f", "")], &shapes(&layer));
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert!(tmp.path().join("a/n").is_dir());
+}
+
 #[test]
 fn only_directories_that_are_back_count_toward_a_limit() {
     let tmp = tempfile::tempdir().unwrap();

@@ -563,6 +563,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
 | The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
+| The paths of lower directories that a layer deletes or replaces and then makes again, in all. Past it, `unpack` refuses the layer without waiting for a later entry | 64 MiB |
 | The paths of files with capabilities, 128 bytes for each, and 32 for each capability | 64 MiB |
 | The paths of directories with another mode than `0755`, and 128 bytes for each. Past it, `unpack` checks no more of them, and can warn | 16 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |

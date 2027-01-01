@@ -395,6 +395,13 @@ impl Added {
         Ok(())
     }
 
+    // The counts that are not 0.
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> Vec<isize> {
+        let counts = self.0.borrow();
+        counts.values().copied().filter(|n| *n != 0).collect()
+    }
+
     // Whether `dir` holds more names than that, so one of a lower layer.
     pub(super) fn has_lower(&self, dir: &OwnedFd) -> rustix::io::Result<bool> {
         let id = DirId::of(&rustix::fs::fstat(dir)?);

@@ -1195,7 +1195,9 @@ impl Unsure<'_> {
         let back = if failed && !aside.is_place_free() {
             Err(rustix::io::Errno::EXIST)
         } else {
-            aside.put_back()
+            // The pair of the -1 of `make_one_marker_dir`.
+            let back = aside.put_back();
+            back.and_then(|()| root.count(aside.parent.as_fd(), 1))
         };
         let back = back.with_context(|| {
             let (image, kept) = (shown(image.display(), SHOWN_MAX), aside.kept.display());
