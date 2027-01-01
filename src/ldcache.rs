@@ -1401,7 +1401,9 @@ fn is_level(hwcap: [u8; 8]) -> bool {
 
 /// For each name in `cache`, the path that a loader for `machine` gets on a CPU with no level, which is
 /// that of the first entry without one, and `false`. If all its entries have a level, such a CPU gets no
-/// library: the path of the first entry, and `true`. A file that is no cache has no names.
+/// library: the path of the first entry, and `true`. A file that is no cache has no names. An entry that
+/// an old ldconfig marked for `haswell` counts as one without a level here, although an old loader skips
+/// it on a CPU without that.
 pub(crate) fn without_level(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, (Vec<u8>, bool)> {
     // The new format can follow an old one, as in `index`.
     let start = cache.windows(MAGIC.len()).position(|at| at == MAGIC);
