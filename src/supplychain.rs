@@ -1673,7 +1673,7 @@ impl Pipes {
         let (printed, said) = (Arc::default(), Arc::default());
         let (pipe, into) = (child.stdout.take(), Arc::clone(&printed));
         let short = matches!(reads, Reads::Version);
-        let stdout = std::thread::spawn(move || {
+        let stdout = crate::proc::spawn_reader(move || {
             let Some(mut pipe) = pipe else { return Ok(()) };
             let mut chunk = vec![0; 1 << 16];
             loop {
@@ -1696,7 +1696,7 @@ impl Pipes {
             Reads::All | Reads::Nothing | Reads::Json | Reads::Version => None,
         };
         let (pipe, into) = (child.stderr.take(), Arc::clone(&said));
-        let stderr = std::thread::spawn(move || {
+        let stderr = crate::proc::spawn_reader(move || {
             let kept = crate::proc::STDERR_KEPT;
             let Some(pipe) = pipe else {
                 return Traced::default();

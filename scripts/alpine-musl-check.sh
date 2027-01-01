@@ -1,12 +1,12 @@
 #!/bin/sh
-# The Alpine CI job's in-container half (plan 025, slice 4). Run it inside the job's ALPINE image
-# (ci.yml) with the static musl scratchsmith:
+# The Alpine CI job's in-container half (plan 025, slice 4), on x86_64 in ci.yml and on arm64 in
+# arm64.yml. Run it inside the ALPINE image of ci.yml with the static musl scratchsmith:
 #
 #   scripts/alpine-musl-check.sh <scratchsmith> <out-dir>
 #
 # 1. The musl oracle: for each dynamic program in /bin, /sbin, /usr/bin and /usr/sbin (one
 #    with a PT_INTERP, read with readelf), `scratchsmith graph` must resolve exactly the files
-#    that musl's own loader lists (`ld-musl-x86_64.so.1 --list`). This is the musl twin of
+#    that musl's own loader lists (`ld-musl-<arch>.so.1 --list`). This is the musl twin of
 #    tests/differential.rs, and the main guard against a wrong musl rule: a wrong rule gives an
 #    image that exits 127 while `pack` exits 0.
 # 2. `pack --ca-certs /usr/bin/curl --oci-archive <out-dir>/curl.tar`, with a `libc` of "musl".
@@ -25,7 +25,7 @@ set -eu
 
 bin=${1:?usage: alpine-musl-check.sh <scratchsmith> <out-dir>}
 out=${2:?usage: alpine-musl-check.sh <scratchsmith> <out-dir>}
-loader=/lib/ld-musl-x86_64.so.1
+loader=/lib/ld-musl-$(uname -m).so.1
 
 # binutils for readelf: the check reads each PT_INTERP itself, not from scratchsmith.
 # go, gcc and musl-dev for the `pack go` cases, zip for their module.
@@ -93,7 +93,7 @@ echo "musl oracle: $checked dynamic programs checked, $failed failed"
 [ "$failed" -eq 0 ]
 
 report=$("$bin" pack --format json --ca-certs --oci-archive "$out/curl.tar" /usr/bin/curl)
-printf '%s\n' "$report" | jq -e '.libc == "musl" and .interpreter == "/lib/ld-musl-x86_64.so.1"' >/dev/null || {
+printf '%s\n' "$report" | jq -e --arg loader "$loader" '.libc == "musl" and .interpreter == $loader' >/dev/null || {
     echo "the curl pack did not report musl: $report"
     exit 1
 }
@@ -131,7 +131,7 @@ printf '%s\n' "$report" | jq -e '.interpreter == null and .source.ecosystem == "
 echo "packed the default pack go program into $out/hello.tar"
 
 report=$("$bin" pack go example.com/hello/hellocgo@v1.0.0 --cgo --format json --oci-archive "$out/hellocgo.tar")
-printf '%s\n' "$report" | jq -e '.libc == "musl" and .interpreter == "/lib/ld-musl-x86_64.so.1"' >/dev/null || {
+printf '%s\n' "$report" | jq -e --arg loader "$loader" '.libc == "musl" and .interpreter == $loader' >/dev/null || {
     echo "the pack go --cgo program did not report musl: $report"
     exit 1
 }

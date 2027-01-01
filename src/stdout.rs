@@ -108,6 +108,7 @@ pub(crate) fn report_failed() -> bool {
 /// so on standard error and return the code for a failure. Otherwise `code`.
 #[must_use]
 pub fn finish(code: u8) -> u8 {
+    crate::proc::leave_exit_to_signal();
     if report_failed() {
         failed_code(code)
     } else {

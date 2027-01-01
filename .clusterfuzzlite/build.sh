@@ -67,9 +67,12 @@ clang -static-pie                                 -o "$elf_seed/elf-static-pie" 
 clang -Wl,-z,relro,-z,now                         -o "$elf_seed/elf-full-relro"     "$elf_seed/s.c" # PT_GNU_RELRO + BIND_NOW -> lint's Relro::Full
 # musl-shaped ELFs: only PT_INTERP changes, so no musl toolchain is needed. In parse_elf_info the
 # first reaches is_musl, uses_libc and the x86_64 pass of ensure_packable_musl. The second names
-# another arch in its loader, so ensure_packable_musl refuses it as "musl on aarch64".
+# another arch in its loader than its own, so ensure_packable_musl refuses it. The third is the second
+# with the e_machine of aarch64, which passes.
 clang -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1  -o "$elf_seed/elf-musl-x86_64"  "$elf_seed/s.c" # musl PT_INTERP
-clang -Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1 -o "$elf_seed/elf-musl-aarch64" "$elf_seed/s.c" # musl loader of another arch
+clang -Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1 -o "$elf_seed/elf-musl-mixed" "$elf_seed/s.c" # musl loader of another arch
+cp "$elf_seed/elf-musl-mixed" "$elf_seed/elf-musl-aarch64"
+printf '\267' | dd of="$elf_seed/elf-musl-aarch64" bs=1 seek=18 conv=notrunc status=none # EM_AARCH64
 rm -f "$elf_seed/s.c"
 # Only headers, with NUL for each space: a PT_GNU_RELRO entry of one page, then an empty one, which decides.
 printf '\177ELF\2\1\1%9s\3%15s@%21s8 \2%7sR\345td%13s0%23s\20%14sR\345td%13s0%38s' '' '' '' '' '' '' '' '' '' |
