@@ -163,7 +163,7 @@ scratchsmith pack --no-build --output old ./app
 make app                               # or another command that builds ./app again
 scratchsmith pack --no-build --output new ./app
 scratchsmith diff old new              # files added, removed, changed, mode changes, size delta
-scratchsmith diff --exit-code old new  # exit non-zero on any difference (a CI gate)
+scratchsmith diff --exit-code old new  # exit non-zero if they differ (a CI gate)
 ```
 
 With `--exit-code`, `diff` exits `1` if the trees differ. It also exits `1` if it cannot read a

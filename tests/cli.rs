@@ -1333,7 +1333,7 @@ fn diff_names_a_lone_fifo_and_warns_but_keeps_its_exit_code() {
     assert!(!String::from_utf8_lossy(&out.stderr).contains(warning));
 }
 
-// Only root can make a device, so a mount namespace puts the host's own over two files.
+// Only root can make a device, so a mount namespace puts two of the host's own over empty files.
 #[test]
 fn diff_names_a_device_by_its_number() {
     let mut can = Command::new("unshare");

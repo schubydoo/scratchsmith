@@ -56,7 +56,7 @@ impl Tree {
     }
 }
 
-// Walk `root`, record every regular file and symlink and every directory's mode,
+// Walk `root`, record every regular file, symlink, FIFO, socket and device and every directory's mode,
 // keyed by path relative to `root`. Symlinks are compared by target, never followed. Keys and targets stay raw bytes:
 // a lossy conversion would merge two names that differ only in non-UTF-8 bytes. An `OsString`
 // key sorts by bytes, as the old `String` key did; a `PathBuf` would sort by component.

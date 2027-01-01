@@ -651,7 +651,8 @@ pub enum Command {
         before: PathBuf,
         /// The new rootfs directory to compare against the baseline.
         after: PathBuf,
-        /// Exit non-zero if the two directories differ (a CI drift gate).
+        /// Exit non-zero if the two directories differ (a CI drift gate). A difference in only FIFOs,
+        /// sockets or devices does not count until 3.0.
         #[arg(long = "exit-code")]
         exit_code: bool,
         /// Report format.
