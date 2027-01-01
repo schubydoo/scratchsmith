@@ -1,6 +1,6 @@
 //! The warning about a registry that goes quiet while a command waits for it. Nothing here ends the
-//! wait: 3.0 will, at `END`. Only a lost connection ends it, by the limits of TCP
-//! (`registry_client`). A read timeout cannot tell a slow upload from a silent registry, because
+//! wait: 3.0 will, at `END`. Until then only the end of the connection does: the other side closes it,
+//! or it is lost and the limits of TCP end it (`registry_client`). A read timeout cannot tell a slow upload from a silent registry, because
 //! reqwest counts the time of the whole upload. So the upload is handed over in small steps, and each
 //! step counts as progress.
 
