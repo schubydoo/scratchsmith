@@ -406,7 +406,7 @@ fn pipes(
     Ok(rest)
 }
 
-// `work`'s result, from a thread that the caller can stop waiting for. An error if the system
+// `work`'s result, from a thread that the caller can stop waiting for. `work` must start no tool. An error if the system
 // gives no thread, where `std::thread::spawn` would panic.
 fn on_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
@@ -414,6 +414,7 @@ fn on_thread<T: Send + 'static>(
     let (done, result) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .spawn(move || {
+            crate::proc::take_no_signals();
             let _ = done.send(work());
         })
         .context("starting a thread for a package tool")?;

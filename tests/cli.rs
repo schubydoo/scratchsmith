@@ -7220,14 +7220,19 @@ fn a_ctrl_c_that_ends_strip_or_the_load_ends_scratchsmith_by_the_signal() {
     for (tool, extra) in [("strip", &["--strip"][..]), ("docker", &[][..])] {
         let dir = tmp.path().join(tool);
         let tools = fake_tools(&dir, &[("docker", "exit 0"), (tool, interrupt)]);
-        for round in 0..10 {
-            // With the default action of SIGINT, whatever this run itself started with.
+        for round in 0..20 {
+            // With the default action of SIGINT, whatever this run itself started with. Every other
+            // round has the output filters of GitHub Actions, whose threads can get the signal.
+            let actions = ["GITHUB_ACTIONS=", "GITHUB_ACTIONS=true"][round % 2];
             let out = Command::new("env")
-                .args(["--default-signal=INT", env!("CARGO_BIN_EXE_scratchsmith")])
+                .args(["--default-signal=INT", actions])
+                .arg(env!("CARGO_BIN_EXE_scratchsmith"))
                 .args(["pack", "--packages", "none"])
                 .args(extra)
                 .arg(&bin)
                 .env("PATH", &tools)
+                // A pack that a signal ends leaves its stage behind.
+                .env("TMPDIR", &dir)
                 .process_group(0)
                 .output()
                 .unwrap();

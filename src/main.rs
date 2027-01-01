@@ -19,6 +19,7 @@ fn main() -> ExitCode {
     // after the error below is printed, so that message is filtered too.
     let routed = scratchsmith::actions::route_if_actions();
     let result = scratchsmith::cli::run_parsed(cli);
+    // Before the error line: a tool that the signal ended did not fail. `finish` looks again.
     scratchsmith::proc::leave_exit_to_signal();
     let code = match result {
         Ok(()) => 0,
