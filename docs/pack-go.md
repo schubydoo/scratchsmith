@@ -119,9 +119,32 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   [someone else may have written it](ci.md#the-variables-that-a-hook-gets).
 
 The `[fetch]` table of `scratchsmith.toml` can name the same build, with `ecosystem = "go"`,
-`source`, `cgo`, `cgo-confine` and `cgo-confine-read` (see [Configuration](configuration.md)). A path, `pack go`
-or `pack github` on the command line replaces it. `pack go` builds for Linux on the host's
-architecture only. The `:toolbox` image has no Go, so run `pack go` on a host that has it.
+`source`, `platform`, `cgo`, `cgo-confine` and `cgo-confine-read` (see [Configuration](configuration.md)). A path,
+`pack go` or `pack github` on the command line replaces it. The `:toolbox` image has no Go, so run `pack go` on
+a host that has it.
+
+### Build for another platform
+
+From 2.11, `--platform` (or `platform` in `[fetch]`) builds the program for `linux/amd64` or `linux/arm64`,
+whichever of the two your host is. The image is for that platform too:
+
+```sh
+scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --platform linux/arm64 --oci-archive tool-arm64.tar
+```
+
+Without it, `pack go` builds for the architecture of the host.
+
+- **Only these two values.** Any other value exits `2`, also one with a variant, such as `linux/arm64/v8`.
+  So does `--platform` with a file or with `pack github`, because the file is for one platform already.
+- **Only with cgo off.** `--cgo` with another platform than the host's exits `2`. Run that build on a host of
+  the other platform. `--cgo-confine` works with `--platform`.
+- **The name of the image.** The default name, `scratchsmith/<name>:packed`, is the same for each platform, so
+  the second image that you load takes the name from the first. Push each to a tag of its own, or rename the
+  first with `docker tag` before you load the second. [Multi-arch images](platforms.md#multi-arch-images)
+  shows how to join them under one tag.
+- **Time.** The first build for a platform also compiles Go's standard library for it, so it takes longer.
+- **Other tools.** `--smoke` needs an emulator, and `--strip` needs a `strip` for that platform. See
+  [Pack for another architecture](platforms.md#pack-for-another-architecture).
 
 <details markdown="1">
 <summary markdown="block">
@@ -131,9 +154,10 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
 </summary>
 
 - **How it builds.** `pack go` runs `go install <package>@<version>` into a temporary directory,
-  so your `GOBIN` is not used. It sets these variables:
+  so your `GOBIN` is not used. For [another platform](#build-for-another-platform), that directory is also the
+  `GOPATH` of the build, but your module cache and Go's checksum database files stay in use. It sets these variables:
     - `GOOS=linux`
-    - `GOARCH` set to the architecture of this host
+    - `GOARCH` set to the architecture of this host, or to that of `--platform`
     - `CGO_ENABLED=0` (`1` with `--cgo`)
     - `GOFLAGS=-trimpath -mod=readonly`
     - `GOTOOLCHAIN=local`
@@ -300,7 +324,8 @@ through Go's own resolver.
 
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
-  stages another root's libraries: the pair exits `2`.
+  stages another root's libraries: the pair exits `2`. It cannot build
+  [for another platform](#build-for-another-platform) either.
 - **`$ORIGIN` is `/usr/local/bin`.** A search path that the module sets is read from the program's
   place in the image, not from the temporary directory of the build. So `$ORIGIN/../lib` is
   `/usr/local/lib` on this host.

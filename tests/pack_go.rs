@@ -697,6 +697,249 @@ post-pack = [
     assert!(archives[0] == archives[2], "a hook changed the image");
 }
 
+// The architecture that this host is not, as Go names it, with its `e_machine`.
+const FOREIGN: (&str, u8) = if cfg!(target_arch = "x86_64") {
+    ("arm64", 183)
+} else {
+    ("amd64", 62)
+};
+
+// This host's platform, for a `--platform` that changes nothing.
+const HOST_PLATFORM: &str = if cfg!(target_arch = "x86_64") {
+    "linux/amd64"
+} else {
+    "linux/arm64"
+};
+
+// TASK-288.05: `--platform` builds for the other architecture with the user's Go settings, also those
+// of the go env file, and the image names that architecture. Go refuses such a build if GOBIN is set.
+#[test]
+fn another_platform_is_built_and_marked() {
+    if !can_confine_without_cgo() {
+        return;
+    }
+    let (arch, machine) = FOREIGN;
+    let platform = &format!("linux/{arch}");
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    let proxy = file_proxy(&at("proxy"));
+    let gobin = at("gobin");
+    let goenv = format!("GOPROXY={proxy}\nGOSUMDB=off\nGOBIN={}\n", gobin.display());
+    std::fs::write(at("goenv"), goenv).unwrap();
+    std::fs::create_dir(at("build")).unwrap();
+    let config = at("c.toml");
+    let fetch = "[fetch]\necosystem = \"go\"\nsource = \"example.com/hello@v1.0.0\"\n";
+    std::fs::write(&config, format!("{fetch}platform = \"{platform}\"\n")).unwrap();
+    let with_go_settings = |command: &mut Command| {
+        command
+            .env("GOMODCACHE", at("modcache"))
+            .env("GOCACHE", at("gocache"))
+            .env_remove("GOBIN")
+            .env_remove("GOPROXY")
+            .env_remove("GOSUMDB");
+    };
+    let pack = |name: &str, args: &[&str]| {
+        let archive = at(&format!("{name}.oci.tar"));
+        let mut pack = scratchsmith();
+        with_go_settings(&mut pack);
+        pack.arg("pack").args(args).arg("--oci-archive");
+        // GOBIN from the environment too.
+        if name == "key" {
+            pack.env("GOBIN", &gobin);
+        }
+        let out = pack
+            .arg(&archive)
+            .env("GOENV", at("goenv"))
+            .env("GOPATH", at("gopath"))
+            .env("TMPDIR", at("build"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {}", stderr(&out));
+        assert_eq!(std::fs::read_dir(at("build")).unwrap().count(), 0, "{name}");
+        archive
+    };
+    let unpack = |archive: &Path, platform: &str| {
+        let out_dir = at(&format!("{}-rootfs", archive.display()));
+        let out = scratchsmith()
+            .args(["unpack", "--platform", platform])
+            .arg(archive)
+            .arg(&out_dir)
+            .output()
+            .unwrap();
+        let program = std::fs::read(out_dir.join("usr/local/bin/hello"));
+        (out.status.code(), program.unwrap_or_default())
+    };
+
+    let go = ["go", "example.com/hello@v1.0.0"];
+    let flag = [&go[..], &["--platform", platform]].concat();
+    let confined = [&flag[..], &["--cgo-confine"]].concat();
+    let key = ["--config", config.to_str().unwrap()];
+    let mut plain = Command::new("go");
+    with_go_settings(&mut plain);
+    plain.env("GOPATH", at("plain")).env("GOPROXY", &proxy);
+    install_hello(&mut plain, arch);
+    let plain = std::fs::read(at(&format!("plain/bin/linux_{arch}/hello"))).unwrap();
+    for (name, args) in [
+        ("flag", &flag[..]),
+        ("confined", &confined[..]),
+        ("key", &key),
+    ] {
+        let archive = pack(name, args);
+        let (code, program) = unpack(&archive, platform);
+        assert_eq!(code, Some(0), "{name}: the image is not for {platform}");
+        assert_eq!(program[18], machine, "{name}");
+        assert!(program == plain, "{name}: not the program that Go builds");
+    }
+
+    // This host's platform is the build without the flag. The flag wins over the key.
+    let host = HOST_PLATFORM;
+    let (code, without) = unpack(&pack("without", &go), host);
+    assert_eq!(code, Some(0));
+    assert_ne!(without[18], machine);
+    for (name, args) in [
+        ("host", [&go[..], &["--platform", host]].concat()),
+        ("over", [&key[..], &["--platform", host]].concat()),
+    ] {
+        let (code, program) = unpack(&pack(name, &args), host);
+        assert_eq!(code, Some(0), "{name}");
+        assert!(program == without, "{name}: the programs differ");
+    }
+
+    // Go keeps its module cache read-only; clear it so the temporary directory can go.
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", at("modcache"))
+        .status();
+}
+
+// What Go itself builds for `arch`, with the settings that `pack go` sets.
+fn install_hello(go: &mut Command, arch: &str) {
+    let out = go
+        .args(["install", "example.com/hello@v1.0.0"])
+        .envs([("GOENV", "off"), ("GOSUMDB", "off"), ("GOOS", "linux")])
+        .envs([("GOARCH", arch), ("CGO_ENABLED", "0")])
+        .env("GOFLAGS", "-trimpath -mod=readonly")
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+// TASK-288.05: each wrong platform exits 2, before go is looked for (an empty PATH).
+#[test]
+fn a_platform_that_pack_go_cannot_build_for_exits_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("c.toml");
+    let config_arg = config.to_str().unwrap();
+    let foreign = &format!("linux/{}", FOREIGN.0);
+    let host = HOST_PLATFORM;
+    let go = ["go", "a.com/b@v1.0.0"];
+    let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\n";
+    let run = |keys: &str, args: &[&str]| {
+        std::fs::write(&config, format!("{fetch}{keys}")).unwrap();
+        let out = scratchsmith()
+            .arg("pack")
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        (out.status.code(), stderr(&out))
+    };
+    for platform in [
+        "linux/386",
+        "linux/arm",
+        "linux/arm/v7",
+        "linux/arm64/v8",
+        "linux/amd64/v3",
+        "linux/riscv64",
+        "linux/x86_64",
+        "darwin/arm64",
+        "arm64",
+        "Linux/arm64",
+        "",
+    ] {
+        let (code, said) = run("", &[&go[..], &["--platform", platform]].concat());
+        assert_eq!(code, Some(2), "{platform}: {said}");
+        let key = format!("platform = \"{platform}\"\n");
+        // A right flag does not hide a wrong key.
+        for args in [
+            &["--config", config_arg][..],
+            &["--config", config_arg, "--platform", host],
+        ] {
+            let (code, said) = run(&key, args);
+            assert_eq!(code, Some(2), "{platform}: {said}");
+            assert!(said.contains("`[fetch] platform` in"), "{said}");
+        }
+    }
+    let foreign_key = &format!("platform = \"{foreign}\"\n");
+    let key_and_cgo = &format!("{foreign_key}cgo = true\n");
+    let from_config = ["--config", config_arg];
+    let cgo = "builds for this host's platform only, linux/";
+    let passed = (1, "go not found");
+    for (keys, args, (code, says)) in [
+        ("", [&go[..], &["--platform", foreign]].concat(), passed),
+        (
+            "",
+            [&go[..], &["--platform", host, "--cgo"]].concat(),
+            passed,
+        ),
+        (foreign_key, from_config.to_vec(), passed),
+        (
+            "",
+            [&go[..], &["--platform", foreign, "--cgo"]].concat(),
+            (2, cgo),
+        ),
+        (key_and_cgo, from_config.to_vec(), (2, cgo)),
+        (
+            foreign_key,
+            [&from_config[..], &["--cgo"]].concat(),
+            (2, cgo),
+        ),
+        (
+            "cgo = true\n",
+            [&from_config[..], &["--platform", foreign]].concat(),
+            (2, cgo),
+        ),
+        (
+            "",
+            vec!["./app", "--platform", host],
+            (2, "Drop --platform"),
+        ),
+    ] {
+        let (got, said) = run(keys, &args);
+        assert_eq!(got, Some(code), "{keys}{args:?}: {said}");
+        assert!(said.contains(says), "{keys}{args:?}: {said}");
+    }
+}
+
+// scratchsmith can be of another architecture than Go, as an amd64 one with a 386 Go. Then the
+// first check of --cgo passes, and the one that asks Go refuses it.
+#[test]
+fn cgo_for_another_platform_than_that_of_go_exits_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mark = tmp.path().join("built");
+    let go = format!(
+        r#"case "$1" in
+env) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"386"}}' ;;
+*) touch '{}' ;;
+esac"#,
+        mark.display()
+    );
+    let host = HOST_PLATFORM;
+    let out = scratchsmith()
+        .args(["pack", "go", "a.com/b@v1.0.0", "--cgo", "--platform", host])
+        .env("PATH", fake_tools(tmp.path(), &[("go", &go)]))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("only, linux/386,"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!mark.exists());
+}
+
 // TASK-289: a full pseudo-version names a commit exactly, so it builds and packs.
 #[test]
 fn a_full_pseudo_version_is_packed() {

@@ -7,6 +7,8 @@ pub mod github;
 
 use crate::confine::Folder;
 use crate::display::{escape_if_line_breaking, quoted, quoted_char, quoted_list};
+use crate::error::UsageError;
+use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,6 +72,35 @@ impl Ecosystem {
 pub enum Cgo {
     Off,
     On,
+}
+
+/// The `GOARCH` of a platform that `pack go --platform` takes. It is exactly one of the two that
+/// `image::image_architecture` reads from the program, so the image names the right one.
+///
+/// # Errors
+///
+/// The error is the message to show, for any other platform.
+pub fn goarch(platform: &Platform) -> std::result::Result<&'static str, String> {
+    match platform.to_string().as_str() {
+        "linux/amd64" => Ok("amd64"),
+        "linux/arm64" => Ok("arm64"),
+        other => Err(format!(
+            "pack go cannot build for {other}: pass linux/amd64 or linux/arm64"
+        )),
+    }
+}
+
+// cgo needs a C compiler and the libraries of the other architecture, so it builds for `host` only.
+pub(crate) fn check_cgo_platform(cgo: Cgo, goarch: &str, host: &str) -> Result<()> {
+    if cgo == Cgo::On && goarch != host {
+        bail!(UsageError(format!(
+            "--cgo (or `cgo = true` in [fetch]) builds for this host's platform only, linux/{}, and \
+             --platform (or `platform` in [fetch]) names linux/{goarch}. Build without cgo, or on a \
+             host of that platform",
+            escape_if_line_breaking(host)
+        )));
+    }
+    Ok(())
 }
 
 /// A parsed Go source spec, `<package>@<version>`.
@@ -422,19 +453,28 @@ fn go_env_json<T: serde::de::DeserializeOwned>(command: &mut Command) -> Result<
     serde_json::from_slice(&out.stdout).context("reading the output of go env -json")
 }
 
-/// Build `spec` with the host Go toolchain into a fresh temporary directory: for Linux on this
-/// host's architecture, with the local toolchain only, and with cgo as `cgo` says. With `confine`,
-/// Landlock confines the build, which can also read the folders in it.
+/// Build `spec` with the host Go toolchain into a fresh temporary directory: for Linux on `goarch`
+/// (this host's architecture if `None`), with the local toolchain only, and with cgo as `cgo` says.
+/// With `confine`, Landlock confines the build, which can also read the folders in it.
 ///
 /// # Errors
 ///
 /// Fails when Go is missing or runs on another OS, when `go install` fails or runs past its time
 /// limit, and when it did not build the one program that `spec` names. A confined build is refused on
-/// a kernel that cannot confine it. With `cgo`, a musl host that is neither `x86_64` nor arm64 is
-/// refused too.
-pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, confine: Option<&[Folder]>) -> Result<Fetched> {
+/// a kernel that cannot confine it. With `cgo`, a `goarch` other than the host's is refused, and so is
+/// a musl host that is neither `x86_64` nor arm64.
+pub fn fetch_go(
+    spec: &SourceSpec,
+    goarch: Option<&str>,
+    cgo: Cgo,
+    confine: Option<&[Folder]>,
+) -> Result<Fetched> {
     let started = Instant::now();
     let env = go_env()?;
+    if let Some(goarch) = goarch {
+        // Again, because this Go can be of another architecture than scratchsmith.
+        check_cgo_platform(cgo, goarch, &env.gohostarch)?;
+    }
     check_go_host(&env, cgo)?;
     let confinement = match confine {
         Some(folders) => Some(Confinement {
@@ -446,12 +486,17 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo, confine: Option<&[Folder]>) -> Resu
         }),
         None => None,
     };
-    let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
+    let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo, goarch);
     let dir = crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir("scratchsmith-go-"))
         .context("creating a directory for the Go build")?;
     let target = format!("{}@{}", spec.package, spec.version);
     let (name, limit) = (&spec.name, GO_INSTALL_LIMIT);
-    let binary = go_install(&target, name, &env, cgo, confine, dir.path(), limit)?;
+    let build = Build {
+        goarch: goarch.unwrap_or(&env.gohostarch),
+        cgo,
+        confine,
+    };
+    let binary = go_install(&target, name, &env, &build, dir.path(), limit)?;
     let info = build_info(&binary)?;
     if info.path != spec.package {
         bail!(
@@ -533,33 +578,56 @@ fn check_go_host(env: &GoEnv, cgo: Cgo) -> Result<()> {
     Ok(())
 }
 
-// Run `go install <target>` into `dir/bin`, and return the path of the one program it must build.
+// How `go install` builds.
+struct Build<'a> {
+    goarch: &'a str,
+    cgo: Cgo,
+    confine: Option<&'a [Folder]>,
+}
+
+// Run `go install <target>` in `dir`, and return the path of the one program it must build.
 fn go_install(
     target: &str,
     name: &str,
     env: &GoEnv,
-    cgo: Cgo,
-    confine: Option<&[Folder]>,
+    how: &Build,
     dir: &Path,
     limit: Duration,
 ) -> Result<PathBuf> {
-    let bin = &make_dir(dir, "bin")?;
-    let settings = [
-        ("GOBIN", bin.as_os_str()),
+    let confine = how.confine;
+    let cross = how.goarch != env.gohostarch;
+    let own_bin = make_dir(dir, "bin")?;
+    let cgo = if how.cgo == Cgo::On { "1" } else { "0" };
+    let mut settings = vec![
         ("GOOS", "linux".as_ref()),
-        ("GOARCH", env.gohostarch.as_ref()),
-        (
-            "CGO_ENABLED",
-            if cgo == Cgo::On { "1" } else { "0" }.as_ref(),
-        ),
+        ("GOARCH", how.goarch.as_ref()),
+        ("CGO_ENABLED", cgo.as_ref()),
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
+    if !cross {
+        settings.push(("GOBIN", own_bin.as_os_str()));
+    }
+    let mut all = BTreeMap::new();
+    if cross || confine.is_some() {
+        all = all_settings(&settings)?;
+    }
+    let mut bin = own_bin.clone();
+    if cross {
+        install_in_own_gopath(&mut all, dir)?;
+        bin.push(format!("linux_{}", how.goarch));
+    }
+    let with_settings = |command: &mut Command| {
+        if cross {
+            command.env_remove("GOBIN").envs(&all);
+        }
+        command.envs(settings.iter().copied());
+    };
     let (mut command, hint) = if let Some(folders) = confine {
-        let all = all_settings(&settings)?;
         let mut command = local_go(Command::new(go_in_its_root(&all)?));
         crate::stderr::line(format_args!("downloading the modules of {target}"));
         let mut dry_run = go_command();
-        dry_run.args(["install", "-n", target]).envs(settings);
+        dry_run.args(["install", "-n", target]);
+        with_settings(&mut dry_run);
         crate::supplychain::run_captured(dry_run, "go install -n", &go_hint(), limit)?;
         confine_build(&mut command, &all, folders, dir)?;
         let hint =
@@ -568,11 +636,14 @@ fn go_install(
                     names, so it finds no compiler, header, library or other file elsewhere. It also gets few \
                     of your environment variables: --verbose names those that it does not get, or \
                     gets with another value";
+        command.envs(settings.iter().copied());
         (command, hint)
     } else {
-        (go_command(), "")
+        let mut command = go_command();
+        with_settings(&mut command);
+        (command, "")
     };
-    command.args(["install", target]).envs(settings);
+    command.args(["install", target]);
     crate::stderr::line(format_args!("building {target} with go install"));
     let output = crate::proc::Output::Step;
     let status = crate::proc::run_streaming(&mut command, "go install", &go_hint(), limit, output)
@@ -592,8 +663,8 @@ fn go_install(
         let _ = std::fs::remove_dir_all(dir.join("cache"));
     }
     let binary = bin.join(name);
-    let built: Vec<_> = std::fs::read_dir(bin)
-        .with_context(|| format!("reading {}", crate::display::printable(bin)))?
+    let built: Vec<_> = std::fs::read_dir(&bin)
+        .with_context(|| format!("reading {}", crate::display::printable(&bin)))?
         .filter_map(|e| e.ok().map(|e| e.file_name()))
         .collect();
     if built.len() != 1 || !binary.is_file() {
@@ -603,6 +674,29 @@ fn go_install(
         );
     }
     Ok(binary)
+}
+
+// Go installs a program for another architecture only into the GOPATH, and not at all if GOBIN is set,
+// also by `go env -w`. So make `dir` the GOPATH in `all`, the user's settings, and turn the go env
+// file off. The module cache stays the user's, because `all` names it.
+fn install_in_own_gopath(all: &mut BTreeMap<String, String>, dir: &Path) -> Result<()> {
+    all.remove("GOBIN");
+    all.insert("GOENV".into(), "off".into());
+    let own = dir.to_str().context("$TMPDIR is not valid UTF-8")?;
+    let gopath = all.insert("GOPATH".into(), own.into()).unwrap_or_default();
+    // What Go last saw of the checksum database is in the GOPATH. With the user's, it still notices
+    // a database that changed its past.
+    let first = std::env::split_paths(&gopath).next().unwrap_or_default();
+    if all.get("GOSUMDB").is_none_or(|db| db != "off") && first.is_absolute() {
+        let seen = first.join("pkg/sumdb");
+        // Go makes it too. Where it cannot, this build starts with an empty state.
+        if std::fs::create_dir_all(&seen).is_ok() {
+            let link = make_dir(dir, "pkg")?.join("sumdb");
+            std::os::unix::fs::symlink(&seen, &link)
+                .with_context(|| format!("creating {}", crate::display::printable(&link)))?;
+        }
+    }
+    Ok(())
 }
 
 fn size_of(program: &Path) -> Result<u64> {
@@ -823,7 +917,12 @@ fn file_url(path: &Path) -> String {
 // from `go env`, so a go env file counts too. `CGO_ENABLED` is read from the environment:
 // `go env` reports 1 whenever a C compiler exists. The JSON report holds each warning as it is
 // here, so the values are escaped here.
-fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>, cgo: Cgo) -> Vec<String> {
+fn ignored_settings(
+    env: &GoEnv,
+    var: impl Fn(&str) -> Option<String>,
+    cgo: Cgo,
+    goarch: Option<&str>,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     if !env.goos.is_empty() && env.goos != "linux" {
         warnings.push(format!(
@@ -831,12 +930,19 @@ fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>, cgo: Cgo)
             escape_if_line_breaking(&env.goos)
         ));
     }
-    if !env.goarch.is_empty() && env.goarch != env.gohostarch {
-        warnings.push(format!(
-            "GOARCH={} is ignored: pack go builds for this host's architecture, {}",
-            escape_if_line_breaking(&env.goarch),
-            escape_if_line_breaking(&env.gohostarch)
-        ));
+    // `go env` gives the host's for a GOARCH that is not set.
+    if !env.goarch.is_empty() && env.goarch != env.gohostarch && goarch != Some(&*env.goarch) {
+        let set = escape_if_line_breaking(&env.goarch);
+        warnings.push(match goarch {
+            Some(goarch) => format!(
+                "GOARCH={set} is ignored: --platform (or `platform` in [fetch]) names linux/{goarch}"
+            ),
+            None => format!(
+                "GOARCH={set} is ignored: pack go builds for this host's architecture, {}, unless \
+                 you pass --platform or set `platform` in [fetch]",
+                escape_if_line_breaking(&env.gohostarch)
+            ),
+        });
     }
     match var("CGO_ENABLED").as_deref() {
         Some("1") if cgo == Cgo::Off => warnings.push(
@@ -1535,15 +1641,30 @@ func main() {
             _ => None,
         };
         assert_eq!(
-            ignored_settings(&env, var, Cgo::Off),
+            ignored_settings(&env, var, Cgo::Off, None),
             [
                 "GOOS=darwin is ignored: pack go builds for Linux",
-                "GOARCH=arm64 is ignored: pack go builds for this host's architecture, amd64",
+                "GOARCH=arm64 is ignored: pack go builds for this host's architecture, amd64, unless \
+                 you pass --platform or set `platform` in [fetch]",
                 "CGO_ENABLED=1 is ignored: pack go builds with cgo off unless you pass --cgo or \
                  set `cgo = true` in [fetch]",
                 "GOFLAGS=-tags=netgo is ignored: pack go sets GOFLAGS=-trimpath -mod=readonly",
                 "GOTOOLCHAIN=go1.30.0 is ignored: pack go uses the local Go toolchain only",
             ]
+        );
+        // With --platform, GOARCH is ignored only if it names another architecture.
+        let goarch = |platform| {
+            let env = GoEnv {
+                gohostarch: "amd64".into(),
+                goarch: "arm64".into(),
+                ..GoEnv::default()
+            };
+            ignored_settings(&env, |_| None, Cgo::Off, Some(platform))
+        };
+        assert_eq!(goarch("arm64"), [] as [String; 0]);
+        assert_eq!(
+            goarch("amd64"),
+            ["GOARCH=arm64 is ignored: --platform (or `platform` in [fetch]) names linux/amd64"]
         );
         let quiet = GoEnv {
             gohostarch: "amd64".into(),
@@ -1556,14 +1677,20 @@ func main() {
             "GOTOOLCHAIN" => Some("local".to_string()),
             _ => None,
         };
-        assert_eq!(ignored_settings(&quiet, var, Cgo::Off), [] as [String; 0]);
+        assert_eq!(
+            ignored_settings(&quiet, var, Cgo::Off, None),
+            [] as [String; 0]
+        );
         // With --cgo the two CGO_ENABLED values swap roles.
         assert_eq!(
-            ignored_settings(&quiet, var, Cgo::On),
+            ignored_settings(&quiet, var, Cgo::On, None),
             ["CGO_ENABLED=0 is ignored: --cgo (or `cgo = true` in [fetch]) builds with cgo on"]
         );
         let on = |key: &str| (key == "CGO_ENABLED").then(|| "1".to_string());
-        assert_eq!(ignored_settings(&quiet, on, Cgo::On), [] as [String; 0]);
+        assert_eq!(
+            ignored_settings(&quiet, on, Cgo::On, None),
+            [] as [String; 0]
+        );
         // TASK-740: a control or bidi character in any of the values is escaped.
         let hostile = GoEnv {
             gohostarch: "h\n".into(),
@@ -1574,10 +1701,11 @@ func main() {
         };
         let var = |key: &str| (key == "GOTOOLCHAIN").then(|| "e\nf".to_string());
         assert_eq!(
-            ignored_settings(&hostile, var, Cgo::Off),
+            ignored_settings(&hostile, var, Cgo::Off, None),
             [
                 "GOOS=a\\u{1b}[2J is ignored: pack go builds for Linux",
-                "GOARCH=b\\u{202e} is ignored: pack go builds for this host's architecture, h\\n",
+                "GOARCH=b\\u{202e} is ignored: pack go builds for this host's architecture, h\\n, \
+                 unless you pass --platform or set `platform` in [fetch]",
                 "GOFLAGS=-tags=c\\rd is ignored: pack go sets GOFLAGS=-trimpath -mod=readonly",
                 "GOTOOLCHAIN=e\\nf is ignored: pack go uses the local Go toolchain only",
             ]
@@ -1593,16 +1721,12 @@ func main() {
         }
         let dir = tempfile::tempdir().unwrap();
         let env = GoEnv::default();
-        let err = go_install(
-            "a.com/b@v1.0.0",
-            "b",
-            &env,
-            Cgo::Off,
-            None,
-            dir.path(),
-            LIMIT,
-        )
-        .unwrap_err();
+        let build = Build {
+            goarch: "",
+            cgo: Cgo::Off,
+            confine: None,
+        };
+        let err = go_install("a.com/b@v1.0.0", "b", &env, &build, dir.path(), LIMIT).unwrap_err();
         assert!(
             err.to_string()
                 .starts_with("go install did not finish within 1 second"),
@@ -1624,6 +1748,32 @@ func main() {
         let envs = [(HANGING_GO, "1".as_ref()), ("PATH", dir.path().as_os_str())];
         crate::test_support::rerun("fetch::tests::a_go_install_that_hangs", envs).unwrap();
         assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    // TASK-288.05: with an empty state, Go would not notice a checksum database that changed its past.
+    #[test]
+    fn a_build_for_another_platform_keeps_the_state_of_the_checksum_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (user, other) = (tmp.path().join("user"), tmp.path().join("other"));
+        let gopath = format!("{}:{}", user.display(), other.display());
+        for (gosumdb, kept) in [("sum.golang.org", true), ("off", false)] {
+            let own = tmp.path().join(gosumdb);
+            std::fs::create_dir(&own).unwrap();
+            let mut all = BTreeMap::from(
+                [("GOPATH", &*gopath), ("GOSUMDB", gosumdb), ("GOBIN", "/b")]
+                    .map(|(name, value)| (name.to_owned(), value.to_owned())),
+            );
+            install_in_own_gopath(&mut all, &own).unwrap();
+            assert_eq!(all["GOPATH"], own.to_str().unwrap());
+            assert!(!all.contains_key("GOBIN"));
+            let state = own.join("pkg/sumdb");
+            assert_eq!(state.exists(), kept, "{gosumdb}");
+            if kept {
+                std::fs::write(state.join("latest"), "seen").unwrap();
+            }
+        }
+        assert!(user.join("pkg/sumdb/latest").is_file());
+        assert!(!other.exists());
     }
 
     #[test]
