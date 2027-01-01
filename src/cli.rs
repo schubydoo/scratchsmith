@@ -1097,32 +1097,33 @@ fn resolve_target(
     let hooks =
         crate::hooks::Plan::new(std::mem::take(&mut file.hooks), args.no_hooks, &hooks_from)
             .map_err(UsageError)?;
-    if !hooks.is_empty() {
-        // A hook after the fetch could change the program after its source was
-        // checked, and the report, labels and SBOM would still name that source.
-        if !matches!(target, Target::Path(_)) {
-            bail!(UsageError(
-                "[hooks] cannot run with a program from a source yet: a hook \
-                 could change the program after scratchsmith checked where it came \
-                 from. Pass --no-hooks, or set `enabled = false` in [hooks]"
-                    .into()
-            ));
-        }
-        // A pre-pack hook that rebuilds the binary would set off the watch again.
-        if args.watch {
-            bail!(UsageError(
-                "[hooks] cannot run with --watch: a hook that writes the binary would \
-                 start the next pack, and the next. Pass --no-hooks, or set \
-                 `enabled = false` in [hooks]"
-                    .into()
-            ));
-        }
+    let from_source = !matches!(target, Target::Path(_));
+    // A hook between the fetch and the pack could change the program after its source was
+    // checked, and the report, labels and SBOM would still name that source. A post-pack hook
+    // runs after the delivery, so it cannot.
+    if from_source && hooks.has(crate::hooks::Stage::PrePack) {
+        bail!(UsageError(
+            "[hooks] pre-pack cannot run with a program from a source: the hook could change \
+             the program after scratchsmith checked where it came from. A post-pack hook can \
+             run, so use a config file that lists no pre-pack. Or turn off both with \
+             --no-hooks or `enabled = false` in [hooks]"
+                .into()
+        ));
     }
-    if args.watch && !matches!(target, Target::Path(_)) {
+    if args.watch && from_source {
         bail!(UsageError(
             "--watch packs again each time the binary file changes, and a program from a \
              source has no file to watch. Drop --watch, or pack the program's file by its \
              path"
+                .into()
+        ));
+    }
+    // A hook that rebuilds the binary would set off the watch again.
+    if args.watch && !hooks.is_empty() {
+        bail!(UsageError(
+            "[hooks] cannot run with --watch: a hook that writes the binary would \
+             start the next pack, and the next. Pass --no-hooks, or set \
+             `enabled = false` in [hooks]"
                 .into()
         ));
     }

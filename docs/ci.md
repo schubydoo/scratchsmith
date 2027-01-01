@@ -351,9 +351,14 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 - **Turning them off.** `--no-hooks` skips the hooks for one pack. `enabled = false` in
   `[hooks]` turns them off in the file, and in a profile it turns off the base's. The values
   are still checked: `timeout-secs = 0` or an empty command exits `2` even with the hooks off.
-- **Not yet.** Hooks run only for `pack`, and in this version not with a program from a
-  source (`pack go`, `pack github` or `[fetch]`) or with `--watch`. Each of those fails with exit
-  code `2` when `[hooks]` lists a command to run, until you pass `--no-hooks` or set
+- **With a program from a source** (`pack go`, `pack github` or `[fetch]`). `post-pack` runs, and
+  `pre-pack` does not: it could change the program after its source was checked. If `[hooks]`
+  lists a `pre-pack` command, the pack exits `2` before the download, also when it lists
+  `post-pack` too. Use a second configuration file without `pre-pack`, or list `pre-pack` only in a
+  [profile](configuration.md#profiles) that such a pack does not select. A profile cannot drop the
+  `pre-pack` of the base, and `--no-hooks` and `enabled = false` turn off both stages.
+- **Not supported.** Hooks run only for `pack`, and not with `--watch`. With `--watch`, the pack exits
+  `2` when `[hooks]` lists a command to run, until you pass `--no-hooks` or set
   `enabled = false`.
 
 ### The variables that a hook gets
@@ -363,6 +368,14 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 | `SCRATCHSMITH_BINARY` | `pre-pack` and `post-pack` | The absolute path of the binary to pack. |
 | `SCRATCHSMITH_REPORT` | `post-pack` only | The path of a file in `$TMPDIR` that holds the pack report, as `--format json` prints it. |
 
+- With a program from a source, `SCRATCHSMITH_BINARY` is the program that was built or downloaded,
+  before `--strip` or `--upx`. It is in a temporary folder that is removed when the pack ends, so
+  copy it to keep it.
+- Someone else may have written such a program. Do not run it in a hook: it would run on this host,
+  as you, outside any container, with the tokens in your environment, and `--cgo-confine` does not
+  limit a hook. Run the image instead.
+- The report of such a pack names the module or the repository, the version and the checks in its `source`
+  field.
 - The report file is removed when the `post-pack` hooks finish, so copy it to keep it. If
   scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
 - With the text report, the `packages` field of that file is `null`, unless `--packages` or the
