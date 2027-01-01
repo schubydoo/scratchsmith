@@ -496,7 +496,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | For | You need |
 |---|---|
 | Loading the image (the default) and `--smoke` | Docker, podman or nerdctl, whichever `--runtime` names |
-| `--smoke` for another architecture | Also [an emulator](platforms.md#pack-for-another-architecture), except for `386` on amd64 |
+| `--smoke` for another architecture | Also [an emulator](platforms.md#pack-for-another-architecture), unless the host's CPU runs the program itself, as with `386` on amd64 |
 | A dynamic glibc program | `ldconfig`, but not for an image of another architecture |
 | A static program, if `--include`, `--add-binary` or a dynamic glibc tini brings libraries | `ldconfig`, as above |
 | `--sbom` | syft |

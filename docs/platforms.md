@@ -299,8 +299,8 @@ name what to install:
   lacks one, the host's is staged with a warning. A locale the root lacks comes from this
   host, as its compiled copy or built by its `localedef`, and may not match the root's libc.
 - `--smoke` runs the image with `--platform linux/<arch>`. Unless the host's CPU runs the program
-  itself, as with `386` on amd64, the runtime needs a static qemu-user emulator registered for that architecture with binfmt_misc, such as the
-  `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
+  itself, as with `386` on amd64, the runtime needs a static qemu-user emulator registered for that
+  architecture with binfmt_misc, such as the `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
   sets up. A `FROM scratch` image holds no emulator, so a dynamic one (as some
   `qemu-user-binfmt` packages register) cannot start in it. With none, the smoke run fails
   with exit code `1` and names the platform.
