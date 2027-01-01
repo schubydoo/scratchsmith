@@ -141,6 +141,25 @@ fn read_archive_accepts_dot_slash_entry_names() {
     assert_eq!(index, serde_json::json!({}));
 }
 
+// TASK-1184: Docker 29 and podman 5 and 6 load such an archive.
+#[test]
+fn read_archive_reads_a_directory_entry_with_an_empty_name_as_its_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("unnamed.tar");
+    let (mut root, _) = raw_name(b"", b"");
+    root.set_entry_type(tar::EntryType::Directory);
+    let index = raw_name(b"index.json", b"{}");
+    std::fs::write(&path, tar_raw(vec![(root, Vec::new()), index.clone()])).unwrap();
+    let layout = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap();
+    assert_eq!(layout.index, serde_json::json!({}));
+    std::fs::write(&path, tar_raw(vec![raw_name(b"", b"x"), index])).unwrap();
+    let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("its name is empty, but it is not a directory"),
+        "{err:#}"
+    );
+}
+
 #[test]
 fn read_archive_refuses_a_sparse_index_json_without_reading_it() {
     let tmp = tempfile::tempdir().unwrap();
