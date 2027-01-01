@@ -112,7 +112,9 @@ that reaches a host other than `api.github.com`.
 
 A configuration file with a `[hooks]` table runs its commands on this host, as you, before and
 after the pack. Treat a `--config` file like a script: pass only a file you trust, and in CI
-not one from a pull request you have not read. Report a hook that runs without `--config`, runs
+not one from a pull request you have not read. With `pack go`, `pack github` or `[fetch]`, a
+`post-pack` hook gets the path of a program that someone else may have written. Do not run that program in the
+hook, because no option of scratchsmith confines a hook. Report a hook that runs without `--config`, runs
 after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that was
 refused for its flags or its configuration file. The checks that read the binary or the
 `--sysroot` root, such as `--nss` for a dynamic musl binary or `--upx --scan-fail-on` for a Go program,

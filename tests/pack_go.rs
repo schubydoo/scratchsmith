@@ -621,6 +621,82 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
     );
 }
 
+// TASK-290: a post-pack hook runs after the delivery, so what it does to the built program does not
+// reach the image.
+#[test]
+fn a_post_pack_hook_gets_the_built_program_and_cannot_change_the_image() {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let proxy = file_proxy(&base.join("proxy"));
+    let modcache = base.join("modcache");
+    // The folder of the build is made here, and must be gone after the pack.
+    let build = base.join("build");
+    std::fs::create_dir(&build).unwrap();
+    let hooks = r#"
+[hooks]
+post-pack = [
+  ["sh", "-c", "echo $SCRATCHSMITH_BINARY > path; cp $SCRATCHSMITH_BINARY program; cp $SCRATCHSMITH_REPORT report.json"],
+  ["sh", "-c", "echo changed >> $SCRATCHSMITH_BINARY"],
+]
+"#;
+    let fetch = "[fetch]\necosystem = \"go\"\nsource = \"example.com/hello@v1.0.0\"\n";
+    std::fs::write(base.join("go.toml"), hooks).unwrap();
+    std::fs::write(base.join("fetch.toml"), format!("{fetch}{hooks}")).unwrap();
+    let source = ["go", "example.com/hello@v1.0.0"];
+    let mut archives = Vec::new();
+    for (name, config, args) in [
+        ("none", "fetch.toml", &["--no-hooks"][..]),
+        ("go", "go.toml", &source),
+        ("fetch", "fetch.toml", &[]),
+    ] {
+        let archive = base.join(format!("{name}.oci.tar"));
+        let out = scratchsmith()
+            .current_dir(&base)
+            .args(["pack", "--config", config, "--oci-archive"])
+            .arg(&archive)
+            .args(args)
+            .env("TMPDIR", &build)
+            .env("GOPROXY", &proxy)
+            .env("GOSUMDB", "off")
+            .env("GOMODCACHE", &modcache)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {}", stderr(&out));
+        archives.push(std::fs::read(&archive).unwrap());
+        assert_eq!(std::fs::read_dir(&build).unwrap().count(), 0, "{name}");
+        let path = base.join("path");
+        if name == "none" {
+            assert!(!path.exists(), "a hook ran with --no-hooks");
+            continue;
+        }
+        let path = std::fs::read_to_string(path).unwrap();
+        assert!(
+            path.starts_with(&format!("{}/scratchsmith-go-", build.display()))
+                && path.ends_with("/hello\n"),
+            "{name}: {path}"
+        );
+        let said = Command::new(base.join("program")).output().unwrap();
+        assert!(said.stdout.starts_with(b"hello from go"), "{name}");
+        let report = std::fs::read(base.join("report.json")).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        assert_eq!(report["source"]["spec"], source[1], "{name}");
+        for file in ["path", "program", "report.json"] {
+            std::fs::remove_file(base.join(file)).unwrap();
+        }
+    }
+    // Go keeps its module cache read-only; clear it so the temporary directory can go.
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", &modcache)
+        .status();
+    assert!(archives[0] == archives[1], "a hook changed the image");
+    assert!(archives[0] == archives[2], "a hook changed the image");
+}
+
 // TASK-289: a full pseudo-version names a commit exactly, so it builds and packs.
 #[test]
 fn a_full_pseudo_version_is_packed() {

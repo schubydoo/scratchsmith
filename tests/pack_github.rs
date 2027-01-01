@@ -1,15 +1,18 @@
 //! `pack github <owner>/<repo>@<tag>` on the command line and in the config: the refusals, which
-//! come before any request, and the one path to the network. The downloads themselves are tested
-//! in `src/fetch/github/tests.rs`, against a local server.
+//! come before any request, the one path to the network, and a whole pack with a hook. The
+//! downloads themselves are tested in `src/fetch/github/tests.rs`, against a local server.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Output};
+use wiremock::ResponseTemplate;
 
 mod common;
+use common::skip_required;
 
 const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -474,6 +477,93 @@ fn the_request_goes_to_the_github_api_and_a_failure_exits_1() {
         // With no warning in the first run, the token was in play there.
         assert_eq!(stderr.contains(KEPT), server.is_some(), "{stderr}");
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+}
+
+// A proxy that leads each `CONNECT` to `to`, whatever host it names. It runs until the process ends.
+fn proxy_to(to: SocketAddr) -> String {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for client in proxy.incoming() {
+            let mut client = client.unwrap();
+            // By the byte, so that nothing of the tunnel is read with the head.
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                client.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let mut server = TcpStream::connect(to).unwrap();
+            client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            let (mut from, mut back) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut from, &mut back));
+            std::thread::spawn(move || std::io::copy(&mut server, &mut client));
+        }
+    });
+    address
+}
+
+// TASK-290: a post-pack hook gets the downloaded program and the report with its source. If it
+// fails, the pack exits 1 after the delivery, as with a path.
+#[test]
+fn a_post_pack_hook_gets_the_downloaded_program() {
+    let Some(fixture) = common::small_fixture() else {
+        skip_required("no /usr/bin/id to pack");
+        return;
+    };
+    let program = std::fs::read(fixture).unwrap();
+    let hash = common::sha256_hex(&program);
+    let (rt, api) = common::mock_server();
+    let release = serde_json::json!({
+        "tag_name": "v1",
+        "assets": [{ "id": 7, "name": "tool", "size": program.len() }],
+    });
+    for (at, answer) in [
+        ("tags/v1", ResponseTemplate::new(200).set_body_json(release)),
+        (
+            "assets/7",
+            ResponseTemplate::new(200).set_body_bytes(program.clone()),
+        ),
+    ] {
+        let at = wiremock::matchers::path(format!("/repos/o/r/releases/{at}"));
+        rt.block_on(wiremock::Mock::given(at).respond_with(answer).mount(&api));
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let Some([front]) = common::https_front(tmp.path(), [*api.address()]) else {
+        skip_required("no openssl that makes a certificate");
+        return;
+    };
+    let proxy = proxy_to(front.address);
+    let download = tmp.path().join("download");
+    std::fs::create_dir(&download).unwrap();
+    for (last, code) in [("true", 0), ("false", 1)] {
+        let hooks = format!(
+            "[hooks]\npost-pack = [[\"sh\", \"-c\", \"cp $SCRATCHSMITH_BINARY program-{last}; \
+             cp $SCRATCHSMITH_REPORT report-{last}\"], [\"{last}\"]]\n"
+        );
+        std::fs::write(tmp.path().join("c.toml"), hooks).unwrap();
+        let out = scratchsmith()
+            .current_dir(tmp.path())
+            .args(["pack", "--config", "c.toml", "github", "o/r@v1"])
+            .args(["--asset", "tool", "--sha256", &hash, "-n", "-o", last])
+            .env("HTTPS_PROXY", &proxy)
+            .env("SSL_CERT_FILE", &front.cert)
+            .env_remove("SSL_CERT_DIR")
+            .env_remove("GITHUB_TOKEN")
+            .env("TMPDIR", &download)
+            .output()
+            .unwrap();
+        let stderr = stderr(&out);
+        assert_eq!(out.status.code(), Some(code), "{stderr}");
+        let failed = format!("after the rootfs was staged in {last}: the post-pack hook");
+        assert_eq!(stderr.contains(&failed), code == 1, "{stderr}");
+        let read = |name: &str| std::fs::read(tmp.path().join(format!("{name}-{last}"))).unwrap();
+        assert!(read("program") == program, "another program");
+        let report: serde_json::Value = serde_json::from_slice(&read("report")).unwrap();
+        assert_eq!(report["source"]["spec"], "o/r@v1");
+        assert_eq!(report["source"]["digest"], format!("sha256:{hash}"));
+        assert_eq!(std::fs::read_dir(&download).unwrap().count(), 0);
     }
 }
 
