@@ -11,7 +11,7 @@ use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 
 /// The build provenance that GitHub's own action writes. Other types, such as an SBOM or GitHub's
-/// attestation of the release, do not say what built the file.
+/// attestation of the release, do not say how the file was built.
 pub(super) const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
 
 /// The version of the API whose list has the address of each bundle and not the bundle.
@@ -125,7 +125,7 @@ pub(super) async fn find(
                 )
             });
         }
-        unusable = format!(". {count} more cannot be used, the newest of them because {e:#}");
+        unusable = format!(". {count} more cannot be used (the newest: {e:#})");
     }
     Ok(Attestations {
         repository,

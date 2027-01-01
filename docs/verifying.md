@@ -289,4 +289,4 @@ database checks the module's contents when it applies (the report's `source.veri
 the packer gave to `pack github` proves which file was packed. Neither proves that the publisher signed
 off on the build. The packer can also have cosign
 [check who signed the release file](pack-go.md#check-who-signed-the-file), or
-[which workflow built it](pack-go.md#check-githubs-attestation-of-the-file).
+[which workflow attested it](pack-go.md#check-githubs-attestation-of-the-file).

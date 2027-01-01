@@ -451,8 +451,8 @@ apply. Those for cosign's trusted roots and its transparency log do.
 
 Many projects have no signature file, but a
 [GitHub attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) for each
-file of a release: a signed statement of the workflow that built it. From 2.11, `--asset-attestation` checks that
-in place of `--asset-bundle`. It needs cosign 2.6 or later, but not `gh`:
+file of a release: a signed statement by a workflow on how the file was built. From 2.11,
+`--asset-attestation` checks that in place of `--asset-bundle`. It needs cosign 2.6 or later, but not `gh`:
 
 ```sh
 scratchsmith pack github cli/cli@v2.108.0 \

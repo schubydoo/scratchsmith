@@ -120,8 +120,8 @@ fn source_lines(source: &crate::fetch::SourceReport) -> String {
             let _ = writeln!(out, "  {did} by {by} {}", shown(&signer.identity));
             let _ = writeln!(out, "  issued by {}", shown(&signer.issuer));
             out.push_str(if attested {
-                "note: this proves which workflow built the release file. It does not prove that the \
-                 file is from this tag, or that it is safe.\n"
+                "note: this proves which workflow attested the release file. It does not prove that the \
+                 workflow built it, that it is from this tag, or that it is safe.\n"
             } else {
                 "note: this proves who signed the release file. It does not prove who built it.\n"
             });

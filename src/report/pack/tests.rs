@@ -102,8 +102,8 @@ fn the_text_report_names_what_was_downloaded() {
     let source = r.source.as_mut().unwrap();
     source.verified.push("github-attestation".into());
     let lines = "  attested by an identity that matches a\\nb\n  issued by https://i\\u{1b}[2J\nnote: this \
-                 proves which workflow built the release file. It does not prove that the file is from \
-                 this tag, or that it is safe.\n";
+                 proves which workflow attested the release file. It does not prove that the workflow \
+                 built it, that it is from this tag, or that it is safe.\n";
     assert!(r.to_text().contains(lines), "{}", r.to_text());
 }
 

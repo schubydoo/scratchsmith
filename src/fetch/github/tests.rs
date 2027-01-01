@@ -1818,8 +1818,8 @@ fn cosign_checks_the_attestation_of_the_file() {
     assert_eq!(log(), "version\n");
     let err = unsent(&[vec![], of("evil/r"), large]).refusal(&attested_request());
     let named = format!(
-        "from a workflow run of o/r. 2 more cannot be used, the newest of them because \
-         {refused_by_server}. The newest of 1 failed: cosign failed"
+        "from a workflow run of o/r. 2 more cannot be used (the newest: \
+         {refused_by_server}). The newest of 1 failed: cosign failed"
     );
     assert!(err.contains(&named), "{err}");
     log();
@@ -1883,8 +1883,8 @@ fn cosign_checks_the_attestation_of_the_file() {
     let err = refused(fetch_from(&server, &attested_request(), |_| None));
     let start =
         "the attestation check of \"tool\" took longer than 2 seconds in all, so nothing was \
-         packed. 1 more cannot be used, the newest of them because an attestation of \"tool\" is \
-         larger than the limit of 1.0 MB: cosign did not finish within ";
+         packed. 1 more cannot be used (the newest: an attestation of \"tool\" is \
+         larger than the limit of 1.0 MB): cosign did not finish within ";
     assert!(err.starts_with(start), "{err}");
     assert!(!err.contains("within 2 seconds"), "{err}");
 

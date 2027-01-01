@@ -577,9 +577,9 @@ pub struct PackArgs {
     /// name: a Sigstore bundle, as `cosign sign-blob --bundle` writes it.
     #[arg(long, value_name = "NAME")]
     pub asset_bundle: Option<String>,
-    /// In place of --asset-bundle, check GitHub's own attestation of the --asset file, for a public
-    /// repository: a workflow run of that repository, with this identity, attested the file. The issuer
-    /// is that of GitHub Actions, if --asset-certificate-oidc-issuer names no other.
+    /// In place of --asset-bundle, check GitHub's own attestation of the --asset file: a workflow run of
+    /// the named repository, with this identity, attested it. The repository must have been public
+    /// then. The issuer is that of GitHub Actions, if --asset-certificate-oidc-issuer names no other.
     #[arg(long)]
     pub asset_attestation: bool,
     /// Skip the `[hooks]` commands of the config file for this pack.
