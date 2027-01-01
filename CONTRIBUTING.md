@@ -178,10 +178,10 @@ they are ignored in the PR suite. `distro-image.yml` runs them weekly and on a P
 `tests/pack.rs` or the workflow itself. Run them by hand with
 `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 
-`arm64.yml` packs and runs images on a native arm64 runner each week. It is
-the only run of an arm64 musl program, in Alpine. On a PR, arm64 glibc programs run under qemu, in
-`tests/cross_arch.rs`, and arm64 musl has only tests with crafted files. So if you change arm64 behavior, ask a
-maintainer for a run of `arm64.yml`.
+`arm64.yml` packs and runs images on a native arm64 runner each week. It has the only run of a packed
+arm64 musl program, in Alpine. On a PR, arm64 glibc programs run under qemu, in `tests/cross_arch.rs`,
+and arm64 musl has only tests with crafted files. So if you change arm64 behavior, ask a maintainer for a
+run of `arm64.yml`.
 
 ## The invariants
 

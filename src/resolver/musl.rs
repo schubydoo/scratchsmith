@@ -6,7 +6,7 @@ use super::elf_info::{two_readings, TwoReadings};
 use super::glibc::not_all_found;
 use super::{
     arch_label, build_include_hint, canonical_in, dirs_for_display, exists_in, find_lib,
-    from_build, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
+    from_build, host_machine, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
     load_interpreter, loaded_at_start, locate, lookups_max, mismatch, names_of, names_token,
     note_slashes, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
     refuse_unless_regular, reroot, started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo,
@@ -935,6 +935,21 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
     Ok(arch)
 }
 
+// Why the host has no loader for a program of another architecture. `pack --sysroot` is no way out.
+fn other_host_hint(path: &Path, info: &ElfInfo) -> Option<Line> {
+    let host = host_machine();
+    (info.machine != host).then(|| {
+        let hint = format!(
+            "{} is a {} musl program, and this host is {}. Pack it on a host of its own \
+             architecture, because `pack --sysroot` takes no musl program.",
+            printable(path),
+            arch_label(info.is_64, info.machine),
+            arch_label(true, host)
+        );
+        Line::new("a musl program of another architecture", hint)
+    })
+}
+
 // Refuse an arm64 file that musl's loader could read in another way than the walk did.
 fn refuse_musl_fault(path: &Path, info: &ElfInfo) -> Result<()> {
     match &info.musl_fault {
@@ -1232,6 +1247,11 @@ fn walk_musl(
 
     let loader = load_interpreter(&mut resolution, sysroot, interp, root_path, source, false)?
         .map(|(real, _)| real);
+    if loader.is_none() && !dlopened && is_host(root) {
+        resolution
+            .hints
+            .extend(other_host_hint(root_path, root_info));
+    }
 
     let mut visited = HashSet::new();
     visited.insert(root_path.to_path_buf());
@@ -1837,7 +1857,9 @@ impl<'a> MuslWalk<'a> {
         refuse_unless_regular(&object.obj_path, name, real, declared)?;
         let (child, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
         self.resolution.pins.insert(real.to_path_buf(), pin);
-        if let Some(child) = &child {
+        // An x86_64 program only gets the warning of `note_misfit`, as for any arm64 library.
+        let for_arm64 = self.root_info.machine == goblin::elf::header::EM_AARCH64;
+        if let Some(child) = child.as_ref().filter(|_| for_arm64) {
             refuse_musl_fault(real, child)?;
         }
         match child.as_ref().and_then(|c| c.libc) {

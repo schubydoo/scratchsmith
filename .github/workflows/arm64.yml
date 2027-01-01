@@ -85,7 +85,7 @@ jobs:
             -v "$PWD/scripts:/opt/scripts:ro" \
             -v "$RUNNER_TEMP/out:/out" \
             "$alpine" /opt/scripts/alpine-musl-check.sh /opt/scratchsmith /out
-      - name: Load and run the packed musl programs
+      - name: Load and run the programs packed in Alpine
         run: |
           set -euo pipefail
           run() {
@@ -102,6 +102,12 @@ jobs:
           echo "$out"
           grep -q '^curl .*aarch64-alpine-linux-musl' <<<"$out"
           run curl.tar -fsS --retry 3 --max-time 30 -o /dev/null https://github.com
-          out=$(run hellocgo.tar)
+          out=$(run static.tar --version)
           echo "$out"
-          [ "$out" = "cgo says 42" ] || { echo "::error::unexpected output from hellocgo"; exit 1; }
+          grep -q '^scratchsmith ' <<<"$out"
+          # Each archive with the line its program must print.
+          for pair in "hello.tar:hello from go" "hellocgo.tar:cgo says 42"; do
+            out=$(run "${pair%%:*}")
+            echo "$out"
+            [ "$out" = "${pair#*:}" ] || { echo "::error::${pair%%:*} printed '$out', not '${pair#*:}'"; exit 1; }
+          done

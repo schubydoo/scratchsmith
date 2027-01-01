@@ -1854,6 +1854,29 @@ fn an_arm64_program_searches_by_the_path_file_of_its_loader() {
 }
 
 #[test]
+fn a_program_of_another_architecture_than_the_host_says_where_to_pack_it() {
+    let host = crate::resolver::host_machine();
+    let info = |machine| ElfInfo {
+        machine,
+        ..elf(&[], &[], &[], None)
+    };
+    let hint = |machine| other_host_hint(Path::new("/app"), &info(machine));
+    assert_eq!(hint(host), None);
+    let other = if host == goblin::elf::header::EM_AARCH64 {
+        goblin::elf::header::EM_X86_64
+    } else {
+        goblin::elf::header::EM_AARCH64
+    };
+    let want = format!(
+        "/app is a {} musl program, and this host is {}. Pack it on a host of its own \
+         architecture, because `pack --sysroot` takes no musl program.",
+        arch_label(true, other),
+        arch_label(true, host)
+    );
+    assert_eq!(hint(other).unwrap(), want);
+}
+
+#[test]
 fn an_arm64_file_that_musl_reads_in_another_way_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &canonical(tmp.path());
