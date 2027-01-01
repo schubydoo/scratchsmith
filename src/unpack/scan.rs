@@ -76,6 +76,8 @@ pub(super) struct LayerScan {
     pub(super) leading: BTreeSet<PathBuf>,
     // The warning about the first entry of a type that Docker and podman refuse.
     pub(super) refused_type: Option<String>,
+    // The warning about the first entry for the image root that is no directory.
+    pub(super) root_file: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -380,6 +382,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut globals = BTreeSet::new();
     let mut leading = BTreeSet::new();
     let mut refused_type = None;
+    let mut root_file = None;
     let mut root = None;
     for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
@@ -450,8 +453,10 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             }
             // The legacy form of a directory, as tar unpacks it (TASK-324).
             let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
-            let link =
-                e.header().entry_type().is_symlink() || e.header().entry_type().is_hard_link();
+            // One of a refused type has its warning already.
+            let root_file_here = !dir && !is_refused_type(kind) && rel.as_os_str().is_empty();
+            root_file = root_file.or_else(|| root_file_here.then(|| root_file_warning(&path)));
+            let link = kind.is_symlink() || kind.is_hard_link();
             entries.push(&rel, dir, link, path.has_root())?;
         }
     }
@@ -476,6 +481,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         globals,
         leading,
         refused_type,
+        root_file,
     })
 }
 
@@ -508,6 +514,16 @@ fn refused_type_warning(path: &Path, kind: tar::EntryType) -> String {
          without that entry",
         shown(path.display(), SHOWN_MAX),
         kind.as_byte().escape_ascii()
+    )
+}
+
+// TASK-1187. Docker 29 and containerd load the layer with the files that unpack shows, so 3.0 does not
+// refuse it. Podman does since containers/storage 1.62.1 and 1.64.1: 5.8.7, 6.1.2 and 6.2.0.
+fn root_file_warning(path: &Path) -> String {
+    format!(
+        "some container runtimes, such as podman 5.8.7 and 6.2, refuse a layer of the image: its entry {} \
+         stands for the root of the image, but is not a directory. unpack leaves it out",
+        shown(path.display(), SHOWN_MAX)
     )
 }
 

@@ -289,9 +289,9 @@ through Go's own resolver.
 - **`$ORIGIN` is `/usr/local/bin`.** A search path that the module sets is read from the program's
   place in the image, not from the temporary directory of the build. So `$ORIGIN/../lib` is
   `/usr/local/lib` on this host.
-- **musl hosts.** On x86_64 Alpine, a program that uses cgo comes out as a dynamic musl
+- **musl hosts.** On x86_64 or arm64 Alpine, a program that uses cgo comes out as a dynamic musl
   program, which packs by musl's rules. On a host of another architecture whose C compiler
-  targets musl, such as arm64 Alpine, the program would be one that scratchsmith cannot pack,
+  targets musl, such as riscv64 Alpine, the program would be one that scratchsmith cannot pack,
   so `--cgo` is refused before the build, with exit code `1`.
 - **Only for a Go source.** A `--cgo` option with a path to a file or with `pack github`
   exits `2`, since there is nothing to build.

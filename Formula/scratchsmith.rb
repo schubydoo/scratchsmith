@@ -2,7 +2,7 @@
 #
 #   brew install schubydoo/scratchsmith/scratchsmith
 #
-# scratchsmith packs a prebuilt dynamic *Linux* ELF (glibc, or musl on x86_64) into a FROM scratch OCI
+# scratchsmith packs a prebuilt dynamic *Linux* ELF (glibc, or musl on x86_64 and arm64) into a FROM scratch OCI
 # image, so it is Linux-only (Homebrew on Linux / WSL). Version + checksums are
 # auto-bumped per release by packaging-bump.yml in the main repo, from the release
 # checksums.txt; this tap mirrors that canonical file via sync-formula.yml.

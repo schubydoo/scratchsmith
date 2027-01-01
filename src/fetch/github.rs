@@ -581,6 +581,9 @@ fn client() -> Result<reqwest::Client> {
             .user_agent(concat!("scratchsmith/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
+            // reqwest sets 30 seconds, and then one lost keepalive probe ends a download before
+            // `READ_TIMEOUT`.
+            .tcp_user_timeout(None)
             .redirect(reqwest::redirect::Policy::none())
             // The hash is of the file's own bytes, never of a decoded body.
             .no_gzip()
