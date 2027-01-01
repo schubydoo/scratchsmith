@@ -758,8 +758,8 @@ fn alive(pid: rustix::process::Pid) -> bool {
 /// leave the exit to the signal (TASK-1181). A terminal's Ctrl-C also ends the tools in scratchsmith's
 /// process group, watched or not, and such a failed tool must not become an exit 1.
 ///
-/// The kernel gives a signal to the thread that waits for the tool, if that thread takes signals.
-/// During a spawn it does not, so the signal thread can get it and still be on its way to the
+/// The kernel gives a signal to the main thread, if that thread takes signals. During a spawn it does
+/// not, so the signal thread can get it and still be on its way to the
 /// handler. An answer from that thread means that any handler on it has ended. Blocking the signals
 /// there instead would leave none to take a Ctrl-C while a spawn hangs.
 pub fn leave_exit_to_signal() {

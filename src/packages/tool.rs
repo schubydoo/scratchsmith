@@ -406,8 +406,8 @@ fn pipes(
     Ok(rest)
 }
 
-// `work`'s result, from a thread that the caller can stop waiting for. `work` must start no tool. An error if the system
-// gives no thread, where `std::thread::spawn` would panic.
+// `work`'s result, from a thread that the caller can stop waiting for. `work` must start no tool. An
+// error if the system gives no thread, where `std::thread::spawn` would panic.
 fn on_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<std::sync::mpsc::Receiver<T>> {

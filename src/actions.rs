@@ -1408,7 +1408,8 @@ impl Routed {
         // flush must reach the pipe before the swap. One line reports either failure.
         let own = crate::stdout::take_failed();
         let lost = self.restore();
-        // The filters have ended, and with them a signal handler that ran on one.
+        // A filter that ended has also ended a signal handler that ran on it. One whose pipe a leftover
+        // process holds can still run.
         crate::proc::leave_exit_to_signal();
         // Read after the wait, which a child that outlived the pack can cut short.
         let failed = self
