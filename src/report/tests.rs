@@ -195,6 +195,7 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
         privileged_paths: vec![],
         file_capabilities: vec![],
         file_capabilities_complete: true,
+        whiteouts_ambiguous: false,
         warnings: vec![],
     }
     .to_text();

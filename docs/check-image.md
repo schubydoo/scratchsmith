@@ -666,7 +666,10 @@ cause this.
 
 If the run prints no such message, these runs pass:
 
-- an app that starts and exits with an error code other than 126 or 127
+- an app that starts and exits with an error code other than 126 or 127. Exit codes `132` to `136`, `139` and
+  `159` usually mean that the program crashed. The loader can crash too, before the program's own code runs.
+  So a warning on standard error names the signal and quotes the container's messages, and the text report does
+  not say `smoke-run ok`.
 - a binary still running after 15 seconds, which counts as started. The engine then kills it with
   SIGKILL, so it cannot clean up.
 - a run after which the engine gives no clear answer whether the container started, for example

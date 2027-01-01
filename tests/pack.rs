@@ -2555,6 +2555,37 @@ fn a_smoke_run_that_exits_125_asks_docker_whether_the_container_started() {
     }
 }
 
+// TASK-1179. The real engine gives 139 for a segfault, and the pack passes with a warning.
+#[test]
+fn a_smoke_run_of_a_program_that_crashes_warns_and_passes() {
+    if !docker_available() {
+        skip_required("no Docker daemon");
+        return;
+    }
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let _g = docker_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("segfault.c");
+    std::fs::write(&src, "int main(void) { return *(volatile int *)0; }\n").unwrap();
+    let built = tmp.path().join("segfault");
+    cc(&[src.as_os_str(), "-o".as_ref(), built.as_os_str()]);
+    let (_own, bin) = own_name(&built);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--smoke", "--format", "json"])
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("exited 139"), "{stderr}");
+    assert!(stderr.contains("crashed (SIGSEGV)"), "{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["smoke_ok"], true, "{report}");
+}
+
 // TASK-415. `sleep` as PID 1 ignores the SIGTERM that the CLI forwards, so only the removal ends
 // the container.
 #[test]
@@ -2679,7 +2710,7 @@ esac"#;
         let (ok, unproven) = (code == 0 && says.is_none(), code == 0 && says.is_some());
         assert_eq!(stdout.contains("smoke-run ok"), ok, "{case}: {stdout}");
         assert_eq!(
-            stdout.contains("no proof that"),
+            stdout.contains("may not have started or probably crashed"),
             unproven,
             "{case}: {stdout}"
         );
