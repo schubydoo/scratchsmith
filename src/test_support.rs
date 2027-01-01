@@ -26,9 +26,10 @@
 /// - `ci.yml` installs `upx-ucl`, `syft` and `skopeo` for the test and coverage jobs, the two
 ///   jobs that run the suite on a PR.
 /// - `ci.yml` allows unprivileged user namespaces in those two jobs, so `unshare -r` works for
-///   `tests/differential.rs` and `tests/differential_musl.rs`, and a pid namespace inside one
-///   (`unshare -Urpf --mount-proc`) for the PID 1 signal test in `src/proc.rs`. Under `unshare -rm`,
-///   the kernel lets it mount a `ramfs`, which has no ACLs, for a test in `tests/pack.rs`.
+///   `tests/differential.rs`, `tests/differential_musl.rs` and `src/confine.rs`, and a pid
+///   namespace inside one (`unshare -Urpf --mount-proc`) for the PID 1 signal test in
+///   `src/proc.rs`. Under `unshare -rm`, the kernel lets it mount a `ramfs`, which has no ACLs,
+///   for a test in `tests/pack.rs`.
 /// - `ci.yml` installs `musl-tools` in those two jobs, which gives `musl-gcc`, musl's loader
 ///   at `/lib/ld-musl-x86_64.so.1` and its `libc.so`.
 /// - A dpkg database (`dpkg-query` and `/var/lib/dpkg/status`) ships on `ubuntu-latest`, which

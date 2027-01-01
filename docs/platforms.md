@@ -245,7 +245,7 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
 - The limit is not possible if `LD_PRELOAD` is set, as under `fakeroot` or `faketime`, because that library
   can need more.
 - If your `rpm` or `dpkg-query` is a script, it can fail under the limit, for example if it uses `sudo`,
-  mounts something or writes a log. Then use `--packages-confine off`.
+  mounts something, makes a namespace or writes a log. Then use `--packages-confine off`.
 
 ### A root from a distro image
 
