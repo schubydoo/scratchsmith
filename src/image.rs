@@ -3,7 +3,7 @@
 //! and a direct registry push. Layers are reproducible.
 
 use crate::display::printable;
-use crate::stager::StagedTree;
+use crate::stager::{Machine, StagedTree};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -78,7 +78,12 @@ pub fn load_into_engine(
     let archive = work.path().join("image.tar");
     let names: Vec<&str> = std::iter::once(tag).chain(smoke_name).collect();
     write_docker_archive(&built, &names, &archive)?;
-    load_archive(runtime, &archive, smoke_name.is_some())?;
+    // nerdctl leaves out an image for another platform than the host's, and fails then.
+    let platform = match runtime {
+        Runtime::Nerdctl => crate::smoke::smoke_platform(staged.machine),
+        Runtime::Docker | Runtime::Podman => None,
+    };
+    load_archive(runtime, &archive, platform.as_deref(), smoke_name.is_some())?;
     Ok(())
 }
 
@@ -707,21 +712,50 @@ pub(crate) fn host_architecture() -> &'static str {
 }
 
 // The image's architecture is the packed binary's (TASK-051): a static arm64 ELF packed on an
-// amd64 host is an arm64 image. Only the two arches Scratchsmith targets are named. Any other
-// machine keeps the host's, as before: a static i386 ELF on amd64 still runs there, and
-// 32-bit ARM would need a variant.
-pub(crate) fn image_architecture(machine: Option<u16>) -> &'static str {
-    use goblin::elf::header::{EM_AARCH64, EM_X86_64};
-    match machine {
-        Some(EM_X86_64) => "amd64",
-        Some(EM_AARCH64) => "arm64",
-        _ => host_architecture(),
+// amd64 host is an arm64 image. Any machine that `own_architecture` does not name keeps the host's.
+pub(crate) fn image_architecture(machine: Option<Machine>) -> &'static str {
+    machine
+        .and_then(own_architecture)
+        .unwrap_or_else(host_architecture)
+}
+
+// The `GOARCH` of a machine. 32-bit ARM gets no variant, because the header does not say which one
+// the program needs. Docker reads `arm` alone as `arm/v7`.
+fn own_architecture(machine: Machine) -> Option<&'static str> {
+    use goblin::elf::header::{EM_386, EM_AARCH64, EM_ARM, EM_PPC64, EM_RISCV, EM_S390, EM_X86_64};
+    Some(match (machine.number, machine.is_64, machine.big_endian) {
+        // In any class and byte order, as before TASK-1196: an x32 program is for amd64 too.
+        (EM_X86_64, ..) => "amd64",
+        (EM_AARCH64, ..) => "arm64",
+        (EM_386, false, false) => "386",
+        (EM_ARM, false, false) => "arm",
+        (EM_RISCV, true, false) => "riscv64",
+        (EM_PPC64, true, false) => "ppc64le",
+        (EM_S390, true, true) => "s390x",
+        _ => return None,
+    })
+}
+
+/// The warning on an image whose mark is this host's, because its program's machine has none here.
+pub(crate) fn architecture_warning(binary: &Path, machine: Machine) -> Option<String> {
+    if own_architecture(machine).is_some() {
+        return None;
     }
+    Some(format!(
+        "{} is built for an architecture that scratchsmith has no image mark for (ELF machine {}, \
+         {}-bit, {}-endian), so the image is marked {}, the architecture of this host. It starts \
+         only on a CPU that can run the program",
+        printable(binary),
+        machine.number,
+        if machine.is_64 { 64 } else { 32 },
+        if machine.big_endian { "big" } else { "little" },
+        host_architecture(),
+    ))
 }
 
 fn image_config(
     default_entrypoint: &Path,
-    machine: Option<u16>,
+    machine: Option<Machine>,
     diff_id: &str,
     cfg: &ImageConfig,
 ) -> serde_json::Value {
@@ -853,10 +887,18 @@ fn merged_env(user: &[String]) -> Vec<String> {
 
 // `watched`: a signal that ends scratchsmith ends the load too, so it cannot add the smoke run's
 // image after that name was removed.
-fn load_archive(runtime: Runtime, archive: &Path, watched: bool) -> Result<()> {
+fn load_archive(
+    runtime: Runtime,
+    archive: &Path,
+    platform: Option<&str>,
+    watched: bool,
+) -> Result<()> {
     let engine = runtime.binary();
     let mut cmd = crate::proc::tool(engine);
     cmd.arg("load").arg("-i").arg(archive);
+    if let Some(platform) = platform {
+        cmd.args(["--platform", platform]);
+    }
     let out = if watched {
         crate::proc::output_watched(&mut cmd)
     } else {
@@ -1801,20 +1843,44 @@ mod tests {
     }
 
     // TASK-051: the packed ELF names the arch, not the host, so an arm64 binary packed from a
-    // target sysroot on an amd64 host is stamped arm64. Any other machine keeps the host's.
+    // target sysroot on an amd64 host is stamped arm64. TASK-1196: so are five more machines, in the
+    // class and byte order of their `GOARCH`. Any other one keeps the host's, with a warning.
     #[test]
     fn image_config_stamps_the_packed_binarys_architecture() {
-        use goblin::elf::header::{EM_386, EM_AARCH64, EM_RISCV, EM_X86_64};
-        for (machine, arch) in [
-            (Some(EM_X86_64), "amd64"),
-            (Some(EM_AARCH64), "arm64"),
-            (Some(EM_386), host_architecture()),
-            (Some(EM_RISCV), host_architecture()),
-            (None, host_architecture()),
+        use goblin::elf::header::{
+            EM_386, EM_AARCH64, EM_ARM, EM_MIPS, EM_PPC64, EM_RISCV, EM_S390, EM_X86_64,
+        };
+        let app = Path::new("/app");
+        let mark = |machine| image_config(app, machine, "abc", &ImageConfig::default());
+        for (number, is_64, big_endian, arch) in [
+            (EM_X86_64, true, false, Some("amd64")),
+            (EM_X86_64, false, false, Some("amd64")), // x32
+            (EM_AARCH64, true, false, Some("arm64")),
+            (EM_AARCH64, true, true, Some("arm64")),
+            (EM_386, false, false, Some("386")),
+            (EM_ARM, false, false, Some("arm")),
+            (EM_RISCV, true, false, Some("riscv64")),
+            (EM_PPC64, true, false, Some("ppc64le")),
+            (EM_S390, true, true, Some("s390x")),
+            (EM_386, true, false, None),
+            (EM_ARM, false, true, None),
+            (EM_RISCV, false, false, None),
+            (EM_PPC64, true, true, None),
+            (EM_S390, false, true, None),
+            (EM_MIPS, false, true, None),
         ] {
-            let cfg = image_config(Path::new("/app"), machine, "abc", &ImageConfig::default());
-            assert_eq!(cfg["architecture"], arch, "{machine:?}");
+            let machine = Machine {
+                number,
+                is_64,
+                big_endian,
+            };
+            let cfg = mark(Some(machine));
+            let want = arch.unwrap_or_else(host_architecture);
+            assert_eq!(cfg["architecture"], want, "{machine:?}");
             assert!(cfg.get("variant").is_none());
+            let warning = architecture_warning(app, machine);
+            assert_eq!(warning.is_none(), arch.is_some(), "{warning:?}");
         }
+        assert_eq!(mark(None)["architecture"], host_architecture());
     }
 }

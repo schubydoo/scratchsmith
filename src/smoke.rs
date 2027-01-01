@@ -2,13 +2,15 @@
 //! parsers for `--label` and `--env`.
 
 use crate::image::{bare_entry_error, host_architecture, image_architecture, Runtime};
+use crate::stager::Machine;
 use anyhow::{Context, Result};
 use std::process::Command;
 
-/// The `--platform` a smoke run passes, `linux/<arch>`, when the image's architecture is not
-/// the host's. The runtime then runs it under emulation, or fails with `exec format error`.
+/// The `--platform` a smoke run and `nerdctl load` pass, `linux/<arch>`, when the image's
+/// architecture is not the host's. The runtime then runs it under emulation, or fails with
+/// `exec format error`, unless the host's CPU runs it itself, such as a `386` program on amd64.
 #[must_use]
-pub fn smoke_platform(machine: Option<u16>) -> Option<String> {
+pub fn smoke_platform(machine: Option<Machine>) -> Option<String> {
     let arch = image_architecture(machine);
     (arch != host_architecture()).then(|| format!("linux/{arch}"))
 }
@@ -1009,16 +1011,29 @@ mod tests {
     // host's, and a run the kernel could not exec reads as a missing emulator.
     #[test]
     fn a_foreign_image_smokes_with_its_platform() {
-        use goblin::elf::header::{EM_AARCH64, EM_RISCV, EM_X86_64};
+        use goblin::elf::header::{EM_386, EM_AARCH64, EM_MIPS, EM_RISCV, EM_X86_64};
+        let smoke_platform = |number, is_64| {
+            smoke_platform(Some(Machine {
+                number,
+                is_64,
+                big_endian: false,
+            }))
+        };
         let host = crate::resolver::host_machine();
-        assert_eq!(smoke_platform(Some(host)), None);
-        assert_eq!(smoke_platform(None), None);
-        assert_eq!(smoke_platform(Some(EM_RISCV)), None);
+        assert_eq!(smoke_platform(host, true), None);
+        assert_eq!(super::smoke_platform(None), None);
+        // TASK-1196: each machine with an image architecture of its own is named too.
+        assert_eq!(
+            smoke_platform(EM_RISCV, true).as_deref(),
+            Some("linux/riscv64")
+        );
+        assert_eq!(smoke_platform(EM_386, false).as_deref(), Some("linux/386"));
+        assert_eq!(smoke_platform(EM_MIPS, false), None);
         let (other, arch) = match host {
             EM_AARCH64 => (EM_X86_64, "linux/amd64"),
             _ => (EM_AARCH64, "linux/arm64"),
         };
-        assert_eq!(smoke_platform(Some(other)).as_deref(), Some(arch));
+        assert_eq!(smoke_platform(other, true).as_deref(), Some(arch));
         let outcome = |stderr: &str| SmokeOutcome::of(Some(255), stderr);
         assert!(outcome("exec /app: exec format error\n").exec_format_failed());
         assert!(!outcome("exec /app: no such file or directory\n").exec_format_failed());

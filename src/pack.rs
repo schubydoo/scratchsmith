@@ -497,7 +497,7 @@ fn build_rootfs(
             nss: &opts.nss,
         },
     )?;
-    tree.machine = Some(info.machine);
+    tree.machine = Some(info.into());
     default_includes.print_nss_misfits(binary, info);
     added.starts = default_includes.starts;
     warnings.extend(default_includes.warnings);
@@ -1371,7 +1371,7 @@ fn finish_staging(
     bundled: Vec<(PathBuf, PathBuf)>,
     mut added: Added,
 ) -> Result<Finished> {
-    let (dest, machine) = (tree.root.as_path(), tree.machine);
+    let (dest, machine) = (tree.root.as_path(), tree.machine.map(|m| m.number));
     let staging = Instant::now();
     let db_root = database_root(opts)?;
     let from = stager::ExtrasFrom {
@@ -2015,6 +2015,9 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         added,
     )?;
     size.add(init_libs);
+    if let Some(machine) = tree.machine {
+        warnings.extend(image::architecture_warning(binary, machine));
+    }
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
     warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));

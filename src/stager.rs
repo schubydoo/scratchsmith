@@ -16,6 +16,24 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The CPU that an ELF header names: the `e_machine`, the class and the byte order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Machine {
+    pub number: u16,
+    pub is_64: bool,
+    pub big_endian: bool,
+}
+
+impl From<&crate::resolver::ElfInfo> for Machine {
+    fn from(info: &crate::resolver::ElfInfo) -> Self {
+        Self {
+            number: info.machine,
+            is_64: info.is_64,
+            big_endian: info.big_endian,
+        }
+    }
+}
+
 /// A staged rootfs ready to become an image layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedTree {
@@ -26,9 +44,9 @@ pub struct StagedTree {
     /// Where the loader was placed *inside* the image: `PT_INTERP` resolved inside it, which can
     /// differ from the `PT_INTERP` string. `None` when the binary has no `PT_INTERP`.
     pub loader: Option<PathBuf>,
-    /// The packed binary's ELF machine (`e_machine`), which names the image's architecture.
+    /// What the packed binary's ELF header says of its CPU, which names the image's architecture.
     /// `None` when it could not be read; the image then takes the host's.
-    pub machine: Option<u16>,
+    pub machine: Option<Machine>,
     /// The path the user named, in the image, when it is not `entrypoint`: a link to the
     /// binary on the host. `None` for a binary placed at a fixed path (`pack go`, `pack github`).
     pub named: Option<PathBuf>,
