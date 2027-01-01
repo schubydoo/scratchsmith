@@ -322,8 +322,8 @@ Add `--verbose` to see the answer for each blob, or why its check failed.
 
 ### Sign the pushed image
 
-Add `--sign` to sign the digest of the pushed image with cosign. On your own machine, you log in with a
-browser. In [GitHub Actions](github-action.md#push-to-ghcr-and-sign) and on
+Add `--sign` to sign the digest of the pushed image with cosign. This is keyless signing: on your own
+machine, you log in with a browser. In [GitHub Actions](github-action.md#push-to-ghcr-and-sign) and on
 [gitlab.com](ci.md#sign-the-image-on-gitlabcom), the job needs a token. Elsewhere,
 [sign with your own key](ci.md#sign-with-your-own-key). Add `--sbom --sign` to attach the SBOM as a signed
 attestation:

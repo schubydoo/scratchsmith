@@ -170,7 +170,7 @@ lists them.
 
 ### With `scratchsmith verify`
 
-`scratchsmith verify` checks the signature with cosign, in
+`scratchsmith verify` checks the signature with cosign, which must be installed in
 [a version that is new enough](#verifying-releases). A cosign before 2.6.3 does not find a signature that
 cosign 3 made. The command takes cosign's names for the identity and issuer flags:
 
@@ -231,8 +231,8 @@ This is only about a pattern with `|`. A cosign that was built with Go before 1.
 letter wrong. `^([Bb]c|B)` can then accept another identity, and `^(B|[Bb]c)` can miss the right one.
 `cosign version` shows `GoVersion`.
 
-An official build in [a version from the top of this page](#verifying-releases) gets it right, except 2.6.3. With
-2.6.3 or another build, use `--certificate-identity`, or start the pattern with `^(?i)` to ignore case in all
+An official build in [a version from the top of this page](#verifying-releases) gets it right, except 2.6.3. So
+does each official cosign 3 from 3.1.1 on. With 2.6.3 or another build, use `--certificate-identity`, or start the pattern with `^(?i)` to ignore case in all
 of it.
 
 </details>

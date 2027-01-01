@@ -41,7 +41,7 @@ If no row explains a failure, look for a rarer case:
 
 | New in | What changed | What to do |
 |---|---|---|
-| 2.10.0 | `pack`, `graph`, `index`, `verify`, `unpack` and the GitHub Action warn about more inputs that [3.0 refuses or reads in another way](#deprecated-input-shapes), and `verify` about [an exit code that changes in 3.0](#an-exit-code-that-changes-in-30). The exit code stays the same. Only `unpack` refuses something new: [a rare kind of layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) | Read the warnings |
+| 2.10.0 | `pack`, `graph`, `index`, `verify`, `unpack` and the GitHub Action warn about more inputs that [3.0 refuses or reads in another way](#deprecated-input-shapes), and `verify` about [an exit code that changes in 3.0](#an-exit-code-that-changes-in-30). These warnings do not change the exit code. Only `unpack` refuses something new: [a rare kind of layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) | Read the warnings |
 | 2.9.4 | If the program needs `libresolv` and the glibc is older than 2.34, the image holds that library once and not twice. That is the glibc of the host or of the `--sysroot` root, such as Amazon Linux 2 or Ubuntu 18.04. So the image has a new digest and is about 100 KB smaller, and `--max-size` can now pass. The report lists only the versioned file, such as `libresolv-2.27.so`. With `--nss none` or `--nss files`, nothing changes | If you compare the image with a pinned digest, update the digest |
 | 2.9.3 | With `--symlinks skip-unsafe`, an `--add-file` link that `pack` leaves out no longer [blocks the package records](check-image.md#when-the-package-records-cannot-be-written). One example is `/etc/os-release` on Debian, Ubuntu and Fedora. So `--scan-fail-on` also checks the packages of these images | Update the packages, or [handle the finding](check-image.md#list-the-findings) |
 | 2.9.2 | With cosign 1.x and `COSIGN_EXPERIMENTAL=1`, `verify` now fails if `--certificate-identity` or `--certificate-oidc-issuer` [is empty](security-changes.md#an-empty-identity-or-issuer), such as from a variable that is not set. Other versions of cosign refused it before | Set both values |
@@ -109,7 +109,9 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
-- **2.10:** `unpack` reads the AWS Lambda base images. The rest are [warnings](#deprecated-input-shapes) and fixes.
+- **2.10:** `unpack` reads the AWS Lambda base images. With a newer cosign, `pack github` takes
+  [more signer patterns](pack-go.md#check-who-signed-the-file). The rest are [warnings](#deprecated-input-shapes)
+  and fixes.
 - **2.9:** the [GitHub Action](github-action.md#inputs) has the input `packages-confine`. The rest are fixes.
 - **2.8:** `pack github` can check [who signed the file](pack-go.md#check-who-signed-the-file).
   [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) limits where the package
