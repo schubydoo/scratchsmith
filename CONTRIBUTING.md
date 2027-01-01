@@ -87,7 +87,8 @@ On your own machine, the tools in this list are optional. If one is absent, its 
 - `jq`: the test of the documented comparison of two `unpack` reports
 - `grype`, with its database: the tests of a real scan in `src/pack/view.rs` and `src/pack/readable.rs`
 - unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests, the
-  namespace part of a test in `src/confine.rs`, and with a pid namespace (`unshare -Urpf --mount-proc`) the signal test of scratchsmith as PID 1, and with a
+  namespace part of a test in `src/confine.rs`, and with a pid namespace
+  (`unshare -Urpf --mount-proc`) the signal tests of scratchsmith as PID 1, and with a
   mount (`unshare -rm`) the device test of `diff`
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` ones also need `cc`, and the
   confined ones and `src/confine.rs` need Landlock from Linux 6.7), and the comparisons with Go

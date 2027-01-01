@@ -27,7 +27,7 @@
 ///   jobs that run the suite on a PR.
 /// - `ci.yml` allows unprivileged user namespaces in those two jobs, so `unshare -r` works for
 ///   `tests/differential.rs`, `tests/differential_musl.rs` and `src/confine.rs`, and a pid
-///   namespace inside one (`unshare -Urpf --mount-proc`) for the PID 1 signal test in
+///   namespace inside one (`unshare -Urpf --mount-proc`) for the PID 1 signal tests in
 ///   `src/proc.rs`. Under `unshare -rm`, the kernel lets it mount a `ramfs`, which has no ACLs,
 ///   for a test in `tests/pack.rs`.
 /// - `ci.yml` installs `musl-tools` in those two jobs, which gives `musl-gcc`, musl's loader
@@ -36,7 +36,8 @@
 ///   both suite jobs use. The `--packages` tests read it.
 /// - `localedef` ships in `libc-bin`, the same package as `getent`.
 /// - `mkfifo` ships in `coreutils`, which is `Essential: yes`. So does an `env` that knows
-///   `--default-signal` (8.31), which the interrupt tests in `src/proc.rs` need.
+///   `--default-signal` (8.31), which the interrupt tests in `src/proc.rs` and
+///   `tests/cli.rs` need.
 /// - `setsid` ships in `util-linux`, which is `Essential: yes`.
 /// - `ci.yml` installs `gcc-aarch64-linux-gnu` and `qemu-user` in both suite jobs, for
 ///   `tests/cross_arch.rs`.

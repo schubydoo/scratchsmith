@@ -7321,6 +7321,43 @@ fn the_upx_warning_names_smoke_only_when_it_is_off() {
     }
 }
 
+// TASK-1181. A terminal sends its Ctrl-C to scratchsmith and to a tool in its process group at
+// once, as `kill -INT 0` does here. The failed tool must not end scratchsmith with exit 1. Several
+// rounds, because that took a race with the signal thread.
+#[test]
+fn a_ctrl_c_that_ends_strip_or_the_load_ends_scratchsmith_by_the_signal() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let interrupt = "kill -INT 0; sleep 5";
+    for (tool, extra) in [("strip", &["--strip"][..]), ("docker", &[][..])] {
+        let dir = tmp.path().join(tool);
+        let tools = fake_tools(&dir, &[("docker", "exit 0"), (tool, interrupt)]);
+        for round in 0..20 {
+            // With the default action of SIGINT, whatever this run itself started with. Every other
+            // round has the output filters of GitHub Actions, whose threads can get the signal.
+            let actions = ["GITHUB_ACTIONS=", "GITHUB_ACTIONS=true"][round % 2];
+            let out = Command::new("env")
+                .args(["--default-signal=INT", actions])
+                .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "--packages", "none"])
+                .args(extra)
+                .arg(&bin)
+                .env("PATH", &tools)
+                // A pack that a signal ends leaves its stage behind.
+                .env("TMPDIR", &dir)
+                .process_group(0)
+                .output()
+                .unwrap();
+            let signal = out.status.signal();
+            assert_eq!(signal, Some(libc::SIGINT), "{tool}, round {round}: {out:?}");
+        }
+    }
+}
+
 // A fake engine. It logs each call to `$FAKE_LOG`, its `run` prints `$FAKE_SAYS` and exits
 // `$FAKE_RUN`, and its `inspect` prints `$FAKE_STARTED`, or fails as for no container when that is
 // `none`. Its `rm` prints the name, or fails with the text of `$FAKE_RM`. nerdctl's exits 0 then

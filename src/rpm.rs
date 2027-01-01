@@ -326,14 +326,14 @@ fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (messages_ended, messages) = std::sync::mpsc::channel();
     let tail = std::sync::Arc::clone(&said);
-    std::thread::spawn(move || {
+    crate::proc::spawn_reader(move || {
         crate::proc::read_tail_into(stderr, crate::proc::STDERR_KEPT, &tail);
         let _ = messages_ended.send(());
     });
     let most = from.deadline.map_or(usize::MAX, |_| MAX_KEPT);
     let owned: Vec<Nevra> = wanted.iter().map(|&n| n.clone()).collect();
     let (export_ended, export) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    crate::proc::spawn_reader(move || {
         let wanted: Vec<&Nevra> = owned.iter().collect();
         let mut headers = Headers::new(stdout);
         let kept = keep_wanted(&mut headers, &wanted, most);
