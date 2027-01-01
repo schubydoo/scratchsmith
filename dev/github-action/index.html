@@ -1284,10 +1284,11 @@ step. See <a href="../check-image/#the-configuration-of-syft-and-grype">The conf
 <p>The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or <code>entrypoint</code> has to name that path, not a short one like <code>/app</code>.</p>
 <h2 id="pack-a-musl-or-an-arm64-program">Pack a musl or an arm64 program<a class="headerlink" href="#pack-a-musl-or-an-arm64-program" title="Permanent link">&para;</a></h2>
-<p>A dynamic musl binary (x86_64 only) packs the same way as a glibc one. <code>pack</code> reads its libraries from the
-runner too, so the runner needs musl's loader at <code>/lib/ld-musl-x86_64.so.1</code>. On an Ubuntu runner, install
+<p>A dynamic musl binary (x86_64 or arm64) packs the same way as a glibc one, on a runner of its own
+architecture. <code>pack</code> reads its libraries from the runner too, so the runner needs musl's loader at
+<code>/lib/ld-musl-x86_64.so.1</code>, or <code>/lib/ld-musl-aarch64.so.1</code> on arm64. On an Ubuntu runner, install
 the <code>musl</code> package in an earlier step. See <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a>.
-musl needs scratchsmith v2.3.0 or later.</p>
+musl needs scratchsmith v2.3.0 or later, and v2.11.0 or later on arm64.</p>
 <p>To pack an arm64 glibc binary on an amd64 runner (or the other way round), set <code>sysroot</code> to a
 root of the binary's architecture, such as the one the <code>gcc-aarch64-linux-gnu</code> package
 installs:</p>
@@ -1385,7 +1386,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>binary</code></td>
 <td><em>(required)</em></td>
-<td>Path to the compiled program (ELF) to pack: static, or dynamic with glibc or, on x86_64, musl.</td>
+<td>Path to the compiled program (ELF) to pack: static, or dynamic with glibc or, on x86_64 and arm64, musl.</td>
 </tr>
 <tr>
 <td><code>version</code></td>

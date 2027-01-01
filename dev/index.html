@@ -985,7 +985,7 @@ as Docker, only to load and run the image.</p>
 <p>The same <code>id</code> program, in two images: <code>debian:trixie-slim</code> takes 120 MB of disk in Docker 29, and the packed image 4.77 MB. <code>--sbom</code> needs syft.</p>
 <ul>
 <li>It finds the libraries by the rules of the program's own loader. The program can use glibc, or musl
-  on x86_64. A static program works too.</li>
+  on x86_64 and arm64. A static program works too.</li>
 <li>The program runs as a non-root user.</li>
 <li>It can also build a published Go module and pack it, as in
   <code>scratchsmith pack go example.com/tool@v1.2.3</code>. Or it downloads a file of a GitHub release, checks
@@ -1014,7 +1014,7 @@ Scratchsmith helps.</p>
 </thead>
 <tbody>
 <tr>
-<td>Pack a dynamic glibc program, a musl one (x86_64 only), or a static one</td>
+<td>Pack a dynamic glibc program, a musl one (x86_64 and arm64), or a static one</td>
 <td><code>pack</code></td>
 </tr>
 <tr>

@@ -2295,7 +2295,9 @@ for it.</p>
 RELRO that nothing applies, for static glibc before 2.31, and
 <a href="../deprecations/#lint-gate-static-relro">until 3.0</a> for a static musl program.</p>
 <p><code>lint</code> refuses a binary that <a href="../security-changes/#an-elf-that-the-loader-can-read-in-another-way">the loader can read in another
-way</a>: it prints no report and exits <code>1</code>.</p>
+way</a>: it prints no report and exits <code>1</code>.
+For arm64, it does not check what only musl's loader reads in another way. <code>pack</code> and <code>graph</code> refuse such a
+file for an arm64 musl program.</p>
 <h3 id="a-static-program">A static program<a class="headerlink" href="#a-static-program" title="Permanent link">&para;</a></h3>
 <p>A static program takes no symbol from a library, so <code>lint</code> cannot see if it has a canary or fortified calls.
 The text report shows <code>unknown (a static program takes no symbol from a library)</code> for both, and

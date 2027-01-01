@@ -1410,9 +1410,9 @@ packed program is not confined.</p>
 <li><strong><code>$ORIGIN</code> is <code>/usr/local/bin</code>.</strong> A search path that the module sets is read from the program's
   place in the image, not from the temporary directory of the build. So <code>$ORIGIN/../lib</code> is
   <code>/usr/local/lib</code> on this host.</li>
-<li><strong>musl hosts.</strong> On x86_64 Alpine, a program that uses cgo comes out as a dynamic musl
+<li><strong>musl hosts.</strong> On x86_64 or arm64 Alpine, a program that uses cgo comes out as a dynamic musl
   program, which packs by musl's rules. On a host of another architecture whose C compiler
-  targets musl, such as arm64 Alpine, the program would be one that scratchsmith cannot pack,
+  targets musl, such as riscv64 Alpine, the program would be one that scratchsmith cannot pack,
   so <code>--cgo</code> is refused before the build, with exit code <code>1</code>.</li>
 <li><strong>Only for a Go source.</strong> A <code>--cgo</code> option with a path to a file or with <code>pack github</code>
   exits <code>2</code>, since there is nothing to build.</li>

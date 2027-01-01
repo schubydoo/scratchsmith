@@ -1114,7 +1114,7 @@
 <td><strong>Scratchsmith</strong></td>
 <td>a compiled Linux program, a published Go package at an exact version (<code>pack go</code>), or a GitHub release file (<code>pack github</code>)</td>
 <td>✅</td>
-<td>✅ glibc, and musl on x86_64. Finds the libraries for you</td>
+<td>✅ glibc, and musl on x86_64 and arm64. Finds the libraries for you</td>
 <td>✅ SBOM (via syft) and an ELF hardening lint</td>
 <td>✅ with <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code>. The default loads into a container engine</td>
 </tr>
@@ -1200,7 +1200,7 @@ the one on your build host, the program may not start. You also add each library
 <li>
 <p><strong>A published Go module:</strong> <code>pack go</code> builds it at an exact version. The image is non-root and can have an
   SBOM and a scan, as with any other pack. With <code>--cgo</code>, <code>pack go</code> links the program against the host's
-  libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.</p>
+  libc and adds its libraries: glibc and its NSS modules on most hosts, musl on Alpine.</p>
 </li>
 </ul>
 <p><sub><em>Snapshot as of 2026-12, from each project's own documentation. The other tools evolve, so read their docs for current behavior. Only Scratchsmith's row is kept current here.</em></sub></p>
@@ -1236,7 +1236,7 @@ also does the static build, with cgo off.</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>A dynamic musl program packs on x86_64 only</strong>, from the host's libraries. On another architecture, <code>pack</code> stops with a clear error before it stages anything.</td>
+<td><strong>A dynamic musl program packs on x86_64 and arm64 only</strong>, from the host's libraries. On another architecture, <code>pack</code> stops with a clear error before it stages anything.</td>
 <td>Build it static. A static program of either libc packs.</td>
 </tr>
 <tr>
@@ -1264,7 +1264,7 @@ also does the static build, with cgo off.</p>
 <td>For another language, build the program and pack the file. For arm64, run <code>pack go</code> on an arm64 host.</td>
 </tr>
 <tr>
-<td><strong><code>pack go --cgo</code> does not go with <code>--sysroot</code></strong> (exit <code>2</code>), and cannot build for musl on a host other than x86_64 (exit <code>1</code>).</td>
+<td><strong><code>pack go --cgo</code> does not go with <code>--sysroot</code></strong> (exit <code>2</code>), and cannot build for musl on a host other than x86_64 or arm64 (exit <code>1</code>).</td>
 <td>See <a href="../pack-go/#build-with-cgo">Build with cgo</a>.</td>
 </tr>
 <tr>

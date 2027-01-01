@@ -1179,9 +1179,11 @@ pack for another architecture, and how to publish one image for several architec
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
 <h2 id="pack-a-musl-binary">Pack a musl binary<a class="headerlink" href="#pack-a-musl-binary" title="Permanent link">&para;</a></h2>
 <p>A dynamic musl program, such as one built on Alpine or with <code>musl-gcc</code>, packs the same way as a
-glibc one. Scratchsmith sees musl in the binary's loader (<code>/lib/ld-musl-x86_64.so.1</code>) and
-resolves the libraries by musl's rules, which
-<a href="../architecture/#the-musl-backend">Architecture</a> lists. Only x86_64 is supported for now.</p>
+glibc one. Scratchsmith sees musl in the binary's loader (<code>/lib/ld-musl-x86_64.so.1</code>, or
+<code>/lib/ld-musl-aarch64.so.1</code> on arm64) and resolves the libraries by musl's rules, which
+<a href="../architecture/#the-musl-backend">Architecture</a> lists. Only x86_64 and arm64 are supported, and arm64
+needs scratchsmith v2.11.0 or later. The libraries come from the host, so pack an arm64 program on an
+arm64 host, such as arm64 Alpine.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app<span class="w">                      </span><span class="c1"># on Alpine, or with musl's libraries in the host root</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.libc == "musl"'</span>
 </code></pre></div>
@@ -1190,8 +1192,8 @@ resolves the libraries by musl's rules, which
 <li><strong>No loader cache.</strong> musl reads no <code>ld.so.cache</code>, so <code>pack</code> writes none and does not need
   <code>ldconfig</code>. An Alpine host has no glibc <code>ldconfig</code>, and that is fine. When musl's system path
   finds a library outside its defaults (<code>/lib</code>, <code>/usr/local/lib</code>, <code>/usr/lib</code>), the image gets a
-  path file that lists the directory: <code>/etc/ld-musl-x86_64.path</code>, or
-  <code>&lt;prefix&gt;/etc/ld-musl-x86_64.path</code> for a loader in <code>&lt;prefix&gt;/lib</code>.</li>
+  path file that lists the directory: <code>/etc/ld-musl-&lt;arch&gt;.path</code>, or
+  <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> for a loader in <code>&lt;prefix&gt;/lib</code>. <code>&lt;arch&gt;</code> is <code>x86_64</code> or <code>aarch64</code>.</li>
 <li><strong>No NSS.</strong> musl reads <code>/etc/passwd</code> and <code>/etc/group</code> itself, so the image always gets the
   minimal pair and no NSS module. <code>--nss</code>, or an <code>nss</code> key in <code>scratchsmith.toml</code>, exits <code>2</code>.</li>
 <li><strong>No glibc locales.</strong> musl has a built-in C.UTF-8 and does not read compiled glibc locales, so
@@ -1253,8 +1255,8 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   how to pack an x86_64 or aarch64 binary on a host of the other one.</li>
 <li><strong>Not yet covered.</strong> With <code>pack</code> and a root other than <code>/</code>, a dynamic musl binary exits <code>2</code>, and so does
   a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64.
-  <code>graph</code> reads them, except a musl binary that is not x86_64 or whose loader is not
-  <code>ld-musl-x86_64.so.1</code>. <code>graph</code> refuses that one with exit <code>1</code>.</li>
+  <code>graph</code> reads them, except a musl binary that is neither x86_64 nor arm64, or whose loader is not
+  <code>ld-musl-x86_64.so.1</code> or <code>ld-musl-aarch64.so.1</code>. <code>graph</code> refuses that one with exit <code>1</code>.</li>
 </ul>
 <details>
 <summary>
