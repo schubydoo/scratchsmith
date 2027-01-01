@@ -1910,6 +1910,11 @@ unless the row names another code.</p>
 </thead>
 <tbody>
 <tr>
+<td>2.11.0</td>
+<td><code>lint</code> reports PIE for <a href="../check-image/#check-the-hardening-of-a-binary">a program of an older linker</a>, so <code>--fail-on no-pie</code> can pass where it failed. For a <a href="../check-image/#a-static-program">static program</a>, the text report shows <code>unknown</code> for the canary and fortify, and <code>fortify_detectable</code> is <code>false</code>. The gates <code>no-canary</code> and <code>no-fortify</code> still fail it, unless it has such a symbol itself</td>
+<td>In a script that reads <code>canary</code> or <code>fortify</code>, check <code>canary_detectable</code> (new) and <code>fortify_detectable</code> first</td>
+</tr>
+<tr>
 <td>2.10.0</td>
 <td><code>pack</code>, <code>graph</code>, <code>index</code>, <code>verify</code>, <code>unpack</code> and the GitHub Action warn about more inputs that <a href="#deprecated-input-shapes">3.0 refuses or reads in another way</a>, and <code>verify</code> about <a href="#an-exit-code-that-changes-in-30">an exit code that changes in 3.0</a>. These warnings do not change the exit code. Only <code>unpack</code> refuses something new: <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">a rare kind of layer</a></td>
 <td>Read the warnings</td>
@@ -2765,7 +2770,7 @@ such a type gives no warning, because runtimes read it by its name.</p>
 such a name, for example <code>my_own_chk</code>, does not show that the compiler added the protection. If
 libc has a function of that name, the program also calls its own one instead. So rename or remove it,
 and build with <code>-fstack-protector-strong</code>, or with <code>-O2 -D_FORTIFY_SOURCE=2</code>. On musl, drop <code>no-fortify</code>, which cannot be
-checked there.</p>
+checked there. For a <a href="../check-image/#a-static-program">static program</a>, drop both gates.</p>
 </details>
 <details id="lint-gate-static-relro">
 <summary>
