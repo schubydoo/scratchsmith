@@ -480,8 +480,9 @@ run a refused image until you know who built it, or that the cause of the refusa
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
 also exits `1`, and its error names the limit. Only the ones for the directories of whiteouts, for
 file capabilities and for directory modes warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
-honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over
-2050 MiB, or all layers together are over 16 GiB.
+honest image cannot be unpacked if all its layers together are over 16 GiB once decompressed. One layer
+can take all of that. Up to 2.10.0, a layer over 2 GiB was refused too. An image near the limit needs
+[much free disk space](#temporary-files-and-the-disk-space-that-unpack-needs).
 
 <details markdown="1">
 <summary markdown="block">
@@ -581,13 +582,14 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 
 | Limit | Value |
 |---|---|
-| One layer, once decompressed | 2 GiB |
+| One layer, once decompressed | 16 GiB |
 | All layers together, once decompressed | 16 GiB |
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
 | Directories that whiteouts alone make. Past it, `unpack` makes none for the layer, and warns | 100,000 |
 | The path of one entry or PAX global header, before or after its symlinks resolve | 64 KiB |
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
+| Entries, whiteouts and names of PAX global headers in one layer, also those that repeat | 4,198,400 |
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
 | The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
 | The paths of lower directories that a layer deletes or replaces and then makes again, in all. Past it, `unpack` refuses the layer without waiting for a later entry | 64 MiB |
@@ -596,7 +598,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
-| One archive entry | 2 GiB plus 2 MiB (2050 MiB) |
+| One archive entry | 16 GiB plus 16 MiB (16,400 MiB) |
 | `index.json`, `manifest.json`, or one image index, manifest or config blob | 4 MiB |
 
 A layer that the manifest lists twice counts twice. Each listing counts at least the stored size
@@ -681,8 +683,14 @@ follows symlinks. If it cannot make a file there, it uses the target directory. 
 does not exist yet, the files are in its nearest existing parent.
 
 The file system of the target needs room for the image and for its largest layer, decompressed. For
-an archive from a pipe, it also needs room for the archive. When `unpack` ends, also on an error,
-the files are gone. If `unpack` cannot make a file in the last directory that it tries, it stops
+an archive from a pipe, it also needs room for the archive. So an image that is one large layer needs
+twice its size. At the limits of 16 GiB, `unpack` can need about 32 GiB for an archive file, and about
+48 GiB for an archive from a pipe. Many small files take more, because each fills whole blocks of the
+file system. `unpack` does not check the free space first. To limit what an archive that you do not trust
+can take, unpack it on a file system of its own or under a quota.
+
+When `unpack` ends, also on an error, the temporary files are gone. What it extracted so far stays in the
+target. If `unpack` cannot make a file in the last directory that it tries, it stops
 with a "making a spool file" error.
 
 Some file systems, such as NFS, cannot make a file with no name. There, each temporary file shows as
