@@ -1101,6 +1101,11 @@ and the error lists the valid keys. For a small file to start from, see <a href=
 <td>For <code>github</code>: the issuer that the signer's certificate must name. Default with <code>fetch.asset-attestation</code>: that of GitHub Actions.</td>
 </tr>
 <tr>
+<td><code>fetch.asset-certificate-github-workflow-repository</code></td>
+<td><code>--asset-certificate-github-workflow-repository</code></td>
+<td>For <code>github</code>, with <code>fetch.asset-bundle</code>: the GitHub repository that the signature must come from, as <code>OWNER/REPO</code>. See <a href="../pack-go/#the-repository-of-a-signature">The repository of a signature</a>.</td>
+</tr>
+<tr>
 <td><code>fetch.asset-bundle</code></td>
 <td><code>--asset-bundle</code></td>
 <td>For <code>github</code>: the exact name of the release file that holds the signature.</td>

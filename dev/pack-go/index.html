@@ -590,6 +590,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Check who signed the file">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-repository-of-a-signature" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The repository of a signature
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -1113,6 +1130,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Check who signed the file">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-repository-of-a-signature" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The repository of a signature
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -1588,7 +1622,9 @@ each architecture, so give each architecture a <a href="../configuration/#profil
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
 </code></pre></div>
 <p>A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
-keys. So does <code>--asset-bundle</code> or <code>--asset-attestation</code> for those two keys. <code>--asset</code> with a file that is no archive also drops the table's <code>asset-member</code>.</p>
+keys. So does <code>--asset-bundle</code> or <code>--asset-attestation</code> for those two keys, and <code>--asset-attestation</code>
+also drops the table's <code>asset-certificate-github-workflow-repository</code>. <code>--asset</code> with a file that is no
+archive also drops the table's <code>asset-member</code>.</p>
 <h3 id="check-who-signed-the-file">Check who signed the file<a class="headerlink" href="#check-who-signed-the-file" title="Permanent link">&para;</a></h3>
 <p>From 2.8, <code>pack github</code> can also check who signed the release file, if the release has a signature for
 that same file. You need <a href="https://github.com/sigstore/cosign">cosign</a> 2.6 or later:</p>
@@ -1609,30 +1645,56 @@ that same file. You need <a href="https://github.com/sigstore/cosign">cosign</a>
   cosign was built with a release of Go from 1.26.0 on. Any other cosign, or none, exits <code>2</code>, because an older Go
   <a href="../verifying/#cosign-and-the-case-of-a-letter-in-a-pattern">may get the case of the letter wrong</a>.</li>
 <li><code>--asset-certificate-oidc-issuer</code> is the issuer that the signer's certificate must name.</li>
+<li><code>--asset-certificate-github-workflow-repository</code> (from 2.11) is optional. It names
+  <a href="#the-repository-of-a-signature">the repository that the signature must come from</a>.</li>
 <li><code>--asset-bundle</code> is the release file that holds the signature, by its exact name: a Sigstore bundle, as
   <code>cosign sign-blob --bundle</code> writes it (in cosign 2, with <code>--new-bundle-format</code>).</li>
 </ul>
-<p>These three go together, and <code>--sha256</code> is still required. If one is missing, the pack exits <code>2</code>. If the
-check fails or cannot run, it exits <code>1</code>, and nothing is unpacked or packed. The one exception is a pattern that
-needs a cosign built with a newer Go, as above: without such a cosign, it exits <code>2</code>.</p>
+<p>The identity, the issuer and the bundle go together, and <code>--sha256</code> is still required. If one is missing, the
+pack exits <code>2</code>. If the check fails or cannot run, it exits <code>1</code>, and nothing is unpacked or packed. The one
+exception is a pattern that needs a cosign built with a newer Go, as above: without such a cosign, it exits <code>2</code>.</p>
 <p>The signature must be of the <code>--asset</code> file itself. A signature of a checksum file, an attestation, and the
 older bundle form of cosign 2 all exit <code>1</code>. For an attestation from GitHub, see
 <a href="#check-githubs-attestation-of-the-file">the next section</a>.</p>
 <p>The check proves who signed these bytes, not who built them or that they are safe. The
 <a href="../reference/#the-pack-json-report">JSON report</a> shows it too.</p>
 <p>The <code>COSIGN_*</code> variables that would replace the signer, the certificate, the signature or the key do not
-apply. Those for cosign's trusted roots and its transparency log do.</p>
+apply. Those for cosign's trusted roots and its transparency log do, and so does
+<a href="#the-repository-of-a-signature">the one for the repository</a>.</p>
+<h4 id="the-repository-of-a-signature">The repository of a signature<a class="headerlink" href="#the-repository-of-a-signature" title="Permanent link">&para;</a></h4>
+<p>A signature from GitHub Actions names the workflow file, which is the identity, and also the repository whose
+workflow run made it. A reusable workflow can be shared: other repositories call it. The identity then has the
+file of the shared workflow, whichever repository calls it. So for a shared workflow, the identity proves that
+this workflow signed the file, but not for which repository.</p>
+<p>From 2.11, add the repository to the command above to have cosign check it too:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="w">  </span>--asset-certificate-github-workflow-repository<span class="w"> </span>sigstore/gitsign
+</code></pre></div>
+<ul>
+<li>A signature from another repository, or one that names no repository, exits <code>1</code>.</li>
+<li>Write the name as GitHub shows it, because cosign compares upper and lower case. A file that was signed before
+  its repository got a new name needs the old one.</li>
+<li>A value that is not <code>OWNER/REPO</code> exits <code>2</code>. So does the option with <code>--asset-attestation</code>, which always
+  checks the repository of the source.</li>
+</ul>
+<p>Without the option, if the issuer is that of GitHub Actions, cosign first checks the repository of the release.
+If it cannot confirm that one but the rest of the check passes, the pack goes on with a warning, and
+<code>--verbose</code> shows why.
+<a href="../deprecations/#asset-bundle-other-repository">3.0 refuses the file</a>.</p>
+<p>2.8 to 2.10 do not have the option. There, set cosign's own variable for the same check. 2.11 reads it too, if
+you do not pass the option:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY</span><span class="o">=</span>sigstore/gitsign
+</code></pre></div>
 <h3 id="check-githubs-attestation-of-the-file">Check GitHub's attestation of the file<a class="headerlink" href="#check-githubs-attestation-of-the-file" title="Permanent link">&para;</a></h3>
 <p>Many projects have no signature file, but a
 <a href="https://docs.github.com/en/actions/concepts/security/artifact-attestations">GitHub attestation</a> for each
 file of a release: a signed statement by a workflow on how the file was built. From 2.11,
 <code>--asset-attestation</code> checks that in place of <code>--asset-bundle</code>. It needs cosign 2.6 or later, but not <code>gh</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.108.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.108.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.108.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="w">  </span>--sha256<span class="w"> </span>09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="w">  </span>--asset-attestation<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">  </span>--asset-certificate-identity<span class="w"> </span>https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.108.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.108.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.108.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="w">  </span>--sha256<span class="w"> </span>09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="w">  </span>--asset-attestation<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a><span class="w">  </span>--asset-certificate-identity<span class="w"> </span>https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk
 </code></pre></div>
 <ul>
 <li><code>--asset-certificate-identity</code> is the URL of the workflow file, with the branch or tag that it ran from.
@@ -1645,8 +1707,8 @@ file of a release: a signed statement by a workflow on how the file was built. F
 <li><code>--sha256</code> is still required. scratchsmith asks GitHub for the attestations of that hash.</li>
 <li>A fine-grained <code>GITHUB_TOKEN</code> may need the permission <code>attestations: read</code>.</li>
 </ul>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>gh<span class="w"> </span>attestation<span class="w"> </span>verify<span class="w"> </span>gh_2.108.0_linux_amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>cli/cli<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span>--jq<span class="w"> </span><span class="s1">'.[].verificationResult.signature.certificate.subjectAlternativeName'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>gh<span class="w"> </span>attestation<span class="w"> </span>verify<span class="w"> </span>gh_2.108.0_linux_amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>cli/cli<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span>--jq<span class="w"> </span><span class="s1">'.[].verificationResult.signature.certificate.subjectAlternativeName'</span>
 </code></pre></div>
 <p><strong>What a pass proves:</strong> a workflow run of the repository that you named attested exactly this file, with the workflow
 file and the branch or tag in the identity. scratchsmith always checks the repository of the run too.</p>
@@ -1671,10 +1733,10 @@ file and the branch or tag in the identity. scratchsmith always checks the repos
 <li>The check cannot run, for example because cosign is missing. The one exception is a pattern that needs a cosign
   built with a newer Go, as for <a href="#check-who-signed-the-file">a signature file</a>: without such a cosign, it exits <code>2</code>.</li>
 </ul>
-<p>It never goes on with a signature file instead. <code>--asset-attestation</code> with <code>--asset-bundle</code>, or without an identity,
-exits <code>2</code>. scratchsmith reads the 30 newest attestations, and one good one is enough. One that is too large, or that it
-cannot download, does not stop the check of the others. cosign gets 10 minutes for all
-of them together. The same <code>COSIGN_*</code> variables as above do not apply, and <code>COSIGN_CHECK_CLAIMS</code> does not either.</p>
+<p>It never goes on with a signature file instead. <code>--asset-attestation</code> with <code>--asset-bundle</code> or
+<code>--asset-certificate-github-workflow-repository</code>, or without an identity, exits <code>2</code>. scratchsmith
+reads the 30 newest attestations, and one good one is enough. One that is too large, or that it cannot download,
+does not stop the check of the others. cosign gets 10 minutes for all of them together. The same <code>COSIGN_*</code> variables as above do not apply, and <code>COSIGN_CHECK_CLAIMS</code> does not either.</p>
 
 
 

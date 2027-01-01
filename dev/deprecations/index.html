@@ -1023,6 +1023,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-release-file-that-another-repository-signed-the-identity-does-not-say-which-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A release file that another repository signed: the identity does not say which one
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1704,6 +1715,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-release-file-that-another-repository-signed-the-identity-does-not-say-which-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A release file that another repository signed: the identity does not say which one
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2235,7 +2257,8 @@ has all of them.</p>
   <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> run with <code>pack go</code> and <code>pack github</code>.
   <a href="../pack-go/#confine-the-build"><code>--cgo-confine</code></a> also confines a <code>pack go</code> build with cgo off.
   <a href="../pack-go/#build-for-another-platform"><code>pack go --platform</code></a> builds for arm64 on amd64, or the other way round.
-  <code>pack github</code> can check <a href="../pack-go/#check-githubs-attestation-of-the-file">GitHub's attestation of the file</a>.</li>
+  <code>pack github</code> can check <a href="../pack-go/#check-githubs-attestation-of-the-file">GitHub's attestation of the file</a>, and
+  <a href="../pack-go/#the-repository-of-a-signature">which repository a signature comes from</a>.</li>
 <li><strong>2.10:</strong> <code>unpack</code> reads the AWS Lambda base images. With a newer cosign, <code>pack github</code> takes
   <a href="../pack-go/#check-who-signed-the-file">more signer patterns</a>. The rest are <a href="#deprecated-input-shapes">warnings</a>
   and fixes.</li>
@@ -2464,6 +2487,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>2.10.0</td>
 <td>Refused</td>
 <td>A registry, or a proxy before it, that redirects to <code>https</code></td>
+</tr>
+<tr>
+<td><a href="#asset-bundle-other-repository">A signature for <code>pack github --asset-bundle</code> that is not from the repository of the release</a>, with the issuer of GitHub Actions</td>
+<td>2.11.0</td>
+<td>Refused</td>
+<td><code>--asset-certificate-github-workflow-repository</code> with the repository that signs the file</td>
 </tr>
 <tr>
 <td><a href="../github-action/#args">A file name pattern in the <code>args</code> input of the GitHub Action</a> that matches files on the runner, such as <code>--config *.toml</code></td>
@@ -2812,6 +2841,21 @@ query. Many registries name <code>https</code> addresses if the proxy sends the 
 A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> has <code>http</code> itself, so it gives no warning, and 3.0 changes
 nothing for it. scratchsmith <a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">already refuses</a>
 the other redirects to plain <code>http</code>.</p>
+</details>
+<details id="asset-bundle-other-repository">
+<summary>
+<h3 id="a-release-file-that-another-repository-signed-the-identity-does-not-say-which-one">A release file that another repository signed: the identity does not say which one<a class="headerlink" href="#a-release-file-that-another-repository-signed-the-identity-does-not-say-which-one" title="Permanent link">&para;</a></h3>
+</summary>
+<p>With <code>--asset-bundle</code>, <code>pack github</code> checks the identity and the issuer of the signer. In GitHub Actions, the
+identity is the file of the workflow. If repositories share a reusable workflow, it is the same for all of
+them, so <a href="../pack-go/#the-repository-of-a-signature">it does not say which repository</a> the signature comes from.</p>
+<p>Since 2.11.0, the pack warns if the issuer is that of GitHub Actions and cosign does not confirm the repository of
+the release. 3.0 refuses such a file. That can also be a good file, if a project builds and signs in one
+repository and releases in another, or if the repository had another name then.</p>
+<p>Find out which repository signs the files of the project, for example from its documentation. If you trust that
+repository, name it with <code>--asset-certificate-github-workflow-repository</code>, or with
+<code>asset-certificate-github-workflow-repository</code> in <code>[fetch]</code>. Then cosign checks that one, and the warning is gone.
+A signature with another issuer, such as Google's, gives no warning, and 3.0 does not change it.</p>
 </details>
 <h2 id="an-exit-code-that-changes-in-30">An exit code that changes in 3.0<a class="headerlink" href="#an-exit-code-that-changes-in-30" title="Permanent link">&para;</a></h2>
 <p><code>verify</code> already refuses the input below and exits <code>1</code>, the same code as for an image that is not signed.
