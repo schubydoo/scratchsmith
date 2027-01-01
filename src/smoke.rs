@@ -82,21 +82,11 @@ impl SmokeOutcome {
         }
     }
 
-    /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
-    /// host with no emulator registered for that arch (`binfmt_misc`). A program that started can
-    /// print the phrase too, so it counts only after a non-zero exit code.
-    #[must_use]
-    pub fn exec_format_failed(&self) -> bool {
-        self.code.is_some_and(|code| code != 0)
-            && self
-                .stderr
-                .to_ascii_lowercase()
-                .contains("exec format error")
-    }
-
-    /// True when the runtime says that the kernel refused to execute `entrypoint`, such as a file
-    /// that is no program. The started program can print the phrase too, about a file of its own,
-    /// so only the runtime's own line counts, and only after a non-zero exit code.
+    /// True when the runtime says that the kernel refused to execute `entrypoint`: a file that is
+    /// no program, or one for another architecture with no emulator registered (`binfmt_misc`).
+    /// The started program can print the phrase too, about a file of its own, and nerdctl does in
+    /// its warning on a foreign platform. So only the runtime's own line counts, and only after a
+    /// non-zero exit code.
     #[must_use]
     pub fn exec_refused(&self, entrypoint: &str) -> bool {
         self.code.is_some_and(|code| code != 0)
@@ -836,6 +826,9 @@ mod tests {
             "app: exec /app: exec format error",
             "/app: 1: /helper: Exec format error",
             "OSError: [Errno 8] Exec format error: '/helper'",
+            // nerdctl's own warning on each image for a platform that it takes for a foreign one.
+            "level=warning msg=\"Platform \\\"linux/arm\\\" seems incompatible with the host platform \
+             \\\"linux/amd64\\\". If you see \\\"exec format error\\\", see https://github.com/\"",
         ] {
             assert!(!outcome(Some(1), line).exec_refused("/app"), "{line}");
         }
@@ -1007,8 +1000,7 @@ mod tests {
         }
     }
 
-    // A smoke run names the platform only for an image of another architecture than the
-    // host's, and a run the kernel could not exec reads as a missing emulator.
+    // A smoke run names the platform only for an image of another architecture than the host's.
     #[test]
     fn a_foreign_image_smokes_with_its_platform() {
         use goblin::elf::header::{EM_386, EM_AARCH64, EM_MIPS, EM_RISCV, EM_X86_64};
@@ -1034,8 +1026,5 @@ mod tests {
             _ => (EM_AARCH64, "linux/arm64"),
         };
         assert_eq!(smoke_platform(other, true).as_deref(), Some(arch));
-        let outcome = |stderr: &str| SmokeOutcome::of(Some(255), stderr);
-        assert!(outcome("exec /app: exec format error\n").exec_format_failed());
-        assert!(!outcome("exec /app: no such file or directory\n").exec_format_failed());
     }
 }

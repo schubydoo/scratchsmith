@@ -2153,7 +2153,7 @@ fn smoke_verdict(
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
-    if let (Some(platform), true) = (platform, outcome.exec_format_failed()) {
+    if let (Some(platform), true) = (platform, outcome.exec_refused(entrypoint)) {
         bail!(
             "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
              emulator registered for that architecture. Register a static qemu-user \
@@ -2744,16 +2744,22 @@ mod tests {
         // The kernel refused the entrypoint.
         let err = verdict(ran(Some(255), "exec /app: exec format error"), &[]).unwrap_err();
         assert!(err.contains("could not start the binary"), "{err}");
-        // TASK-1104: under an emulator too, a program that exits 0 or still runs started, whatever it
-        // prints.
-        let foreign = |code| {
-            let said = ran(code, "plugin: exec format error, ignored");
-            smoke_verdict(&said, Some("linux/arm64"), "/app", &[], runtime)
-        };
-        assert_eq!(foreign(Some(0)).unwrap(), Vec::<String>::new());
-        assert_eq!(foreign(None).unwrap(), Vec::<String>::new());
-        let err = foreign(Some(255)).unwrap_err().to_string();
-        assert!(err.contains("cannot run a linux/arm64 image"), "{err}");
+        // TASK-1104, TASK-1196: in an image for another platform too, a program that started passes,
+        // whatever it prints. The CPU of an amd64 host runs a `386` one itself.
+        for platform in ["linux/386", "linux/arm64"] {
+            let foreign = |code, says| {
+                let verdict = smoke_verdict(&ran(code, says), Some(platform), "/app", &[], runtime);
+                verdict.map_err(|e| format!("{e:#}"))
+            };
+            for code in [Some(0), None, Some(3)] {
+                let verdict = foreign(code, "plugin /opt/p: exec format error");
+                assert_eq!(verdict, Ok(Vec::new()), "{platform} {code:?}");
+            }
+            // The kernel refused the entrypoint, so no emulator took it.
+            let err = foreign(Some(255), "exec /app: exec format error").unwrap_err();
+            let named = format!("cannot run a {platform} image");
+            assert!(err.contains(&named), "{err}");
+        }
         // At the time limit, nothing fails, and only a running container gives no warning.
         for (says, warning) in [
             (smoke::Started::Yes, None),
