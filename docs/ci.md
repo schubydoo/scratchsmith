@@ -62,6 +62,9 @@ a GitLab runner.
 
 #### Sign the image on gitlab.com
 
+This section is for gitlab.com. On your own GitLab server, push without `--sign`, or
+[sign with your own key](#sign-with-your-own-key).
+
 cosign can sign with a token that GitLab gives to the job, so you need no key. Make three changes
 to the job:
 
@@ -100,10 +103,9 @@ scratchsmith verify registry.gitlab.com/you/app@sha256:... \
 The two slashes before `.gitlab-ci.yml` are correct.
 
 The signed job, and the form that adds the tag last, were not tested. The token and the identity come from
-[GitLab's page on Sigstore](https://docs.gitlab.com/ci/yaml/signing_examples/), which is for gitlab.com only. The
+[GitLab's page on Sigstore](https://docs.gitlab.com/ci/yaml/signing_examples/). The
 job must be in the CI file of the project itself: GitLab does not support this for Auto DevOps, a CI file
-from another repository or a child pipeline. On your own GitLab server, push without `--sign`, or
-[sign with your own key](#sign-with-your-own-key).
+from another repository or a child pipeline.
 
 ### Jenkins and others
 
@@ -205,10 +207,12 @@ COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app:v1.0
 In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. GitLab
 sets both in the job, so add only `--sign` to the command, with no `COSIGN_KEY=`:
 
-- Protect both variables, so that only protected branches and tags get them. Protect the release tags too. On a
-  tag that is not protected, the job does not get the key. It then pushes the image, and cosign tries to sign
-  with no key. That needs a login, so in a job with no `id_tokens` entry the signing fails, after a wait of up
-  to 10 minutes. With an `id_tokens` entry, the job can pass, but the signature is not from your key.
+- Protect both variables, and protect the release tags too. Only protected branches and tags get a protected
+  variable. On any other tag, the job pushes the image, and cosign tries to sign without your key:
+    - In a job with no `id_tokens` entry, the signing fails after up to 10 minutes, because cosign waits for a
+      Sigstore login in a browser.
+    - With an `id_tokens` entry, the job can pass, but the signature is not from your key.
+
 - Every command of the job sees both variables. So do not build code that you do not trust in it.
 - Use scratchsmith v2.7.4 or later. An older `install.sh` also reads `COSIGN_KEY` and can refuse a good release.
 

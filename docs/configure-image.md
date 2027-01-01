@@ -364,13 +364,15 @@ not a library or an `--add-binary` program.
    `strace` and `graph` can show the same library under two paths. Leave out `/etc/ld.so.cache`, which is not a
    library, and `libnss_files` and `libnss_dns`, which `pack` adds by default.
 3. Note each configuration file and data file that the program needs, mostly below `/etc` and `/usr/share`. This
-   lists what it opened, except libraries, `/proc`, `/sys`, `/dev` and paths relative to an open directory. A
-   few of the paths can be directories, or files that do not exist:
+   command lists the files that the program opened:
 
     ```sh
     grep -v ENOENT trace.txt | grep -E 'open(at2?)?\((AT_FDCWD, )?"' | cut -d'"' -f2 | sort -u |
       grep -vE '^/(proc|sys|dev)/|\.so(\.|$)'
     ```
+
+    Ignore a path that is a directory or does not exist. The list leaves out libraries, `/proc`, `/sys`, `/dev`
+    and files opened by a path relative to an open directory.
 
 ### Add what you found
 
@@ -624,8 +626,8 @@ Try these in order, and test the image after each step:
    `-ldflags='-s -w'`. Settings that make the compiler write less code, such as `lto` and `opt-level` in a Cargo
    profile, still help.
 3. **`--nss`** names the [modules for name lookups](#trim-the-nss-modules) that stay in the image. The
-   default is `files,dns`. A static program has no modules, so it saves almost nothing there. It can still turn DNS
-   off for a Go program. So leave it out for a static program.
+   default is `files,dns`. For a static program, leave out `--nss`: the image has no modules to remove, and
+   `--nss files` can turn off DNS for a Go program.
     - `--nss files` drops DNS. Use it if the program looks up no host names.
     - `--nss none` drops all modules, and `/etc/passwd` and `/etc/group` too. Use it only if the program
       looks up no users either.
@@ -641,8 +643,10 @@ For a dynamic program that looks up host names, use steps 2 and 4, and keep the 
 scratchsmith pack --strip --upx --smoke ./app
 ```
 
+An HTTPS or other TLS client normally also needs [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
+
 If it looks up no host names, add `--nss files`. If it looks up no users either, add `--nss none` in place of
-that. If you do not know, keep the default. For a static program, leave out `--nss`.
+that. If you do not know, keep the default.
 
 Four small release builds, as the bytes that `pack` reports:
 
@@ -653,8 +657,8 @@ Four small release builds, as the bytes that `pack` reports:
 | Go with cgo, an HTTP client | 10,647,206 | 7,958,392 | 4,594,988 |
 | The same Go program, static | 8,266,220 | 5,597,976 | 2,266,088 |
 
-In the two dynamic rows, `--nss` saves little: 74,176 bytes more with `files`, or 88,512 with `none`. But the HTTP
-client must keep the default, because it looks up host names.
+In the two dynamic rows, `--nss files` makes the image 74,176 bytes smaller, and `--nss none` 88,512 bytes. But the
+HTTP client must keep the default, because it looks up host names.
 
 These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. In the small
 dynamic Rust program, most of what is left is glibc.

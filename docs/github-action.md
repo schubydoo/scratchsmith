@@ -66,9 +66,22 @@ jobs:
         run: jq -r .signed <<< "$REPORT"
 ```
 
-- Use `args` for the push, as above. The `push` input cannot sign.
-- To also move `latest`, add this step after the one that signs, with the same inputs and the
-  same `args`, except for the tag and `--sign`:
+Use `args` for the push, as above. The `push` input cannot sign. The action installs cosign for you.
+
+**Before you copy the workflow:**
+
+- The program keeps its path on the runner, such as `/home/runner/work/app/app/dist/app`, and that path is
+  the entrypoint of the image. A healthcheck or an `entrypoint` must name it. In the workflow, write it as
+  `${{ github.workspace }}/dist/app`. For a short path, first run
+  `sudo install -m 0755 dist/app /usr/local/bin/app` and set `binary: /usr/local/bin/app`, but not if the
+  program finds its libraries through `$ORIGIN`.
+- The workflow above names tags, but a commit SHA is the safer pin, because a tag can move. With a SHA,
+  each step with the scratchsmith action also needs `version`, as the start of this page says.
+
+**Optional steps:**
+
+- To also update the tag `latest`, add this step after the one that signs. Copy all inputs from that step. In
+  `args`, change the tag to `latest` and remove `--sign`:
 
     ```yaml
     - uses: schubydoo/scratchsmith@v<ver>
@@ -81,16 +94,6 @@ jobs:
     The digest is the same, so the signature counts for `latest` too. Leave the step out for a fix of
     an older release line, or `latest` moves back.
 
-- The program keeps its path on the runner, such as `/home/runner/work/app/app/dist/app`, and that path is
-  the entrypoint of the image. A healthcheck or an `entrypoint` must name it. In the workflow, write it as
-  `${{ github.workspace }}/dist/app`. For a short path, first run
-  `sudo install -m 0755 dist/app /usr/local/bin/app` and set `binary: /usr/local/bin/app`, but not if the
-  program finds its libraries through `$ORIGIN`.
-- The action installs cosign for you.
-- The workflow above names tags, but a commit SHA is the safer pin, because a tag can move. With a SHA,
-  each step with the scratchsmith action also needs `version`, as the start of this page says.
-- To get the image reference with its digest, read the field `signed` of the output `report`, as the last step
-  above does. The output `image` is empty with `--push`.
 - `smoke` does not work with `--push`. To test the image first, add this step before the one that pushes:
 
     ```yaml
@@ -103,17 +106,27 @@ jobs:
     Give this step the same inputs as the step that pushes, except the push and the signature in `args`.
     Otherwise it tests another image.
 
+**After the first release:**
+
 - After the first push, check on GitHub who can see the new package. It can be private.
-- To check the signature, run this on a machine with scratchsmith and cosign. Use the digest that the last step shows. Replace
-  `you/app`, and `v1.0.0` with your tag. `release.yml` is the name of your workflow file. In
-  the identity, keep the capital letters of the repository name, also if the image name is in lowercase. If the package is
-  private, run `docker login ghcr.io` first:
+- To get the image reference with its digest, read the field `signed` of the output `report`, as the last step
+  above does. The output `image` is empty with `--push`.
+- Check the signature, with scratchsmith and cosign installed. If the package is private, run
+  `docker login ghcr.io` first:
 
     ```sh
     scratchsmith verify ghcr.io/you/app@sha256:... \
       --certificate-identity 'https://github.com/you/app/.github/workflows/release.yml@refs/tags/v1.0.0' \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
     ```
+
+    Replace these parts:
+
+    - `sha256:...`: the digest that the last step shows
+    - `you/app`: your image, and in the identity your repository. Keep the capital letters of the repository
+      there, also if the image name is in lowercase.
+    - `release.yml`: your workflow file
+    - `v1.0.0`: your tag
 
     [Verifying releases](verifying.md#verifying-releases) has the versions of cosign that you can use, and [With
     `scratchsmith verify`](verifying.md#with-scratchsmith-verify) the other options.

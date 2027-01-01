@@ -4,15 +4,16 @@ Each case on this page closed a security hole, or kept one closed, in a minor or
 deprecation first. [Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle)
 gives the rule.
 
-For the changes that are most likely to stop a job, read
-[Upgrade within 2.x](deprecations.md#upgrade-within-2x) first. The table below has every change.
+When you upgrade, read [Upgrade within 2.x](deprecations.md#upgrade-within-2x) first. You need the table below,
+which has every change, only if a job fails, prints a new warning or gives another result, and no row there names
+the cause.
 
 ## The cases by version
 
-**Read the rows whose version is newer than the one you use now, and skip the commands and flags that you do
-not use.** Read the rows for `--scan-fail-on` also if you use `--scan` with a `fail-on-severity` in the
-project's grype configuration. Each row links to its case, which says what else the change can hit and what to
-do. The last column is the exit code for such an input since that version. `none` means that nothing fails.
+**Read the rows for your command or flag whose version is newer than the one you used before.** Read the rows
+for `--scan-fail-on` also if you use `--scan` with a `fail-on-severity` in the project's grype configuration.
+Each row links to its case, which says what else the change can hit and what to do. The last column is the exit
+code for such an input since that version. `none` means that nothing fails.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
@@ -359,7 +360,8 @@ image.
 - **Now:** a path under the root stays in it: an absolute link starts again at the root, and `..` stops
   there. If the root lacks the file, `pack` and `graph` exit `1`. A host file can still come from a
   folder that a program or a relative `--include` outside the root names. A loader path that is not
-  absolute is [an unresolved dependency](deprecations.md#relative-loader-path).
+  absolute is [an unresolved dependency](deprecations.md#relative-loader-path). Until 3.0, one that is not UTF-8
+  only gets [a warning](deprecations.md#loader-path-that-the-kernel-cannot-use).
 - **Also hits:** four kinds of path that worked before. **What to do** for each:
     - A link in the root names a file by its host path, such as `/srv/root/app -> /srv/root/bin/app`: make
       the link relative, or name the real file.
@@ -1106,7 +1108,8 @@ A realm is the token server that a registry names for logins.
   them in any case. So a manifest with both `layers` and `Layers` named different layers to `unpack` and
   to a runtime.
 - **Now:** `unpack` exits `1` if an index, manifest or image config gives a key that `unpack` reads in
-  another case, or a key twice. Labels and annotations may hold any keys.
+  another case, or a key twice in an object whose keys `unpack` checks. It does not check those in
+  `annotations`, or in `config` (with the labels) and `history` of the image config.
 - **Also hits:** an image from a tool that does not write each key once, in its spec case. Docker still
   runs it.
 - **What to do:** if you build the image, write each key once, in its spec case. `unpack` has no way
@@ -1411,8 +1414,7 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 - **Changed in:** 2.6.0, 2.7.5, 2.7.6 and 2.10.0
 - **Before:** container runtimes place some whiteouts and entries differently, so no single tree is the
   image that runs. Through 2.5.0, `unpack` accepted them, and the attributes below through 2.7.4. Through
-  2.9.5, it did not check whether a link of the same layer leads an entry to a path that the layer deletes,
-  or what a layer puts in place of a directory that it replaced.
+  2.9.5, it exited `0`, sometimes with a warning, for the layers that the 2.10.0 point below adds.
 - **Now:** `unpack` exits `1` for these, among others, normally before it writes or deletes any file for
   the layer:
     - an entry or whiteout beneath a symlink from a lower layer, such as Debian's `var/run -> /run`. It
@@ -1420,15 +1422,14 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
       for each directory there that it uses.
     - a whiteout and an entry for the same path in one layer, or an opaque whiteout (`.wh..wh..opq`) at
       the image root
-    - since 2.10.0, a lower directory that is not empty, if the layer deletes it with a whiteout or replaces it
-      with a file, link or device, and a later entry makes it a directory again. For example, the layer has
-      `z -> a`, then the whiteout `a/.wh.i` or a file `a/i`, and then the directory `z/i/`. Overlay storage can
-      then show the lower files in `a/i`, and other runtimes leave them out. The file `a/i` and then the
-      directory `a/i/` need no link. An opaque whiteout counts if a file replaces its directory. Some of these
-      layers only got a warning before. `unpack` finds this only as it writes the layer, so its whiteouts and
-      entries are already applied. The layer still unpacks if the path is no directory at the end (unless the
-      paths of such directories [pass 64 MiB](inspect.md#the-limits-of-unpack)), or if the lower directory is
-      empty. If only a whiteout after the directory deletes the lower files, `unpack` warns, as before.
+    - since 2.10.0, a lower directory that is not empty, if the layer deletes or replaces it and a later entry
+      makes it a directory again. One example is a file `a/i` and then the directory `a/i/`. Another is the link
+      `z -> a`, the whiteout `a/.wh.i` and then the directory `z/i/`. Overlay storage can then show the lower
+      files in `a/i`, and other runtimes leave them out. `unpack` finds this only as it writes the layer, so its
+      whiteouts and entries are already applied. The layer still unpacks if the path is no directory at the end,
+      but not past [a limit](inspect.md#the-limits-of-unpack). If a whiteout deletes the directory, the layer can
+      also unpack when overlay storage cannot load it, such as with a whiteout twice that is not opaque. If only
+      a whiteout after the directory deletes the lower files, `unpack` warns, as before.
     - an extended attribute with which overlay storage hides or replaces files: `trusted.overlay.` or
       `user.overlay.` with `opaque`, `redirect`, `whiteout`, `whiteouts` or `metacopy`, or
       `user.fuseoverlayfs.opaque`

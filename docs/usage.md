@@ -18,6 +18,12 @@ The words after the image name are arguments for your program. If it has no `--v
 out. To try scratchsmith without a program of your own, pack `/usr/bin/id` and run
 `scratchsmith/id:packed`.
 
+The program sees a file of your host only with `-v`, and piped input only with `-i`:
+
+```sh
+cat input.txt | docker run --rm -i -v "$PWD/data.json:/data.json" scratchsmith/app:packed /data.json
+```
+
 What you get:
 
 - **The name.** The image is `scratchsmith/<name>:packed`. `<name>` is the file name in lowercase,
@@ -316,8 +322,11 @@ Add `--verbose` to see the answer for each blob, or why its check failed.
 
 ### Sign the pushed image
 
-Add `--sign` to cosign-sign the pushed image by digest (keyless), and `--sbom --sign` to attach
-the SBOM as a signed attestation:
+Add `--sign` to sign the digest of the pushed image with cosign. This is keyless signing: on your own
+machine, you log in with a browser. In [GitHub Actions](github-action.md#push-to-ghcr-and-sign) and on
+[gitlab.com](ci.md#sign-the-image-on-gitlabcom), the job needs a token. Elsewhere,
+[sign with your own key](ci.md#sign-with-your-own-key). Add `--sbom --sign` to attach the SBOM as a signed
+attestation:
 
 ```sh
 scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app

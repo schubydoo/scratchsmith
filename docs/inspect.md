@@ -401,7 +401,7 @@ error for each one in the final image, with its path and type. It also warns abo
       unless a layer above the lowest one holds a whiteout twice that is not opaque. `unpack` lets the last
       entry win, but it
       [refuses a directory](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) after a
-      file, link or device that replaced a lower directory with files. A path with a leading `/` and the same
+      file, link or device that replaced a lower directory that was not empty. A path with a leading `/` and the same
       path without it load as two entries. So if the files and directories of a layer have paths of both
       forms, `unpack` does not check them for this warning, and if its whiteouts do, it does not check the
       opaque ones. It still warns about `.wh.a` beside `/.wh.a`: overlay
@@ -513,7 +513,7 @@ It refuses these whiteouts:
 
 It refuses these too:
 
-- a layer that deletes a lower directory with files, or replaces it with a file, link or device, and then
+- a layer that deletes a lower directory that is not empty, or replaces it with a file, link or device, and then
   [makes it a directory again](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
   (found only as `unpack` writes the layer)
 - a layer whose first bytes are a compression format that its media type does not name, because
@@ -524,8 +524,9 @@ It refuses these too:
 - an image whose manifest names no config, or whose config the archive lacks
 - a config that starts with `{` but is not valid JSON, or whose `diff_ids` is there, not `null`, and not a list of
   strings
-- image JSON that gives a key that `unpack` reads in another case, or any key twice, because
-  Go-based tools match keys in any case
+- image JSON that gives a key that `unpack` reads in another case, or a key twice in an object whose keys
+  `unpack` checks, because Go-based tools match keys in any case. It does not check those in
+  `annotations`, or in `config` and `history` of an image config
 
 `unpack` gives each archive entry the name that `docker load` reads, and cleans it as an extracting
 tool does, so `/index.json` counts as a second `index.json`. It also refuses these in the archive:

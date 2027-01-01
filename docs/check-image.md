@@ -47,7 +47,8 @@ Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you r
 - If `sbom.json` is already there as a normal file, `pack` overwrites it.
 - If it is a symlink, `pack` replaces the link with a new file and prints a warning.
 
-The SBOM can leave out a file that no package owns, such as your own C or Rust program. On a host with no
+The SBOM can leave out a file that no package owns, such as your own C or Rust program. No option adds
+it. A Go program is listed with its modules, but not with `--upx`. On a host with no
 dpkg or rpm database, or with `--packages report` or `none`, it names
 [almost none of the libraries](#name-the-packages-behind-the-bundled-files).
 
@@ -71,8 +72,8 @@ scratchsmith pack \
   ./app
 ```
 
-Do not join the two commands with `&&`. `set -e` ignores a failure before `&&`, so if another command follows,
-the job can pass with a failed `lint`.
+Do not join the two commands with `&&`. `set -e` ignores a failure before `&&`. So if more lines follow these two
+commands, the job can pass with a failed `lint`.
 
 On your own machine, save the script in a file and run it with `bash`, because `set -e` can close your shell. To
 try the gates with no registry, replace the whole `--push ... --sign \` line with
@@ -224,8 +225,9 @@ scratchsmith step. For the gates alone, leave out the `args` line:
 
     This is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
 
-- The packages of a dpkg database beside an rpm one that `rpm` names a package from, if the dpkg one needs a
-  missing `dpkg-query` or is behind a link out of the root. The pack only warns, also in 3.0.
+- The packages of a dpkg database, if there is an rpm database too and `pack` can read only that one, because
+  `dpkg-query` is missing or a link leads the dpkg database out of the `--sysroot` root. If `rpm` names a package,
+  the pack only warns, also in 3.0.
 - A library that no package of the host owns, if grype does not know its file.
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
   [deprecated](configure-image.md#compress-with-upx).
@@ -591,7 +593,7 @@ happens without one depends on what you asked for:
 
 | You set | Result on a host with neither database |
 |---|---|
-| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, with two exceptions: a scan gate and an apk database on the host or in the root, which 3.0 does not fail, and a link in a `--sysroot` root that leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root) |
+| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning, with two exceptions: a scan gate and an apk database on the host or in the root, which 3.0 fails only for [a link that `pack` refuses](deprecations.md#gate-without-package-records), and a link in a `--sysroot` root that leads to [a database that only this host has](platforms.md#packages-from-the-database-of-the-root) |
 | `--packages report` | `packages` is `null`, with a warning |
 | `--packages` with `image` | The pack fails. Scratchsmith does not ship an image without the data that you asked for |
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |
@@ -658,9 +660,9 @@ These results fail the pack, because the binary did not start:
   until 3.0, as described below.
 - the run exits with code 126 or 127, which shells use for a command that did not run
 
-Scratchsmith reads a loader failure from standard error, at any exit code. So a program that starts
-fails the pack too if it prints a message such as `cannot open shared object file` there, for
-example about an optional plugin that the image lacks.
+Scratchsmith reads a loader failure from standard error, at any exit code. So the pack also fails if the program
+starts but prints a message such as `cannot open shared object file` there. A missing optional plugin can
+cause this.
 
 If the run prints no such message, these runs pass:
 
