@@ -166,6 +166,9 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
     flag --asset-certificate-oidc-issuer {
         arg <URL>
     }
+    flag --asset-certificate-github-workflow-repository {
+        arg "<OWNER/REPO>"
+    }
     flag --asset-bundle {
         arg <NAME>
     }

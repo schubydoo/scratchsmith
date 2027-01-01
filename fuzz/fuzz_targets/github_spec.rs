@@ -6,8 +6,8 @@ const HASH: &str = "e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a3
 
 // Fuzz the checks of what the user names for `pack github`, on the command line or in the
 // `[fetch]` table of a config file: the source spec, the release file, the program in it, the hash,
-// the pattern for its signer with the bundle (none: GitHub's attestation), and what the installed cosign prints as its version.
-// NULs split the input into these seven. An accepted
+// the pattern for its signer with the bundle (none: GitHub's attestation), what the installed cosign
+// prints as its version, and the repository that signed it. NULs split the input into these eight. An accepted
 // spec becomes the address that the GitHub token is sent to, the image labels and lines of the
 // report, so its parts must stay where they belong.
 fuzz_target!(|data: &[u8]| {
@@ -23,12 +23,14 @@ fuzz_target!(|data: &[u8]| {
     let pattern = parts.next().filter(|pattern| !pattern.is_empty());
     let bundle = parts.next().unwrap_or("tool.sigstore.json");
     let version = parts.next().unwrap_or_default();
+    let repository = parts.next().filter(|_| pattern.is_some());
     let options = Options {
         asset: Some(asset.to_string()),
         member: member.map(Into::into),
         sha256: Some(sha256.to_string()),
         certificate_identity_regexp: pattern.map(Into::into),
         certificate_oidc_issuer: pattern.map(|_| "https://issuer.example".into()),
+        certificate_github_workflow_repository: repository.map(Into::into),
         bundle: pattern
             .filter(|_| !bundle.is_empty())
             .map(|_| bundle.to_string()),
@@ -53,6 +55,10 @@ fuzz_target!(|data: &[u8]| {
                 if !bundle.is_empty() {
                     assert_plain_name(bundle);
                 }
+            }
+            if let Some(repository) = repository {
+                assert_ne!(bundle, "");
+                assert!(parse_release_spec(&format!("{repository}@v1")).is_ok());
             }
             let archive = [".tar.gz", ".tgz"].iter().any(|end| asset.ends_with(end));
             match member {

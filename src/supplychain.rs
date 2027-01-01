@@ -428,22 +428,43 @@ fn cosign_verify_attestation_args(
 
 /// Check the keyless signature on the file `blob` with cosign. `bundle` is a Sigstore bundle with a
 /// signature of a file: see [`crate::fetch::github::require_file_signature`]. On a pass, `cosign
-/// verify-blob` only exits 0 and prints "Verified OK", with no signer or digest to compare.
+/// verify-blob` only exits 0 and prints "Verified OK", with no signer or digest to compare. With a
+/// `repository`, the signature must come from a workflow run of that GitHub repository.
 ///
 /// # Errors
 ///
-/// Fails when the signature is not good for `blob`, `identity` and `issuer`, and when cosign is
-/// missing, fails for another reason, or runs past its time limit.
+/// Fails when the signature is not good for `blob` and all of these, and when cosign is missing, fails
+/// for another reason, or runs past `limit`.
 pub fn cosign_verify_blob(
     blob: &Path,
     bundle: &Path,
+    repository: Option<&str>,
     identity: &CertificateIdentity,
     issuer: &str,
+    limit: Duration,
 ) -> Result<()> {
     let mut args: Vec<OsString> = vec!["verify-blob".into(), "--bundle".into(), bundle.into()];
     args.extend(identity_args(identity, issuer));
+    if let Some(repository) = repository {
+        args.extend([WORKFLOW_REPOSITORY.into(), repository.into()]);
+    }
     args.push(blob.into());
-    run_cosign(&args, &NOT_FOR_VERIFY_BLOB, Io::Captured, Reads::Nothing).map(|_| ())
+    let ignored = &NOT_FOR_VERIFY_BLOB;
+    run_cosign_within(limit, &args, ignored, Io::Captured, Reads::Nothing).map(|_| ())
+}
+
+// cosign compares the value with upper and lower case.
+const WORKFLOW_REPOSITORY: &str = "--certificate-github-workflow-repository";
+
+/// Whether the user's environment names the repository that cosign must find in a certificate. cosign
+/// reads both spellings, and takes an empty value as none.
+pub(crate) fn environment_names_a_repository() -> bool {
+    [
+        "COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY",
+        "COSIGN_CERTIFICATE-GITHUB-WORKFLOW-REPOSITORY",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// Check with cosign that the Sigstore bundle `bundle` holds an attestation of `predicate_type` for a
@@ -472,7 +493,7 @@ pub fn cosign_verify_blob_attestation(
     args.extend(identity_args(identity, issuer));
     args.extend(
         [
-            "--certificate-github-workflow-repository",
+            WORKFLOW_REPOSITORY,
             repository,
             "--type",
             predicate_type,

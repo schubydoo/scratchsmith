@@ -115,7 +115,8 @@ has all of them.
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.
-  `pack github` can check [GitHub's attestation of the file](pack-go.md#check-githubs-attestation-of-the-file).
+  `pack github` can check [GitHub's attestation of the file](pack-go.md#check-githubs-attestation-of-the-file), and
+  [which repository a signature comes from](pack-go.md#the-repository-of-a-signature).
 - **2.10:** `unpack` reads the AWS Lambda base images. With a newer cosign, `pack github` takes
   [more signer patterns](pack-go.md#check-who-signed-the-file). The rest are [warnings](#deprecated-input-shapes)
   and fixes.
@@ -179,6 +180,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A `lint` RELRO gate that a static program without glibc or Android's libc passes](#lint-gate-static-relro), such as a musl one, with `--fail-on no-relro` or `partial-relro` | 2.8.0 | The gate fails | No such gate, or a link that is dynamic or with glibc 2.31 or later. For `partial-relro`, also `-z now`, and a static PIE if static |
 | [An upload to a plain `http` address](#https-registry-http-address) that a registry with `https` names, with `--push` | 2.10.0 | Refused | A registry, or a proxy before it, that names `https` addresses |
 | [A read by digest that is redirected to plain `http`](#https-registry-http-address) from a registry with `https`: by `index`, or by `verify` of an image given by digest | 2.10.0 | Refused | A registry, or a proxy before it, that redirects to `https` |
+| [A signature for `pack github --asset-bundle` that is not from the repository of the release](#asset-bundle-other-repository), with the issuer of GitHub Actions | 2.11.0 | Refused | `--asset-certificate-github-workflow-repository` with the repository that signs the file |
 | [A file name pattern in the `args` input of the GitHub Action](github-action.md#args) that matches files on the runner, such as `--config *.toml` | 2.10.0 | Passed as written, not as the file names | The file names themselves |
 | <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
@@ -660,6 +662,28 @@ query. Many registries name `https` addresses if the proxy sends the header `X-F
 A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it gives no warning, and 3.0 changes
 nothing for it. scratchsmith [already refuses](security-changes.md#an-https-registry-that-leads-to-a-plain-http-address)
 the other redirects to plain `http`.
+
+</details>
+
+<details markdown="1" id="asset-bundle-other-repository">
+<summary markdown="block">
+
+### A release file that another repository signed: the identity does not say which one
+
+</summary>
+
+With `--asset-bundle`, `pack github` checks the identity and the issuer of the signer. In GitHub Actions, the
+identity is the file of the workflow. If repositories share a reusable workflow, it is the same for all of
+them, so [it does not say which repository](pack-go.md#the-repository-of-a-signature) the signature comes from.
+
+Since 2.11.0, the pack warns if the issuer is that of GitHub Actions and cosign does not confirm the repository of
+the release. 3.0 refuses such a file. That can also be a good file, if a project builds and signs in one
+repository and releases in another, or if the repository had another name then.
+
+Find out which repository signs the files of the project, for example from its documentation. If you trust that
+repository, name it with `--asset-certificate-github-workflow-repository`, or with
+`asset-certificate-github-workflow-repository` in `[fetch]`. Then cosign checks that one, and the warning is gone.
+A signature with another issuer, such as Google's, gives no warning, and 3.0 does not change it.
 
 </details>
 

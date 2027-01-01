@@ -2,7 +2,7 @@
 //! from the same release or GitHub's attestations of the file, and the run of cosign on them.
 
 use super::attestation::{only_newest, Attestations, PREDICATE_TYPE};
-use super::{is_safe_name, NamedIn, Options};
+use super::{is_safe_name, repository_parts, NamedIn, Options};
 use crate::display::{escape_if_line_breaking, quoted};
 use crate::supplychain::CertificateIdentity;
 use anyhow::{bail, Context, Result};
@@ -46,6 +46,8 @@ pub(super) struct Check {
     pub(super) signer: Signer,
     /// What cosign gets: a pattern is anchored as a whole.
     identity: CertificateIdentity,
+    /// The GitHub repository that the user named for the signature in a bundle.
+    repository: Option<String>,
     /// Why the pattern needs a cosign built with a newer Go, until `check_installed_cosign` found one.
     pub(super) needs_newer_go: Option<String>,
 }
@@ -59,6 +61,7 @@ impl Check {
         const EXACT: &str = "--asset-certificate-identity";
         const REGEXP: &str = "--asset-certificate-identity-regexp";
         const ISSUER: &str = "--asset-certificate-oidc-issuer";
+        const REPOSITORY: &str = "--asset-certificate-github-workflow-repository";
         const BUNDLE: &str = "--asset-bundle";
         const ATTESTATION: &str = "--asset-attestation";
         // The key of a flag is its name.
@@ -78,8 +81,10 @@ impl Check {
         let exact = &options.certificate_identity;
         let regexp = &options.certificate_identity_regexp;
         let issuer = &options.certificate_oidc_issuer;
+        let repository = &options.certificate_github_workflow_repository;
         let bundle = &options.bundle;
-        if [exact, regexp, issuer, bundle].iter().all(|o| o.is_none()) && !options.attestation {
+        let all = [exact, regexp, issuer, repository, bundle];
+        if all.iter().all(|o| o.is_none()) && !options.attestation {
             return Ok(None);
         }
         if options.attestation && bundle.is_some() {
@@ -88,6 +93,9 @@ impl Check {
                 named(ATTESTATION),
                 named(BUNDLE)
             ));
+        }
+        if let Some(repository) = repository {
+            check_repository(repository, options.attestation, &named(REPOSITORY))?;
         }
         let given = match (exact, regexp) {
             (Some(_), Some(_)) => {
@@ -145,6 +153,7 @@ impl Check {
                 issuer,
             },
             identity,
+            repository: repository.clone(),
             needs_newer_go,
         }))
     }
@@ -183,13 +192,18 @@ impl Check {
 
     /// Have cosign check that the signer signed the content of `file`, which is the release file
     /// `asset`. `bundle` is the content of the release file `name`, which passed `require_file_signature`.
+    /// `source` is the repository of the release, as GitHub writes it. Each run of cosign gets `limit`.
+    /// The result is a warning, if the signature is not known to be for `source` and nothing else says
+    /// for which repository it must be.
     pub(super) fn run(
         &self,
         asset: &str,
         file: &mut File,
         name: &str,
         bundle: &[u8],
-    ) -> Result<()> {
+        source: &str,
+        limit: Duration,
+    ) -> Result<Option<String>> {
         // cosign gets copies under names of our own, which are gone before anything is unpacked, and
         // which a signal that ends scratchsmith removes too.
         let dir = private_dir()?;
@@ -203,17 +217,56 @@ impl Check {
         let Signer {
             identity, issuer, ..
         } = &self.signer;
-        crate::supplychain::cosign_verify_blob(&blob, &signature, &self.identity, issuer)
-            .with_context(|| {
-                format!(
-                    "the signature check of {} failed, so nothing was packed. It needs a \
-                     signature in {} by {}, issued by {}",
-                    quoted(asset),
-                    quoted(name),
-                    escape_if_line_breaking(identity),
-                    escape_if_line_breaking(issuer)
-                )
-            })
+        let cosign = |repository: Option<&str>| {
+            crate::supplychain::cosign_verify_blob(
+                &blob,
+                &signature,
+                repository,
+                &self.identity,
+                issuer,
+                limit,
+            )
+        };
+        let failed = || {
+            let from = self.repository.as_ref().map_or_else(String::new, |name| {
+                format!(", from a workflow run of {name}")
+            });
+            format!(
+                "the signature check of {} failed, so nothing was packed. It needs a signature in \
+                 {} by {}, issued by {}{from}",
+                quoted(asset),
+                quoted(name),
+                escape_if_line_breaking(identity),
+                escape_if_line_breaking(issuer)
+            )
+        };
+        // The identity of a reusable workflow is the same for each repository that calls it. 2.x only
+        // warns about another repository, so a failure here counts only if the user's own check, which
+        // is the second run, fails too. That run gets the whole limit, as it had before 2.11. After a
+        // first run that took the whole limit there is none: it would take as long.
+        let mut warning = None;
+        if self.repository.is_none()
+            && issuer == GITHUB_ISSUER
+            && !crate::supplychain::environment_names_a_repository()
+        {
+            let started = Instant::now();
+            match cosign(Some(source)) {
+                Ok(()) => return Ok(None),
+                Err(e) if started.elapsed() >= limit => return Err(e).with_context(failed),
+                // cosign can also fail for another reason, so the text does not name one.
+                Err(_) => {
+                    warning = Some(format!(
+                        "cosign did not confirm that the signature of {} is from a workflow run of \
+                         {source}, the repository of the release. This is deprecated, and 3.0 will \
+                         refuse the file. If another repository signs it, name that one with \
+                         --asset-certificate-github-workflow-repository",
+                        quoted(asset)
+                    ));
+                }
+            }
+        }
+        cosign(self.repository.as_deref()).with_context(failed)?;
+        Ok(warning)
     }
 
     /// Have cosign check that one of the attestations in `found` is by the signer, from a workflow run
@@ -272,6 +325,28 @@ impl Check {
             )
         })
     }
+}
+
+// Check the `repository` that the user named for the signature. `flag` names the option.
+fn check_repository(
+    repository: &str,
+    attestation: bool,
+    flag: &str,
+) -> std::result::Result<(), String> {
+    // It could only repeat the source, or never pass.
+    if attestation {
+        return Err(format!(
+            "{flag} is for --asset-bundle. --asset-attestation always checks that the attestation is \
+             from the repository of the source. Drop one of them"
+        ));
+    }
+    if repository_parts(repository).is_none() {
+        return Err(format!(
+            "{flag} takes a GitHub repository as OWNER/REPO, such as cli/cli, not {}",
+            quoted(repository)
+        ));
+    }
+    Ok(())
 }
 
 // See `Check::needs_newer_go`. `flag` names the pattern. An error when cosign may not read it at all.

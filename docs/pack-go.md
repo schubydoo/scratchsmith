@@ -405,7 +405,8 @@ scratchsmith pack --config scratchsmith.toml --profile arm64
 ```
 
 A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
-keys. So does `--asset-bundle` or `--asset-attestation` for those two keys. `--asset` with a file that is no archive also drops the table's `asset-member`.
+keys. So does `--asset-bundle` or `--asset-attestation` for those two keys, and `--asset-attestation` also drops
+the table's `asset-certificate-github-workflow-repository`. `--asset` with a file that is no archive also drops the table's `asset-member`.
 
 ### Check who signed the file
 
@@ -430,10 +431,12 @@ scratchsmith pack github sigstore/gitsign@v0.18.0 \
   cosign was built with a release of Go from 1.26.0 on. Any other cosign, or none, exits `2`, because an older Go
   [may get the case of the letter wrong](verifying.md#cosign-and-the-case-of-a-letter-in-a-pattern).
 - `--asset-certificate-oidc-issuer` is the issuer that the signer's certificate must name.
+- `--asset-certificate-github-workflow-repository` (from 2.11) is optional. It names
+  [the repository that the signature must come from](#the-repository-of-a-signature).
 - `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
   `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`).
 
-These three go together, and `--sha256` is still required. If one is missing, the pack exits `2`. If the
+The identity, the issuer and the bundle go together, and `--sha256` is still required. If one is missing, the pack exits `2`. If the
 check fails or cannot run, it exits `1`, and nothing is unpacked or packed. The one exception is a pattern that
 needs a cosign built with a newer Go, as above: without such a cosign, it exits `2`.
 
@@ -445,7 +448,38 @@ The check proves who signed these bytes, not who built them or that they are saf
 [JSON report](reference.md#the-pack-json-report) shows it too.
 
 The `COSIGN_*` variables that would replace the signer, the certificate, the signature or the key do not
-apply. Those for cosign's trusted roots and its transparency log do.
+apply. Those for cosign's trusted roots and its transparency log do, and so does
+[the one for the repository](#the-repository-of-a-signature).
+
+#### The repository of a signature
+
+A signature from GitHub Actions names the workflow file, which is the identity, and also the repository whose
+workflow run made it. A reusable workflow can be shared: other repositories call it. The identity then has the
+file of the shared workflow, whichever repository calls it. So for a shared workflow, the identity proves that
+this workflow signed the file, but not for which repository.
+
+From 2.11, add the repository to the command above to have cosign check it too:
+
+```sh
+  --asset-certificate-github-workflow-repository sigstore/gitsign
+```
+
+- A signature from another repository, or one that names no repository, exits `1`.
+- Write the name as GitHub shows it, because cosign compares upper and lower case. A file that was signed before
+  its repository got a new name needs the old one.
+- A value that is not `OWNER/REPO` exits `2`. So does the option with `--asset-attestation`, which always
+  checks the repository of the source.
+
+Without the option, if the issuer is that of GitHub Actions, cosign first checks the repository of the release.
+If it cannot confirm that one but the rest of the check passes, the pack goes on with a warning.
+[3.0 refuses the file](deprecations.md#asset-bundle-other-repository).
+
+2.8 to 2.10 do not have the option. There, set cosign's own variable for the same check. 2.11 reads it too, if
+you do not pass the option:
+
+```sh
+export COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY=sigstore/gitsign
+```
 
 ### Check GitHub's attestation of the file
 
@@ -502,7 +536,7 @@ The pack exits `1`, and nothing is packed, if:
 - The check cannot run, for example because cosign is missing. The one exception is a pattern that needs a cosign
   built with a newer Go, as for [a signature file](#check-who-signed-the-file): without such a cosign, it exits `2`.
 
-It never goes on with a signature file instead. `--asset-attestation` with `--asset-bundle`, or without an identity,
-exits `2`. scratchsmith reads the 30 newest attestations, and one good one is enough. One that is too large, or that it
+It never goes on with a signature file instead. `--asset-attestation` with `--asset-bundle` or
+`--asset-certificate-github-workflow-repository`, or without an identity, exits `2`. scratchsmith reads the 30 newest attestations, and one good one is enough. One that is too large, or that it
 cannot download, does not stop the check of the others. cosign gets 10 minutes for all
 of them together. The same `COSIGN_*` variables as above do not apply, and `COSIGN_CHECK_CLAIMS` does not either.

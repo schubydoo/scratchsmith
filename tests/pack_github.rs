@@ -43,7 +43,8 @@ fn refusals_exit_2_before_any_request() {
     let bundle = ["--asset-bundle", "tool.sigstore.json"];
     let pattern = |pattern| ["--asset-certificate-identity-regexp", pattern];
     let attestation = ["--asset-attestation"];
-    let cases: [(&[&[&str]], &str); 31] = [
+    let repository = |name| ["--asset-certificate-github-workflow-repository", name];
+    let cases: [(&[&[&str]], &str); 34] = [
         (&[&github], "--asset <NAME>"),
         (&[&github, &hash], "--asset <NAME>"),
         (&[&github, &tool], "--sha256 <HEX>"),
@@ -156,6 +157,34 @@ fn refusals_exit_2_before_any_request() {
             "this is pack go. Drop them",
         ),
         (&[&["./app"], &bundle], "is a file to pack, not a source"),
+        (
+            &[
+                &github,
+                &tool,
+                &hash,
+                &signer,
+                &issuer,
+                &bundle,
+                &repository("o"),
+            ],
+            "error: --asset-certificate-github-workflow-repository takes a GitHub repository as \
+             OWNER/REPO, such as cli/cli, not \"o\"",
+        ),
+        (
+            &[
+                &github,
+                &tool,
+                &hash,
+                &signer,
+                &attestation,
+                &repository("o/r"),
+            ],
+            "error: --asset-certificate-github-workflow-repository is for --asset-bundle.",
+        ),
+        (
+            &[&["go", "a.com/b@v1.0.0"], &repository("o/r")],
+            "this is pack go. Drop them",
+        ),
     ];
     for (args, says) in cases {
         let args = args.concat();
@@ -326,7 +355,10 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
         "{pinned}asset-certificate-identity-regexp = \"^https://github\"\nasset-attestation = true\n"
     );
     let no_cosign = "needs cosign, so nothing was downloaded: cosign not found";
-    let cases: [(String, &[&str], i32, &str); 23] = [
+    let bound = format!(
+        "{pinned}{signer}asset-bundle = \"b\"\nasset-certificate-github-workflow-repository = \"o\"\n"
+    );
+    let cases: [(String, &[&str], i32, &str); 26] = [
         (pinned.clone(), &[], 1, connects),
         (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
         (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
@@ -410,6 +442,21 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
             2,
             "are for `github`",
         ),
+        // A bad key exits 2, its flag replaces it, and `--asset-attestation` drops it.
+        (
+            bound.clone(),
+            &[],
+            2,
+            "(or `asset-certificate-github-workflow-repository` in [fetch]) takes a GitHub \
+             repository as OWNER/REPO",
+        ),
+        (
+            bound.clone(),
+            &["--asset-certificate-github-workflow-repository", "o/r"],
+            1,
+            no_cosign,
+        ),
+        (bound, &["--asset-attestation"], 1, no_cosign),
         // The issuer has a default only with an attestation, and either flag replaces both keys.
         (attested.clone(), &[], 1, no_cosign),
         (

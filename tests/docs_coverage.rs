@@ -171,6 +171,8 @@ fn every_documented_pack_github_command_parses() {
             certificate_identity: pack.asset_certificate_identity,
             certificate_identity_regexp: pack.asset_certificate_identity_regexp,
             certificate_oidc_issuer: pack.asset_certificate_oidc_issuer,
+            certificate_github_workflow_repository: pack
+                .asset_certificate_github_workflow_repository,
             bundle: pack.asset_bundle,
             attestation: pack.asset_attestation,
         };
@@ -215,6 +217,7 @@ fetch.sha256 = "00"
 fetch.asset-certificate-identity = "me@example.com"
 fetch.asset-certificate-identity-regexp = "^me@"
 fetch.asset-certificate-oidc-issuer = "https://accounts.example.com"
+fetch.asset-certificate-github-workflow-repository = "o/r"
 fetch.asset-bundle = "tool.sigstore.json"
 fetch.asset-attestation = true
 entrypoint = "/usr/bin/tool"

@@ -942,6 +942,12 @@ fn bundle() -> serde_json::Value {
     })
 }
 
+fn bundle_from(repository: &str) -> String {
+    let mut bundle = bundle();
+    bundle["messageSignature"]["signature"] = repository.into();
+    bundle.to_string()
+}
+
 fn signed_options() -> Options {
     Options {
         asset: Some("tool".into()),
@@ -965,6 +971,10 @@ fn a_signature_check_needs_one_signer_an_issuer_and_a_bundle() {
     let pattern = |pattern: &str| Options {
         certificate_identity: None,
         certificate_identity_regexp: some(pattern),
+        ..signed_options()
+    };
+    let named = |repository: &str| Options {
+        certificate_github_workflow_repository: some(repository),
         ..signed_options()
     };
     for (options, says) in [
@@ -1024,6 +1034,18 @@ fn a_signature_check_needs_one_signer_an_issuer_and_a_bundle() {
                 ..full.clone()
             },
             "a GitHub source needs the SHA-256 of the release file. Pass --sha256 <HEX>",
+        ),
+        (named("o"), "as OWNER/REPO, such as cli/cli, not \"o\""),
+        (named(""), "as OWNER/REPO, such as cli/cli, not \"\""),
+        (named("o/r/x"), "not \"o/r/x\""),
+        (named("o/r\n"), "not \"o/r\\n\""),
+        (named("https://github.com/o/r"), "as OWNER/REPO"),
+        (
+            Options {
+                certificate_github_workflow_repository: some("o/r"),
+                ..Options::default()
+            },
+            "the check of the release file's signature also needs the signer's identity",
         ),
         (
             pattern("https://github"),
@@ -1085,6 +1107,17 @@ fn a_signature_check_needs_one_signer_an_issuer_and_a_bundle() {
     assert_eq!(both.certificate_oidc_issuer.as_deref(), Some("i"));
     assert_eq!(both.bundle.as_deref(), Some("b"));
     assert_eq!(Options::default().or(full.clone()), full);
+    // As the issuer, the repository stays with another identity, and its flag replaces its key.
+    let flag = |repository: Option<&str>| Options {
+        certificate_github_workflow_repository: repository.and_then(some),
+        certificate_identity: some("me"),
+        ..Options::default()
+    };
+    for (repository, want) in [(None, "a/b"), (Some("c/d"), "c/d")] {
+        let both = flag(repository).or(named("a/b"));
+        let got = both.certificate_github_workflow_repository;
+        assert_eq!(got.as_deref(), Some(want));
+    }
 
     // A plain file on the command line has no member. An archive keeps the key, and a flag counts.
     let base = Options {
@@ -1137,16 +1170,25 @@ fn only_a_bundle_with_a_signature_of_a_file_is_read() {
 }
 
 // A cosign that logs its arguments and the variables that it gets, and keeps the two files. Its
-// check is a comparison with what is in `$SIGNED`, in the place of the signature.
+// check is a comparison with what is in `$SIGNED`, in the place of the signature. The signature stands
+// for the repository of the workflow run, or for a cosign that is slow or old.
 const FAKE_COSIGN: &str = r#"#!/bin/sh
 echo "$*" >> "$ASKED"
 [ "$1" = verify-blob ] || exit "${VERSION_EXIT:-0}"
 env | grep '^COSIGN' >> "$ASKED"
 [ -f "$SIGNED" ] || exit 9
 cp "$3" "$ASKED.bundle"
-cmp -s "$8" "$SIGNED" || { echo 'Error: failed to verify signature' >&2; exit 1; }
+file=$8 repository=
+[ "$8" = --certificate-github-workflow-repository ] && repository=$9 file=${10}
+grep -q '"signature":"slow"' "$3" && sleep 20
+grep -q '"signature":"nap"' "$3" && sleep 3
+[ -n "$repository" ] && grep -q '"signature":"old"' "$3" && { echo 'unknown flag' >&2; exit 1; }
+cmp -s "$file" "$SIGNED" || { echo 'Error: failed to verify signature' >&2; exit 1; }
 [ "$5" = "$IDENTITY" ] || { echo 'Error: no matching CertificateIdentity found' >&2; exit 1; }
-[ "$7" = "$ISSUER" ] || { echo 'Error: no matching issuer' >&2; exit 1; }
+[ "$7" = "$ISSUER" ] || [ "$7" = https://accounts.google.com ] ||
+  { echo 'Error: no matching issuer' >&2; exit 1; }
+[ -z "$repository" ] || grep -q "\"signature\":\"$repository\"" "$3" ||
+  { echo "Error: expected GithubWorkflowRepository to be $repository" >&2; exit 1; }
 echo 'Verified OK' >&2
 "#;
 
@@ -1156,6 +1198,7 @@ fn signed_release(program: &[u8], bundle: &str) -> Fake {
     block_on(fake.api.reset());
     fake.release(&serde_json::json!({
         "tag_name": "v1.0.0",
+        "html_url": "https://github.com/o/r/releases/tag/v1.0.0",
         "assets": [
             { "id": 7, "name": "tool", "size": program.len() },
             { "id": 8, "name": BUNDLE_NAME, "size": bundle.len() },
@@ -1218,10 +1261,11 @@ fn cosign_checks_the_signer_of_the_file() {
     };
     let empty = || std::fs::read_dir(&temp).unwrap().count() == 0;
 
-    let json = bundle().to_string();
+    let json = bundle_from("o/r");
     let fake = signed_release(PROGRAM, &json);
     let fetched = fake.fetch(&signed_request()).unwrap();
     assert_eq!(std::fs::read(&fetched.binary).unwrap(), PROGRAM);
+    assert_eq!(fetched.warnings, [""; 0]);
     let report = &fetched.source.report;
     assert_eq!(report.verified, ["user-sha256", "cosign-identity"]);
     assert_eq!(
@@ -1244,17 +1288,19 @@ fn cosign_checks_the_signer_of_the_file() {
     let words: Vec<&str> = check.split(' ').collect();
     assert_eq!(words[..2], ["verify-blob", "--bundle"]);
     let ours = temp.join("scratchsmith-signature-");
-    for (path, name) in [(words[2], "/bundle.json"), (words[7], "/file")] {
+    for (path, name) in [(words[2], "/bundle.json"), (words[9], "/file")] {
         assert!(path.starts_with(ours.to_str().unwrap()), "{path}");
         assert!(path.ends_with(name), "{path}");
     }
     assert_eq!(
-        words[3..7],
+        words[3..9],
         [
             "--certificate-identity",
             IDENTITY,
             "--certificate-oidc-issuer",
-            ISSUER
+            ISSUER,
+            "--certificate-github-workflow-repository",
+            "o/r",
         ]
     );
     // The user's own roots stay, and nothing that replaces the check does.
@@ -1337,6 +1383,182 @@ fn cosign_checks_the_signer_of_the_file() {
     assert!(empty(), "a refusal left a file behind");
 }
 
+// Each child has the fake cosign first in its `PATH`, and one of the variables below.
+#[test]
+#[allow(clippy::too_many_lines)] // one child process for every case
+fn cosign_checks_the_repository_of_the_signature() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_GITHUB_REPOSITORY";
+    const NAME: &str = "fetch::github::tests::cosign_checks_the_repository_of_the_signature";
+    let Some(case) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name).into_os_string();
+        std::fs::create_dir(at("bin")).unwrap();
+        crate::test_support::write_program(Path::new(&at("bin/cosign")), FAKE_COSIGN);
+        std::fs::write(at("signed"), PROGRAM).unwrap();
+        let mut path = at("bin");
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        for (case, name, value) in [
+            ("unset", "COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY", ""),
+            (
+                "set",
+                "COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY",
+                "x/y",
+            ),
+            (
+                "set",
+                "COSIGN_CERTIFICATE-GITHUB-WORKFLOW-REPOSITORY",
+                "x/y",
+            ),
+        ] {
+            let env = [
+                (CHILD, case.into()),
+                ("PATH", path.clone()),
+                ("ASKED", at("asked")),
+                ("SIGNED", at("signed")),
+                ("IDENTITY", IDENTITY.into()),
+                ("ISSUER", ISSUER.into()),
+                (name, value.into()),
+            ];
+            crate::test_support::rerun(NAME, env).unwrap();
+        }
+        return;
+    };
+    let asked = std::env::var("ASKED").unwrap();
+    // The repository that each check named.
+    let runs = || {
+        let text = std::fs::read_to_string(&asked).unwrap_or_default();
+        let _ = std::fs::remove_file(&asked);
+        let checks = text.lines().filter(|line| line.starts_with("verify-blob "));
+        checks
+            .map(|line| {
+                let mut words = line.split(' ');
+                words.find(|word| *word == "--certificate-github-workflow-repository");
+                words.next().unwrap_or("none").to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+    let from = |repository: &str| signed_release(PROGRAM, &bundle_from(repository));
+    let asks =
+        |options: Options| Request::new("o/r@v1.0.0", options, NamedIn::CommandLine).unwrap();
+
+    // cosign gets the user's own variable, so it has the last word.
+    if case == "set" {
+        let fetched = from("a/b").fetch(&signed_request()).unwrap();
+        assert_eq!(fetched.warnings, [""; 0]);
+        // A shell passes on only the name that it could set itself.
+        if std::env::var_os("COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY").is_some() {
+            let said = std::fs::read_to_string(&asked).unwrap();
+            assert!(said.contains("REPOSITORY=x/y"), "{said}");
+        }
+        assert_eq!(runs(), ["none"]);
+        return;
+    }
+
+    // Another repository, none at all, and a cosign that does not know the option.
+    for repository in ["a/b", "", "old"] {
+        let fetched = from(repository).fetch(&signed_request()).unwrap();
+        assert_eq!(
+            fetched.warnings,
+            [
+                "cosign did not confirm that the signature of \"tool\" is from a workflow run of \
+                 o/r, the repository of the release. This is deprecated, and 3.0 will refuse the \
+                 file. If another repository signs it, name that one with \
+                 --asset-certificate-github-workflow-repository"
+            ]
+        );
+        let verified = &fetched.source.report.verified;
+        assert_eq!(*verified, ["user-sha256", "cosign-identity"]);
+        assert_eq!(runs(), ["o/r", "none"], "{repository}");
+    }
+
+    // The failure is the one of the user's own check.
+    let other = Options {
+        certificate_identity: Some("me@example.com".into()),
+        ..signed_options()
+    };
+    let err = from("a/b").refusal(&asks(other));
+    assert_eq!(
+        err,
+        format!(
+            "the signature check of \"tool\" failed, so nothing was packed. It needs a signature in \
+             \"{BUNDLE_NAME}\" by me@example.com, issued by {ISSUER}: cosign failed: Error: no \
+             matching CertificateIdentity found"
+        )
+    );
+    assert_eq!(runs(), ["o/r", "none"]);
+
+    // A certificate of another issuer names no repository.
+    let google = Options {
+        certificate_oidc_issuer: Some("https://accounts.google.com".into()),
+        ..signed_options()
+    };
+    let fetched = from("").fetch(&asks(google)).unwrap();
+    assert_eq!(fetched.warnings, [""; 0]);
+    assert_eq!(runs(), ["none"]);
+
+    // The user's own repository takes the place of the source.
+    let named = |repository: &str| {
+        asks(Options {
+            certificate_github_workflow_repository: Some(repository.into()),
+            ..signed_options()
+        })
+    };
+    let fetched = from("a/b").fetch(&named("a/b")).unwrap();
+    assert_eq!(fetched.warnings, [""; 0]);
+    assert_eq!(runs(), ["a/b"]);
+    let err = from("o/r").refusal(&named("a/b"));
+    assert!(
+        err.ends_with(
+            ", from a workflow run of a/b: cosign failed: Error: expected \
+             GithubWorkflowRepository to be a/b"
+        ),
+        "{err}"
+    );
+    assert_eq!(runs(), ["a/b"]);
+
+    // GitHub ignores the case of the name, and the certificate has GitHub's spelling.
+    let fake = from("o/r");
+    let release = serde_json::json!({
+        "tag_name": "v1.0.0",
+        "html_url": "https://github.com/o/r/releases/tag/v1.0.0",
+        "assets": [
+            { "id": 7, "name": "tool", "size": PROGRAM.len() },
+            { "id": 8, "name": BUNDLE_NAME, "size": 9 },
+        ],
+    });
+    let answer = ResponseTemplate::new;
+    let to = format!("{}{STORED}", fake.files.uri());
+    for (at, answer) in [
+        (RELEASE, answer(200).set_body_json(release)),
+        (FILE, answer(302).insert_header("location", &*to)),
+        (
+            "/repos/o/r/releases/assets/8",
+            answer(200).set_body_string(bundle_from("o/r")),
+        ),
+    ] {
+        fake.on_api(&at.replace("/o/r/", "/O/R/"), answer);
+    }
+    let loud = Request::new("O/R@v1.0.0", signed_options(), NamedIn::CommandLine).unwrap();
+    assert_eq!(fake.fetch(&loud).unwrap().warnings, [""; 0]);
+    assert_eq!(runs(), ["o/r"]);
+
+    // A first run that takes the whole limit ends the check, and another leaves the second all of it.
+    let within = |fake: &Fake, seconds| {
+        let server = Server {
+            check_limit: Duration::from_secs(seconds),
+            ..fake.server()
+        };
+        fetch_from(&server, &signed_request(), |_| None)
+    };
+    let err = refused(within(&from("slow"), 1));
+    assert!(err.contains("did not finish within 1 second"), "{err}");
+    assert_eq!(runs(), ["o/r"]);
+    let fetched = within(&from("nap"), 5).unwrap();
+    assert_eq!(fetched.warnings.len(), 1);
+    assert_eq!(runs(), ["o/r", "none"]);
+}
+
 fn attested_options() -> Options {
     Options {
         bundle: None,
@@ -1374,7 +1596,16 @@ fn an_attestation_takes_the_place_of_a_bundle() {
         bundle: None,
         ..signed_options()
     };
+    let named = Options {
+        certificate_github_workflow_repository: Some("o/r".into()),
+        ..attested_options()
+    };
     for (options, says) in [
+        (
+            named,
+            "is for --asset-bundle. --asset-attestation always checks that the attestation is from \
+             the repository of the source. Drop one of them",
+        ),
         (
             alone,
             "the check of the release file's attestation also needs the signer's identity",
@@ -1401,8 +1632,13 @@ fn an_attestation_takes_the_place_of_a_bundle() {
         ..Options::default()
     };
     assert!(!flag.is_empty());
-    let both = flag.or(signed_options());
+    // The repository is for a bundle only, so it goes too.
+    let both = flag.or(Options {
+        certificate_github_workflow_repository: Some("a/b".into()),
+        ..signed_options()
+    });
     assert!(both.attestation && both.bundle.is_none());
+    assert_eq!(both.certificate_github_workflow_repository, None);
     let flag = Options {
         bundle: Some("b".into()),
         ..Options::default()

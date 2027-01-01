@@ -63,16 +63,7 @@ pub fn parse_release_spec(spec: &str) -> std::result::Result<ReleaseSpec, String
     }
     // The first `@`: a repository name holds none, and a tag can (`pkg@1.2.3`).
     let (path, tag) = spec.split_once('@').unwrap_or((spec, ""));
-    let name = |s: &str, more: &str| {
-        !s.is_empty()
-            && !matches!(s, "." | "..")
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
-    };
-    let Some((owner, repo)) = path
-        .split_once('/')
-        .filter(|(owner, repo)| name(owner, "-_") && name(repo, "-_."))
-    else {
+    let Some((owner, repo)) = repository_parts(path) else {
         return bad(&format!("does not name a repository. {EXAMPLE}"));
     };
     if tag.is_empty() {
@@ -90,6 +81,18 @@ pub fn parse_release_spec(spec: &str) -> std::result::Result<ReleaseSpec, String
         repo: repo.to_string(),
         tag: tag.to_string(),
     })
+}
+
+// The owner and the name in `<owner>/<repo>`.
+fn repository_parts(path: &str) -> Option<(&str, &str)> {
+    let name = |s: &str, more: &str| {
+        !s.is_empty()
+            && !matches!(s, "." | "..")
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+    };
+    path.split_once('/')
+        .filter(|(owner, repo)| name(owner, "-_") && name(repo, "-_."))
 }
 
 // The rules of `git check-ref-format` for text that is printable ASCII already. No release can
@@ -131,6 +134,7 @@ pub struct Options {
     pub certificate_identity: Option<String>,
     pub certificate_identity_regexp: Option<String>,
     pub certificate_oidc_issuer: Option<String>,
+    pub certificate_github_workflow_repository: Option<String>,
     pub bundle: Option<String>,
     pub attestation: bool,
 }
@@ -152,6 +156,10 @@ impl Options {
             base.bundle = None;
             base.attestation = false;
         }
+        // It is for a bundle only, and no flag can clear the key.
+        if self.attestation {
+            base.certificate_github_workflow_repository = None;
+        }
         // A file that is no archive has no member, and no flag can clear the key.
         if self.asset.as_deref().is_some_and(|a| !is_archive(a)) {
             base.member = None;
@@ -167,6 +175,9 @@ impl Options {
             certificate_oidc_issuer: self
                 .certificate_oidc_issuer
                 .or(base.certificate_oidc_issuer),
+            certificate_github_workflow_repository: self
+                .certificate_github_workflow_repository
+                .or(base.certificate_github_workflow_repository),
             bundle: self.bundle.or(base.bundle),
             attestation: self.attestation || base.attestation,
         }
@@ -432,7 +443,7 @@ struct Server {
     unpacked_max: u64,
     /// How long all requests together may take.
     limit: Duration,
-    /// How long cosign may check the attestations, all together.
+    /// How long cosign may check the attestations, all together, or a signature in one run.
     check_limit: Duration,
 }
 
@@ -491,7 +502,7 @@ fn fetch_from(
         }
         crate::supplychain::check_cosign_to_verify_a_file()?;
     }
-    let (token, warnings) = token(var)?;
+    let (token, mut warnings) = token(var)?;
     let client = client()?;
     // It has no name, so it is gone however this process ends. The copy for cosign has one, see
     // `signature::Check::run`.
@@ -538,8 +549,9 @@ fn fetch_from(
     let signer = match &request.signature {
         Some(check) => {
             let proof = proof.context("the proof of the signer was not downloaded")?;
-            let verified_by = proof.check(server, check, asset, &digest, &mut file)?;
+            let (verified_by, warning) = proof.check(server, check, asset, &digest, &mut file)?;
             verified.push(verified_by.to_string());
+            warnings.extend(warning);
             Some(check.signer.clone())
         }
         None => None,
@@ -657,14 +669,19 @@ fn client() -> Result<reqwest::Client> {
 
 // What shows who signed the file, before cosign checked it.
 enum Proof {
-    /// The release's signature bundle: its name and its content.
-    Bundle(String, Vec<u8>),
+    /// The release's signature bundle.
+    Bundle {
+        name: String,
+        json: Vec<u8>,
+        /// The repository of the release, as GitHub writes it.
+        repository: String,
+    },
     Attestations(attestation::Attestations),
 }
 
 impl Proof {
     // Have cosign check it for the release file `asset`, with its content and its SHA-256. The result is
-    // the report's name for the check.
+    // the report's name for the check, and a warning.
     fn check(
         &self,
         server: &Server,
@@ -672,15 +689,20 @@ impl Proof {
         asset: &str,
         digest: &str,
         file: &mut File,
-    ) -> Result<&'static str> {
+    ) -> Result<(&'static str, Option<String>)> {
+        let limit = server.check_limit;
         match self {
-            Self::Bundle(name, bundle) => {
-                check.run(asset, file, name, bundle)?;
-                Ok("cosign-identity")
+            Self::Bundle {
+                name,
+                json,
+                repository,
+            } => {
+                let warning = check.run(asset, file, name, json, repository, limit)?;
+                Ok(("cosign-identity", warning))
             }
             Self::Attestations(found) => {
-                check.run_attestations(asset, digest, found, server.check_limit)?;
-                Ok("github-attestation")
+                check.run_attestations(asset, digest, found, limit)?;
+                Ok(("github-attestation", None))
             }
         }
     }
@@ -733,7 +755,13 @@ async fn download(
             let mut body = Vec::new();
             save(response, &mut body, server.bundle_max, &what).await?;
             require_file_signature(&body).with_context(|| format!("reading {what}"))?;
-            Some(Proof::Bundle(name.clone(), body))
+            // This check has no error for a description without the name, as before 2.11.
+            let repository = release.repository(spec);
+            Some(Proof::Bundle {
+                name: name.clone(),
+                json: body,
+                repository: repository.unwrap_or_else(|_| format!("{}/{}", spec.owner, spec.repo)),
+            })
         }
         Some(By::Attestation) => {
             let found = attestation::find(server, client, request, &release, token).await?;

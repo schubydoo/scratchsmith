@@ -233,6 +233,7 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
         certificate_identity: fetch.asset_certificate_identity,
         certificate_identity_regexp: fetch.asset_certificate_identity_regexp,
         certificate_oidc_issuer: fetch.asset_certificate_oidc_issuer,
+        certificate_github_workflow_repository: fetch.asset_certificate_github_workflow_repository,
         bundle: fetch.asset_bundle,
         attestation: fetch.asset_attestation,
     };
@@ -573,6 +574,11 @@ pub struct PackArgs {
     /// `https://token.actions.githubusercontent.com`.
     #[arg(long, value_name = "URL")]
     pub asset_certificate_oidc_issuer: Option<String>,
+    /// With --asset-bundle: the GitHub repository whose workflow run must have made the signature, in
+    /// the upper and lower case of GitHub. The identity of a reusable workflow is the same for each
+    /// repository that calls it. 3.0 will check the repository of the source by default.
+    #[arg(long, value_name = "OWNER/REPO")]
+    pub asset_certificate_github_workflow_repository: Option<String>,
     /// The file of the same release that holds the signature of the --asset file, by its exact
     /// name: a Sigstore bundle, as `cosign sign-blob --bundle` writes it.
     #[arg(long, value_name = "NAME")]
@@ -1069,6 +1075,9 @@ fn resolve_target(
                 certificate_identity: args.asset_certificate_identity.take(),
                 certificate_identity_regexp: args.asset_certificate_identity_regexp.take(),
                 certificate_oidc_issuer: args.asset_certificate_oidc_issuer.take(),
+                certificate_github_workflow_repository: args
+                    .asset_certificate_github_workflow_repository
+                    .take(),
                 bundle: args.asset_bundle.take(),
                 attestation: args.asset_attestation,
             },

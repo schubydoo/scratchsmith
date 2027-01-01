@@ -26,6 +26,12 @@
             "null"
           ]
         },
+        "asset-certificate-github-workflow-repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "asset-certificate-identity": {
           "type": [
             "string",
