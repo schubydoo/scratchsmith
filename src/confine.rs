@@ -1,8 +1,8 @@
 //! Landlock confinement of a child process: which files it can read, which it can write, and no
 //! connection out over plain TCP. Some later Landlock versions stop more: device ioctls,
-//! signals and Unix sockets to other processes, and UDP (`RIGHTS`). No version has a rule for
-//! `listen` or Multipath TCP, and a kernel without "landlock: Fix TCP Fast Open connection bypass"
-//! lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
+//! signals and Unix sockets to other processes, UDP, and namespaces (`RIGHTS`). No version has a
+//! rule for `listen` or Multipath TCP, and a kernel without "landlock: Fix TCP Fast Open connection
+//! bypass" lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
 //! people's modules, and for `pack --packages-confine`, whose package tools read the database of a
 //! `--sysroot` root (`packages::tool`). `libc` has the numbers of these system calls but no wrappers
 //! for them.
@@ -43,6 +43,7 @@ const NET_BIND_UDP: u64 = 1 << 2;
 const NET_CONNECT_SEND_UDP: u64 = 1 << 3;
 const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
 const SCOPE_SIGNAL: u64 = 1 << 1;
+const PERMISSION_NAMESPACE_USE: u64 = 1 << 0;
 
 const READ: u64 = FS_READ_FILE | FS_READ_DIR;
 const WRITE: u64 = READ
@@ -66,45 +67,57 @@ const NEEDED_VERSION: u32 = 4;
 
 // Each Landlock version whose rights this uses, and what it adds to those before it. No rule grants
 // what the later ones add, except device ioctls on an allowed device. The versions in between add
-// no right, only flags for logs and threads. Version 12 (Linux 7.4) can also refuse capabilities and
-// namespaces, which is not used: a build as root can need its capabilities.
-const RIGHTS: [(u32, RulesetAttr); 5] = [
+// no right, only flags for logs, threads and new privileges. Version 12 can also refuse capabilities,
+// which is not used: a build as root can need them.
+const RIGHTS: [(u32, RulesetAttr); 6] = [
     (
         NEEDED_VERSION,
-        RulesetAttr::new(HANDLED, NET_BIND_TCP | NET_CONNECT_TCP, 0),
+        RulesetAttr::new(HANDLED, NET_BIND_TCP | NET_CONNECT_TCP, 0, 0),
     ),
     // Linux 6.10. A device opened with the access mode 3 needs no right to read or write it, and
     // takes ioctls.
-    (5, RulesetAttr::new(FS_IOCTL_DEV, 0, 0)),
+    (5, RulesetAttr::new(FS_IOCTL_DEV, 0, 0, 0)),
     // Linux 6.12.
     (
         6,
-        RulesetAttr::new(0, 0, SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL),
+        RulesetAttr::new(0, 0, SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL, 0),
     ),
     // Linux 7.1. Like the scopes, it leaves out a socket that the confined processes made.
-    (9, RulesetAttr::new(FS_RESOLVE_UNIX, 0, 0)),
+    (9, RulesetAttr::new(FS_RESOLVE_UNIX, 0, 0, 0)),
     // Linux 7.2.
     (
         10,
-        RulesetAttr::new(0, NET_BIND_UDP | NET_CONNECT_SEND_UDP, 0),
+        RulesetAttr::new(0, NET_BIND_UDP | NET_CONNECT_SEND_UDP, 0, 0),
     ),
+    // Linux 7.4. Also refuses to join a namespace, and holds for root too.
+    (12, RulesetAttr::new(0, 0, 0, PERMISSION_NAMESPACE_USE)),
 ];
 
-// A kernel before version 6 does not know `scoped`, and takes the longer struct if that is 0.
+// An older kernel does not know the last fields, and takes the longer struct if they are 0.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RulesetAttr {
     handled_access_fs: u64,
     handled_access_net: u64,
     scoped: u64,
+    // quiet_access_fs, quiet_access_net and quiet_scoped: what not to log.
+    quiet: [u64; 3],
+    handled_permissions: u64,
 }
 
 impl RulesetAttr {
-    const fn new(handled_access_fs: u64, handled_access_net: u64, scoped: u64) -> Self {
+    const fn new(
+        handled_access_fs: u64,
+        handled_access_net: u64,
+        scoped: u64,
+        handled_permissions: u64,
+    ) -> Self {
         Self {
             handled_access_fs,
             handled_access_net,
             scoped,
+            quiet: [0; 3],
+            handled_permissions,
         }
     }
 }
@@ -187,12 +200,14 @@ pub(crate) fn check() -> Result<u32> {
 fn rights(kernel: u32) -> (u32, RulesetAttr) {
     let known = RIGHTS.into_iter().filter(|(version, _)| *version <= kernel);
     known.fold(
-        (0, RulesetAttr::new(0, 0, 0)),
+        (0, RulesetAttr::new(0, 0, 0, 0)),
         |(_, all), (version, new)| {
             let all = RulesetAttr {
                 handled_access_fs: all.handled_access_fs | new.handled_access_fs,
                 handled_access_net: all.handled_access_net | new.handled_access_net,
                 scoped: all.scoped | new.scoped,
+                quiet: [0; 3],
+                handled_permissions: all.handled_permissions | new.handled_permissions,
             };
             (version, all)
         },
@@ -371,7 +386,7 @@ fn checked(returned: libc::c_long) -> std::io::Result<libc::c_long> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::test_support::required;
+    use crate::test_support::{required, skip_required};
     use std::io::Write as _;
 
     #[test]
@@ -390,17 +405,21 @@ mod tests {
     // that it does not know.
     #[test]
     fn each_kernel_gets_the_rights_that_it_knows() {
+        assert_eq!(size_of::<RulesetAttr>(), 56);
+        assert_eq!(std::mem::offset_of!(RulesetAttr, handled_permissions), 48);
         let (fs, tcp) = (0x7ffe, 0b11);
-        for (kernel, used, fs, net, scoped) in [
-            (4, 4, fs, tcp, 0),
-            (5, 5, fs | 1 << 15, tcp, 0),
-            (6, 6, fs | 1 << 15, tcp, 0b11),
-            (8, 6, fs | 1 << 15, tcp, 0b11),
-            (9, 9, fs | 0b11 << 15, tcp, 0b11),
-            (10, 10, fs | 0b11 << 15, 0b1111, 0b11),
-            (12, 10, fs | 0b11 << 15, 0b1111, 0b11),
+        for (kernel, used, fs, net, scoped, permissions) in [
+            (4, 4, fs, tcp, 0, 0),
+            (5, 5, fs | 1 << 15, tcp, 0, 0),
+            (6, 6, fs | 1 << 15, tcp, 0b11, 0),
+            (8, 6, fs | 1 << 15, tcp, 0b11, 0),
+            (9, 9, fs | 0b11 << 15, tcp, 0b11, 0),
+            (10, 10, fs | 0b11 << 15, 0b1111, 0b11, 0),
+            (11, 10, fs | 0b11 << 15, 0b1111, 0b11, 0),
+            (12, 12, fs | 0b11 << 15, 0b1111, 0b11, 1),
+            (13, 12, fs | 0b11 << 15, 0b1111, 0b11, 1),
         ] {
-            let expected = (used, RulesetAttr::new(fs, net, scoped));
+            let expected = (used, RulesetAttr::new(fs, net, scoped, permissions));
             assert_eq!(rights(kernel), expected, "{kernel}");
             assert_eq!(check_version(Ok(kernel)).unwrap(), used, "{kernel}");
         }
@@ -531,7 +550,7 @@ mod tests {
     }
 
     // The child half of `a_confined_child_reaches_only_what_no_right_stops`. Exits 0 if it could do
-    // what the variable names, and 13 if that was refused.
+    // what the variable names, 13 if that was refused, and 28 if a limit on namespaces refused it.
     #[test]
     fn what_the_environment_names() {
         use std::os::linux::net::SocketAddrExt as _;
@@ -593,11 +612,27 @@ mod tests {
                     other => other.map(drop),
                 }
             }
+            // In a child, because unshare(2) makes a user namespace only in a process with one
+            // thread.
+            "namespace" => {
+                let mut child = Command::new("/bin/true");
+                let types = value.parse().unwrap();
+                // SAFETY: the closure makes one system call, which takes an integer only.
+                unsafe {
+                    child.pre_exec(move || {
+                        checked(libc::unshare(types).into())?;
+                        Ok(())
+                    });
+                }
+                child.status().map(drop)
+            }
             _ => unreachable!("{what}"),
         };
         std::process::exit(match done.map_err(|e| (e.kind(), e)) {
             Ok(()) => 0,
             Err((ErrorKind::PermissionDenied, _)) => 13,
+            // ENOSPC, such as with user.max_user_namespaces = 0.
+            Err((ErrorKind::StorageFull, _)) if what == "namespace" => 28,
             Err((_, e)) => panic!("{what}: {e}"),
         });
     }
@@ -634,6 +669,7 @@ mod tests {
             (format!("path-datagram {datagram}"), 9),
             (format!("udp-connect {udp_port}"), 10),
             ("udp-bind 0".into(), 10),
+            (format!("namespace {}", libc::CLONE_NEWUSER), 12),
             ("ioctl /dev/null".into(), u32::MAX),
             ("own-signal 60".into(), u32::MAX),
             (format!("own-abstract {name}"), u32::MAX),
@@ -648,6 +684,11 @@ mod tests {
                     confine(&mut command, &[Path::new("/")], &[], &write).unwrap();
                 }
                 let out = command.output().unwrap();
+                let limited = matches!(out.status.code(), Some(13 | 28));
+                if !confined && what.starts_with("namespace") && limited {
+                    skip_required("no unprivileged user namespace");
+                    break;
+                }
                 let refused = confined && used >= stopped_by;
                 let expected = if refused { 13 } else { 0 };
                 assert_eq!(

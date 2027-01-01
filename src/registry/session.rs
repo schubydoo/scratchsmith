@@ -1300,6 +1300,12 @@ const PULL_READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 5 } else
 fn registry_client(connect: Duration) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(connect)
+        // reqwest sets 30 seconds. Linux counts the time of a server that is up but reads nothing
+        // against that, and ends a silent connection at the first lost keepalive probe. `silence`
+        // warns instead. With no such limit, keepalive ends a lost connection after about a minute if
+        // the server had acknowledged all that was sent. Else the retries of Linux end it, after about
+        // 15 to 30 minutes.
+        .tcp_user_timeout(None)
         .redirect(reqwest::redirect::Policy::none())
 }
 
