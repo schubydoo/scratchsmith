@@ -3123,7 +3123,8 @@ fn generate_ld_cache_for(
         let mut scan = crate::ldcache::link_sonames(dest, &listed, host)?;
         let own = writes_own_cache(dest, resolution, host);
         if own {
-            // The file is no library, so the loader refuses it. Before `reorder`, which counts the entries.
+            // The file is no library for this loader, which refuses it. Before `reorder`, which counts
+            // the entries.
             scan.entries.retain(|e| e.flags != 0);
         }
         let ordered = crate::ldcache::search_order(&listed, &scan.entries, host, wishes);

@@ -3,9 +3,9 @@
 //! It scans the staged directories the way `ldconfig -r` does (glibc 2.39 `elf/ldconfig.c`
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
 //! pack makes the soname links here (`link_sonames`). With `--sysroot`, it writes the cache from that
-//! scan too (`encode`), unless a needed or `--include` library is in a `glibc-hwcaps` directory. Otherwise
-//! it keeps the cache of the host's `ldconfig`, and corrects a type that depends on the file system and an order that hides
-//! names from ld.so (`rewrite`).
+//! scan too (`encode`), unless a needed or `--include` library is in a `glibc-hwcaps` directory.
+//! Otherwise it keeps the cache of the host's `ldconfig`, and corrects a type that depends on the file
+//! system and an order that hides names from ld.so (`rewrite`).
 //! `search_order` picks the order of the directories for both.
 
 use crate::display::printable;
@@ -1458,8 +1458,9 @@ pub struct HostCache {
 
 /// For the `ld_cache` fuzz target, not a stable API: the cache steps of a pack for a loader of the
 /// host's architecture, with `machine` as that one. `own` is the cache of a pack with `--sysroot`.
-/// Without it, the host's `ldconfig` writes the cache. Here `encode` does, in the order of the scan, and it records `types` in turn as the types of the entries.
-/// `extend` can add an extension, as a newer `ldconfig` does.
+/// Without it, the host's `ldconfig` writes the cache. Here `encode` does, in the order of the scan,
+/// and it records `types` in turn as the types of the entries. `extend` can add an extension, as a
+/// newer `ldconfig` does.
 /// It always runs `rewrite` with the types, where a pack does so only for a tree with libraries of
 /// mixed types.
 ///
