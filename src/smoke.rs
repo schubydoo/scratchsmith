@@ -15,8 +15,8 @@ pub fn smoke_platform(machine: Option<Machine>) -> Option<String> {
     (arch != host_architecture()).then(|| format!("linux/{arch}"))
 }
 
-/// Whether the host's CPU runs a program for `platform` (from [`smoke_platform`]) itself, with no
-/// emulator.
+/// Whether the host's CPU surely runs a program for `platform` (from [`smoke_platform`]) itself, with
+/// no emulator. Some arm64 CPUs run `arm` too, but not all, so that one does not count.
 pub(crate) fn host_cpu_runs(platform: &str) -> bool {
     host_architecture() == "amd64" && platform == "linux/386"
 }
@@ -91,7 +91,8 @@ impl SmokeOutcome {
     /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
     /// host with no emulator registered for that arch (`binfmt_misc`). A program that started can
     /// print the phrase too, so it counts only after a non-zero exit code. nerdctl prints it in its
-    /// own warning on each foreign image, which does not count.
+    /// own warning when it finds no emulator by a name that it knows. The program can still start
+    /// then, so that line does not count.
     #[must_use]
     pub fn exec_format_failed(&self) -> bool {
         self.code.is_some_and(|code| code != 0)
