@@ -3076,11 +3076,16 @@ fn generate_ld_cache_for(
     let needed = |name: &[u8]| needs.iter().any(|(e, _)| e.soname.as_bytes() == name);
     let conf = Path::new("/etc/ld.so.conf");
     let cache = Path::new("/etc/ld.so.cache");
-    let (cached, mut warnings) = if let Some(machine) = foreign {
+    let (cached, by_level, mut warnings) = if let Some(machine) = foreign {
         // The cache written here has no mark for a CPU level.
         let by_cpu = hwcaps_order(resolution, dirs, |_| false);
         let all = by_cpu.dirs;
-        let wishes = wishes.chain(by_cpu.wishes.iter().map(|(name, dir)| (&name[..], &**dir)));
+        let wishes = wishes.chain(
+            by_cpu
+                .wishes
+                .iter()
+                .map(|(name, dir, _)| (&name[..], &**dir)),
+        );
         let mut entries = crate::ldcache::scan(dest, &all, machine)?;
         let ordered = crate::ldcache::search_order(&all, &entries, machine, wishes);
         crate::ldcache::reorder(&mut entries, &ordered, machine);
@@ -3089,7 +3094,7 @@ fn generate_ld_cache_for(
         write_into(dest, conf, &lines(&listed))?;
         write_into(dest, cache, &crate::ldcache::encode(&entries)?)?;
         let warnings = hwcaps_warning(&by_cpu.alone).into_iter().collect();
-        (ordered, warnings)
+        (ordered, by_cpu.wishes, warnings)
     } else {
         let (listed, mut left_out) = listable(dirs);
         let by_cpu = hwcaps_order(resolution, listed.into_iter().collect(), |n| !needed(n));
@@ -3099,7 +3104,12 @@ fn generate_ld_cache_for(
         left_out.sort();
         left_out.dedup();
         let mut warnings = left_out_warnings(&left_out, conf);
-        let wishes = wishes.chain(by_cpu.wishes.iter().map(|(name, dir)| (&name[..], &**dir)));
+        let wishes = wishes.chain(
+            by_cpu
+                .wishes
+                .iter()
+                .map(|(name, dir, _)| (&name[..], &**dir)),
+        );
         warnings.extend(hwcaps_warning(&by_cpu.alone));
         refuse_climbing_sonames(dest)?;
         let host = crate::resolver::host_machine();
@@ -3118,7 +3128,7 @@ fn generate_ld_cache_for(
         } else {
             run_ldconfig(dest, &[], LDCONFIG_LIMIT)?;
         }
-        (ordered, warnings)
+        (ordered, by_cpu.wishes, warnings)
     };
 
     let cache = staged_path(dest, cache, false)?;
@@ -3134,6 +3144,15 @@ fn generate_ld_cache_for(
         let one_file = |a: &[u8], b: &[u8]| real(a).is_some_and(|a| Some(a) == real(b));
         let missed = crate::ldcache::missed(&body, machine, one_file);
         warnings.extend(missed_warnings(&missed));
+        let taken = crate::ldcache::unmarked(&body, machine);
+        let hidden = by_level.iter().filter(|(name, _, copy)| {
+            let path = taken.get(name.as_bytes());
+            path.is_some_and(|path| Path::new(OsStr::from_bytes(path)).parent() == Some(copy))
+        });
+        let hidden: BTreeSet<_> = hidden
+            .map(|(name, ..)| crate::display::quoted(name))
+            .collect();
+        warnings.extend(hidden_warning(&Vec::from_iter(hidden)));
     }
     crate::verbose::line(|| {
         let shown: Vec<_> = cached.iter().map(|d| d.display().to_string()).collect();
@@ -3145,16 +3164,25 @@ fn generate_ld_cache_for(
 // What `hwcaps_order` finds.
 struct HwcapsOrder {
     dirs: Vec<PathBuf>,
-    // The name of each level copy that has a baseline, and the first directory with one.
-    wishes: Vec<(String, PathBuf)>,
-    // The level copies with no baseline in `dirs`.
+    // Each name of a level copy that a baseline has too, the first directory with one, and that of the
+    // copy. A name that is not UTF-8 is skipped.
+    wishes: Vec<(String, PathBuf, PathBuf)>,
+    // The level copies with no baseline among the libraries.
     alone: Vec<PathBuf>,
+}
+
+// A library for a CPU level.
+struct LevelCopy<'a> {
+    // The names that the cache holds for it, in its own directory.
+    names: Vec<&'a [u8]>,
+    // Its path in the level directory.
+    at: PathBuf,
 }
 
 // `dirs`, sorted, but a directory goes last if it holds a copy for a CPU level (`level_copy`) and
 // sorts before the baseline of it: a CPU without the level would get the copy.
 //
-// If each such copy in the directory has a baseline and `by_level` takes its name, the directory that
+// If each name of such copies in the directory has a baseline and `by_level` takes it, the directory that
 // holds `glibc-hwcaps` goes before it. The ldconfig of glibc 2.33 and later then marks the copies with
 // their level, and a loader as new takes them on a CPU that has it. A copy with no baseline is no
 // reason to list that directory, as an older loader does not find a marked copy. If the directory is
@@ -3164,15 +3192,16 @@ fn hwcaps_order(
     mut dirs: BTreeSet<PathBuf>,
     by_level: impl Fn(&[u8]) -> bool,
 ) -> HwcapsOrder {
-    let mut opened: BTreeMap<&Path, Vec<PathBuf>> = BTreeMap::new();
+    // For each library, the paths that lead to it, and those at which the image gets a link.
+    let mut opened: BTreeMap<&Path, (Vec<PathBuf>, Vec<PathBuf>)> = BTreeMap::new();
     for (edge, at, real) in resolution.opened_paths() {
-        let at = edge.searched.clone().unwrap_or(at);
-        opened.entry(real).or_default().push(at);
+        let (paths, links) = opened.entry(real).or_default();
+        paths.push(edge.searched.clone().unwrap_or_else(|| at.clone()));
+        links.push(at);
     }
-    // The first directory with each baseline, and the names and level paths of the copies in each
-    // directory.
+    // The first directory with each baseline, and the copies in each directory.
     let mut baselines: BTreeMap<&[u8], PathBuf> = BTreeMap::new();
-    let mut levels: BTreeMap<PathBuf, Vec<(&[u8], PathBuf)>> = BTreeMap::new();
+    let mut levels: BTreeMap<PathBuf, Vec<LevelCopy>> = BTreeMap::new();
     for lib in &resolution.libs {
         let at = resolution.image_path(&lib.path);
         let Some(dir) = at.parent().filter(|dir| dirs.contains(*dir)) else {
@@ -3180,13 +3209,24 @@ fn hwcaps_order(
         };
         let object = resolution.objects.get(&lib.path);
         let soname = object.and_then(|object| object.info.soname.as_deref());
-        let file_name = lib.path.file_name().unwrap_or_default();
-        let name = soname.map_or(file_name.as_bytes(), str::as_bytes);
-        let paths = opened.get(&*lib.path).map_or(&[][..], Vec::as_slice);
+        let soname = soname.map(str::as_bytes);
+        let (paths, links) = opened
+            .get(&*lib.path)
+            .map_or((&[][..], &[][..]), |(paths, links)| (paths, links));
+        // ldconfig can cache a link beside the library under its own name.
+        let links = links
+            .iter()
+            .filter(|at| at.parent() == lib.path.parent() && **at != lib.path)
+            .filter_map(|at| crate::ldcache::cached_name(file_name(at), soname, true));
+        let mut names: Vec<_> = links.collect();
+        names.push(soname.unwrap_or(file_name(&lib.path)));
         if let Some(copy) = level_copy(resolution, &lib.path, paths) {
+            let at = resolution.image_path(copy);
             let copies = levels.entry(dir.to_path_buf()).or_default();
-            copies.push((name, resolution.image_path(copy)));
-        } else {
+            copies.push(LevelCopy { names, at });
+            continue;
+        }
+        for name in names {
             let first = baselines.entry(name).or_insert_with(|| dir.to_path_buf());
             if dir < first.as_path() {
                 *first = dir.to_path_buf();
@@ -3196,26 +3236,27 @@ fn hwcaps_order(
     let (mut unmarked, mut marked) = (Vec::new(), Vec::new());
     let (mut wishes, mut alone) = (Vec::new(), Vec::new());
     for (dir, copies) in levels {
-        let baseline = |name: &[u8]| baselines.get(name);
-        if copies.iter().any(|(name, _)| baseline(name) > Some(&dir)) {
+        let names = || copies.iter().flat_map(|copy| &copy.names);
+        if names().any(|name| baselines.get(name) > Some(&dir)) {
             dirs.remove(&dir);
-            let marks = |(name, _): &(&[u8], _)| baseline(name).is_some() && by_level(name);
-            if copies.iter().all(marks) {
-                let holders = copies
-                    .iter()
-                    .filter_map(|(_, copy)| copy.ancestors().nth(3));
-                marked.extend(holders.map(Path::to_path_buf).chain([dir]));
+            if names().all(|name| baselines.contains_key(name) && by_level(name)) {
+                let holders = copies.iter().filter_map(|copy| copy.at.ancestors().nth(3));
+                marked.extend(holders.map(Path::to_path_buf).chain([dir.clone()]));
             } else {
-                unmarked.push(dir);
+                unmarked.push(dir.clone());
             }
         }
-        for (name, copy) in copies {
-            match (baseline(name), std::str::from_utf8(name)) {
-                (Some(first), Ok(name)) => wishes.push((name.to_owned(), first.clone())),
-                (Some(_), Err(_)) => {}
-                (None, _) => alone.push(copy),
+        for name in names() {
+            if let (Some(first), Ok(name)) = (baselines.get(name), std::str::from_utf8(name)) {
+                wishes.push((name.to_owned(), first.clone(), dir.clone()));
             }
         }
+        // A program can also ask for the name of a link in the level directory.
+        let is_alone = |copy: &LevelCopy| {
+            let mut names = copy.names.iter().copied().chain([file_name(&copy.at)]);
+            !names.any(|name| baselines.contains_key(name))
+        };
+        alone.extend(copies.into_iter().filter(is_alone).map(|copy| copy.at));
     }
     let mut order = Vec::from_iter(dirs);
     for dir in unmarked.into_iter().chain(marked) {
@@ -3265,6 +3306,22 @@ fn hwcaps_warning(alone: &[PathBuf]) -> Option<String> {
             shown_list(&shown.collect::<Vec<_>>())
         )
     })
+}
+
+fn hidden_warning(hidden: &[String]) -> Option<String> {
+    (!hidden.is_empty()).then(|| {
+        format!(
+            "the image's loader cache leads to a copy for some CPUs, from a `glibc-hwcaps` directory, \
+             and not to the baseline copy, for these library names: {}. On a CPU without the level of \
+             that directory, a program that opens the library can crash. Leave the copy out, unless each \
+             CPU that runs the image has the level",
+            shown_list(hidden)
+        )
+    })
+}
+
+fn file_name(path: &Path) -> &[u8] {
+    path.file_name().unwrap_or_default().as_bytes()
 }
 
 // At most ten of `names`, and how many more there are.

@@ -1391,6 +1391,22 @@ pub fn missed(
     missed
 }
 
+/// The path of the first entry of each name in `cache` that has no CPU level, for a loader of
+/// `machine`: what a CPU without any level gets. A file that is no cache has none.
+pub(crate) fn unmarked(cache: &[u8], machine: u16) -> HashMap<Vec<u8>, Vec<u8>> {
+    // The new format can follow an old one, as in `index`.
+    let start = cache.windows(MAGIC.len()).position(|at| at == MAGIC);
+    let cache = &cache[start.unwrap_or(cache.len())..];
+    let mut paths = HashMap::new();
+    for (at, e) in parse(cache).unwrap_or_default().into_iter().enumerate() {
+        let row = HEADER + at * ENTRY;
+        if e.fits(machine) && cache[row + 16..row + ENTRY] == [0; 8] {
+            paths.entry(e.soname).or_insert(e.path);
+        }
+    }
+    paths
+}
+
 /// Whether the loader reads a number in `name` as another one, because it does not fit a C `int`.
 pub(crate) fn has_long_number(name: &[u8]) -> bool {
     number_wraps(name)

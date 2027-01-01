@@ -262,12 +262,13 @@ only. With no such `libc.so.6`, the old value is the only one.
   two copies of a library, the cache leads each program that takes the library from it to the copy that
   Scratchsmith found, if one order of the directories can do that for each program. If none can,
   `pack` warns.
-  The image can hold a library from a `glibc-hwcaps/<level>` directory and its baseline copy from another
-  directory. Unless a program needs the first one from the cache, a CPU without the level then gets the
-  baseline from the cache, and a CPU with the level can get either copy. If the cache leads to no
-  baseline of such a library, `pack` warns: a program that opens the library can crash on a CPU without
-  the level, or not find it. An `--add-file` or `--add-binary` file does not count as the baseline, but a
-  library that an added program needs does.
+  The image can hold a library from a `glibc-hwcaps/<level>` directory and, in another directory, its
+  baseline copy, from `--include` or because a program needs it. If one order of the directories allows
+  it, a CPU without the level then gets the baseline from the cache. If the cache leads to the other copy,
+  for example because a program needs another library from the same directory, `pack` warns. A CPU with the
+  level can get either copy. `pack` also warns if the cache leads to no baseline of such a library: a
+  program that opens the library can crash on a CPU without the level, or not find it. An `--add-file` or
+  `--add-binary` file itself does not count as the baseline, but a library that an added program needs does.
   For a binary of the host's architecture, on an x86_64 or arm64 host, a soname that a 32-bit and a
   64-bit library share gets the type of the file that its link leads to. On any other host, its type
   is the one that `ldconfig` records, which can depend on the order of the files in the directory.

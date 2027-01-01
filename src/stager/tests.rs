@@ -3849,6 +3849,7 @@ fn the_cache_leads_to_the_copy_that_the_resolver_picked() {
 // TASK-1198. A `glibc-hwcaps` copy goes after a baseline of its soname in another directory, for the
 // host's ldconfig and for the writer here. Only ldconfig marks levels, so only its list gets `/a`.
 #[test]
+#[allow(clippy::too_many_lines)] // one table
 fn a_hwcaps_copy_does_not_hide_its_baseline() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
@@ -3935,6 +3936,22 @@ fn a_hwcaps_copy_does_not_hide_its_baseline() {
         let holder = if machine == host { "/e " } else { "" };
         let want = format!("/b /aa /c/glibc-hwcaps/x /lib {holder}");
         assert_eq!(linked, quiet(&want), "{machine}");
+        // A program needs another copy of that directory, so no order serves both names.
+        let hidden = |(_, _, warnings): (String, String, Vec<String>), names: &str| {
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            let want = format!("not to the baseline copy, for these library names: {names}. ");
+            assert!(warnings[0].contains(&want), "{warnings:?}");
+        };
+        let libs = [copy, alone, baseline, sibling];
+        let needed = staged(&libs, &[("libg.so", alone)]);
+        hidden(needed, r#""libf.so", "libg.so""#);
+        // Two linked copies, each beside the baseline of the other one.
+        let libs = ["/aa/libf.so", "/aa/libg.so", "/bb/libf.so", "/bb/libg.so"];
+        let links = [
+            ("/e/glibc-hwcaps/x/libf.so", libs[0]),
+            ("/e/glibc-hwcaps/x/libg.so", libs[3]),
+        ];
+        hidden(staged(&libs, &links), r#""libg.so""#);
         // A copy with no baseline does not get its holder listed, and a warning names only that copy.
         let (conf, first, warnings) = staged(&[copy, alone, baseline], &[]);
         assert_eq!((&conf[..], &first[..]), (unmarked, baseline), "{machine}");

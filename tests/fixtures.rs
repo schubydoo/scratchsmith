@@ -3244,6 +3244,7 @@ fn an_added_musl_library_gets_what_each_program_leads_it_to() {
 // copy with no baseline still loads. The holder of `glibc-hwcaps` is listed for `ldconfig` to mark the
 // copies.
 #[test]
+#[allow(clippy::too_many_lines)] // one table
 fn the_loader_takes_the_baseline_and_not_a_hwcaps_copy_of_another_level() {
     if !cc_available() {
         return skip_required("no C compiler");
@@ -3329,6 +3330,24 @@ fn the_loader_takes_the_baseline_and_not_a_hwcaps_copy_of_another_level() {
     assert_eq!(pack(&[&linked], "e"), alone);
     assert_eq!(pack(&[&linked_dir, &baseline], "h"), first);
     assert_eq!(pack(&[&linked_dir], "h"), alone);
+    // Without a soname, the cache holds the name of each file and link.
+    for sub in ["n/glibc-hwcaps/none", "o", "p/glibc-hwcaps/none"] {
+        std::fs::create_dir_all(at(sub)).unwrap();
+    }
+    for (lib, value) in [
+        ("n/glibc-hwcaps/none/libv.so.1.2", 3),
+        ("aa/libv-none.so", 3),
+        ("o/libv.so.1.0", 4),
+    ] {
+        let value = format!("-DVALUE={value}");
+        cc(&["-shared", "-fPIC", &value, "-o", &at(lib), &at("lib.c")]);
+    }
+    let versioned = link("libv.so.1.2", "n/glibc-hwcaps/none/libv.so");
+    let other_name = link("../../../aa/libv-none.so", "p/glibc-hwcaps/none/libv.so");
+    let no_soname = link("libv.so.1.0", "o/libv.so");
+    let unmarked = (Some(4), false, false);
+    assert_eq!(pack(&[&versioned, &no_soname], "n"), unmarked);
+    assert_eq!(pack(&[&other_name, &no_soname], "p"), unmarked);
     // A link to the baseline itself is no copy.
     assert_eq!(pack(&[&to_own], "k"), (Some(4), false, true));
     // The program finds a bare name through the cache, so each CPU gets the baseline.
