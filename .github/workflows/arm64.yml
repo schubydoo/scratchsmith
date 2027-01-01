@@ -95,7 +95,7 @@ jobs:
             # By ID, as in ci.yml.
             id=$(docker images -q "$image" | head -n 1)
             arch=$(docker image inspect --format '{{.Architecture}}' "$id")
-            [ "$arch" = arm64 ] || { echo "::error::$1 is for $arch, not arm64"; return 1; }
+            [ "$arch" = arm64 ] || { echo "::error::$1 is for $arch, not arm64" >&2; return 1; }
             docker run --rm "$id" "${@:2}"
           }
           out=$(run curl.tar --version)
