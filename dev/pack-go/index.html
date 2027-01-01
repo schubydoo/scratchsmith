@@ -1167,20 +1167,25 @@ exits <code>1</code> and says how to build a Go program instead. The other ecosy
   prints a warning that says so. That warning is expected. The image still gets <code>/etc/passwd</code> and <code>/etc/group</code>.</p>
 </li>
 <li><strong>Code you trust.</strong> Every <code>pack go</code> build runs the Go tools as you on files that the authors of
-  the module and its dependencies wrote, and only <a href="#build-with-cgo"><code>--cgo --cgo-confine</code></a> limits
-  what they can read. So with cgo off too, an assembly file in a module can <code>#include</code> any text file
-  that you can read. The build log can then show parts of that file, such as the first word of a line.
-  Values that fit the assembler's syntax, such as a number or a quoted string, can also end up in
-  the program, and so in the image, with no message.</li>
+  the module and its dependencies wrote, and only <a href="#confine-the-build"><code>--cgo-confine</code></a> limits
+  what they can read. Without it, also with cgo off, an assembly file in a module can <code>#include</code> any
+  text file that you can read. The build log can then show parts of that file, such as the first word
+  of a line. Values that fit the assembler's syntax, such as a number or a quoted string, can also end
+  up in the program, and so in the image, with no message.</li>
 <li>
-<p><strong>The checksum database.</strong> Go checks each module against a public checksum database, which
+<p><strong>Confine the build.</strong> From 2.11, <code>--cgo-confine</code> also works without <code>--cgo</code>, and cgo then stays off:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>github.com/owner/repo/cmd/tool@v1.4.2<span class="w"> </span>--cgo-confine
+</code></pre></div>
+<p>The build then fails at an <code>#include</code> of a file outside
+<a href="#confine-the-build">the folders that it can read</a>. It compiles everything again, so it takes longer
+than with a warm build cache. The text report says <code>confined build, cgo off</code>. If the program needs
+cgo, add <code>--cgo</code>: some packages, such as SQLite drivers, fail only when the program runs.
+- <strong>The checksum database.</strong> Go checks each module against a public checksum database, which
   records the hash of each module version. <code>GOSUMDB</code> names that database, and the default is
-  <code>sum.golang.org</code>. Go skips the check in these cases:</p>
-<ul>
-<li><code>GOSUMDB=off</code></li>
-<li><code>GONOSUMDB</code>, a list of module path patterns, matches the module</li>
-<li><code>GONOSUMDB</code> is unset, and <code>GOPRIVATE</code>, a list of private module patterns, matches the module</li>
-</ul>
+  <code>sum.golang.org</code>. Go skips the check in these cases:
+- <code>GOSUMDB=off</code>
+- <code>GONOSUMDB</code>, a list of module path patterns, matches the module
+- <code>GONOSUMDB</code> is unset, and <code>GOPRIVATE</code>, a list of private module patterns, matches the module</p>
 <p>When the module you named was not checked, the report carries a warning, and
 <code>source.verified</code> is empty. A dependency that <code>GONOSUMDB</code> or <code>GOPRIVATE</code> matches gets a
 warning too, and leaves <code>source.verified</code> as it is, since that field is about the module you
@@ -1267,26 +1272,26 @@ program an image for static programs cannot run, and the one scratchsmith is bui
 on a glibc host the NSS modules, as for any dynamic binary.</p>
 <p>Try it on a glibc host with <code>outyet</code>, a small web server from the Go project's examples. It looks
 up <code>go.googlesource.com</code> and asks it over TLS whether a Go version is out:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b<span class="w"> </span>--cgo<span class="w"> </span>--ca-certs
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:8080:8080<span class="w"> </span>-e<span class="w"> </span><span class="nv">GODEBUG</span><span class="o">=</span><span class="nv">netdns</span><span class="o">=</span>cgo+2<span class="w"> </span>scratchsmith/outyet:packed<span class="w"> </span>-http<span class="w"> </span>:8080
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b<span class="w"> </span>--cgo<span class="w"> </span>--ca-certs
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:8080:8080<span class="w"> </span>-e<span class="w"> </span><span class="nv">GODEBUG</span><span class="o">=</span><span class="nv">netdns</span><span class="o">=</span>cgo+2<span class="w"> </span>scratchsmith/outyet:packed<span class="w"> </span>-http<span class="w"> </span>:8080
 </code></pre></div>
 <p>The pack report lists glibc and the NSS modules next to the program (here on x86_64 Debian 13
 with Go 1.24.4):</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>payload size:
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    12569476  /usr/local/bin/outyet
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>      225672  /lib64/ld-linux-x86-64.so.2
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>     1995216  /usr/lib/x86_64-linux-gnu/libc.so.6
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_files.so.2
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_dns.so.2
-<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>       59840  /usr/lib/x86_64-linux-gnu/libresolv.so.2
-<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>  total 14878876 bytes
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>payload size:
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    12569476  /usr/local/bin/outyet
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>      225672  /lib64/ld-linux-x86-64.so.2
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>     1995216  /usr/lib/x86_64-linux-gnu/libc.so.6
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_files.so.2
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_dns.so.2
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>       59840  /usr/lib/x86_64-linux-gnu/libresolv.so.2
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>  total 14878876 bytes
 </code></pre></div>
 <p>Even with cgo on, Go uses its own DNS resolver for most lookups. <code>GODEBUG=netdns=cgo</code> selects
 glibc's, and <code>+2</code> prints the choice. The container prints:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>2026/12/22 09:56:26 serving http://:8080
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>go package net: confVal.netCgo = true  netGo = false
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>go package net: GODEBUG setting forcing use of the cgo resolver
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>go package net: hostLookupOrder(go.googlesource.com) = cgo
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>2026/12/22 09:56:26 serving http://:8080
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>go package net: confVal.netCgo = true  netGo = false
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>go package net: GODEBUG setting forcing use of the cgo resolver
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>go package net: hostLookupOrder(go.googlesource.com) = cgo
 </code></pre></div>
 <p><code>http://localhost:8080</code> then answers <code>YES!</code>. Without <code>--cgo</code>, the program still answers, but
 through Go's own resolver.</p>
@@ -1302,9 +1307,10 @@ through Go's own resolver.</p>
   lint or the SBOM shows it. So use <code>--cgo</code> only for a module whose code and dependencies you
   would run as you, or run the pack in an account or container that holds no secrets. There,
   write the image with <code>--oci-archive</code> and push it from where your registry login lives. A build
-  with cgo off compiles no C code, but <a href="#fetch-and-pack-a-go-module">it is not confined either</a>.</li>
+  with cgo off compiles no C code, but <a href="#fetch-and-pack-a-go-module">it can read your files too</a>.</li>
 <li>
-<p><strong>Confine the build.</strong> With <code>--cgo-confine</code> too, the kernel's Landlock limits the build:</p>
+<p><a id="confine-the-build"></a><strong>Confine the build.</strong> With <code>--cgo-confine</code>, the kernel's Landlock
+  limits the build, with <code>--cgo</code> or (from 2.11) without it:</p>
 <ul>
 <li>It reads only <code>/usr</code>, <code>/bin</code>, <code>/lib</code>, <code>/lib64</code>, the loader's library settings in <code>/etc</code>,
   clang's settings in <code>/etc/clang</code> or a versioned folder such as <code>/etc/clang23</code>, the Go root, the
@@ -1319,8 +1325,8 @@ through Go's own resolver.</p>
 <li>It gets only a part of your environment, so no token such as <code>GITHUB_TOKEN</code>. See
   <a href="#the-environment-of-a-confined-build">the lists below</a>.</li>
 </ul>
-<p>It needs Linux 6.7 or later with Landlock on, or the pack exits <code>1</code> before the download. With
-cgo off, it exits <code>2</code>. A compiler, header or library elsewhere, as with Nix, Homebrew or
+<p>It needs Linux 6.7 or later with Landlock on, or the pack exits <code>1</code> before the download. Up to
+2.10, it exits <code>2</code> with cgo off. A compiler, header or library elsewhere, as with Nix, Homebrew or
 conda, fails the build. You can <a href="#a-compiler-outside-the-system-folders">let it read the folder</a>,
 but a wrapper can still fail for lack of
 <a href="#the-environment-of-a-confined-build">an environment variable</a>.</p>
@@ -1383,8 +1389,8 @@ that starts the compiler in a namespace, as <code>unshare</code> does. Set <code
 <p><a id="a-compiler-outside-the-system-folders"></a><strong>A compiler outside the system folders.</strong>
   <code>--cgo-confine-read DIR</code> (from 2.8, repeatable) lets the confined build also read a folder and run
   programs from it, but not write there:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nv">CC</span><span class="o">=</span>/opt/llvm/bin/clang<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>example.com/tool@v1.0.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--cgo<span class="w"> </span>--cgo-confine<span class="w"> </span>--cgo-confine-read<span class="w"> </span>/opt/llvm
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">CC</span><span class="o">=</span>/opt/llvm/bin/clang<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>example.com/tool@v1.0.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>--cgo<span class="w"> </span>--cgo-confine<span class="w"> </span>--cgo-confine-read<span class="w"> </span>/opt/llvm
 </code></pre></div>
 <p>The code that is built can copy the whole folder into the image, so name the smallest folder.
 These exit <code>2</code>: the option without <code>--cgo-confine</code>, a path that does not open as a folder, <code>/</code>,
@@ -1394,8 +1400,9 @@ a secret below home, another user's home, or a second path to your home or a hos
 below the folder.</p>
 </li>
 <li>
-<p><strong>What the confinement does not stop.</strong> The C code can still copy what the build reads, such
-  as a private module in your module cache. If code gets past the compiler flags that Go allows
+<p><strong>What the confinement does not stop.</strong> The build can still read the system's folders such as <code>/usr</code>,
+  the module cache, the Go root and each <code>--cgo-confine-read</code> folder. C code can copy a file from there into the image, such as
+  one of a private module in your module cache, and with cgo off an assembly file can <code>#include</code> it. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:</p>
 <ul>
 <li>read the environment variables that the build gets, and see that a file exists</li>
@@ -1457,10 +1464,10 @@ with another value.</p>
 </details>
 <h2 id="fetch-and-pack-a-github-release-file">Fetch and pack a GitHub release file<a class="headerlink" href="#fetch-and-pack-a-github-release-file" title="Permanent link">&para;</a></h2>
 <p><code>pack github</code> downloads one file of a GitHub release, by its exact tag, and packs it:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.80.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.80.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.80.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span>--sha256<span class="w"> </span>e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.80.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.80.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.80.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">  </span>--sha256<span class="w"> </span>e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b
 </code></pre></div>
 <ul>
 <li><code>--asset</code> is the exact file name: the program itself, or a <code>.tar.gz</code> or <code>.tgz</code> archive.</li>
@@ -1492,33 +1499,33 @@ connection within 30 seconds, or then sends nothing for 60 seconds.</p>
 <p>The <a href="../configuration/"><code>[fetch]</code> table</a> can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a <a href="../configuration/#profiles">profile</a>. A profile's
 <code>[fetch]</code> table replaces the base one whole, so each has every key:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="k">[profile.amd64.fetch]</span>
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
-<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64.tar.gz"</span>
-<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64/bin/gh"</span>
-<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"</span>
-<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>
-<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="k">[profile.arm64.fetch]</span>
-<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
-<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
-<a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64.tar.gz"</span>
-<a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64/bin/gh"</span>
-<a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="k">[profile.amd64.fetch]</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64.tar.gz"</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64/bin/gh"</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="k">[profile.arm64.fetch]</span>
+<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
+<a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
+<a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64.tar.gz"</span>
+<a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64/bin/gh"</span>
+<a id="__codelineno-9-13" name="__codelineno-9-13" href="#__codelineno-9-13"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"</span>
 </code></pre></div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
 </code></pre></div>
 <p>A flag replaces its key in the table, and either flag for the signer's identity replaces both of its
 keys. <code>--asset</code> with a file that is no archive also drops the table's <code>asset-member</code>.</p>
 <h3 id="check-who-signed-the-file">Check who signed the file<a class="headerlink" href="#check-who-signed-the-file" title="Permanent link">&para;</a></h3>
 <p>From 2.8, <code>pack github</code> can also check who signed the release file, if the release has a signature for
 that same file. You need <a href="https://github.com/sigstore/cosign">cosign</a> 2.6 or later:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>sigstore/gitsign@v0.18.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>--asset<span class="w"> </span>gitsign_0.18.0_linux_amd64<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span>--sha256<span class="w"> </span>2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">  </span>--asset-bundle<span class="w"> </span>gitsign_0.18.0_linux_amd64.bundle<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span>--asset-certificate-identity<span class="w"> </span>https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span>--asset-certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>sigstore/gitsign@v0.18.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span>--asset<span class="w"> </span>gitsign_0.18.0_linux_amd64<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span>--sha256<span class="w"> </span>2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="w">  </span>--asset-bundle<span class="w"> </span>gitsign_0.18.0_linux_amd64.bundle<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="w">  </span>--asset-certificate-identity<span class="w"> </span>https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="w">  </span>--asset-certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 <ul>
 <li><code>--asset-certificate-identity</code> is the exact signer: an email, or the URL of a workflow. For a pattern,
