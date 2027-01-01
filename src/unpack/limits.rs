@@ -7,8 +7,9 @@ use std::fmt::Write as _;
 // The most all of an image's layers may hold together once decompressed, so a tiny hostile archive
 // with a highly compressible layer cannot fill the disk (a "decompression bomb"). One layer may take
 // all of it. A manifest can list one small gzip bomb many times, and each listing inflates again and
-// is written to the target. Only the layer being applied is spooled, so an archive file takes at most
-// twice this on disk, and a piped one MAX_PIPE_BYTES more.
+// is written to the target. Only the layer being applied is spooled, so an archive file takes about
+// twice this on disk, and a piped one MAX_PIPE_BYTES more. This counts bytes and not disk blocks, so
+// many small files take more.
 //
 // Small for the fuzz targets, whose inputs must not fill the disk of the runner. The real value comes
 // last, because scripts/check_doc_lists.py compares the last one with the docs.
@@ -18,7 +19,8 @@ pub(crate) const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 // The most one archive entry may hold: a layer of MAX_TOTAL_BYTES, and room for what gzip can add to
-// it (stored deflate blocks add 5 bytes per 64 KiB).
+// it (stored deflate blocks add 5 bytes per 64 KiB). The stored size counts against the total too, so a
+// blob that needs this room is refused later, with the error about the total.
 pub(crate) const MAX_ENTRY_BYTES: u64 = MAX_TOTAL_BYTES + 16 * 1024 * 1024;
 
 // The most index.json, manifest.json, or an index, manifest or config blob may hold, as `unpack`

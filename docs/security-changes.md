@@ -1136,8 +1136,9 @@ A realm is the token server that a registry names for logins.
     - a tar name or header over 1 MiB, in the archive or in a layer
 - **Also hits:** a valid image with a larger layer, and a larger archive from a pipe. Since 2.11.0, a
   crafted archive can take [more disk space](inspect.md#temporary-files-and-the-disk-space-that-unpack-needs)
-  for a short time: about 32 GiB, or 48 GiB from a pipe. Up to 2.10.0, it was about 18 and 34 GiB. No
-  working image needs a name or header over 1 MiB.
+  for a short time: about 32 GiB, or 48 GiB from a pipe. Up to 2.10.0, it was about 18 and 34 GiB. In
+  each version, many small files take more than that. No working image needs a name or header over
+  1 MiB.
 - **What to do:** write an archive over 16 GiB to a file, whose only total limit is its own size. There
   is no way around the limit for one blob, and gzip does not help.
 

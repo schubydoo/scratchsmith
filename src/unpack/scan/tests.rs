@@ -1943,7 +1943,8 @@ fn the_records_of_a_layer_are_bounded_in_all() {
     }
 }
 
-// TASK-930: 2.10.0 took a layer of up to 2050 MiB, so no such layer may reach the limit.
+// TASK-930: 2.10.0 took a layer of up to 2050 MiB, and a record takes at least 512 bytes of it (the test
+// above), so no such layer may reach the limit.
 #[test]
 fn a_layer_that_an_older_version_took_has_room_for_its_records() {
     assert_eq!(MAX_LAYER_RECORDS, (2050 << 20) / 512);
