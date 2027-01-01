@@ -34,8 +34,8 @@
 //! files, links and folders is the same in the image with tini, which has no more than `/tini` if `pack`
 //! says that it did not add tini's libraries.
 //!
-//! A file can have another byte order than the others, or a `PT_INTERP` that the kernel refuses. A case can
-//! be of 32-bit ARM, with a static program and a float type for each file. `pack` prints its warnings about
+//! A file can have another byte order than the others, or a `PT_INTERP` that the kernel cannot use. A case
+//! can be of 32-bit ARM, with a static program and a float type for each file. `pack` prints its warnings about
 //! these, and no such line may hold a character that breaks a line either.
 //!
 //! No pack changes the root or the host tree, and the first one of an input reports no write that the host
@@ -1640,13 +1640,15 @@ fn check_odd_files(name: u8) {
     let [of_program, of_added, of_library, of_tini]: [u8; 4] = [0, 1, 2, 3];
     let [big_endian, float, fault, slash]: [u8; 4] = [0, 1, 2, 3];
     let printed = |kind: u8, of, which| {
+        // `pack` reads no such path, and takes no added program with a loader beside a program without one.
+        let alone = (kind, of, which) == (fault, of_program, 1);
         let case = Case {
             libraries: vec![Library {
                 at: Place { dir: 1, name },
                 soname: None,
                 object: Object::default(),
             }],
-            added: Some((Object::default(), false)),
+            added: (!alone).then(|| (Object::default(), false)),
             ..Case::default()
         };
         let extra = |what, of, names| Extra { what, of, names };
@@ -1675,13 +1677,15 @@ fn check_odd_files(name: u8) {
         (float, of_added, 1, &[tool], "is a soft-float"),
         (float, of_library, 1, &[&*library], "is a soft-float"),
         (fault, of_program, 0, &[app], "with no NUL"),
+        (fault, of_program, 1, &[app], "not UTF-8"),
         (fault, of_added, 0, &[tool], "with no NUL"),
         (fault, of_tini, 0, &[tini], "with no NUL"),
         (fault, of_added, 1, &[tool], "not UTF-8"),
         (fault, of_tini, 1, &[tini], "not UTF-8"),
+        (slash, of_tini, 0, &[tini], "ends in `/`"),
+        (slash, of_tini, 1, &[tini], "ends in `/.`"),
         (slash, of_program, 0, &all, "ends in `/`"),
         (slash, of_program, 1, &all, "ends in `/.`"),
-        (slash, of_tini, 0, &[tini], "ends in `/`"),
     ] {
         let lines = printed(kind, of, which);
         for file in files {
