@@ -65,8 +65,7 @@ pub struct Hardening {
 ///
 /// Fails if the file cannot be read, is not an ELF, or the loader can read it in another way.
 pub fn analyze(path: &Path) -> Result<Hardening> {
-    let (hardening, _) = analyze_read(path, &read(path)?)?;
-    Ok(hardening)
+    Ok(analyze_read(path, &read(path)?)?.0)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
@@ -74,8 +73,8 @@ fn read(path: &Path) -> Result<Vec<u8>> {
         .with_context(|| format!("reading {}", crate::display::printable(path)))
 }
 
-// The two `postures` of the file. `path` only names it in the error.
-fn analyze_read(path: &Path, bytes: &[u8]) -> Result<(Hardening, Hardening)> {
+// The two `postures` of the file, and whether it is static. `path` only names it in the error.
+fn analyze_read(path: &Path, bytes: &[u8]) -> Result<(Hardening, Hardening, bool)> {
     let elf = Elf::parse(bytes)
         .with_context(|| format!("parsing {}", crate::display::printable(path)))?;
     if let Some(why) = loads_in_another_way(&elf, bytes) {
@@ -84,14 +83,15 @@ fn analyze_read(path: &Path, bytes: &[u8]) -> Result<(Hardening, Hardening)> {
             crate::display::printable(path)
         );
     }
-    Ok(postures(&elf))
+    let (hardening, next) = postures(&elf);
+    Ok((hardening, next, is_static(&elf)))
 }
 
 // The posture, and the one that 3.0 will report.
 fn postures(elf: &Elf) -> (Hardening, Hardening) {
     let hardening = analyze_elf(elf);
     let next = Hardening {
-        relro: if is_static_without_glibc(elf, hardening.pie) {
+        relro: if is_static_without_glibc(elf) {
             Relro::None
         } else {
             hardening.relro
@@ -103,20 +103,32 @@ fn postures(elf: &Elf) -> (Hardening, Hardening) {
     (hardening, next)
 }
 
+fn has_loader(elf: &Elf) -> bool {
+    let mut headers = elf.program_headers.iter();
+    headers.any(|ph| ph.p_type == program_header::PT_INTERP)
+}
+
+fn has_pie_flag(elf: &Elf) -> bool {
+    let flags_1 = elf.dynamic.as_ref().map_or(0, |d| d.info.flags_1);
+    elf.header.e_type == header::ET_DYN && flags_1 & dynamic::DF_1_PIE != 0
+}
+
+/// Whether this is a program with no loader. A shared library has none either, and no `DF_1_PIE`. A
+/// static PIE of a linker that does not set the flag reads as a library.
+fn is_static(elf: &Elf) -> bool {
+    !has_loader(elf) && (elf.header.e_type == header::ET_EXEC || has_pie_flag(elf))
+}
+
 /// Whether this is a program with no loader, whose own start code would have to protect the RELRO
 /// range, and it has neither note of the start code that does: glibc's ABI tag (glibc protects it
-/// since 2.31, which the note does not tell) or Android's. musl's start code does not. A shared
-/// library has no `DF_1_PIE`, and its loader protects it.
-fn is_static_without_glibc(elf: &Elf, pie: bool) -> bool {
+/// since 2.31, which the note does not tell) or Android's. musl's start code does not. The loader of
+/// a shared library protects it.
+fn is_static_without_glibc(elf: &Elf) -> bool {
     const ABI_TAG: u64 = 1; // Android's note has the same type
-    let has_loader = elf
-        .program_headers
-        .iter()
-        .any(|ph| ph.p_type == program_header::PT_INTERP);
     let protects = |(name, kind): (&[u8], _)| {
         kind == ABI_TAG && matches!(name, b"GNU\0" | b"Android\0" | b"LinuxBionic\0")
     };
-    (elf.header.e_type == header::ET_EXEC || pie) && !has_loader && !elf.notes().any(protects)
+    is_static(elf) && !elf.notes().any(protects)
 }
 
 /// Why the kernel or a loader could read the file in another way than `Elf` does, if one could.
@@ -227,9 +239,15 @@ fn analyze_elf(elf: &Elf) -> Hardening {
     let flags = elf.dynamic.as_ref().map_or(0, |d| d.info.flags);
     let flags_1 = elf.dynamic.as_ref().map_or(0, |d| d.info.flags_1);
 
-    // PIE: an ET_DYN executable that declares DF_1_PIE. ET_DYN alone is ambiguous
-    // (a shared library is also ET_DYN), so the flag is what distinguishes a PIE.
-    let pie = elf.header.e_type == header::ET_DYN && flags_1 & dynamic::DF_1_PIE != 0;
+    // PIE: an ET_DYN program. A shared library is ET_DYN too, and only newer linkers set DF_1_PIE. A
+    // linker writes DT_DEBUG for a program and not for a library, and a library that starts as a
+    // program, such as libc.so.6, has a PT_INTERP too. So without the flag, a PIE has both.
+    let has = |tag| {
+        let mut entries = elf.dynamic.iter().flat_map(Dynamic::entries);
+        entries.any(|entry| entry.d_tag == tag)
+    };
+    let pie = has_pie_flag(elf)
+        || elf.header.e_type == header::ET_DYN && has_loader(elf) && has(dynamic::DT_DEBUG);
 
     // RELRO: the loader makes the pages of the PT_GNU_RELRO segment read-only after it relocates
     // them; BIND_NOW upgrades that to full RELRO by resolving the GOT eagerly. glibc and musl keep
@@ -240,10 +258,9 @@ fn analyze_elf(elf: &Elf) -> Hardening {
         .rfind(|ph| ph.p_type == program_header::PT_GNU_RELRO)
         .is_some_and(|ph| protects_a_page(elf.is_64, ph.p_vaddr, ph.p_memsz));
     // glibc looks only for the DT_BIND_NOW entry, whose value linkers leave at 0.
-    let mut entries = elf.dynamic.iter().flat_map(Dynamic::entries);
     let bind_now = flags & dynamic::DF_BIND_NOW != 0
         || flags_1 & dynamic::DF_1_NOW != 0
-        || entries.any(|entry| entry.d_tag == dynamic::DT_BIND_NOW);
+        || has(dynamic::DT_BIND_NOW);
     let relro = match (has_relro, bind_now) {
         (true, true) => Relro::Full,
         (true, false) => Relro::Partial,
@@ -340,35 +357,42 @@ fn is_fortified(name: &[u8]) -> bool {
 
 impl std::fmt::Display for Hardening {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write_rows(*self, true, f)
+        write_rows(*self, (true, true), f)
     }
 }
 
 // The text report. musl's fortify-headers check in inline code and leave no `*_chk` symbol,
-// so for a musl binary the fortify row says it cannot tell, not "no".
+// so for a musl binary the fortify row says it cannot tell, not "no". Only a static program has a canary
+// that cannot be read, and no fortify either.
 fn write_rows(
     h: Hardening,
-    fortify_detectable: bool,
+    (canary_detectable, fortify_detectable): (bool, bool),
     f: &mut impl std::fmt::Write,
 ) -> std::fmt::Result {
+    const STATIC: &str = "unknown (a static program takes no symbol from a library)";
     let yn = |b: bool| if b { "yes" } else { "no" };
-    let fortify = if fortify_detectable {
-        yn(h.fortify)
+    let canary = if canary_detectable {
+        yn(h.canary)
     } else {
-        "unknown (musl's fortify-headers leave no symbol)"
+        STATIC
+    };
+    let fortify = match (canary_detectable, fortify_detectable) {
+        (_, true) => yn(h.fortify),
+        (true, false) => "unknown (musl's fortify-headers leave no symbol)",
+        (false, false) => STATIC,
     };
     writeln!(f, "  PIE:     {}", yn(h.pie))?;
     writeln!(f, "  RELRO:   {}", h.relro.as_str())?;
     writeln!(f, "  NX:      {}", yn(h.nx))?;
-    writeln!(f, "  Canary:  {}", yn(h.canary))?;
+    writeln!(f, "  Canary:  {canary}")?;
     write!(f, "  Fortify: {fortify}")
 }
 
 /// Analyze the binary into the hardening report (the `lint` subcommand). The caller prints
 /// it, then calls [`check_gates`], so a failing gate still leaves the whole report on stdout.
 /// `no-fortify` cannot be checked on a musl binary, so without a `*_chk` symbol the report counts
-/// it as a violation there, as in 2.2.0, and `check_gates` fails on it. This prints a warning that
-/// says why.
+/// it as a violation there, as in 2.2.0, and `check_gates` fails on it. The same goes for `no-canary`
+/// and `no-fortify` on a static program. This prints a warning that says why.
 ///
 /// # Errors
 ///
@@ -376,19 +400,33 @@ fn write_rows(
 pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;
-    let (hardening, next) = analyze_read(binary, &bytes)?;
+    let (hardening, next, is_static) = analyze_read(binary, &bytes)?;
     // The libc only decides whether fortify can be read. A file that parses and that the
     // resolver cannot classify keeps the glibc report, as before. The resolver parses again,
     // so its copy limits still apply.
     let libc = crate::resolver::parse_elf_info(&bytes)
         .ok()
         .and_then(|info| info.uses_libc());
-    let report = report(binary, hardening, libc, gates);
+    let report = report(binary, hardening, is_static, libc, gates);
     let next: Vec<String> = next.violations(gates).into_iter().map(gate_name).collect();
     let mut turned = report.fail_on.clone();
     turned.retain(|gate| next.contains(gate) && !report.violations.contains(gate));
     let musl_passes = !report.fortify_detectable && turned.contains(&gate_name(Gate::NoFortify));
-    if !report.fortify_detectable && report.violations.contains(&gate_name(Gate::NoFortify)) {
+    if is_static {
+        let of_symbols = [Gate::NoCanary, Gate::NoFortify].map(gate_name);
+        let mut failed = report.violations.clone();
+        failed.retain(|gate| of_symbols.contains(gate));
+        if !failed.is_empty() {
+            let failed = failed.join(" and ");
+            crate::stderr::line(format_args!(
+                "warning: --fail-on {failed} cannot be checked for {}: it is a static program, which \
+                 takes no symbol from a library, so the gate fails with or without the protection. \
+                 Drop {failed} for static programs.",
+                crate::display::printable(binary)
+            ));
+        }
+    } else if !report.fortify_detectable && report.violations.contains(&gate_name(Gate::NoFortify))
+    {
         // A musl binary with no `*_chk` symbol fails, fortified or not. It kept 2.2.0's exit `1`,
         // since a usage error would change an exit code in a minor.
         crate::stderr::line(format_args!(
@@ -414,12 +452,14 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     }
     if !turned.is_empty() {
         let mut advice = Vec::new();
-        if !musl_passes || turned.len() > 1 {
+        if is_static {
+            advice.push("Drop the gate for static programs, which it cannot check");
+        } else if !musl_passes || turned.len() > 1 {
             advice.push(
                 "Rename or remove that symbol and build with the protection, or drop the gate",
             );
         }
-        if musl_passes {
+        if musl_passes && !is_static {
             advice.push("Drop no-fortify for musl binaries, which it cannot check");
         }
         crate::stderr::line(format_args!(
@@ -447,9 +487,10 @@ pub fn check_gates(report: &crate::report::LintReport) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn text(hardening: Hardening, fortify_detectable: bool) -> String {
+// `detectable`: whether canary and fortify could be read.
+pub(crate) fn text(hardening: Hardening, detectable: (bool, bool)) -> String {
     let mut out = String::new();
-    write_rows(hardening, fortify_detectable, &mut out).expect("writing to a String cannot fail");
+    write_rows(hardening, detectable, &mut out).expect("writing to a String cannot fail");
     out
 }
 
@@ -457,6 +498,7 @@ pub(crate) fn text(hardening: Hardening, fortify_detectable: bool) -> String {
 fn report(
     binary: &Path,
     hardening: Hardening,
+    is_static: bool,
     libc: Option<crate::resolver::Libc>,
     gates: &[Gate],
 ) -> crate::report::LintReport {
@@ -476,7 +518,8 @@ fn report(
             .collect(),
         fail_on: asked.into_iter().map(gate_name).collect(),
         libc,
-        fortify_detectable: libc != Some(crate::resolver::Libc::Musl),
+        canary_detectable: !is_static,
+        fortify_detectable: !is_static && libc != Some(crate::resolver::Libc::Musl),
     }
 }
 
@@ -513,6 +556,7 @@ mod tests {
         let r = report(
             Path::new("./app"),
             weak,
+            false,
             Some(crate::resolver::Libc::Glibc),
             &gates,
         );
@@ -521,7 +565,7 @@ mod tests {
         assert_eq!(r.violations, ["no-fortify", "partial-relro"]);
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(json["hardening"]["relro"], "partial");
-        let none = report(Path::new("./app"), strong(), None, &[]);
+        let none = report(Path::new("./app"), strong(), false, None, &[]);
         assert!(none.fail_on.is_empty() && none.violations.is_empty());
         for (relro, name) in [(Relro::Full, "full"), (Relro::None, "none")] {
             assert_eq!(serde_json::to_value(relro).unwrap(), name);
@@ -590,7 +634,7 @@ mod tests {
             fortify: true,
         };
         assert_eq!(
-            text(glibc, true),
+            text(glibc, (true, true)),
             "  PIE:     no\n  RELRO:   partial\n  NX:      yes\n  Canary:  no\n  Fortify: yes"
         );
         let musl = Hardening {
@@ -599,9 +643,16 @@ mod tests {
             ..strong()
         };
         assert_eq!(
-            text(musl, false),
+            text(musl, (true, false)),
             "  PIE:     yes\n  RELRO:   none\n  NX:      yes\n  Canary:  yes\n  \
              Fortify: unknown (musl's fortify-headers leave no symbol)"
+        );
+        // Also with a symbol of its own.
+        assert_eq!(
+            text(strong(), (false, false)),
+            "  PIE:     yes\n  RELRO:   full\n  NX:      yes\n  \
+             Canary:  unknown (a static program takes no symbol from a library)\n  \
+             Fortify: unknown (a static program takes no symbol from a library)"
         );
     }
 
@@ -742,7 +793,7 @@ mod tests {
                         &be[8 - len..]
                     });
                 }
-                let (now, next) = analyze_read(Path::new("app"), &b).unwrap();
+                let (now, next, _) = analyze_read(Path::new("app"), &b).unwrap();
                 assert_eq!(now.relro, Relro::Partial);
                 next.relro
             };
@@ -885,6 +936,7 @@ mod tests {
                 fortify: false,
                 ..strong()
             },
+            false,
             Some(crate::resolver::Libc::Musl),
             &[Gate::NoPie],
         );
@@ -899,14 +951,75 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("Canary:  yes"), "{out}");
-        // A static binary has no libc to name, and its fortify read stands.
-        let st = report(Path::new("./app"), strong(), None, &[]);
-        assert!(st.fortify_detectable);
+        assert!(musl.canary_detectable);
+        // A shared library can have no libc to name, and its reads stand.
+        let library = report(Path::new("./lib"), strong(), false, None, &[]);
+        assert!(library.canary_detectable && library.fortify_detectable);
         assert_eq!(
-            serde_json::to_value(&st).unwrap()["libc"],
+            serde_json::to_value(&library).unwrap()["libc"],
             serde_json::Value::Null
         );
-        assert_eq!(text(st.hardening, true), st.hardening.to_string());
+        assert_eq!(library.to_text(), library.hardening.to_string());
+    }
+
+    // The facts that tell a PIE, a static program and a library apart, in each layout.
+    #[test]
+    fn a_pie_and_a_static_program_are_told_from_a_library() {
+        const DT_FLAGS_1: u64 = 0x6fff_fffb;
+        let pie = (DT_FLAGS_1, 0x0800_0000);
+        let debug = (21, 0);
+        let (exec, shared) = (2, 3);
+        for (e_type, loader, entry, is_pie, is_static) in [
+            (shared, true, Some(pie), true, false),
+            // A PIE of a linker that does not set DF_1_PIE.
+            (shared, true, Some(debug), true, false),
+            // Such as libc.so.6, and an ordinary library.
+            (shared, true, None, false, false),
+            (shared, false, None, false, false),
+            (shared, false, Some(debug), false, false),
+            // DF_1_NOW alone.
+            (shared, true, Some((DT_FLAGS_1, 1)), false, false),
+            (shared, false, Some(pie), true, true),
+            (exec, true, Some(debug), false, false),
+            (exec, false, None, false, true),
+        ] {
+            for (is_64, little) in [(true, true), (true, false), (false, true), (false, false)] {
+                let (table, size, word) = if is_64 { (64, 56, 8) } else { (52, 32, 4) };
+                // The two entries become the PT_DYNAMIC and the PT_INTERP.
+                let mut b = with_relro((is_64, little), &[(0, 0), (0, 0)]);
+                let dynamic = b.len();
+                let path = dynamic + 4 * word;
+                b.resize(path, 0);
+                b.extend(b"/lib/ld.so\0");
+                let mut put = |at: usize, len: usize, v: u64| {
+                    let (le, be) = (v.to_le_bytes(), v.to_be_bytes());
+                    b[at..at + len].copy_from_slice(if little {
+                        &le[..len]
+                    } else {
+                        &be[8 - len..]
+                    });
+                };
+                put(16, 2, e_type);
+                let loader_type = if loader { program_header::PT_INTERP } else { 0 };
+                for (i, kind, at, len) in [
+                    (0, program_header::PT_DYNAMIC, dynamic, 4 * word),
+                    (1, loader_type, path, 11),
+                ] {
+                    let header = table + i * size;
+                    put(header, 4, kind.into());
+                    for field in [1, 2] {
+                        put(header + field * word, word, at as u64); // p_offset, p_vaddr
+                    }
+                    put(header + 4 * word, word, len as u64); // p_filesz
+                }
+                let (tag, value) = entry.unwrap_or((0, 0));
+                put(dynamic, word, tag);
+                put(dynamic + word, word, value);
+                let (now, _, found) = analyze_read(Path::new("app"), &b).unwrap();
+                let what = format!("{e_type} {loader} {entry:x?} {is_64} {little}");
+                assert_eq!((now.pie, found), (is_pie, is_static), "{what}");
+            }
+        }
     }
 
     #[test]

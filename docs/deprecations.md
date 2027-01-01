@@ -41,6 +41,7 @@ If no row explains a failure, look for a rarer case:
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.11.0 | `lint` reports PIE for [a program of an older linker](check-image.md#check-the-hardening-of-a-binary), so `--fail-on no-pie` can pass where it failed. For a [static program](check-image.md#a-static-program), the text report shows `unknown` for the canary and fortify, and `fortify_detectable` is `false`. The gates `no-canary` and `no-fortify` still fail it | In a script that reads `canary` or `fortify`, check `canary_detectable` and `fortify_detectable` first |
 | 2.10.0 | `pack`, `graph`, `index`, `verify`, `unpack` and the GitHub Action warn about more inputs that [3.0 refuses or reads in another way](#deprecated-input-shapes), and `verify` about [an exit code that changes in 3.0](#an-exit-code-that-changes-in-30). These warnings do not change the exit code. Only `unpack` refuses something new: [a rare kind of layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) | Read the warnings |
 | 2.9.4 | If the program needs `libresolv` and the glibc is older than 2.34, the image holds that library once and not twice. That is the glibc of the host or of the `--sysroot` root, such as Amazon Linux 2 or Ubuntu 18.04. So the image has a new digest and is about 100 KB smaller, and `--max-size` can now pass. The report lists only the versioned file, such as `libresolv-2.27.so`. With `--nss none` or `--nss files`, nothing changes | If you compare the image with a pinned digest, update the digest |
 | 2.9.3 | With `--symlinks skip-unsafe`, an `--add-file` link that `pack` leaves out no longer [blocks the package records](check-image.md#when-the-package-records-cannot-be-written). One example is `/etc/os-release` on Debian, Ubuntu and Fedora. So `--scan-fail-on` also checks the packages of these images | Update the packages, or [handle the finding](check-image.md#list-the-findings) |
@@ -595,7 +596,7 @@ such a type gives no warning, because runtimes read it by its name.
 such a name, for example `my_own_chk`, does not show that the compiler added the protection. If
 libc has a function of that name, the program also calls its own one instead. So rename or remove it,
 and build with `-fstack-protector-strong`, or with `-O2 -D_FORTIFY_SOURCE=2`. On musl, drop `no-fortify`, which cannot be
-checked there.
+checked there. For a [static program](check-image.md#a-static-program), drop both gates.
 
 </details>
 

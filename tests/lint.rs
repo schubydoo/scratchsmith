@@ -83,6 +83,100 @@ fn unhardened_binary_reports_missing_mitigations() {
     assert!(!h.canary, "no stack protector => no canary");
 }
 
+// As gold 2.29 links it (TASK-1107).
+#[test]
+fn a_pie_without_the_flag_passes_no_pie() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = compile(tmp.path(), "app", &["-fPIE", "-pie", "-Wl,-z,now"]);
+    let mut bytes = std::fs::read(&app).unwrap();
+    let at = dynamic_entry(&bytes, 0x6fff_fffb) + 8; // DT_FLAGS_1
+    assert_eq!(bytes[at + 3] & 8, 8, "the linker sets DF_1_PIE");
+    bytes[at + 3] &= !8;
+    write_program(&app, &bytes);
+    assert!(Command::new(&app).status().unwrap().success());
+    // A library that names a loader, as libc.so.6 does, and has no soname.
+    let library = tmp.path().join("library");
+    let source = tmp.path().join("library.c");
+    let text = "const char loader[] __attribute__((section(\".interp\"))) = \"/lib/ld.so\";";
+    std::fs::write(&source, text).unwrap();
+    let paths = [&library, &source].map(|p| p.to_str().unwrap());
+    cc(&["-shared", "-fPIC", "-o", paths[0], paths[1]]);
+    entry(&std::fs::read(&library).unwrap(), PT_INTERP);
+    for (path, pie) in [(&app, true), (&library, false)] {
+        assert_eq!(analyze(path).unwrap().pie, pie, "{}", path.display());
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["lint", "--fail-on", "no-pie"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(i32::from(!pie)), "{out:?}");
+    }
+}
+
+// Its calls leave no name to look for, so "no" would be a guess (TASK-1107).
+#[test]
+fn a_static_program_reports_canary_and_fortify_as_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("app");
+    let lint = |bytes: &[u8], args: &[&str]| {
+        std::fs::write(&path, bytes).unwrap();
+        let mut lint = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        let out = lint.arg("lint").args(args).arg(&path).output().unwrap();
+        let [stdout, stderr] = [out.stdout, out.stderr].map(|o| String::from_utf8(o).unwrap());
+        (out.status.code(), stdout, stderr)
+    };
+    let tag = note(b"GNU\0", 1, &[0; 16], 4);
+    let interp = (PT_INTERP, [0x5000, 0x5000, 11, 11]);
+    let mut dynamic = program(Some(PIE), &tag, &[interp]);
+    dynamic[0x5000..][..11].copy_from_slice(b"/lib/ld.so\0");
+    for (name, bytes, is_static) in [
+        ("static", program(None, &tag, &[]), true),
+        ("static musl", program(None, &[], &[]), true),
+        ("static PIE", program(Some(PIE), &tag, &[]), true),
+        // A static PIE without the flag cannot be told from a library.
+        ("library", program(Some(NOW), &tag, &[]), false),
+        ("dynamic", dynamic, false),
+    ] {
+        let (code, stdout, stderr) = lint(&bytes, &["--format", "json"]);
+        assert_eq!((code, &*stderr), (Some(0), ""), "{name}");
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        for what in ["canary", "fortify"] {
+            assert_eq!(report["hardening"][what], false, "{name}");
+            assert_eq!(report[format!("{what}_detectable")], !is_static, "{name}");
+        }
+        let (_, text, _) = lint(&bytes, &[]);
+        let unknown = "unknown (a static program takes no symbol from a library)";
+        let shown = if is_static { unknown } else { "no" };
+        let rows = format!("\n  Canary:  {shown}\n  Fortify: {shown}\n");
+        assert!(text.ends_with(&rows), "{name}: {text}");
+        // The gates fail as before, and now say that they cannot be checked.
+        for (gates, named) in [
+            (&["no-canary"][..], "no-canary"),
+            (&["no-fortify"], "no-fortify"),
+            (
+                &["no-nx", "no-fortify", "no-canary"],
+                "no-fortify and no-canary",
+            ),
+        ] {
+            let args: Vec<&str> = gates.iter().flat_map(|gate| ["--fail-on", gate]).collect();
+            let (code, _, stderr) = lint(&bytes, &args);
+            assert_eq!(code, Some(1), "{name}: {stderr}");
+            let want = format!(
+                "warning: --fail-on {named} cannot be checked for {}: it is a static program, which \
+                 takes no symbol from a library, so the gate fails with or without the protection. \
+                 Drop {named} for static programs.\n",
+                path.display()
+            );
+            let error = stderr.strip_prefix(if is_static { &want } else { "" });
+            assert!(error.is_some_and(|e| e.starts_with("error: ")), "{stderr}");
+        }
+    }
+}
+
 #[test]
 fn fail_on_gate_controls_the_exit_code() {
     if !cc_available() {
@@ -317,6 +411,8 @@ fn a_relro_gate_and_an_own_symbol_gate_give_a_line_each() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].contains("passes --fail-on no-relro, but"));
     assert!(lines[1].contains("passes --fail-on no-canary only through"));
+    let advice = "the gate will fail. Drop the gate for static programs, which it cannot check";
+    assert!(lines[1].ends_with(advice), "{lines:?}");
 }
 
 #[test]
