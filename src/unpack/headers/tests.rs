@@ -159,7 +159,7 @@ fn raw_dir(name: &[u8]) -> (tar::Header, Vec<u8>) {
     (h, body)
 }
 
-// TASK-1184: podman 6 refuses these, and Docker skips them.
+// TASK-1184: podman 5.8 and 6 refuse these, and Docker 29 skips them.
 #[test]
 fn an_empty_name_on_another_entry_than_a_directory_refuses_the_layer() {
     for kind in [

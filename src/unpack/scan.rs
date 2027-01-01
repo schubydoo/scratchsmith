@@ -473,8 +473,8 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     })
 }
 
-// Refuse a layer with an entry that has no name and one more for the image root, `./` or again without a
-// name (TASK-1184). Podman, and Docker with the classic image store, cannot load it. Two named `./`
+// Refuse a layer with two entries for the image root, `./` or no name, if at least one has no name
+// (TASK-1184). Podman, and Docker with the classic image store, cannot load it. Two named `./`
 // only get the warning of `repeated_line`, as they always unpacked. `/` is another path there. `last` is
 // the path of the entry for the root before this one.
 fn refuse_second_root(path: &Path, last: &mut Option<PathBuf>) -> Result<()> {
