@@ -143,7 +143,9 @@ Without it, `pack go` builds for the architecture of the host.
   first with `docker tag` before you load the second. [Multi-arch images](platforms.md#multi-arch-images)
   shows how to join them under one tag.
 - **Time.** The first build for a platform also compiles Go's standard library for it, so it takes longer.
-- **Other tools.** `--smoke` needs an emulator, and `--strip` needs a `strip` for that platform. See
+- **Other tools.** `--smoke` needs an emulator, and `--strip` needs a `strip` for that platform. `--init` takes
+  the tini of this host, which does not start in that image, and the pack only warns. To avoid that, name a
+  root of that platform that has a tini with `--sysroot`. See
   [Pack for another architecture](platforms.md#pack-for-another-architecture).
 
 <details markdown="1">
@@ -154,8 +156,9 @@ Without it, `pack go` builds for the architecture of the host.
 </summary>
 
 - **How it builds.** `pack go` runs `go install <package>@<version>` into a temporary directory,
-  so your `GOBIN` is not used. For [another platform](#build-for-another-platform), that directory is also the
-  `GOPATH` of the build, but your module cache and Go's checksum database files stay in use. It sets these variables:
+  so your `GOBIN` is not used. For [another platform](#build-for-another-platform), the
+  `GOPATH` of the build is in that directory too, but your module cache and Go's checksum database files
+  stay in use. It sets these variables:
     - `GOOS=linux`
     - `GOARCH` set to the architecture of this host, or to that of `--platform`
     - `CGO_ENABLED=0` (`1` with `--cgo`)
@@ -168,7 +171,8 @@ Without it, `pack go` builds for the architecture of the host.
       differs from what `--cgo` sets
 
     If you set `GOTOOLCHAIN` or `CGO_ENABLED` with `go env -w`, scratchsmith overrides them with
-    no warning.
+    no warning. With `--platform` for another architecture, a `GOARCH` that names this host's gets no
+    warning either.
     Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
 
 - **Settings it keeps.** The rest of your environment applies, but a build with `--cgo-confine`
@@ -357,6 +361,7 @@ through Go's own resolver.
     - It does not get your Go settings for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`,
       `GOINSECURE`, `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), or your `GOENV`, `GOCACHE`,
       `GOCACHEPROG`, `GOTMPDIR` and `TMPDIR`.
+    - A build for [another platform](#build-for-another-platform) does not get your `GOPATH` either.
     - If your compiler runs through ccache, ccache is off.
 
     With `--verbose`, the pack names each variable of yours that the build does not get, or gets

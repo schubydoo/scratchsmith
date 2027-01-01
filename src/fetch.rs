@@ -596,7 +596,7 @@ fn go_install(
 ) -> Result<PathBuf> {
     let confine = how.confine;
     let cross = how.goarch != env.gohostarch;
-    let own_bin = make_dir(dir, "bin")?;
+    let bin = make_dir(dir, "bin")?;
     let cgo = if how.cgo == Cgo::On { "1" } else { "0" };
     let mut settings = vec![
         ("GOOS", "linux".as_ref()),
@@ -605,17 +605,19 @@ fn go_install(
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
     if !cross {
-        settings.push(("GOBIN", own_bin.as_os_str()));
+        settings.push(("GOBIN", bin.as_os_str()));
     }
     let mut all = BTreeMap::new();
     if cross || confine.is_some() {
         all = all_settings(&settings)?;
     }
-    let mut bin = own_bin.clone();
-    if cross {
-        install_in_own_gopath(&mut all, dir)?;
-        bin.push(format!("linux_{}", how.goarch));
-    }
+    let installed = if cross {
+        let gopath = make_dir(dir, "go")?;
+        install_in_own_gopath(&mut all, &gopath)?;
+        gopath.join(format!("bin/linux_{}", how.goarch))
+    } else {
+        bin.clone()
+    };
     let with_settings = |command: &mut Command| {
         if cross {
             command.env_remove("GOBIN").envs(&all);
@@ -662,28 +664,46 @@ fn go_install(
         // The pack needs the room.
         let _ = std::fs::remove_dir_all(dir.join("cache"));
     }
-    let binary = bin.join(name);
-    let built: Vec<_> = std::fs::read_dir(&bin)
-        .with_context(|| format!("reading {}", crate::display::printable(&bin)))?
+    let program = installed.join(name);
+    let built: Vec<_> = std::fs::read_dir(&installed)
+        .with_context(|| format!("reading {}", crate::display::printable(&installed)))?
         .filter_map(|e| e.ok().map(|e| e.file_name()))
         .collect();
-    if built.len() != 1 || !binary.is_file() {
+    if built.len() != 1 || !program.is_file() {
         bail!(
             "go install {target} did not build one program named {name}: it wrote {}",
             quoted_list(built.iter().map(|name| name.to_string_lossy()))
         );
     }
+    let binary = bin.join(name);
+    if cross {
+        // A relative --include starts at the program's directory, so that is the same in each build.
+        std::fs::rename(&program, &binary)
+            .with_context(|| format!("moving {}", crate::display::printable(&program)))?;
+    }
     Ok(binary)
 }
 
 // Go installs a program for another architecture only into the GOPATH, and not at all if GOBIN is set,
-// also by `go env -w`. So make `dir` the GOPATH in `all`, the user's settings, and turn the go env
+// also by `go env -w`. So make `own` the GOPATH in `all`, the user's settings, and turn the go env
 // file off. The module cache stays the user's, because `all` names it.
-fn install_in_own_gopath(all: &mut BTreeMap<String, String>, dir: &Path) -> Result<()> {
+fn install_in_own_gopath(all: &mut BTreeMap<String, String>, own: &Path) -> Result<()> {
+    // Go would put one in the new GOPATH, read-only, so that the folder could not be removed.
+    if all.get("GOMODCACHE").is_none_or(String::is_empty) {
+        bail!("module cache not found: set GOMODCACHE, GOPATH or HOME. Nothing was built");
+    }
     all.remove("GOBIN");
     all.insert("GOENV".into(), "off".into());
-    let own = dir.to_str().context("$TMPDIR is not valid UTF-8")?;
-    let gopath = all.insert("GOPATH".into(), own.into()).unwrap_or_default();
+    let path = own.to_str().context("$TMPDIR is not valid UTF-8")?;
+    if path.contains(':') {
+        bail!(
+            "$TMPDIR has a `:` in its path, {}, and a build for another platform needs a GOPATH \
+             there, which Go splits at each `:`. Set TMPDIR to another directory",
+            crate::display::printable(own)
+        );
+    }
+    let gopath = all.insert("GOPATH".into(), path.into());
+    let gopath = gopath.unwrap_or_default();
     // What Go last saw of the checksum database is in the GOPATH. With the user's, it still notices
     // a database that changed its past.
     let first = std::env::split_paths(&gopath).next().unwrap_or_default();
@@ -691,7 +711,7 @@ fn install_in_own_gopath(all: &mut BTreeMap<String, String>, dir: &Path) -> Resu
         let seen = first.join("pkg/sumdb");
         // Go makes it too. Where it cannot, this build starts with an empty state.
         if std::fs::create_dir_all(&seen).is_ok() {
-            let link = make_dir(dir, "pkg")?.join("sumdb");
+            let link = make_dir(own, "pkg")?.join("sumdb");
             std::os::unix::fs::symlink(&seen, &link)
                 .with_context(|| format!("creating {}", crate::display::printable(&link)))?;
         }
@@ -1760,8 +1780,13 @@ func main() {
             let own = tmp.path().join(gosumdb);
             std::fs::create_dir(&own).unwrap();
             let mut all = BTreeMap::from(
-                [("GOPATH", &*gopath), ("GOSUMDB", gosumdb), ("GOBIN", "/b")]
-                    .map(|(name, value)| (name.to_owned(), value.to_owned())),
+                [
+                    ("GOPATH", &*gopath),
+                    ("GOMODCACHE", "/m"),
+                    ("GOSUMDB", gosumdb),
+                    ("GOBIN", "/b"),
+                ]
+                .map(|(name, value)| (name.to_owned(), value.to_owned())),
             );
             install_in_own_gopath(&mut all, &own).unwrap();
             assert_eq!(all["GOPATH"], own.to_str().unwrap());

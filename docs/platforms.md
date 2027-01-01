@@ -340,7 +340,7 @@ way round, so one runner can pack both halves of an index. See
 
 For a published Go program, one runner can also build both halves, with
 [`pack go --platform`](pack-go.md#build-for-another-platform) (from 2.11). Push each to a tag of its own, because
-the default local name is the same for both:
+a second push to the same tag replaces the first:
 
 ```sh
 scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --platform linux/amd64 --push ghcr.io/you/tool:1.4.2-amd64

@@ -812,6 +812,109 @@ fn another_platform_is_built_and_marked() {
         .status();
 }
 
+// The program of another platform is where a host build has it, so a relative --include reads the same
+// file and gives the image no name of the temporary directory.
+#[test]
+fn a_relative_include_for_another_platform_gives_the_same_image_twice() {
+    if !tool_available_go() || !cc_available() {
+        skip_required("no go to build a module with or no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let at = |name: &str| base.join(name);
+    let proxy = file_proxy(&at("proxy"));
+    std::fs::create_dir_all(at("temp/lib")).unwrap();
+    std::fs::write(at("foo.c"), "int foo(void) { return 1; }\n").unwrap();
+    let library = at("temp/lib/libfoo.so");
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-nostdlib", "-o"])
+        .args([&library, &at("foo.c")])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    // No cross compiler: nothing runs it, so the machine in its header is enough.
+    let mut elf = std::fs::read(&library).unwrap();
+    elf[18] = FOREIGN.1;
+    std::fs::write(&library, elf).unwrap();
+    let pack = |include: &str| {
+        let archive = at("image.oci.tar");
+        let out = scratchsmith()
+            .args(["pack", "go", "example.com/hello@v1.0.0", "--platform"])
+            .arg(format!("linux/{}", FOREIGN.0))
+            .args(["--packages", "none", "--include", include, "--oci-archive"])
+            .arg(&archive)
+            .env("GOPROXY", &proxy)
+            .env("GOSUMDB", "off")
+            .env("GOMODCACHE", at("modcache"))
+            .env("TMPDIR", at("temp"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{include}: {}", stderr(&out));
+        layer_digests(&archive)
+    };
+    let absolute = pack(library.to_str().unwrap());
+    assert_eq!(pack("../../lib/libfoo.so"), absolute);
+    let above = "../../../temp/lib/libfoo.so";
+    assert_eq!(pack(above), pack(above));
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", at("modcache"))
+        .status();
+}
+
+// Go would put its read-only module cache in the GOPATH of the build, which then stays behind, and it
+// splits GOPATH at a `:`.
+#[test]
+fn another_platform_without_a_module_cache_or_with_a_colon_in_tmpdir_builds_nothing() {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    let proxy = file_proxy(&at("proxy"));
+    for (build, modcache, says) in [
+        ("temp", None, "error: module cache not found"),
+        ("te:mp", Some(at("modcache")), "error: $TMPDIR has a `:`"),
+    ] {
+        std::fs::create_dir(at(build)).unwrap();
+        for extra in [&[][..], &["--cgo-confine"]] {
+            if !extra.is_empty() && !landlock_available() {
+                skip_required("no Landlock with TCP rules (Linux 6.7)");
+                continue;
+            }
+            let mut pack = scratchsmith();
+            pack.args(["pack", "go", "example.com/hello@v1.0.0", "--platform"])
+                .arg(format!("linux/{}", FOREIGN.0))
+                .args(extra)
+                .arg("--oci-archive")
+                .arg(at("image.oci.tar"))
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("GOPROXY", &proxy)
+                .env("GOSUMDB", "off")
+                .env("GOCACHE", at("gocache"))
+                .env("TMPDIR", at(build));
+            if let Some(modcache) = &modcache {
+                pack.env("GOMODCACHE", modcache);
+            }
+            let out = pack.output().unwrap();
+            let said = stderr(&out);
+            let left = std::fs::read_dir(at(build)).unwrap().count();
+            // Go's module cache is read-only, so clear one that is there by mistake.
+            let _ = Command::new("chmod")
+                .arg("-R")
+                .arg("u+w")
+                .arg(tmp.path())
+                .status();
+            assert_eq!(out.status.code(), Some(1), "{build} {extra:?}: {said}");
+            assert!(said.starts_with(says), "{build} {extra:?}: {said}");
+            assert_eq!(left, 0, "{build} {extra:?}: a folder stayed");
+        }
+    }
+}
+
 // What Go itself builds for `arch`, with the settings that `pack go` sets.
 fn install_hello(go: &mut Command, arch: &str) {
     let out = go
