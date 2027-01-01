@@ -7,7 +7,7 @@ use crate::registry::{
 use crate::test_support::{tcp_limits, TcpLimits};
 use reqwest::ResponseBuilderExt;
 use std::future::Future;
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -2627,6 +2627,9 @@ impl http_body::Body for Counted {
 // Large, so that the socket buffers hold only a part of it.
 const UPLOAD: usize = 96 << 20;
 
+// How long an upload can take in real time before the test fails. Only a hang takes as long.
+const HUNG: Duration = Duration::from_mins(5);
+
 // The server's side of an upload. It reads only when a test says so.
 struct SlowServer {
     conn: tokio::net::TcpStream,
@@ -2665,59 +2668,105 @@ impl SlowServer {
             assert!(silent < quiet + step * 3, "{said:?} after {silent:?}");
         }
     }
+
+    // Read nothing until the first warning is there, for a client that counts no steps. Each step can start
+    // the time again, but all of them together take less than `END`.
+    async fn stop_until_warned(&self) {
+        let start = tokio::time::Instant::now();
+        while self.silence.said.lock().unwrap().is_none() {
+            assert!(start.elapsed() < silence::END, "no warning");
+            tokio::time::advance(SECOND / 10).await;
+        }
+    }
 }
 
-// Upload to a server that does `serve` and then reads the rest. Returns the last warning. The socket is
-// real, but the clock of tokio moves only when `serve` moves it, so the load of the host does not count.
-fn upload_slowly(limit: Duration, serve: impl AsyncFnOnce(&mut SlowServer)) -> Option<String> {
+// A PUT of `UPLOAD` bytes to a server that does `serve` and then reads the rest. `send` gets the address and
+// returns what warns, and the sending. Returns the last warning. The socket is real, but the clock of tokio
+// moves only when `serve` moves it, so the load of the host does not count.
+fn serve_slowly<F: Future<Output = http::StatusCode> + Send + 'static>(
+    send: impl FnOnce(&str, Taken) -> (Arc<Silence>, F),
+    serve: impl AsyncFnOnce(&mut SlowServer),
+) -> Option<String> {
     use tokio::io::AsyncWriteExt;
     let (to, accepted) = tokio::sync::oneshot::channel();
-    let (address, server) = one_connection(|mut conn| {
+    let (address, _server) = one_connection(|mut conn| {
         let (head, got) = read_head(&mut conn);
         to.send((conn, head, got)).unwrap();
     });
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     let runtime = runtime.enable_all().start_paused(true).build().unwrap();
     runtime.block_on(async {
-        // While a blocking task runs, a paused clock does not jump to the next timer by itself.
+        // While a blocking task runs, a paused clock does not jump to the next timer by itself. This one
+        // also ends a wait that hangs, in real time. It is no limit for a slow host.
         let (_open, closed) = std::sync::mpsc::channel::<()>();
-        tokio::task::spawn_blocking(move || closed.recv());
-        let silence = Silence::new(limit, silence::END);
+        let mut hung = tokio::task::spawn_blocking(move || closed.recv_timeout(HUNG));
         let taken = Taken::new((0, tokio::time::Instant::now()).into());
-        let request = request_to(&address, "PUT", vec![b'x'; UPLOAD]);
-        let request = reqwest::Request::try_from(request).unwrap();
-        let (watched, counted) = (silence.clone(), taken.clone());
-        let answer = tokio::spawn(async move {
-            let send = |mut request: reqwest::Request| {
-                let body = request.body_mut().take().unwrap();
-                *request.body_mut() = Some(reqwest::Body::wrap(Counted(body, counted)));
-                plain_client().execute(request)
+        let (silence, sending) = send(&address, taken.clone());
+        let mut answer = tokio::spawn(sending);
+        let from = silence.clone();
+        let mut served = pin!(async move {
+            let (conn, head, got) = accepted.await.unwrap();
+            let length = format!("content-length: {UPLOAD}");
+            assert!(head.contains(&length), "{head}");
+            assert!(!head.contains("transfer-encoding"), "{head}");
+            conn.set_nonblocking(true).unwrap();
+            let mut slow = SlowServer {
+                conn: tokio::net::TcpStream::from_std(conn).unwrap(),
+                got,
+                taken,
+                silence: from,
             };
-            // Not through `registry_transport`: only `watch` lets a test see the steps.
-            silence::watch(request, &watched, send).await.unwrap()
+            serve(&mut slow).await;
+            slow.read_past(UPLOAD - 1).await;
+            assert_eq!(slow.got, UPLOAD);
+            slow.conn.write_all(OK_EMPTY).await.unwrap();
+            slow.conn
         });
-        let (conn, head, got) = accepted.await.unwrap();
-        assert!(
-            head.contains(&format!("content-length: {UPLOAD}")),
-            "{head}"
-        );
-        assert!(!head.contains("transfer-encoding"), "{head}");
-        conn.set_nonblocking(true).unwrap();
-        let mut slow = SlowServer {
-            conn: tokio::net::TcpStream::from_std(conn).unwrap(),
-            got,
-            taken,
-            silence,
-        };
-        serve(&mut slow).await;
-        slow.read_past(UPLOAD - 1).await;
-        assert_eq!(slow.got, UPLOAD);
-        slow.conn.write_all(OK_EMPTY).await.unwrap();
-        assert_eq!(answer.await.unwrap().status(), 200);
-        server.join().unwrap();
-        let said = slow.silence.said.lock().unwrap();
+        let mut conn = None;
+        // All at once, so that a client that fails or hangs ends the test.
+        let status = std::future::poll_fn(|cx| {
+            if let std::task::Poll::Ready(status) = Pin::new(&mut answer).poll(cx) {
+                let status = status.expect("the upload failed");
+                assert!(conn.is_some(), "{status} before the end of the upload");
+                return std::task::Poll::Ready(status);
+            }
+            assert!(
+                Pin::new(&mut hung).poll(cx).is_pending(),
+                "the upload hangs"
+            );
+            if conn.is_none() {
+                if let std::task::Poll::Ready(done) = served.as_mut().poll(cx) {
+                    conn = Some(done);
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await;
+        assert_eq!(status, 200);
+        let said = silence.said.lock().unwrap();
         said.as_ref().map(|(text, _)| text.clone())
     })
+}
+
+// `serve_slowly` with a client that counts the steps. Only `watch` lets a test see them.
+fn upload_slowly(limit: Duration, serve: impl AsyncFnOnce(&mut SlowServer)) -> Option<String> {
+    let send = |address: &str, taken| {
+        let silence = Silence::new(limit, silence::END);
+        let request = request_to(address, "PUT", vec![b'x'; UPLOAD]);
+        let request = reqwest::Request::try_from(request).unwrap();
+        let (client, watched) = (plain_client(), silence.clone());
+        let sending = async move {
+            let send = |mut request: reqwest::Request| {
+                let body = request.body_mut().take().unwrap();
+                *request.body_mut() = Some(reqwest::Body::wrap(Counted(body, taken)));
+                client.execute(request)
+            };
+            let answer = silence::watch(request, &watched, send).await;
+            answer.unwrap().status()
+        };
+        (silence, sending)
+    };
+    serve_slowly(send, serve)
 }
 
 // One request that takes longer than the limit, but the client can send more in each second.
@@ -2743,6 +2792,23 @@ fn a_slow_upload_that_moves_gives_no_warning() {
 #[test]
 fn an_upload_that_stops_gives_a_warning_and_can_go_on() {
     let said = upload_slowly(SECOND, async |server| server.stop(1).await);
+    assert!(said.is_some_and(|s| s.contains("taken no data for 1 seconds")));
+}
+
+// The same through the transport of oci-client, which has to watch a PUT.
+#[test]
+fn a_put_of_the_transport_that_stops_gives_a_warning_and_can_go_on() {
+    let send = |address: &str, _| {
+        let session = transport_with(plain_client(), Access::Push, address, SECOND);
+        let silence = session.silence.clone().unwrap();
+        let request = request_to(address, "PUT", vec![b'x'; UPLOAD]);
+        let sending = async move {
+            let answer = registry_transport(session, request).await;
+            answer.unwrap().status()
+        };
+        (silence, sending)
+    };
+    let said = serve_slowly(send, async |server| server.stop_until_warned().await);
     assert!(said.is_some_and(|s| s.contains("taken no data for 1 seconds")));
 }
 
