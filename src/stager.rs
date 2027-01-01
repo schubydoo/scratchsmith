@@ -3137,10 +3137,16 @@ fn generate_ld_cache_for(
             .filter_map(|(staged, at)| Some((real(staged.as_os_str().as_bytes())?, at)))
             .collect();
         let taken = crate::ldcache::without_level(&body, machine);
-        let taken = taken.iter().filter_map(|(name, path)| {
+        let taken = taken.iter().filter_map(|(name, (path, only_level))| {
             let quoted = |text: &OsStr| crate::display::quoted(&text.to_string_lossy());
-            let copy = quoted(copies.get(&real(path)?)?.as_os_str());
-            Some(format!("{copy} for {}", quoted(OsStr::from_bytes(name))))
+            let copy = real(path).and_then(|file| Some(copies.get(&file)?.as_os_str()));
+            // With only marked entries, the file can be the baseline, by a link in the level directory.
+            let path = copy.or_else(|| only_level.then(|| OsStr::from_bytes(path)))?;
+            Some(format!(
+                "{} for {}",
+                quoted(path),
+                quoted(OsStr::from_bytes(name))
+            ))
         });
         warnings.extend(level_warning(&taken.collect::<Vec<_>>()));
     }
@@ -3278,14 +3284,14 @@ fn level_copy<'a>(
         .map(PathBuf::as_path)
 }
 
-// `taken` has each such copy with its name in the cache.
+// `taken` has each such path with its name in the cache.
 fn level_warning(taken: &[String]) -> Option<String> {
     (!taken.is_empty()).then(|| {
         format!(
-            "the image's /etc/ld.so.cache leads to no baseline copy for these library names, but to a \
-             copy from a `glibc-hwcaps` directory: {}. On a CPU without the level of that directory, a \
-             program that opens such a name can crash, or not find the library. Add a baseline copy with \
-             that name by --include, or leave the copy out",
+            "on a CPU without the level of a `glibc-hwcaps` directory, the image's /etc/ld.so.cache leads \
+             to no baseline copy for these library names, at most to the file from that directory: {}. A \
+             program that opens such a name there can crash, or not find the library. Add a baseline copy \
+             with that name by --include, or leave the file from that directory out",
             shown_list(taken)
         )
     })

@@ -3958,8 +3958,8 @@ fn a_hwcaps_copy_does_not_hide_its_baseline() {
     }
 }
 
-// TASK-1198. Each name for which the finished cache leads a CPU without a level to a level copy, for
-// both writers, and no other name.
+// TASK-1198. Each name for which the finished cache leads a CPU without a level to a level copy or to
+// no library, for both writers, and no other name.
 #[test]
 #[allow(clippy::too_many_lines)] // one table
 fn a_cache_name_that_leads_to_a_level_copy_gets_a_warning() {
@@ -3975,7 +3975,8 @@ fn a_cache_name_that_leads_to_a_level_copy_gets_a_warning() {
     let g = ("/a/glibc-hwcaps/x/libg.so", Some("libg.so"));
     let f_alone = r#""/a/glibc-hwcaps/x/libf.so" for "libf.so""#;
     let both = format!(r#"{f_alone}, "/a/glibc-hwcaps/x/libg.so" for "libg.so""#);
-    let cases: [Case; 7] = [
+    let link = r#""/b/glibc-hwcaps/x/libv.so" for "libv.so""#;
+    let cases: [Case; 8] = [
         (&[f], &[], &[], f_alone),
         // The holder is listed, so ldconfig marks the copy, and a CPU without the level finds none.
         (&[f, ("/a/libh.so", None)], &[], &[], f_alone),
@@ -4035,6 +4036,13 @@ fn a_cache_name_that_leads_to_a_level_copy_gets_a_warning() {
             &[],
             r#""/e/glibc-hwcaps/x/libg.so" for "libg.so""#,
         ),
+        // Only a link to the baseline has the name, and ldconfig marks it.
+        (
+            &[("/b/libv.so", Some("libv.so.1"))],
+            &[("/b/glibc-hwcaps/x/libv.so", "/b/libv.so")],
+            &[],
+            link,
+        ),
     ];
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
@@ -4074,7 +4082,10 @@ fn a_cache_name_that_leads_to_a_level_copy_gets_a_warning() {
                 .collect();
             let warnings = generate_ld_cache(&dest, &res).unwrap().join("\n");
             let shown = warnings.split("directory: ").nth(1).unwrap_or_default();
-            let shown = shown.split(". On a CPU").next().unwrap();
+            let shown = shown.split(". A program").next().unwrap();
+            // The cache written here has no marks, so there the link leads to the baseline.
+            let unmarked = want == link && machine != crate::resolver::host_machine();
+            let want = if unmarked { "" } else { want };
             assert_eq!(shown, want, "{machine} {libs:?}: {warnings}");
         }
     }

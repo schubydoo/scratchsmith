@@ -1391,10 +1391,10 @@ pub fn missed(
     missed
 }
 
-/// For each name in `cache`, the path that a loader for `machine` gets on a CPU with no level: that of
-/// the first entry without one. If all its entries have a level, the path of the first. A file that is no
-/// cache has none.
-pub(crate) fn without_level(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, Vec<u8>> {
+/// For each name in `cache`, the path that a loader for `machine` gets on a CPU with no level, which is
+/// that of the first entry without one, and `false`. If all its entries have a level, such a CPU gets no
+/// library: the path of the first entry, and `true`. A file that is no cache has no names.
+pub(crate) fn without_level(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, (Vec<u8>, bool)> {
     // The new format can follow an old one, as in `index`.
     let start = cache.windows(MAGIC.len()).position(|at| at == MAGIC);
     let cache = &cache[start.unwrap_or(cache.len())..];
@@ -1403,8 +1403,8 @@ pub(crate) fn without_level(cache: &[u8], machine: u16) -> BTreeMap<Vec<u8>, Vec
     let mut rows: Vec<_> = entries.into_iter().enumerate().collect();
     rows.sort_by_key(|(at, _)| has_level(*at));
     let mut paths = BTreeMap::new();
-    for (_, e) in rows.into_iter().filter(|(_, e)| e.fits(machine)) {
-        paths.entry(e.soname).or_insert(e.path);
+    for (at, e) in rows.into_iter().filter(|(_, e)| e.fits(machine)) {
+        paths.entry(e.soname).or_insert((e.path, has_level(at)));
     }
     paths
 }

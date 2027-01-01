@@ -265,8 +265,8 @@ only. With no such `libc.so.6`, the old value is the only one.
   The image can hold a library from a `glibc-hwcaps/<level>` directory and, in another directory, its
   baseline copy, from `--include` or because a program needs it. If one order of the directories allows
   it, a CPU without the level then gets the baseline from the cache. `pack` warns about each library name
-  for which such a CPU gets the other copy from the cache, or no library. A CPU with the level can get
-  either copy.
+  for which such a CPU gets a copy from `glibc-hwcaps` from the cache, or no library. A CPU with the
+  level can get either copy.
   For a binary of the host's architecture, on an x86_64 or arm64 host, a soname that a 32-bit and a
   64-bit library share gets the type of the file that its link leads to. On any other host, its type
   is the one that `ldconfig` records, which can depend on the order of the files in the directory.
