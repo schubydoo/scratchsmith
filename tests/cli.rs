@@ -7205,9 +7205,9 @@ fn the_upx_warning_names_smoke_only_when_it_is_off() {
     }
 }
 
-// TASK-1181. A terminal sends its Ctrl-C to scratchsmith and to a tool in its process group at once,
-// as `kill -INT 0` does here. The failed tool must not end scratchsmith with exit 1. Several rounds,
-// because that took a race with the signal thread.
+// TASK-1181. A terminal sends its Ctrl-C to scratchsmith and to a tool in its process group at
+// once, as `kill -INT 0` does here. The failed tool must not end scratchsmith with exit 1. Several
+// rounds, because that took a race with the signal thread.
 #[test]
 fn a_ctrl_c_that_ends_strip_or_the_load_ends_scratchsmith_by_the_signal() {
     use std::os::unix::process::{CommandExt, ExitStatusExt};

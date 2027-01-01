@@ -372,7 +372,7 @@ fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, 
     for (i, pipe) in pipes.into_iter().enumerate() {
         let Some(pipe) = pipe else { continue };
         let tx = tx.clone();
-        std::thread::spawn(move || {
+        crate::proc::spawn_reader(move || {
             let _ = tx.send((i, read_head(pipe, crate::proc::STDERR_KEPT)));
         });
         open += 1;

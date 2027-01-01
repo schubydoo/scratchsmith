@@ -335,8 +335,8 @@ pub(crate) fn wait_within(
 // TASK-556. The children that `wait_within` waits on. A child in a group of its own misses a
 // terminal's Ctrl-C, so scratchsmith passes the signal on to it.
 static WATCHED: Mutex<Vec<rustix::process::Pid>> = Mutex::new(Vec::new());
-// The signal that scratchsmith is ending by, or 0. Once it is set, no wait returns any more. The signal
-// handler itself sets it, before the signal thread gets to run.
+// The signal that scratchsmith is ending by, or 0. Once it is set, no wait returns any more. The
+// signal handler itself sets it, before the signal thread gets to run.
 static ENDING: AtomicUsize = AtomicUsize::new(0);
 // How long the children have to handle the signal before SIGKILL.
 pub(crate) const GRACE: Duration = Duration::from_secs(2);
@@ -488,7 +488,8 @@ fn start_signal_thread(caught: &[i32]) -> std::io::Result<()> {
             while woken.read_exact(&mut byte).is_ok() {
                 match ENDING.load(Ordering::SeqCst) {
                     0 if byte == ASK => drop(answer.send(())),
-                    // From the handler in a child between its fork and its exec, which has this pipe.
+                    // From the handler in a child between its fork and its exec, which has this
+                    // pipe.
                     0 => {}
                     signal => end_by(i32::try_from(signal).unwrap_or(libc::SIGTERM)),
                 }
@@ -755,13 +756,13 @@ fn alive(pid: rustix::process::Pid) -> bool {
 }
 
 /// Before scratchsmith reports its own result, or goes on after a child: if a signal is ending it,
-/// leave the exit to the signal (TASK-1181). A terminal's Ctrl-C also ends the tools in scratchsmith's
-/// process group, watched or not, and such a failed tool must not become an exit 1.
+/// leave the exit to the signal (TASK-1181). A terminal's Ctrl-C also ends the tools in
+/// scratchsmith's process group, watched or not, and such a failed tool must not become an exit 1.
 ///
-/// The kernel gives a signal to the main thread, if that thread takes signals. During a spawn it does
-/// not, so the signal thread can get it and still be on its way to the
-/// handler. An answer from that thread means that any handler on it has ended. Blocking the signals
-/// there instead would leave none to take a Ctrl-C while a spawn hangs.
+/// The kernel gives a signal to the main thread, if that thread takes signals. During a spawn it
+/// does not, so the signal thread can get it and still be on its way to the handler. An answer from
+/// that thread means that any handler on it has ended. Blocking the signals there instead would
+/// leave none to take a Ctrl-C while a spawn hangs.
 pub fn leave_exit_to_signal() {
     if let Some(thread) = SIGNAL_THREAD.get() {
         let mut thread = thread.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1633,6 +1634,42 @@ pub(crate) mod tests {
         assert!(stdout.contains("test result: ok. 1 passed;"), "{out:?}");
     }
 
+    fn pid_namespace() -> bool {
+        let usable = Command::new("unshare")
+            .args(["-Urpf", "--mount-proc", "true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !usable {
+            crate::test_support::skip_required("no unprivileged pid namespace for `unshare -Urpf`");
+        }
+        usable
+    }
+
+    // Check that the test `test` of this binary, with `env` set, ends by the SIGINT that it sends
+    // itself, and as PID 1 by exit 130. Only that exit writes the coverage of the child.
+    fn ends_by_sigint(pid_1: bool, test: &str, env: (&str, &std::ffi::OsStr)) {
+        let mut command = this_binary(false);
+        if pid_1 {
+            let mut unshare = Command::new("unshare");
+            unshare.args(["-Urpf", "--mount-proc"]);
+            unshare.arg(command.get_program()).args(command.get_args());
+            command = unshare;
+        }
+        let status = command
+            .args([test, "--exact", "--nocapture"])
+            .env(env.0, env.1)
+            .env("GITHUB_ACTIONS", "true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        let want = [(None, Some(libc::SIGINT)), (Some(130), None)][usize::from(pid_1)];
+        assert_eq!((status.code(), signal), want, "{env:?}, PID 1: {pid_1}");
+    }
+
     #[test]
     fn as_pid_1_a_sigterm_exits_143() {
         // Kills the stand-in, and with it every process of its namespace, and `unshare`.
@@ -1649,14 +1686,7 @@ pub(crate) mod tests {
 
         // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
         // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
-        let usable = Command::new("unshare")
-            .args(["-Urpf", "--mount-proc", "true"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !usable {
-            crate::test_support::skip_required("no unprivileged pid namespace for `unshare -Urpf`");
+        if !pid_namespace() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -1745,26 +1775,18 @@ pub(crate) mod tests {
     #[test]
     fn a_child_reaped_before_the_signal_thread_runs_leaves_the_exit_to_the_signal() {
         // TASK-1181. A Ctrl-C at cosign's login prompt ended scratchsmith with exit 1 at times.
-        let status = this_binary(false)
-            .args([
-                "proc::tests::reaps_before_the_signal_thread_runs",
-                "--exact",
-            ])
-            .env("REAP_AT_SIGNAL", "1")
-            .stdout(Stdio::null())
-            .status()
-            .unwrap();
-        assert_eq!(
-            std::os::unix::process::ExitStatusExt::signal(&status),
-            Some(libc::SIGINT),
-            "{status}"
-        );
+        let test = "proc::tests::reaps_before_the_signal_thread_runs";
+        for pid_1 in [false, true] {
+            if !pid_1 || pid_namespace() {
+                ends_by_sigint(pid_1, test, ("REAP_AT_SIGNAL", "1".as_ref()));
+            }
+        }
     }
 
     static LATE: AtomicBool = AtomicBool::new(false);
 
-    // Make each SIGINT handler of this process slow, then run one on the thread `tid`, and come back while
-    // it runs, as on a busy host.
+    // Make each SIGINT handler of this process slow, then run one on the thread `tid`, and come
+    // back while it runs, as on a busy host.
     fn interrupt_late(tid: i32) {
         let slow = || {
             LATE.store(true, Ordering::SeqCst);
@@ -1775,6 +1797,11 @@ pub(crate) mod tests {
         unsafe { signal_hook::low_level::register(libc::SIGINT, slow) }.unwrap();
         install_handler();
         let tid = if tid == 0 { thread_id("signals") } else { tid };
+        // `end_by` needs this lock, so without the wait for it, the exit of the child comes first.
+        std::thread::spawn(|| {
+            let _held = watched();
+            std::thread::sleep(Duration::from_secs(1));
+        });
         // SAFETY: a plain system call, to a thread of this process.
         let sent = unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, libc::SIGINT) };
         assert_eq!(sent, 0);
@@ -1826,20 +1853,15 @@ pub(crate) mod tests {
 
     #[test]
     fn a_late_handler_on_another_thread_still_gets_the_exit() {
-        // TASK-1181. In the middle of a spawn, the kernel gives a Ctrl-C to the signal thread or to an
-        // output filter of GitHub Actions.
-        for on in ["signals", "filter"] {
-            let status = this_binary(false)
-                .args(["proc::tests::ends_while_a_handler_is_late", "--exact"])
-                .arg("--nocapture")
-                .env("LATE_HANDLER_ON", on)
-                .env("GITHUB_ACTIONS", "true")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .unwrap();
-            let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-            assert_eq!(signal, Some(libc::SIGINT), "{on}: {status}");
+        // TASK-1181. In the middle of a spawn, the kernel gives a Ctrl-C to the signal thread or to
+        // an output filter of GitHub Actions.
+        let test = "proc::tests::ends_while_a_handler_is_late";
+        for pid_1 in [false, true] {
+            if !pid_1 || pid_namespace() {
+                for on in ["signals", "filter"] {
+                    ends_by_sigint(pid_1, test, ("LATE_HANDLER_ON", on.as_ref()));
+                }
+            }
         }
     }
 
@@ -1859,16 +1881,15 @@ pub(crate) mod tests {
         // The `rm` of a smoke run, as any child, inherits the mask of the thread that starts it.
         let dir = tempfile::tempdir().unwrap();
         let mask = dir.path().join("mask");
-        let status = this_binary(false)
-            .args(["proc::tests::starts_a_tool_at_a_signal", "--exact"])
-            .env("MASK_OF_THE_TOOL", &mask)
-            .stdout(Stdio::null())
-            .status()
-            .unwrap();
-        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-        assert_eq!(signal, Some(libc::SIGINT), "{status}");
-        let mask = std::fs::read_to_string(mask).unwrap();
-        assert_eq!(mask, "SigBlk:\t0000000000000000\n");
+        let test = "proc::tests::starts_a_tool_at_a_signal";
+        for pid_1 in [false, true] {
+            if !pid_1 || pid_namespace() {
+                ends_by_sigint(pid_1, test, ("MASK_OF_THE_TOOL", mask.as_os_str()));
+                let blocked = std::fs::read_to_string(&mask).unwrap();
+                assert_eq!(blocked, "SigBlk:\t0000000000000000\n", "PID 1: {pid_1}");
+                std::fs::remove_file(&mask).unwrap();
+            }
+        }
     }
 
     #[test]
