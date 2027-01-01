@@ -1668,7 +1668,8 @@ error for each one in the final image, with its path and type. It also warns abo
 <li>A whiteout that some container runtimes read in another way, so that a container can show other files. We
   know of no tool that writes one. Unless it
   <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">refuses the layer</a>, <code>unpack</code> mostly
-  does what overlay storage does, and prints one line for the image, for:<ul>
+  does what overlay storage does, and prints one line for the image, which names one case. The field
+  <code>whiteouts_ambiguous</code> of <code>--format json</code> is then <code>true</code>. These are the cases:<ul>
 <li>an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
   before it, such as <code>d/.wh..wh..opq</code> after <code>d/i/f</code> with no <code>d/i/</code> before that. The entry stays.</li>
 <li>a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.</li>
@@ -1715,6 +1716,16 @@ error for each one in the final image, with its path and type. It also warns abo
   image, or a lower layer has it, <code>unpack</code> exits <code>1</code>.</li>
 <li><a href="../security-changes/#a-layer-that-the-image-config-does-not-name">An image config that names no layers</a>, as
   that of an OCI artifact such as a Helm chart.</li>
+</ul>
+<p>To require an image without a whiteout that container runtimes read in different ways, run
+<code>jq -e '.whiteouts_ambiguous == false'</code> on the report. This also fails for a report of 2.10.0 or older,
+which lacks the field. The field is about that one warning only:</p>
+<ul>
+<li><code>true</code> does not prove that a container shows other files. Often all runtimes show the same ones.</li>
+<li><code>true</code> stays if a later layer deletes the files.</li>
+<li><code>false</code> says nothing about the other warnings, such as those about a path that repeats, AUFS files, a PAX
+  global header, <code>user.fuseoverlayfs.origin</code>, or whiteouts in too many absent directories.</li>
+<li>A later release can recognize more or fewer cases, so the value for an image can change.</li>
 </ul>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
@@ -1986,6 +1997,10 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 <tr>
 <td><code>file_capabilities_complete</code></td>
 <td><code>true</code> if <code>file_capabilities</code> names every such file. <code>false</code>, with a warning, if a value cannot be decoded, <a href="#the-limits-of-unpack">the limit</a> left a file out, or container runtimes can disagree about a file</td>
+</tr>
+<tr>
+<td><code>whiteouts_ambiguous</code></td>
+<td><code>true</code> if <code>unpack</code> warns about <a href="#unpack-an-image">a whiteout that some container runtimes read in another way</a>, else <code>false</code>. The warning on standard error names one case. <code>false</code> says nothing about the other warnings</td>
 </tr>
 </tbody>
 </table>
