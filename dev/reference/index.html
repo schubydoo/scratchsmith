@@ -2206,7 +2206,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 </tr>
 <tr>
 <td>A dynamic glibc program</td>
-<td><code>ldconfig</code>, but not for an image of another architecture</td>
+<td><code>ldconfig</code>, but not for an image of another architecture. With a <code>--sysroot</code> other than <code>/</code> on an x86_64 or arm64 host, only if <a href="../platforms/#pack-against-a-sysroot">a library comes from a <code>glibc-hwcaps</code> directory</a></td>
 </tr>
 <tr>
 <td>A static program, if <code>--include</code>, <code>--add-binary</code> or a dynamic glibc tini brings libraries</td>

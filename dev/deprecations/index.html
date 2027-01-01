@@ -1933,6 +1933,11 @@ unless the row names another code.</p>
 <tbody>
 <tr>
 <td>2.11.0</td>
+<td>With <code>--sysroot</code> on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest, because <code>pack</code> writes its <code>ld.so.cache</code> itself, <a href="../platforms/#pack-against-a-sysroot">with one exception</a>. The image can be a few KB larger, so a tight <code>--max-size</code> can fail</td>
+<td>Update a digest that you pinned, or raise the limit</td>
+</tr>
+<tr>
+<td>2.11.0</td>
 <td>The image of a program for 32-bit x86, 32-bit ARM, riscv64, ppc64le or s390x is marked with <a href="../platforms/#the-architecture-of-the-image">its own architecture</a>, such as <code>386</code>, and not with that of the host. So it has a new digest, and <code>docker run --platform linux/amd64</code> refuses a <code>386</code> image</td>
 <td>Name the new platform, such as <code>linux/386</code>, or leave <code>--platform</code> out. If you compare the image with a pinned digest, update the digest</td>
 </tr>
@@ -2258,7 +2263,8 @@ has all of them.</p>
   <a href="../pack-go/#confine-the-build"><code>--cgo-confine</code></a> also confines a <code>pack go</code> build with cgo off.
   <a href="../pack-go/#build-for-another-platform"><code>pack go --platform</code></a> builds for arm64 on amd64, or the other way round.
   <code>pack github</code> can check <a href="../pack-go/#check-githubs-attestation-of-the-file">GitHub's attestation of the file</a>, and
-  <a href="../pack-go/#the-repository-of-a-signature">which repository a signature comes from</a>.</li>
+  <a href="../pack-go/#the-repository-of-a-signature">which repository a signature comes from</a>. <code>unpack</code> takes
+  <a href="../inspect/#the-limits-of-unpack">a layer of up to 16 GiB</a>.</li>
 <li><strong>2.10:</strong> <code>unpack</code> reads the AWS Lambda base images. With a newer cosign, <code>pack github</code> takes
   <a href="../pack-go/#check-who-signed-the-file">more signer patterns</a>. The rest are <a href="#deprecated-input-shapes">warnings</a>
   and fixes.</li>

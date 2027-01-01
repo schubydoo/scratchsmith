@@ -1512,10 +1512,14 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   <a href="../configure-image/#trim-the-nss-modules">check</a> is stricter than that of a library.</li>
 <li><strong>The loader cache</strong>, <code>ld.so.cache</code>, is regenerated. For a binary of the host's architecture, the
   host's <code>ldconfig</code> writes it. For <a href="../platforms/#pack-for-another-architecture">another architecture</a>,
-  Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load. If the image holds
-  two copies of a library, the cache leads each program that takes the library from it to the copy that
-  Scratchsmith found, if one order of the directories can do that for each program. If none can,
-  <code>pack</code> warns.
+  Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load. Since 2.11.0, it
+  also does so for the host's own architecture with a <code>--sysroot</code> other than <code>/</code>, on an x86_64 or arm64
+  host. The bytes that <code>ldconfig</code> writes depend on its version, so the same root gave another image
+  digest on another host. If a needed or <code>--include</code> library comes from a <code>glibc-hwcaps</code> directory,
+  <code>ldconfig</code> still writes the cache, because Scratchsmith's own cache cannot mark a library for a CPU
+  level. If the image holds two copies of a library, the cache leads each program that takes the library
+  from it to the copy that Scratchsmith found, if one order of the directories can do that for each
+  program. If none can, <code>pack</code> warns.
   The image can hold a library from a <code>glibc-hwcaps/&lt;level&gt;</code> directory and, in another directory, its
   baseline copy, from <code>--include</code> or because a program needs it. If Scratchsmith finds an order of the
   directories for it, a CPU without the level then gets the baseline from the cache. <code>pack</code> warns about each library name
@@ -1535,7 +1539,7 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
   library there. <a href="../deprecations/#deprecated-input-shapes">3.0 refuses it</a>. The cache that
-  Scratchsmith writes for another architecture still holds it.</li>
+  Scratchsmith writes for another architecture still holds it, but not the one for the host's own.</li>
 <li><strong>No loader cache.</strong> A musl binary gets no cache and no NSS. A static binary has no loader to read a
   cache, so it gets none and <code>ldconfig</code> does not run. The exceptions are an <code>--include</code> library, an
   <code>--add-binary</code> library that brings libraries of its own, and a dynamic glibc tini from <code>--init</code>.</li>
@@ -1543,14 +1547,15 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   next to the library, but not for a file that only <code>--add-file</code> or <code>--add-binary</code> brings.
   An <code>--add-binary</code> library that no other file in the image needs gets a link only where a library that
   it loads needs it back.
-  For a binary of the host's architecture, the host's <code>ldconfig</code> runs with <code>-X</code>,
+  If the host's <code>ldconfig</code> writes the cache, it runs with <code>-X</code>,
   so it makes no link itself. The links follow the rules of <code>ldconfig</code>, but they are not always the
   same: a soname that holds a <code>/</code>, or that is not UTF-8, gets none. A host other than x86_64 can get
   more links than its <code>ldconfig</code> makes. So can a subdirectory of <code>glibc-hwcaps</code> that holds a staged
   library, and a directory whose name <code>ldconfig</code> cuts short, such as at a <code>#</code>.
   A link can lead to another version than on the host. If a program or library then gets another
   library, or finds none, <code>pack</code> warns if it can tell.</li>
-<li><strong>Soname check.</strong> Before <code>ldconfig</code> runs, Scratchsmith also checks every ELF in the tree. It
+<li><strong>Soname check.</strong> For a binary of the host's architecture, Scratchsmith also checks every ELF in the
+  tree before it makes the links. It
   refuses one whose soname has
   <a href="../security-changes/#soname-with-a-dot-dot-part">a <code>..</code> part</a>, or that has
   <a href="../security-changes/#an-elf-with-more-than-65536-dt_soname-entries-to-check">more than 65536 <code>DT_SONAME</code> entries to check</a>.</li>
