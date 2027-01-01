@@ -276,7 +276,7 @@ through Go's own resolver.
     - accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix
     - use Multipath TCP
     - on a kernel without the rule in [the table above](#what-the-kernel-adds), send signals to your
-      other processes, use UDP and Unix sockets, make a user namespace, and act outside the
+      other processes, use UDP and Unix sockets, make or join a namespace, and act outside the
       confinement through a socket such as Docker's
 
     A later minor release can stop more of these (see

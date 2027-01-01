@@ -386,7 +386,7 @@ fn checked(returned: libc::c_long) -> std::io::Result<libc::c_long> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::test_support::required;
+    use crate::test_support::{required, skip_required};
     use std::io::Write as _;
 
     #[test]
@@ -405,6 +405,8 @@ mod tests {
     // that it does not know.
     #[test]
     fn each_kernel_gets_the_rights_that_it_knows() {
+        assert_eq!(size_of::<RulesetAttr>(), 56);
+        assert_eq!(std::mem::offset_of!(RulesetAttr, handled_permissions), 48);
         let (fs, tcp) = (0x7ffe, 0b11);
         for (kernel, used, fs, net, scoped, permissions) in [
             (4, 4, fs, tcp, 0, 0),
@@ -548,7 +550,7 @@ mod tests {
     }
 
     // The child half of `a_confined_child_reaches_only_what_no_right_stops`. Exits 0 if it could do
-    // what the variable names, and 13 if that was refused.
+    // what the variable names, 13 if that was refused, and 28 if a limit on namespaces refused it.
     #[test]
     fn what_the_environment_names() {
         use std::os::linux::net::SocketAddrExt as _;
@@ -610,7 +612,8 @@ mod tests {
                     other => other.map(drop),
                 }
             }
-            // In a child, because only a process with one thread can make a user namespace.
+            // In a child, because unshare(2) makes a user namespace only in a process with one
+            // thread.
             "namespace" => {
                 let mut child = Command::new("/bin/true");
                 let types = value.parse().unwrap();
@@ -628,6 +631,8 @@ mod tests {
         std::process::exit(match done.map_err(|e| (e.kind(), e)) {
             Ok(()) => 0,
             Err((ErrorKind::PermissionDenied, _)) => 13,
+            // ENOSPC, such as with user.max_user_namespaces = 0.
+            Err((ErrorKind::StorageFull, _)) if what == "namespace" => 28,
             Err((_, e)) => panic!("{what}: {e}"),
         });
     }
@@ -679,8 +684,9 @@ mod tests {
                     confine(&mut command, &[Path::new("/")], &[], &write).unwrap();
                 }
                 let out = command.output().unwrap();
-                // Some hosts and containers let nobody make a user namespace.
-                if !confined && what.starts_with("namespace") && !out.status.success() {
+                let limited = matches!(out.status.code(), Some(13 | 28));
+                if !confined && what.starts_with("namespace") && limited {
+                    skip_required("no unprivileged user namespace");
                     break;
                 }
                 let refused = confined && used >= stopped_by;
