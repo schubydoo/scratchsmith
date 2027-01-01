@@ -870,6 +870,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-loader-path-that-the-kernel-cannot-use-the-program-may-not-start-by-itself" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A loader path that the kernel cannot use: the program may not start by itself
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1522,6 +1533,17 @@
     <span class="md-ellipsis">
       
         A relative loader path: the result depends on the current directory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-loader-path-that-the-kernel-cannot-use-the-program-may-not-start-by-itself" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A loader path that the kernel cannot use: the program may not start by itself
       
     </span>
   </a>
@@ -2280,6 +2302,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td><code>-Wl,--dynamic-linker=</code> with an absolute path</td>
 </tr>
 <tr>
+<td><a href="#loader-path-that-the-kernel-cannot-use">A program with a loader path that the kernel cannot use</a>: one with no NUL byte at its end, a relative one that is not UTF-8 (it works only if the image has that loader), or, with <code>--sysroot</code>, one that ends in <code>/</code> or <code>/.</code>. Also a tini from <code>--init</code> with such a path</td>
+<td>2.10.0</td>
+<td>Refused by <code>pack</code>, and a program also by <code>graph</code></td>
+<td><code>-Wl,--dynamic-linker=</code> with the absolute path of the loader, or another tini</td>
+</tr>
+<tr>
 <td><a href="#go-relative-include">A relative <code>--include</code> path with <code>pack go</code></a> (or in the <code>include</code> key), such as <code>--include ../../lib/libplugin.so</code>, which is read from the temporary directory of the build</td>
 <td>2.7.0</td>
 <td>Read from <code>/usr/local/bin</code></td>
@@ -2544,6 +2572,20 @@ directory another way, such as through a container that mounts it.</p>
 <p>The kernel reads such a path (<code>PT_INTERP</code>) from the working directory of the program, and
 scratchsmith from the directory you run it in. <code>pack</code> also warns when <code>--workdir</code> keeps the program
 from starting.</p>
+</details>
+<details id="loader-path-that-the-kernel-cannot-use">
+<summary>
+<h3 id="a-loader-path-that-the-kernel-cannot-use-the-program-may-not-start-by-itself">A loader path that the kernel cannot use: the program may not start by itself<a class="headerlink" href="#a-loader-path-that-the-kernel-cannot-use-the-program-may-not-start-by-itself" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A path (<code>PT_INTERP</code>) with no NUL byte at its end usually comes from a tool that edited the file. The kernel
+refuses it with <code>Exec format error</code>. A path that only lost its NUL mostly fails already, because <code>pack</code> reads it without its
+last letter. The other two usually come from a wrong <code>-Wl,--dynamic-linker=</code> value. The kernel opens no file by a path
+that ends in <code>/</code> or <code>/.</code>. Without <code>--sysroot</code>, such a program already fails the pack. <code>pack</code> and <code>graph</code> do not
+read a relative path that is not UTF-8, so the image can lack that loader.</p>
+<p>In 2.x, an image that starts the loader itself, with the program as its argument, can still work. 3.0 refuses
+that too. An <code>--add-binary</code> file with such a path gets a plain warning. So does a program whose loader path
+leads to a file that names a loader itself, as a program does. That is probably no loader, but a custom one can
+work.</p>
 </details>
 <details id="go-relative-include">
 <summary>

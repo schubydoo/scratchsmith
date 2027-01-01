@@ -1296,7 +1296,8 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   program, <code>graph</code> warns if no other entry, no default system directory and no other system directory
   that the program's libraries come from leads to a library found there.</li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
-  it as an unresolved dependency.</li>
+  it as an unresolved dependency. Until 3.0, one that is not UTF-8 only gets
+  <a href="../deprecations/#loader-path-that-the-kernel-cannot-use">a warning</a>.</li>
 <li>An absolute <code>--include</code> path is read under <code>DIR</code>, with or without the <code>DIR</code> prefix. The
   prefix can also be a symlink to <code>DIR</code>. So a library outside <code>DIR</code> is not found that way. A
   relative one is read from the directory of the binary's real file, which can be outside
