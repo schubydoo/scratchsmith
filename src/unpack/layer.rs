@@ -228,7 +228,7 @@ pub(super) struct Applied {
     // The first such directory that the file system cannot hold, as a message shows it.
     marker_dir_refused: Option<String>,
     // Why runtimes can show different files for a layer (`LayerPlan::differs`), for the first such one.
-    differs: Option<String>,
+    pub(super) differs: Option<String>,
     // The warnings about the first entry of a type that Docker and podman refuse, and about the first hard
     // link whose layer overlay storage cannot load.
     refused_type: Option<String>,

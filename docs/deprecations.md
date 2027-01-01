@@ -41,6 +41,7 @@ If no row explains a failure, look for a rarer case:
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.11.0 | `lint` reports PIE for [a program of an older linker](check-image.md#check-the-hardening-of-a-binary), so `--fail-on no-pie` can pass where it failed. For a [static program](check-image.md#a-static-program), the text report shows `unknown` for the canary and fortify, and `fortify_detectable` is `false`. The gates `no-canary` and `no-fortify` still fail it, unless it has such a symbol itself | In a script that reads `canary` or `fortify`, check `canary_detectable` (new) and `fortify_detectable` first |
 | 2.10.0 | `pack`, `graph`, `index`, `verify`, `unpack` and the GitHub Action warn about more inputs that [3.0 refuses or reads in another way](#deprecated-input-shapes), and `verify` about [an exit code that changes in 3.0](#an-exit-code-that-changes-in-30). These warnings do not change the exit code. Only `unpack` refuses something new: [a rare kind of layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) | Read the warnings |
 | 2.9.4 | If the program needs `libresolv` and the glibc is older than 2.34, the image holds that library once and not twice. That is the glibc of the host or of the `--sysroot` root, such as Amazon Linux 2 or Ubuntu 18.04. So the image has a new digest and is about 100 KB smaller, and `--max-size` can now pass. The report lists only the versioned file, such as `libresolv-2.27.so`. With `--nss none` or `--nss files`, nothing changes | If you compare the image with a pinned digest, update the digest |
 | 2.9.3 | With `--symlinks skip-unsafe`, an `--add-file` link that `pack` leaves out no longer [blocks the package records](check-image.md#when-the-package-records-cannot-be-written). One example is `/etc/os-release` on Debian, Ubuntu and Fedora. So `--scan-fail-on` also checks the packages of these images | Update the packages, or [handle the finding](check-image.md#list-the-findings) |
@@ -142,6 +143,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 |---|---|---|---|
 | [A digest in the `--push` reference](#push-digest) (or the `push` key), such as `ghcr.io/owner/app@sha256:…` | 2.1.0 | Refused | A tag, such as `ghcr.io/owner/app:1.0`, or the repository alone with `--push-untagged` |
 | [A `diff` argument that is not a directory](#diff-file-argument), such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
+| [Two trees for `diff --exit-code` that differ only in FIFOs, sockets or devices](#diff-special-files) | 2.11.0 | Exits `1` | Trees without these files, if the gate must not see them |
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [A registry request that moves no data for 30 minutes](#stalled-registry-request), in `--push`, `index` or `verify` | 2.10.0 | The request ends, and the command exits `1`. 2.x goes on waiting | A registry, proxy or network that answers in time. The earlier warnings alone, such as after 60 seconds, need no change |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0, 2.7.6 (with `--no-build`) | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
@@ -202,6 +204,24 @@ fails at the registry, and nobody knows the right digest before the image is bui
 `diff --exit-code a.tar b.tar` prints no changes and exits 0 for two different archives. Through
 2.0.3 it did so with no warning. To compare two OCI archives, `unpack` each one into a directory
 and compare those.
+
+</details>
+
+<details markdown="1" id="diff-special-files">
+<summary markdown="block">
+
+### Trees that differ only in FIFOs, sockets or devices: `diff --exit-code` exits 0
+
+</summary>
+
+Through 2.10.0, `diff` skipped a FIFO, a socket or a device without a word, so it printed `no changes`
+for two trees that differ only in such files. 2.11.0 names each one that is in only one tree, or whose
+type or device number differs. `--exit-code` still exits `0` for them and prints a warning. 3.0 exits
+`1`. If the gate must not see these files, such as a socket that a running program left, delete them
+from copies of both trees first, for example with `find tree ! -type f ! -type d ! -type l -delete`.
+
+A directory that holds only such files counts as an empty directory in 2.x, so `--exit-code` already
+exits `1` if only one tree has it. 3.0 still exits `1`, but no longer lists it as empty.
 
 </details>
 
@@ -597,7 +617,7 @@ such a type gives no warning, because runtimes read it by its name.
 such a name, for example `my_own_chk`, does not show that the compiler added the protection. If
 libc has a function of that name, the program also calls its own one instead. So rename or remove it,
 and build with `-fstack-protector-strong`, or with `-O2 -D_FORTIFY_SOURCE=2`. On musl, drop `no-fortify`, which cannot be
-checked there.
+checked there. For a [static program](check-image.md#a-static-program), drop both gates.
 
 </details>
 

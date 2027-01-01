@@ -721,7 +721,8 @@ scratchsmith lint --format json --fail-on no-fortify ./app     # the same report
 | `binary` | The path as given |
 | `hardening` | `pie`, `nx`, `canary` and `fortify` as booleans, and `relro` as `"full"`, `"partial"` or `"none"` |
 | `libc` | `"glibc"`, `"musl"`, or null for a binary with no loader. **[Open to new values](reference.md#for-scripts)** |
-| `fortify_detectable` | `false` for a musl binary, where `fortify` cannot be checked |
+| `canary_detectable` | `false` for a [static program](#a-static-program), where `canary` cannot be checked. New in 2.11.0 |
+| `fortify_detectable` | `false` for a musl binary and, since 2.11.0, for a static program, where `fortify` cannot be checked |
 | `fail_on` | The gates asked for, each once, in the order given and in the spelling of `--fail-on` |
 | `violations` | The gates in `fail_on` that this binary fails, in the same spelling and order. So a CI script can feed one back to the flag |
 
@@ -729,16 +730,21 @@ The report prints in full before a failing gate exits `1`. The six gates are:
 
 | Gate | Fails when |
 |---|---|
-| `no-pie` | the binary is not PIE |
+| `no-pie` | the binary is not PIE. A shared library is not PIE either |
 | `no-relro` | it has no RELRO entry, or one that [protects no page](security-changes.md#a-binary-whose-relro-entry-protects-no-page) |
 | `partial-relro` | its RELRO is not full (so it also fails with no RELRO) |
 | `no-nx` | it has no `PT_GNU_STACK` entry, or any of them marks the stack executable, even one before a clean last entry |
-| `no-canary` | it names no stack-protector guard |
-| `no-fortify` | it names no `*_chk` function |
+| `no-canary` | it names no stack-protector guard. It cannot check a [static program](#a-static-program) |
+| `no-fortify` | it names no `*_chk` function. It cannot check a static program |
 
 `lint` reads `canary` and `fortify` only from the names in the dynamic symbol table. Any name there that
-ends in `_chk` counts, and a static binary reads `false`. A gate that passes only through a symbol that the
-binary defines itself is [deprecated](deprecations.md#lint-gate-own-symbol).
+ends in `_chk` counts. A gate that passes only through a symbol that the binary defines itself is
+[deprecated](deprecations.md#lint-gate-own-symbol).
+
+`lint` reports PIE for a program with the `DF_1_PIE` flag. An older linker, such as gold 2.29, does not set it.
+So since 2.11.0, a program with no flag that names a loader and has a `DT_DEBUG` entry, which linkers write only
+for programs, counts as PIE too. A static PIE names no loader, so without the flag `lint` still reports no PIE
+for it.
 
 `lint` judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
 RELRO that nothing applies, for static glibc before 2.31, and
@@ -747,7 +753,21 @@ RELRO that nothing applies, for static glibc before 2.31, and
 `lint` refuses a binary that [the loader can read in another
 way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way): it prints no report and exits `1`.
 
-musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a musl binary the
+### A static program
+
+A static program takes no symbol from a library, so `lint` cannot see if it has a canary or fortified calls.
+The text report shows `unknown (a static program takes no symbol from a library)` for both, and
+`canary_detectable` and `fortify_detectable` are `false`. `canary` and `fortify` are `false` too, unless the
+program has such a symbol itself. Without one, `--fail-on no-canary` and `--fail-on no-fortify` fail each static
+program, and `lint` warns on standard error that they cannot be checked. Do not use these two gates for a static
+program.
+
+`lint` takes a binary that names no loader and needs no library for a static program if it has a fixed address
+or the `DF_1_PIE` flag. A static PIE without the flag shows `no` for both, as a shared library would.
+
+### A musl program
+
+musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a dynamic musl binary the
 text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` without such a symbol, and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
 be checked there, so it fails a musl binary that has no `*_chk` symbol: `lint` warns on standard error
 that the gate cannot be checked, prints the report and exits `1`. A `*_chk` symbol of the program itself

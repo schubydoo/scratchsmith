@@ -17,6 +17,7 @@ fn lint_report_schema_is_stable() {
         fail_on: vec!["no-fortify".into()],
         violations: vec!["no-fortify".into()],
         libc: Some(crate::resolver::Libc::Glibc),
+        canary_detectable: true,
         fortify_detectable: true,
     };
     let json = serde_json::to_value(&report).unwrap();
@@ -24,6 +25,7 @@ fn lint_report_schema_is_stable() {
         sorted_keys(&json),
         [
             "binary",
+            "canary_detectable",
             "fail_on",
             "fortify_detectable",
             "hardening",
