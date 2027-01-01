@@ -124,6 +124,7 @@ impl Facts {
             no_open: false,
             plain_loader: true,
             loader_fault: None,
+            musl_fault: None,
             libc: self
                 .libc
                 .map(|glibc| if glibc { Libc::Glibc } else { Libc::Musl }),
@@ -210,7 +211,7 @@ struct Scenario {
     interp_core: Option<bool>,
     // The binary loads through musl's loader, so the musl walk runs.
     musl: bool,
-    // The bytes of musl's search path file, `/etc/ld-musl-x86_64.path`. None leaves it absent.
+    // The bytes of musl's search path file, `/etc/ld-musl-<arch>.path`. None leaves it absent.
     musl_path_file: Option<Vec<u8>>,
     // With `musl`, which placed library to also resolve as an added one.
     added: u8,
@@ -337,6 +338,8 @@ struct BareName {
 // `ORIGIN_DIRS[dir]` and the file name of a placed library.
 #[derive(Arbitrary, Debug)]
 struct OriginName {
+    // From 128 on with `/` or `/.` after the file, and from 192 on with the library's own path, which musl's
+    // walk finds too. No field of its own, as in `BareName`.
     dir: u8,
     lib: u8,
     include: bool,
@@ -362,18 +365,26 @@ struct Link {
 // A fixed, safe interpreter path used when `place_interp` is set — resolution reroots it under the
 // sysroot and checks existence, so a controlled path lets us exercise the "loader found" branch.
 const INTERP: &str = "/lib64/ld-fuzz.so.2";
-// The musl loader, where Alpine puts it. Its name is what selects the musl walk.
-const MUSL_INTERP: &str = "/lib/ld-musl-x86_64.so.1";
-// A name of musl's loader that puts its search path file in `/opt/etc`.
+// The musl loader, where Alpine puts it. Its name is what selects the musl walk, and the program's
+// machine picks one. So no field is new and an older input still decodes.
+fn musl_target(machine: u16) -> (&'static str, &'static str, u16) {
+    if machine % 2 == 0 {
+        ("x86_64", "/lib/ld-musl-x86_64.so.1", 62) // EM_X86_64
+    } else {
+        ("aarch64", "/lib/ld-musl-aarch64.so.1", 183) // EM_AARCH64
+    }
+}
+// A name of musl's loader that puts its search path file in `/opt/etc`. Only its folder counts.
 const OTHER_MUSL: &str = "/opt/lib/ld-musl-x86_64.so.1";
 
 // Where musl's loader looks for its search path file: `etc` beside the folder of its own name, if that
 // is an absolute path with two slashes or more.
-fn path_file(own: &OsStr) -> OsString {
+fn path_file(own: &OsStr, arch: &str) -> OsString {
     let own = own.as_bytes();
     let folder = own.rsplitn(3, |&b| b == b'/').nth(2);
     let folder = folder.filter(|_| own.starts_with(b"/")).unwrap_or_default();
-    OsString::from_vec([folder, b"/etc/ld-musl-x86_64.path"].concat())
+    let name = format!("/etc/ld-musl-{arch}.path");
+    OsString::from_vec([folder, name.as_bytes()].concat())
 }
 
 // An in-memory link-info source, keyed exactly as the resolver looks up (canonical real path).
@@ -434,12 +445,12 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 // `own` is the name that the loader takes for itself. It answers a needed name that equals it, with no
 // search. glibc's compares only a name without a slash.
-fn check_own_name(resolution: &Resolution, own: Option<&OsStr>) {
+fn check_own_name(resolution: &Resolution, own: Option<&OsStr>, arch: &str) {
     let Some(own) = own else { return };
     if let Some(musl) = &resolution.musl {
         assert_eq!(
             musl.path_file.as_os_str(),
-            path_file(own),
+            path_file(own, arch),
             "musl reads another path file"
         );
     }
@@ -478,11 +489,14 @@ fn check(scn: Scenario) -> Vec<String> {
     }
 
     let mut root_facts = scn.root;
-    let interp = if scn.musl { MUSL_INTERP } else { INTERP };
+    let (musl_arch, musl_interp, musl_machine) = musl_target(root_facts.machine);
+    let interp = if scn.musl { musl_interp } else { INTERP };
     if scn.musl {
-        root_facts.interpreter = Some(MUSL_INTERP.to_string());
+        root_facts.interpreter = Some(musl_interp.to_string());
         root_facts.is_64 = true;
-        root_facts.machine = 62; // EM_X86_64
+        root_facts.machine = musl_machine;
+        // The resolver refuses a big-endian arm64 program before the walk.
+        root_facts.big_endian &= musl_machine == 62;
     }
     // Optionally give the binary a real, resolvable loader.
     if scn.place_interp {
@@ -510,7 +524,8 @@ fn check(scn: Scenario) -> Vec<String> {
                 entry.display()
             );
         }
-        for at in ["etc/ld-musl-x86_64.path", "opt/etc/ld-musl-x86_64.path"] {
+        for folder in ["etc", "opt/etc"] {
+            let at = format!("{folder}/ld-musl-{musl_arch}.path");
             let _ = write(&root.join(at), bytes);
         }
     }
@@ -537,6 +552,7 @@ fn check(scn: Scenario) -> Vec<String> {
             no_open: false,
             plain_loader: true,
             loader_fault: None,
+            musl_fault: None,
             libc: None,
         };
         infos.insert(
@@ -604,17 +620,27 @@ fn check(scn: Scenario) -> Vec<String> {
     let sysroot = Sysroot::new(root);
     let mut includes: Vec<String> = scn.includes.into_iter().take(8).collect();
     for name in scn.origin_names.iter().take(8) {
-        let file = match placed.len() {
+        let library = match placed.len() {
             0 => None,
-            n => placed[usize::from(name.lib) % n].file_name(),
+            n => Some(&placed[usize::from(name.lib) % n]),
         };
-        let file = file.and_then(|f| f.to_str()).unwrap_or("x.so");
+        let file = library.and_then(|f| f.file_name()?.to_str());
+        let file = file.unwrap_or("x.so");
         let dir = ORIGIN_DIRS[usize::from(name.dir) % ORIGIN_DIRS.len()];
+        let end = match name.dir {
+            0..128 => "",
+            _ => ["/", "/."][usize::from(name.dir / 4 % 2)],
+        };
+        let own = library.filter(|_| name.dir >= 192);
+        let own = own.and_then(|path| path.strip_prefix(root).ok()?.to_str());
         let list = match infos.get_mut(&canonical(&exe)) {
             Some(info) if !name.include => &mut info.needed,
             _ => &mut includes,
         };
-        list.push(format!("{dir}{file}"));
+        list.push(match own {
+            Some(own) => format!("/{own}{end}"),
+            None => format!("{dir}{file}{end}"),
+        });
     }
     if let Some(info) = infos.get_mut(&canonical(&exe)) {
         for name in scn.bare_names.iter().take(8).filter(|_| !placed.is_empty()) {
@@ -672,7 +698,7 @@ fn check(scn: Scenario) -> Vec<String> {
         assert_eq!(each.map(texts), listed.map(texts), "listed names");
     }
     if let Some(Ok(added)) = &added {
-        check_own_name(added, own.as_deref());
+        check_own_name(added, own.as_deref(), musl_arch);
         let lines = added.hints.iter().chain(&added.notes);
         for line in lines.chain(&added.arch_warnings) {
             assert!(
@@ -720,7 +746,7 @@ fn check(scn: Scenario) -> Vec<String> {
             return Vec::new();
         }
     };
-    check_own_name(&resolution, own.as_deref());
+    check_own_name(&resolution, own.as_deref(), musl_arch);
     for hint in &resolution.hints {
         assert!(
             !hint.chars().any(breaks_a_line),
@@ -761,13 +787,13 @@ fn check(scn: Scenario) -> Vec<String> {
 
 // The binary needs a library from the second folder of its search path, and then one that both folders
 // hold. After the first one, the resolver has the names in both. `check` compares the walks.
-fn check_two_folders(musl: bool) {
+fn check_two_folders(musl: bool, machine: u16) {
     let lib = |name: &str, dir| Lib {
         name: name.into(),
         dir,
         facts: Facts {
             is_64: true,
-            machine: 62,
+            machine,
             ..Facts::default()
         },
         unreadable: false,
@@ -782,7 +808,7 @@ fn check_two_folders(musl: bool) {
                 Entry::Dir(LibDir::OptSys),
             ]],
             is_64: true,
-            machine: 62,
+            machine,
             ..Facts::default()
         },
         libs: vec![
@@ -866,10 +892,50 @@ fn check_rules_of_293() {
     assert!(value.contains("`$LIB` read as"), "{value}");
 }
 
+// The binary needs a library by a path with more after the file, which no loader opens.
+fn check_slashes(musl: bool, dir: u8, end: &str) {
+    let facts = || Facts {
+        is_64: true,
+        machine: 62,
+        ..Facts::default()
+    };
+    let warnings = check(Scenario {
+        root: facts(),
+        libs: vec![Lib {
+            name: "liba.so".into(),
+            dir: LibDir::AppLibs,
+            facts: facts(),
+            unreadable: false,
+            non_elf: false,
+            no_facts: false,
+        }],
+        musl,
+        place_interp: true,
+        interp_core: Some(false),
+        origin_names: vec![OriginName {
+            dir,
+            lib: 0,
+            include: false,
+        }],
+        ..Scenario::default()
+    });
+    let [warning] = &warnings[..] else {
+        panic!("not one warning for the end of a name: {warnings:?}");
+    };
+    let text = format!("liba.so{end}`, which ends in `{end}` after a file");
+    assert!(warning.contains(&text), "{warning}");
+}
+
 // Random input rarely gets to these warnings, so check that a plain case does.
 fn before_the_first_run() {
-    check_two_folders(false);
-    check_two_folders(true);
+    // `$ORIGIN/libs/`, which only glibc's loader expands, and the library's own path.
+    for (musl, dir) in [(false, 129), (false, 192), (true, 192)] {
+        check_slashes(musl, dir, "/");
+        check_slashes(musl, dir + 4, "/.");
+    }
+    check_two_folders(false, 62);
+    check_two_folders(true, 62);
+    check_two_folders(true, 183);
     check_rules_of_293();
     let case = |musl, dir, entry, machine| Scenario {
         musl,

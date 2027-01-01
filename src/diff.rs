@@ -1,18 +1,20 @@
 //! Compare two staged rootfs directories (`diff` subcommand): the files added, removed,
-//! and changed between them, the modes that changed, the empty directories in only one tree,
-//! plus the total size delta. An image-drift regression gate.
+//! and changed between them, the modes that changed, the empty directories in only one tree, the
+//! FIFOs, sockets and devices that differ, plus the total size delta. An image-drift regression gate.
 //! Pairs with `unpack` — an OCI image extracted to a directory is diffed the same way.
 
-use crate::report::{DiffFile, DiffList, DiffMode, DiffReport, EscapedPath};
+use crate::report::{
+    DiffFile, DiffList, DiffMode, DiffReport, DiffSpecial, EscapedPath, SpecialFile, SpecialKind,
+};
 use anyhow::{Context, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
-// walkdir 3 returns its own `Permissions`, with `mode()` from its own trait.
-use walkdir::os::unix::PermissionsExt as _;
+// walkdir 3 returns its own `Metadata`, `FileType` and `Permissions`, with their own traits.
+use walkdir::os::unix::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
 
 // What a path is. A symlink compares by its raw target. A regular file's content is read only
 // when the other tree has a regular file of the same size there (`same_content`).
@@ -30,17 +32,20 @@ struct Entry {
     mode: Option<u32>,
 }
 
-// One tree: its regular files and symlinks, and its directories with their permission bits.
+// One tree: its regular files and symlinks, its directories with their permission bits, and its
+// FIFOs, sockets and devices, which are never opened.
 // `unpack` strips setuid and setgid, so a mode is the only permission signal left to compare.
 #[derive(Default)]
 struct Tree {
     files: BTreeMap<OsString, Entry>,
     dirs: BTreeMap<OsString, u32>,
+    special: BTreeMap<OsString, SpecialFile>,
 }
 
 impl Tree {
     // A directory with nothing under it. Keys sort by byte, so the first key at or after
-    // `dir/` is under it if any is.
+    // `dir/` is under it if any is. `special` does not count until 3.0 (TASK-1192): without the
+    // entry, `--exit-code` would go from 1 to 0 for a directory that holds only a FIFO.
     fn is_empty_dir(&self, dir: &OsStr) -> bool {
         let prefix = OsString::from_vec([dir.as_bytes(), b"/"].concat());
         let under = |map_key: Option<&OsString>| {
@@ -51,7 +56,7 @@ impl Tree {
     }
 }
 
-// Walk `root`, record every regular file and symlink and every directory's mode,
+// Walk `root`, record every regular file, symlink, FIFO, socket and device and every directory's mode,
 // keyed by path relative to `root`. Symlinks are compared by target, never followed. Keys and targets stay raw bytes:
 // a lossy conversion would merge two names that differ only in non-UTF-8 bytes. An `OsString`
 // key sorts by bytes, as the old `String` key did; a `PathBuf` would sort by component.
@@ -106,9 +111,39 @@ fn scan(root: &Path) -> Result<Tree> {
             );
         } else if meta.is_dir() {
             tree.dirs.insert(rel, meta.permissions().mode() & 0o7777);
+        } else if let Some(special) = special_file(&meta) {
+            tree.special.insert(rel, special);
         }
     }
     Ok(tree)
+}
+
+fn special_file(meta: &walkdir::Metadata) -> Option<SpecialFile> {
+    let file_type = meta.file_type();
+    let kind = if file_type.is_fifo() {
+        SpecialKind::Fifo
+    } else if file_type.is_socket() {
+        SpecialKind::Socket
+    } else if file_type.is_char_device() {
+        SpecialKind::CharacterDevice
+    } else if file_type.is_block_device() {
+        SpecialKind::BlockDevice
+    } else {
+        return None;
+    };
+    let is_device = matches!(
+        kind,
+        SpecialKind::CharacterDevice | SpecialKind::BlockDevice
+    );
+    let device = is_device.then(|| {
+        let number = meta.rdev();
+        format!(
+            "{}:{}",
+            rustix::fs::major(number),
+            rustix::fs::minor(number)
+        )
+    });
+    Some(SpecialFile { kind, device })
 }
 
 // The deprecation line for an argument that exists and is not a directory. The walk reads it
@@ -234,7 +269,8 @@ fn total_size(files: &BTreeMap<OsString, Entry>) -> u64 {
 
 /// Compare two staged rootfs directories, reporting the files added in `b`, removed from
 /// `a`, and changed between them, the files and directories whose mode changed, the empty
-/// directories in only one tree, plus each side's total file size.
+/// directories in only one tree, the FIFOs, sockets and devices that differ, plus each side's
+/// total file size.
 ///
 /// # Errors
 ///
@@ -315,6 +351,20 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
     };
     let dirs_added = lone_empty_dirs(DiffList::DirsAdded, &new_tree, &old_tree);
     let dirs_removed = lone_empty_dirs(DiffList::DirsRemoved, &old_tree, &new_tree);
+    // By type and device number. The mode is not compared.
+    let (old_special, new_special) = (&old_tree.special, &new_tree.special);
+    let paths: BTreeSet<_> = old_special.keys().chain(new_special.keys()).collect();
+    let special_files = paths
+        .into_iter()
+        .map(|path| (path, old_special.get(path), new_special.get(path)))
+        .filter(|(_, before, after)| before != after)
+        .enumerate()
+        .map(|(i, (path, before, after))| DiffSpecial {
+            path: text(DiffList::SpecialFiles, i, path),
+            before: before.cloned(),
+            after: after.cloned(),
+        })
+        .collect();
     // In the order of the lists, not in the order in which they were filled.
     escaped_paths.sort_unstable();
 
@@ -325,6 +375,7 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
         mode_changed,
         dirs_added,
         dirs_removed,
+        special_files,
         escaped_paths,
         size_before: total_size(old),
         size_after: total_size(new),
@@ -337,6 +388,7 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use crate::report::TextReport as _;
     use crate::test_support::required;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
@@ -466,6 +518,60 @@ mod tests {
         assert!(report.has_changes());
     }
 
+    fn special(root: &Path, rel: &str, kind: rustix::fs::FileType) {
+        let at = root.join(rel);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+        rustix::fs::mknodat(rustix::fs::CWD, &at, kind, mode, 0).unwrap();
+    }
+
+    // TASK-1100. A device needs root, so `tests/cli.rs` has the devices.
+    #[test]
+    fn a_fifo_or_socket_that_differs_is_named() {
+        use rustix::fs::FileType::{Fifo, Socket};
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        for root in [&a, &b] {
+            write(root, "run/app", b"x");
+            special(root, "run/same", Fifo);
+        }
+        chmod(&b.join("run/same"), 0o666);
+        special(&a, "run/gone", Socket);
+        special(&a, "run/other", Fifo);
+        special(&b, "run/other", Socket);
+        special(&b, "run/new", Fifo);
+        let report = build(&a, &b).unwrap();
+        assert_eq!(
+            report.to_text(),
+            "- run/gone (socket)\n+ run/new (FIFO)\n~ run/other (FIFO -> socket)\n\
+             size: 1 B -> 1 B (+0 B)"
+        );
+        // Until 3.0, they alone do not fail `--exit-code`.
+        assert!(!report.has_changes());
+        assert!(report.only_special_files_differ());
+        // A regular file in its place is a difference in 2.x already.
+        write(&b, "run/gone", b"");
+        let report = build(&a, &b).unwrap();
+        assert_eq!(report.added[0].path, "run/gone");
+        assert_eq!(report.special_files[0].path, "run/gone");
+        assert!(report.has_changes() && !report.only_special_files_differ());
+        // Equal trees name none.
+        assert!(build(&a, &a).unwrap().to_text().starts_with("no changes\n"));
+    }
+
+    // Without the directory entry, `--exit-code` would go from 1 to 0.
+    #[test]
+    fn a_directory_with_only_a_fifo_still_counts_as_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::create_dir(&a).unwrap();
+        special(&b, "run/pipe", rustix::fs::FileType::Fifo);
+        let report = build(&a, &b).unwrap();
+        assert_eq!(report.dirs_added, ["run"]);
+        assert_eq!(report.special_files[0].path, "run/pipe");
+        assert!(report.has_changes());
+    }
+
     #[test]
     fn a_new_directory_with_files_shows_through_its_files() {
         let tmp = tempfile::tempdir().unwrap();
@@ -571,6 +677,10 @@ mod tests {
                 fs::create_dir(root.join(name)).unwrap();
             }
         }
+        for name in names("spc") {
+            let (kind, mode) = (rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR);
+            rustix::fs::mknodat(rustix::fs::CWD, b.join(name), kind, mode, 0).unwrap();
+        }
 
         let json = serde_json::to_value(build(&a, &b).unwrap()).unwrap();
         // `mode_changed` starts with the entry of `chg`.
@@ -581,6 +691,7 @@ mod tests {
             ("mode_changed", 1),
             ("dirs_added", 0),
             ("dirs_removed", 0),
+            ("special_files", 0),
         ];
         let expected = lists.map(|(field, first)| {
             let list = json[field].as_array().unwrap();

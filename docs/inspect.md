@@ -163,11 +163,12 @@ scratchsmith pack --no-build --output old ./app
 make app                               # or another command that builds ./app again
 scratchsmith pack --no-build --output new ./app
 scratchsmith diff old new              # files added, removed, changed, mode changes, size delta
-scratchsmith diff --exit-code old new  # exit non-zero on any difference (a CI gate)
+scratchsmith diff --exit-code old new  # exit non-zero if they differ (a CI gate)
 ```
 
 With `--exit-code`, `diff` exits `1` if the trees differ. It also exits `1` if it cannot read a
-directory. The report is on standard output only in the first case.
+directory. The report is on standard output only in the first case. FIFOs, sockets and devices alone
+[do not fail it until 3.0](#special-files-in-a-diff).
 
 `diff` marks an added file with `+`, a removed file with `-`, and a changed file with `~`.
 It also compares permission bits: a regular file or directory in both trees whose mode differs
@@ -176,6 +177,14 @@ prints as `~ path (mode 0755 -> 0644)`, so a lost exec bit or a world-writable d
 directory in only one tree prints as `+ path/ (empty directory)` or `- path/ (empty directory)`.
 A directory that holds anything shows through the files in it. `diff` then prints the total
 size delta.
+
+<a id="special-files-in-a-diff"></a>From 2.11, `diff` also names a FIFO, a socket or a device that is
+in only one tree, such as `+ run/app.sock (socket)`, or whose type or device number differs, such as
+`~ dev/null (character device 1:3 -> character device 1:5)`. It does not compare the mode of such a
+file. If nothing else differs, `--exit-code` still exits `0` and prints a deprecation warning.
+[3.0 exits `1`](deprecations.md#diff-special-files). A directory in only one tree that holds only
+such files also prints as an empty directory, which already fails `--exit-code`. `pack` and `unpack`
+write no such files, but a tree from another tool can hold them.
 
 `diff` does not compare owners, hard links, extended attributes or the image config, such as its
 entrypoint and labels. A difference in only these passes `--exit-code`.
@@ -239,6 +248,7 @@ the text output, and the JSON report tells them apart in `escaped_paths`.
 | `changed` | A list of the changed paths |
 | `mode_changed` | The files whose mode changed, each with `path`, and `before` and `after` as four octal digits |
 | `dirs_added`, `dirs_removed` | The paths of the added and of the removed empty directories |
+| `special_files` | From 2.11. The FIFOs, sockets and devices that differ, each with `path`, and `before` and `after` for the two trees. Each of these is null if that tree has no such file at the path, or has `kind`, which is `"fifo"`, `"socket"`, `"character_device"` or `"block_device"`, **[open to new values](reference.md#for-scripts)**, and `device`, the number of a device such as `"1:3"`, or null |
 | `escaped_paths` | From 2.8. An entry for each path in the lists above that is escaped because the name is not valid UTF-8. `field` is the name of the list, **[open to new values](reference.md#for-scripts)**, and `index` is the place in it, from 0. Any other path is the name itself |
 | `size_before`, `size_after` | The total file bytes of each tree. A total past 18446744073709551615 (2^64 - 1) shows as that number |
 
@@ -379,7 +389,8 @@ error for each one in the final image, with its path and type. It also warns abo
 - A whiteout that some container runtimes read in another way, so that a container can show other files. We
   know of no tool that writes one. Unless it
   [refuses the layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), `unpack` mostly
-  does what overlay storage does, and prints one line for the image, for:
+  does what overlay storage does, and prints one line for the image, which names one case. The field
+  `whiteouts_ambiguous` of `--format json` is then `true`. These are the cases:
     - an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
       before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that. The entry stays.
     - a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.
@@ -392,6 +403,11 @@ error for each one in the final image, with its path and type. It also warns abo
   first such entry of the image. In a layer that repeats an entry and a whiteout, that is the entry:
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file. [3.0 refuses it](deprecations.md#layer-entry-of-an-unknown-type).
+    - an entry for the root of the image, such as `.` or `/.`, that is not a directory. Podman 5.8.7 and newer
+      5.8 releases, and podman from 6.1.2 on, refuse the layer. Older podman and Docker 28 refuse `/.`, and
+      refuse `.` on `vfs` storage. Docker 29 and containerd load it, and leave the entry out as `unpack` does.
+      The cause can be a tool that stored a symlink to the root directory in place of its content, so check
+      that the layer holds your files.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
       storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
       loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's
@@ -422,6 +438,16 @@ error for each one in the final image, with its path and type. It also warns abo
   image, or a lower layer has it, `unpack` exits `1`.
 - [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
   that of an OCI artifact such as a Helm chart.
+
+To require an image without a whiteout that container runtimes read in different ways, run
+`jq -e '.whiteouts_ambiguous == false'` on the report. This also fails for a report of 2.10.0 or older,
+which lacks the field. The field is about that one warning only:
+
+- `true` does not prove that a container shows other files. Often all runtimes show the same ones.
+- `true` stays if a later layer deletes the files.
+- `false` says nothing about the other warnings, such as those about a path that repeats, AUFS files, a PAX
+  global header, `user.fuseoverlayfs.origin`, or whiteouts in too many absent directories.
+- A later release can recognize more or fewer cases, so the value for an image can change.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
@@ -595,8 +621,9 @@ need `chmod -R u+w` before `rm -rf`.
 A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 `0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
 already there, keep their mode. An entry for the root of the image, such as `./`, does not change the mode
-of the target directory. Docker 29 ignores the mode of that entry too, but some runtimes use it for `/`,
-such as podman 6.
+of the target directory, and `unpack` does not report its setuid and setgid bits. Docker 29 ignores the
+mode of that entry too, but some runtimes use it for `/`, such as podman 5.8.9 and 6.2, and older podman
+with `vfs` storage. There, a mode such as `0700` stops a container whose user is not root.
 
 `unpack` warns if a container runtime can show another mode for a directory of a lower layer.
 
@@ -623,11 +650,12 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 | `source` | The archive |
 | `dir` | Where it was extracted |
 | `layers` | How many layers were applied |
-| `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too |
-| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
+| `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too, and so does one for the root of the image, such as `./`, which `unpack` does not write |
+| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too, but not the root of the image |
 | `privileged_paths` | The same paths, but no symlinks, because the bits have no effect on a symlink. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 | `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective`, and `root_id`, which is `null` before version 3 of the attribute. An unnamed capability shows its number, such as `"cap_41"` |
 | `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false`, with a warning, if a value cannot be decoded, [the limit](#the-limits-of-unpack) left a file out, or container runtimes can disagree about a file |
+| `whiteouts_ambiguous` | `true` if `unpack` warns about [a whiteout that some container runtimes read in another way](#unpack-an-image), else `false`. The warning on standard error names one case. `false` says nothing about the other warnings |
 
 </details>
 

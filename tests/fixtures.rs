@@ -3920,6 +3920,97 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
     }
 }
 
+// An x86_64 host has no loader for it, and `--sysroot` takes no musl program.
+#[test]
+fn an_arm64_musl_program_on_an_x86_64_host_says_where_to_pack_it() {
+    let loader = "/lib/ld-musl-aarch64.so.1";
+    if host_machine() != goblin::elf::header::EM_X86_64 || Path::new(loader).exists() {
+        skip_optional("the host has to be x86_64, without musl's loader for arm64");
+        return;
+    }
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (source, app) = (tmp.path().join("main.c"), tmp.path().join("app"));
+    std::fs::write(&source, "int main(void){return 0;}").unwrap();
+    musl_gcc(&[
+        &format!("-Wl,--dynamic-linker={loader},-z,max-page-size=65536"),
+        "-o",
+        app.to_str().unwrap(),
+        source.to_str().unwrap(),
+    ]);
+    let mut bytes = std::fs::read(&app).unwrap();
+    bytes[18..20].copy_from_slice(&goblin::elf::header::EM_AARCH64.to_le_bytes());
+    std::fs::write(&app, bytes).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "-o"])
+        .args([&tmp.path().join("rootfs"), &app])
+        .output()
+        .expect("run scratchsmith");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Pack it on a host of its own architecture"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(loader), "{stderr}");
+}
+
+// An arm64 library whose DT_NEEDED musl reads and scratchsmith does not, because it has no DT_STRTAB.
+// 2.10.0 packed it for an x86_64 musl program with the warning on its machine.
+#[test]
+fn an_arm64_library_that_musl_reads_in_another_way_only_warns_for_an_x86_64_program() {
+    if host_machine() != goblin::elf::header::EM_X86_64 {
+        skip_optional("the program has to be an x86_64 one");
+        return;
+    }
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let mut odd = vec![0u8; 0x300];
+    let mut put = |at: usize, bytes: &[u8]| odd[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, b"\x7fELF\x02\x01\x01");
+    put(16, &[3, 0, 183, 0, 1]); // ET_DYN, EM_AARCH64
+    put(32, &[64]); // e_phoff
+    put(52, &[64, 0, 56, 0, 2]); // e_ehsize, e_phentsize, e_phnum
+    for (at, head, [offset, size]) in [(64, [1, 6], [0, 0x300]), (120, [2, 6], [0x100, 32])] {
+        let head: [u32; 2] = head; // PT_LOAD and PT_DYNAMIC, writable
+        put(at, &head.map(u32::to_le_bytes).concat());
+        let places: [u64; 6] = [offset, offset, offset, size, size, 8];
+        put(at + 8, &places.map(u64::to_le_bytes).concat());
+    }
+    put(0x100, &[1]); // DT_NEEDED, and then a DT_NULL
+    put(0x108, &0x200u64.to_le_bytes());
+    put(0x200, b"libgone.so\0");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let app = build_musl_app(&dir);
+    let (lib, plug) = (dir.join("libfoo.so.1"), dir.join("plug.so"));
+    std::fs::write(&plug, &odd).unwrap();
+    assert!(read_elf_info(&plug).unwrap().musl_fault.is_some());
+    let pack = |more: &[&Path]| {
+        let rootfs = tempfile::tempdir_in(&dir).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(rootfs.path().join("rootfs"))
+            .args(more)
+            .arg(&app)
+            .output()
+            .expect("run scratchsmith");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{more:?}: {stderr}");
+        let warned = stderr.matches("which is a 64-bit AARCH64 library").count();
+        assert_eq!(warned, 1, "{more:?}: {stderr}");
+    };
+    pack(&[Path::new("--include"), &plug]);
+    std::fs::write(&lib, &odd).unwrap();
+    pack(&[]);
+}
+
 // TASK-1106, TASK-1145. `graph` searches the host's directories beside a musl program outside the root in their
 // place, and the same paths under the root last.
 #[test]

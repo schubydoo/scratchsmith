@@ -89,9 +89,9 @@ webpki-root-certs = "1"
 rustix = { version = "1", features = ["event", "fs", "process", "stdio"] }
 # Pass a SIGINT, SIGTERM, SIGHUP or SIGQUIT on to the process group of a running tool or hook,
 # then end by it (`src/proc.rs`). It adds signal-hook-registry. libc, already in the build,
-# reads whether a signal came in ignored, raises the signal again, and makes the Landlock calls
-# (`src/confine.rs`).
-signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
+# reads whether a signal came in ignored, blocks the signals on some threads, wakes the thread that
+# passes a signal on, raises the signal again, and makes the Landlock calls (`src/confine.rs`).
+signal-hook = { version = "0.4.6", default-features = false }
 libc = "0.2"
 # The ordered, bounded fetch of an index's sources (src/registry.rs). Already in the tree
 # through oci-client and reqwest.
@@ -101,7 +101,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 # Deterministic mock registry for the identity-token exchange test (no live network).
 wiremock = "=0.6.5"
 # The paused clock of the test of the 30-minute limit (src/registry/session/tests.rs).
-tokio = { version = "1.53.1", features = ["test-util"] }
+tokio = { version = "=1.55.0", features = ["test-util"] }
 # TLS in front of that registry (`https_front` in src/test_support.rs). Already in the build through
 # reqwest: no new crate is compiled.
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }

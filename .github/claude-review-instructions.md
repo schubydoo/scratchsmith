@@ -30,7 +30,7 @@ Scratchsmith's reason-for-existing constraints. A change that breaks one is wron
 if tests pass — flag it Important:
 
 1. **Fail loud, never silently.** A missing library, missing loader, dynamic musl binary on an
-   architecture other than x86_64, glibc and musl mixed in one image, a `--sysroot` pack it
+   architecture other than x86_64 and arm64, glibc and musl mixed in one image, a `--sysroot` pack it
    cannot finish (a dynamic musl binary, an unsupported foreign arch, no target strip, no tini in the
    root, no emulator for `--smoke`), or a missing external
    tool (`ldconfig`/`syft`/`cosign`/`strip`/`upx`) must exit non-zero with a fix hint —

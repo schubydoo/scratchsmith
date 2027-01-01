@@ -5246,6 +5246,138 @@ fn init_adds_a_library_of_another_byte_order_with_a_warning() {
         assert!(std::fs::read(out.join("tini")).unwrap() == tini);
         let libc = out.join(root.libs[1].trim_start_matches('/'));
         assert_eq!(libc.exists(), name == "tini");
+        // Not without 3.0 either.
+        let again = format!("{name}-again");
+        let run = root.pack("app/prog", &["--init", "-n", "-o", &again]);
+        assert!(
+            !text(&run).contains("libc.so.6` resolved to"),
+            "{}",
+            text(&run)
+        );
+    }
+}
+
+// A little-endian 32-bit ARM file with the float flags `float`: a program that loads `libown.so` through
+// `loader`, a static program, or the library.
+fn arm_file(float: u32, library: bool, loader: Option<&str>) -> Vec<u8> {
+    let strings = b"\0libown.so\0";
+    let loader = loader.map_or(Vec::new(), |path| [path.as_bytes(), b"\0"].concat());
+    let (at, size) = (52 + 3 * 32, u32::try_from(loader.len()).unwrap());
+    let dynamic = at + size.next_multiple_of(4);
+    let text = dynamic + 4 * 8;
+    let total = text + 11;
+    let has = |kind: u32, yes: bool| if yes { kind } else { 0 }; // PT_NULL
+    let is_dynamic = library || size > 0;
+    let mut b = b"\x7fELF\x01\x01\x01".to_vec();
+    b.resize(16, 0);
+    for half in [if library { 3u16 } else { 2 }, 40] {
+        b.extend(half.to_le_bytes());
+    }
+    for word in [1, 0, 52, 0, 0x0500_0000 | float] {
+        b.extend(u32::to_le_bytes(word));
+    }
+    for half in [52u16, 32, 3, 40, 0, 0] {
+        b.extend(half.to_le_bytes());
+    }
+    for word in [
+        [1, 0, 0, 0, total, total, 5, 0x1000],
+        [has(2, is_dynamic), dynamic, dynamic, dynamic, 32, 32, 6, 4],
+        [has(3, size > 0), at, at, at, size, size, 4, 1],
+    ]
+    .concat()
+    {
+        b.extend(word.to_le_bytes());
+    }
+    b.extend(loader);
+    b.resize(dynamic as usize, 0);
+    // DT_STRTAB, DT_STRSZ, then DT_SONAME or DT_NEEDED.
+    for word in [5, text, 10, 11, if library { 14 } else { 1 }, 1, 0, 0] {
+        b.extend(word.to_le_bytes());
+    }
+    b.extend(strings);
+    b
+}
+
+// TASK-1182. 2.10.0 showed none of these lines. It announced for 3.0 a library that does not fit the program.
+#[test]
+fn init_warns_of_a_library_that_does_not_fit_a_tini_of_another_float_type() {
+    const SOFT: u32 = 0x200;
+    const HARD: u32 = 0x400;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    for dir in ["app", "lib", "usr/bin"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let loader = "/lib/ld-linux.so.3";
+    let prog = root.join("app/prog");
+    std::fs::write(root.join("lib/ld-linux.so.3"), arm_file(0, false, None)).unwrap();
+    std::fs::write(&prog, arm_file(SOFT, false, None)).unwrap();
+    std::fs::write(
+        root.join("usr/bin/tini"),
+        arm_file(HARD, false, Some(loader)),
+    )
+    .unwrap();
+    let lib = root.join("lib/libown.so");
+    // Each field after the 16 bytes of `e_ident`, up to the strings.
+    let mut big = arm_file(HARD, true, None);
+    big[5] = 2;
+    let (halves, words) = ([16..20, 40..52], [20..40, 52..180]);
+    for field in halves.into_iter().flat_map(|at| at.step_by(2)) {
+        big[field..field + 2].reverse();
+    }
+    for field in words.into_iter().flat_map(|at| at.step_by(4)) {
+        big[field..field + 4].reverse();
+    }
+    for (name, bytes, theirs, ours, in_3_0) in [
+        ("good", arm_file(HARD, true, None), "", "", false),
+        (
+            "soft",
+            arm_file(SOFT, true, None),
+            "soft-float",
+            "hard-float",
+            false,
+        ),
+        // These do not fit the program either.
+        ("big", big, "big-endian", "little-endian", true),
+        (
+            "both",
+            arm_file(SOFT | HARD, true, None),
+            "mixed-float",
+            "hard-float",
+            true,
+        ),
+    ] {
+        std::fs::write(&lib, bytes).unwrap();
+        let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--init", "--sysroot"])
+            .arg(&root)
+            .arg("-o")
+            .arg(base.join(name))
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let said = text(&run);
+        assert_eq!(run.status.code(), Some(0), "{name}: {said}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        let lines: Vec<_> = stderr.lines().filter(|l| l.contains("libown.so")).collect();
+        if theirs.is_empty() {
+            assert_eq!(lines, [""; 0], "{name}");
+            continue;
+        }
+        let [line] = lines[..] else {
+            panic!("{name}: {said}");
+        };
+        let is = format!(
+            "which is a {theirs} 32-bit ARM library. {}/tini is {ours}",
+            root.display()
+        );
+        assert!(line.contains(&is), "{line}");
+        let advice = format!(" Put a {ours} 32-bit ARM copy on the search path.");
+        assert!(line.ends_with(&advice), "{line}");
+        let notice = "This is deprecated, and 3.0 will refuse the library.";
+        assert_eq!(line.contains(notice), in_3_0, "{line}");
+        assert_eq!(stderr.matches("3.0").count(), usize::from(in_3_0), "{said}");
     }
 }
 

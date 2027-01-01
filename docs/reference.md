@@ -24,7 +24,8 @@ report. With exit `1`, it depends on the command:
 - A failed gate exits `1`, the same as an error. For `lint`, `diff` and `graph`, standard output tells
   them apart. For `pack` and `verify`, only the text on standard error does, and that text can change
   in any release. [Security gates in CI](check-image.md#security-gates-in-ci) lists the gates.
-- Without `--exit-code`, `diff` exits `0` when the directories differ.
+- Without `--exit-code`, `diff` exits `0` when the directories differ. With it, `diff` also exits `0`
+  if only FIFOs, sockets or devices differ, [until 3.0](deprecations.md#diff-special-files).
 - `pack --sign` and `index --sign` can fail after the push. The image or index is then in the registry,
   and no report is printed. The error says that it is not signed, or that only the SBOM attestation
   is missing.
@@ -54,7 +55,8 @@ the same between releases. Five of its rules matter for a script:
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
-  (`verify`), `source.ecosystem` and `source.verified` (`pack`), and `field` in `escaped_paths` (`diff`).
+  (`verify`), `source.ecosystem` and `source.verified` (`pack`), and `field` in `escaped_paths` and `kind` in
+  `special_files` (`diff`).
 - A new value of a flag, such as a new `--fail-on` gate, can appear in the report, as in `violations`, but only
   if you use that value.
 
@@ -96,7 +98,7 @@ the same between releases. Five of its rules matter for a script:
     cannot forge a line or change the terminal.
 
 - `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
-  run, otherwise null.
+  run or probably crashed, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
@@ -627,7 +629,8 @@ These tools quote their messages in the error when they fail:
 - `go env` and `go version -m` for `pack go`, and `go install -n`, the download before a build with
   `--cgo-confine`
 
-A failed `--smoke` run quotes the container's messages the same way. The quote follows these
+A failed `--smoke` run quotes the container's messages the same way, and so does a warning about how the
+run ended. The quote follows these
 rules:
 
 - It holds the last 20 lines of the messages. For syft and grype, these are the
@@ -677,13 +680,19 @@ anonymous access and the plain HTTP rule.
   the first request with a stored login: after 60 seconds without an answer, the command fails.
 - Silent registry: except for that first request with a stored login and the token exchanges above, when a
   request has moved no data in either direction for 60 seconds, a warning names the server that is
-  silent. The command goes on waiting, and its exit code does not change. If the same request stays
-  silent, the warning comes again after 2, 4 and 8 minutes, and so on. After 30 minutes, one more warning
+  silent. The command goes on waiting while the connection is up, and its exit code does not change. That
+  also holds if the registry stops reading an upload. If the same request stays silent, the warning comes
+  again after 2, 4 and 8 minutes, and so on. After 30 minutes, one more warning
   says that [3.0 ends such a request](deprecations.md#stalled-registry-request) with exit code `1`. To stop,
   press Ctrl-C. The time starts again when the system takes more of the upload, or when a part of the
   answer comes. scratchsmith does not see what the system still has to send, and a large layer usually
   goes up in many requests of up to 4 MiB. So on a slow connection, an upload that still moves can give the 60-second warning
   several times.
+- Lost connection: a short network outage does not end a request. If the network does not come back, the
+  command exits `1`. That takes about 1 minute if the registry had received all that was sent, or else about
+  15 to 30 minutes, as in most uploads. The longer time comes from the TCP settings of the host, such as
+  `net.ipv4.tcp_retries2`. To stop a push sooner in CI, put a time limit on the command, such as
+  `timeout 10m scratchsmith pack ...`.
 
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
 config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.

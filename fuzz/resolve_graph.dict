@@ -13,6 +13,7 @@
 ".so"
 "ld-linux-x86-64.so.2"
 "ld-musl-x86_64.so.1"
+"ld-musl-aarch64.so.1"
 # glibc's `$LIB` comes from the folder of this file.
 "libc.so.6"
 "/usr/lib/glibc-hwcaps/x86-64-v3"
@@ -35,6 +36,10 @@
 "$ORIGIN/x.so"
 "${ORIGIN}/../x.so"
 "$ORIGIN/$LIB/x.so"
+# The end of a needed name after a file, which no loader opens.
+"/."
+"x.so/."
+"x.so/"
 # Entries ld.so does not search but the resolver does, which earn a note: a name glued to a
 # token, and a relative entry. A wholly empty string is the `Empty` entry above.
 "$ORIGINX"
@@ -53,6 +58,8 @@
 # path file names, and the newline that path entries also split on.
 "/lib/ld-musl-x86_64.so.1"
 "libc.musl-x86_64.so.1"
+"/lib/ld-musl-aarch64.so.1"
+"libc.musl-aarch64.so.1"
 "libc.so"
 "libm.so"
 "/lib"

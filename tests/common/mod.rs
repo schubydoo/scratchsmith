@@ -293,7 +293,9 @@ pub fn landlock_available() -> bool {
 /// The Landlock version that the report of a confined build names on this kernel.
 pub fn landlock_in_use() -> libc::c_long {
     let kernel = landlock_version();
-    let used = [10, 9, 6, 5, 4].into_iter().find(|used| *used <= kernel);
+    let used = [12, 10, 9, 6, 5, 4]
+        .into_iter()
+        .find(|used| *used <= kernel);
     used.unwrap()
 }
 

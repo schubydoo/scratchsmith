@@ -75,7 +75,7 @@ You get a non-root image without a hand-written multi-stage build. Add `--sbom` 
 
 ## How it works
 
-- Resolve: Scratchsmith finds the shared libraries that the program needs, by the same rules as the program's own loader. It supports a dynamic glibc program, and a musl one (Alpine) on x86_64.
+- Resolve: Scratchsmith finds the shared libraries that the program needs, by the same rules as the program's own loader. It supports a dynamic glibc program, and a musl one (Alpine) on x86_64 and arm64.
 - Stage: it copies the libraries and the loader, which starts the program and finds them, and recreates the soname symlinks (the short library names). It adds minimal `passwd` and `group` files. For glibc, it also stages the NSS modules and a working `nsswitch.conf`.
 - Assemble: it builds a non-root image with reproducible layers.
 
@@ -125,7 +125,7 @@ Open the table for each capability and its flag.
 
 | Capability | Flag or command |
 |---|---|
-| Pack a dynamic glibc program, a musl one (x86_64 only), or a static one | `pack` |
+| Pack a dynamic glibc program, a musl one (x86_64 and arm64), or a static one | `pack` |
 | Build and pack a published Go package, at an exact version | `pack go`, with cgo: `--cgo` |
 | Download, check and pack a GitHub release file | `pack github` with `--asset` and `--sha256` |
 | Load into Docker, podman or nerdctl | the default, `--runtime` |
@@ -143,7 +143,7 @@ Open the table for each capability and its flag.
 | Make the image smaller, or limit its size | `--strip`, `--upx`, `--max-size` |
 | Write an SBOM (CycloneDX or SPDX, with syft) | `--sbom` |
 | Scan for vulnerabilities (with grype), and fail on a severity | `--scan`, `--scan-fail-on` |
-| Check the ELF hardening (PIE, RELRO, NX, canary, FORTIFY; no FORTIFY for musl) | `lint`, `--fail-on` |
+| Check the ELF hardening (PIE, RELRO, NX, canary, FORTIFY; no FORTIFY for musl, no canary or FORTIFY for a static program) | `lint`, `--fail-on` |
 | Forbid or require a library | `--deny`, `--require` |
 | Name the dpkg or rpm package behind each library | `--packages` |
 | Run the image once to check that it starts | `--smoke` |

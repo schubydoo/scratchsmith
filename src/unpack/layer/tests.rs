@@ -2497,6 +2497,47 @@ fn an_origin_counts_for_every_hard_link_of_its_file() {
     assert_eq!(warnings(vec![pair, vec![one(".wh.d")]]), [""; 0]);
 }
 
+// TASK-1186. The five shapes of docs/inspect.md, then layers without the warning. An origin gets one that
+// starts the same way.
+#[test]
+fn the_report_tells_of_a_whiteout_that_runtimes_read_in_different_ways() {
+    let one = one_file;
+    let low = || vec![dir("d/"), one("d/f"), one("low")];
+    let opaque = || one("d/.wh..wh..opq");
+    let deleted = || vec![one(".wh.d"), one("d/n/.wh.q")];
+    let mut wrong = Vec::new();
+    for (upper, ambiguous) in [
+        (vec![vec![one("d/i/f"), opaque()]], true),
+        (
+            vec![vec![symlink("z", "d"), one("z/f"), one("d/.wh.f")]],
+            true,
+        ),
+        (vec![vec![one("d/n/.wh.q"), opaque()]], true),
+        (vec![vec![one("low/.wh..wh..opq")]], true),
+        (vec![deleted()], true),
+        // A later layer does not take it back.
+        (vec![deleted(), vec![one("x")]], true),
+        (vec![deleted(), vec![one(".wh.d")]], true),
+        (vec![vec![one("x")]], false),
+        (vec![vec![opaque(), one("d/i/f"), one(".wh.low")]], false),
+        (vec![with_origin("low", one("d/f"))], false),
+        // A path that repeats.
+        (vec![vec![one("x"), one("x")]], false),
+    ] {
+        let report = report_of([vec![low()], upper].concat());
+        let about = "can show other files than the unpacked tree holds: the ";
+        let whiteout = |text: &str| text.starts_with("whiteout ") || text.starts_with("opaque ");
+        let warned = report
+            .warnings
+            .iter()
+            .any(|w| w.split_once(about).is_some_and(|(_, text)| whiteout(text)));
+        if (warned, report.whiteouts_ambiguous) != (ambiguous, ambiguous) {
+            wrong.push((ambiguous, report));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // Origins past the limit of the record get one line that names none, unless one in it acts.
 #[test]
 fn more_origins_than_the_record_holds_get_one_line() {
@@ -3125,6 +3166,63 @@ fn an_entry_of_a_type_that_runtimes_refuse_gets_a_warning_and_its_records() {
     layer.push(typed(0, "old", 0o644));
     layer.push(link_as("old", "hard", tar::EntryType::Link));
     assert_eq!(report_of(vec![layer]).warnings, [""; 0]);
+}
+
+// TASK-1187. Podman 5.8.7 and 6.2 refuse such a layer. Docker 29 and containerd leave the entry out.
+#[test]
+fn an_entry_for_the_root_that_is_no_directory_gets_a_warning() {
+    let entry = |name: &str, kind: tar::EntryType| {
+        let mut entry = raw_name(name.as_bytes(), b"");
+        entry.0.set_entry_type(kind);
+        entry.0.set_mode(0o4755);
+        if matches!(kind, tar::EntryType::Symlink | tar::EntryType::Link) {
+            entry.0.set_link_name("a").unwrap();
+        }
+        // Not 0:0, which is refused.
+        entry.0.set_device_major(1).unwrap();
+        entry.0.set_device_minor(3).unwrap();
+        entry
+    };
+    let warning = |name: &str| {
+        format!(
+            "some container runtimes, such as podman 5.8.7 and 6.2, refuse a layer of the image: its entry \
+             \"{name}\" stands for the root of the image, but is not a directory. unpack leaves it out"
+        )
+    };
+    let a = || file("a", b"");
+    for kind in [
+        tar::EntryType::Regular,
+        tar::EntryType::Symlink,
+        tar::EntryType::Link,
+        tar::EntryType::Char,
+        tar::EntryType::Block,
+        tar::EntryType::Fifo,
+    ] {
+        for name in [".", "./.", "/."] {
+            let report = report_of(vec![vec![a(), entry(name, kind)]]);
+            assert_eq!(report.warnings, [warning(name)], "{kind:?}");
+            assert_eq!((report.files, report.stripped_setid.len()), (2, 0));
+        }
+        // One line for the image, with the first one.
+        let layers = vec![
+            vec![a()],
+            vec![entry("./.", kind), a()],
+            vec![entry(".", kind)],
+        ];
+        assert_eq!(report_of(layers).warnings, [warning("./.")], "{kind:?}");
+    }
+    for name in [".", "./", "./.", "/", "/."] {
+        let root = entry(name, tar::EntryType::Directory);
+        assert_eq!(report_of(vec![vec![root, a()]]).warnings, [""; 0], "{name}");
+    }
+    // A type that 3.0 refuses keeps its one line.
+    for kind in *b"7V" {
+        let report = report_of(vec![vec![entry(".", tar::EntryType::new(kind)), a()]]);
+        let [line] = &report.warnings[..] else {
+            panic!("{:?}", report.warnings)
+        };
+        assert!(line.contains("its entry \".\" has the tar type"), "{line}");
+    }
 }
 
 // TASK-1098. Overlay storage of Docker and podman unpacks each layer on its own, so it finds no target that

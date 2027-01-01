@@ -1635,6 +1635,8 @@ fn sign_in_a_terminal(cosign: &str, dir: &std::path::Path) -> Option<Terminal> {
         .env("PATH", tools)
         .env("DIR", dir)
         .env("HOME", dir)
+        // A pack that a signal ends leaves its stage behind.
+        .env("TMPDIR", dir)
         .env_remove("GITHUB_ACTIONS")
         .stdin(slave.try_clone().unwrap())
         .stdout(std::process::Stdio::null())
