@@ -1656,7 +1656,11 @@ impl<'a> GlibcWalk<'a> {
                 "{}{effect}. {REFUSED_LIBRARY} {}",
                 misfit.found, misfit.advice
             );
-            push_unique(&mut warnings, Line::new(misfit.about, warning));
+            let line = Line {
+                misfit: Some(misfit.real.clone()),
+                ..Line::new(misfit.about, warning)
+            };
+            push_unique(&mut warnings, line);
         }
         warnings
     }
