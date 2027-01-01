@@ -1735,7 +1735,7 @@ report. With exit <code>1</code>, it depends on the command:</p>
 </ul>
 <p>This section describes what the commands do now.
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> says what stays
-the same between releases. Four of its rules matter for a script:</p>
+the same between releases. Five of its rules matter for a script:</p>
 <ul>
 <li>A minor or patch release can make a run fail that exited <code>0</code> before. It does so to
   <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">fix a wrong exit <code>0</code></a>
@@ -1745,6 +1745,8 @@ the same between releases. Four of its rules matter for a script:</p>
   release. A bug fix can correct what the image holds or what <code>pack</code> finds in it, and then a gate on it,
   such as <code>--max-size</code> or <code>--scan-fail-on</code>, can give another result.
   <a href="../deprecations/#upgrade-within-2x">Upgrade within 2.x</a> lists the likely cases.</li>
+<li>A field of a report keeps its name, its type and the meaning that these pages give it. A field that is never
+  <code>null</code> does not become <code>null</code>. A bug fix can correct a value that does not match these pages.</li>
 <li>A minor release can add a field to a report. Ignore a field that you do not know.</li>
 <li>A minor release can add a new value to a field that these pages mark as <strong>open to new values</strong>. There,
   expect a value that you do not know. The marked fields are <code>libc</code> (<code>pack</code>, <code>graph</code> and <code>lint</code>), <code>kind</code>
