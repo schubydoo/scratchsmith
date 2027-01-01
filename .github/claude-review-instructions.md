@@ -77,7 +77,9 @@ if tests pass — flag it Important:
    `default:` and a newly required input. It does not see a changed default that the action's script
    sets, an input that accepts less or means something else, or an output that holds something else.
    Outside a planned major, each is an Important finding, unless the security exception of point 1
-   covers the refused input.
+   covers the refused input. The same holds for a `--format json` field that holds something else than the
+   docs say, or that is `null` in a case where the docs give it a value. A fix of a value that does not match
+   the docs is allowed.
 
 ## Do not report
 
