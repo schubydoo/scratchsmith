@@ -118,7 +118,8 @@ has all of them.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.
   [`pack go --platform`](pack-go.md#build-for-another-platform) builds for arm64 on amd64, or the other way round.
   `pack github` can check [GitHub's attestation of the file](pack-go.md#check-githubs-attestation-of-the-file), and
-  [which repository a signature comes from](pack-go.md#the-repository-of-a-signature).
+  [which repository a signature comes from](pack-go.md#the-repository-of-a-signature). `unpack` takes
+  [a layer of up to 16 GiB](inspect.md#the-limits-of-unpack).
 - **2.10:** `unpack` reads the AWS Lambda base images. With a newer cosign, `pack github` takes
   [more signer patterns](pack-go.md#check-who-signed-the-file). The rest are [warnings](#deprecated-input-shapes)
   and fixes.
