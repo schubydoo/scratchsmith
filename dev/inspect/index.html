@@ -1461,10 +1461,11 @@ two paths always differ:</p>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>make<span class="w"> </span>app<span class="w">                               </span><span class="c1"># or another command that builds ./app again</span>
 <a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>new<span class="w"> </span>./app
 <a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>old<span class="w"> </span>new<span class="w">              </span><span class="c1"># files added, removed, changed, mode changes, size delta</span>
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>--exit-code<span class="w"> </span>old<span class="w"> </span>new<span class="w">  </span><span class="c1"># exit non-zero on any difference (a CI gate)</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>--exit-code<span class="w"> </span>old<span class="w"> </span>new<span class="w">  </span><span class="c1"># exit non-zero if they differ (a CI gate)</span>
 </code></pre></div>
 <p>With <code>--exit-code</code>, <code>diff</code> exits <code>1</code> if the trees differ. It also exits <code>1</code> if it cannot read a
-directory. The report is on standard output only in the first case.</p>
+directory. The report is on standard output only in the first case. FIFOs, sockets and devices alone
+<a href="#special-files-in-a-diff">do not fail it until 3.0</a>.</p>
 <p><code>diff</code> marks an added file with <code>+</code>, a removed file with <code>-</code>, and a changed file with <code>~</code>.
 It also compares permission bits: a regular file or directory in both trees whose mode differs
 prints as <code>~ path (mode 0755 -&gt; 0644)</code>, so a lost exec bit or a world-writable directory fails
@@ -1472,6 +1473,13 @@ prints as <code>~ path (mode 0755 -&gt; 0644)</code>, so a lost exec bit or a wo
 directory in only one tree prints as <code>+ path/ (empty directory)</code> or <code>- path/ (empty directory)</code>.
 A directory that holds anything shows through the files in it. <code>diff</code> then prints the total
 size delta.</p>
+<p><a id="special-files-in-a-diff"></a>From 2.11, <code>diff</code> also names a FIFO, a socket or a device that is
+in only one tree, such as <code>+ run/app.sock (socket)</code>, or whose type or device number differs, such as
+<code>~ dev/null (character device 1:3 -&gt; character device 1:5)</code>. It does not compare the mode of such a
+file. If nothing else differs, <code>--exit-code</code> still exits <code>0</code> and prints a deprecation warning.
+<a href="../deprecations/#diff-special-files">3.0 exits <code>1</code></a>. A directory in only one tree that holds only
+such files also prints as an empty directory, which already fails <code>--exit-code</code>. <code>pack</code> and <code>unpack</code>
+write no such files, but a tree from another tool can hold them.</p>
 <p><code>diff</code> does not compare owners, hard links, extended attributes or the image config, such as its
 entrypoint and labels. A difference in only these passes <code>--exit-code</code>.</p>
 <p>Stage both builds on one builder. Two builders with different umasks give trees that differ in mode
@@ -1536,6 +1544,10 @@ the text output, and the JSON report tells them apart in <code>escaped_paths</co
 <tr>
 <td><code>dirs_added</code>, <code>dirs_removed</code></td>
 <td>The paths of the added and of the removed empty directories</td>
+</tr>
+<tr>
+<td><code>special_files</code></td>
+<td>From 2.11. The FIFOs, sockets and devices that differ, each with <code>path</code>, and <code>before</code> and <code>after</code> for the two trees. Each of these is null if that tree has no such file at the path, or has <code>kind</code>, which is <code>"fifo"</code>, <code>"socket"</code>, <code>"character_device"</code> or <code>"block_device"</code>, <strong><a href="../reference/#for-scripts">open to new values</a></strong>, and <code>device</code>, the number of a device such as <code>"1:3"</code>, or null</td>
 </tr>
 <tr>
 <td><code>escaped_paths</code></td>

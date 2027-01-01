@@ -1719,7 +1719,8 @@ report. With exit <code>1</code>, it depends on the command:</p>
 <li>A failed gate exits <code>1</code>, the same as an error. For <code>lint</code>, <code>diff</code> and <code>graph</code>, standard output tells
   them apart. For <code>pack</code> and <code>verify</code>, only the text on standard error does, and that text can change
   in any release. <a href="../check-image/#security-gates-in-ci">Security gates in CI</a> lists the gates.</li>
-<li>Without <code>--exit-code</code>, <code>diff</code> exits <code>0</code> when the directories differ.</li>
+<li>Without <code>--exit-code</code>, <code>diff</code> exits <code>0</code> when the directories differ. With it, <code>diff</code> also exits <code>0</code>
+  if only FIFOs, sockets or devices differ, <a href="../deprecations/#diff-special-files">until 3.0</a>.</li>
 <li><code>pack --sign</code> and <code>index --sign</code> can fail after the push. The image or index is then in the registry,
   and no report is printed. The error says that it is not signed, or that only the SBOM attestation
   is missing.</li>
@@ -1747,7 +1748,8 @@ the same between releases. Four of its rules matter for a script:</p>
 <li>A minor release can add a field to a report. Ignore a field that you do not know.</li>
 <li>A minor release can add a new value to a field that these pages mark as <strong>open to new values</strong>. There,
   expect a value that you do not know. The marked fields are <code>libc</code> (<code>pack</code>, <code>graph</code> and <code>lint</code>), <code>kind</code>
-  (<code>verify</code>), <code>source.ecosystem</code> and <code>source.verified</code> (<code>pack</code>), and <code>field</code> in <code>escaped_paths</code> (<code>diff</code>).</li>
+  (<code>verify</code>), <code>source.ecosystem</code> and <code>source.verified</code> (<code>pack</code>), and <code>field</code> in <code>escaped_paths</code> and <code>kind</code> in
+  <code>special_files</code> (<code>diff</code>).</li>
 <li>A new value of a flag, such as a new <code>--fail-on</code> gate, can appear in the report, as in <code>violations</code>, but only
   if you use that value.</li>
 </ul>

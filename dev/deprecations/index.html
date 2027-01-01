@@ -749,6 +749,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#trees-that-differ-only-in-fifos-sockets-or-devices-diff-exit-code-exits-0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trees that differ only in FIFOs, sockets or devices: diff --exit-code exits 0
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-index-sign-source-named-by-a-tag-the-signature-may-vouch-for-a-swapped-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1412,6 +1423,17 @@
     <span class="md-ellipsis">
       
         A diff argument that is not a directory: diff reads a file as an empty tree
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#trees-that-differ-only-in-fifos-sockets-or-devices-diff-exit-code-exits-0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trees that differ only in FIFOs, sockets or devices: diff --exit-code exits 0
       
     </span>
   </a>
@@ -2244,6 +2266,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>Two rootfs directories, such as from <code>pack --no-build --output</code> or <code>unpack</code></td>
 </tr>
 <tr>
+<td><a href="#diff-special-files">Two trees for <code>diff --exit-code</code> that differ only in FIFOs, sockets or devices</a></td>
+<td>2.11.0</td>
+<td>Exits <code>1</code></td>
+<td>Trees without these files, if the gate must not see them</td>
+</tr>
+<tr>
 <td><a href="#index-sign-tag-source">An <code>index --sign</code> source named by a tag</a>, such as <code>ghcr.io/owner/app:1.0-amd64</code></td>
 <td>2.6.0</td>
 <td>Refused</td>
@@ -2450,6 +2478,18 @@ fails at the registry, and nobody knows the right digest before the image is bui
 <code>diff --exit-code a.tar b.tar</code> prints no changes and exits 0 for two different archives. Through
 2.0.3 it did so with no warning. To compare two OCI archives, <code>unpack</code> each one into a directory
 and compare those.</p>
+</details>
+<details id="diff-special-files">
+<summary>
+<h3 id="trees-that-differ-only-in-fifos-sockets-or-devices-diff-exit-code-exits-0">Trees that differ only in FIFOs, sockets or devices: <code>diff --exit-code</code> exits 0<a class="headerlink" href="#trees-that-differ-only-in-fifos-sockets-or-devices-diff-exit-code-exits-0" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Through 2.10.0, <code>diff</code> skipped a FIFO, a socket or a device without a word, so it printed <code>no changes</code>
+for two trees that differ only in such files. 2.11.0 names each one that is in only one tree, or whose
+type or device number differs. <code>--exit-code</code> still exits <code>0</code> for them and prints a warning. 3.0 exits
+<code>1</code>. If the gate must not see these files, such as a socket that a running program left, delete them
+from copies of both trees first, for example with <code>find tree ! -type f ! -type d ! -type l -delete</code>.</p>
+<p>A directory that holds only such files counts as an empty directory in 2.x, so <code>--exit-code</code> already
+exits <code>1</code> if only one tree has it. 3.0 still exits <code>1</code>, but no longer lists it as empty.</p>
 </details>
 <details id="index-sign-tag-source">
 <summary>
