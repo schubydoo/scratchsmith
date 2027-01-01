@@ -74,8 +74,8 @@ the target checks that no note carries a character that breaks a line.
   and the `toml` crate limits its nesting.
 - `supplychain::parse_grype`: `serde_json` reads the JSON, and the code only counts severities and checks if one setting is empty.
 - `SmokeOutcome::exec_format_failed`, `exec_refused` and `loader_failed`: they search the run's
-  stderr for fixed phrases, and look at the exit code too. `exec_refused` counts only
-  a runtime's own line about the entrypoint. In `loader_failed`, two phrases have a condition.
+  stderr for fixed phrases, and look at the exit code too. `exec_format_failed` skips nerdctl's own
+  warning. `exec_refused` counts only a runtime's own line about the entrypoint. In `loader_failed`, two phrases have a condition.
   `no such file or directory` counts only after an exec word on the same line. `not found (required
   by` does not count if it is only about weak versions. Before the kept end of the stderr, it counts
   only with exit code 1 and a version that is not weak. The unit

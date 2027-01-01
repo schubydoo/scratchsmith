@@ -56,3 +56,11 @@ fn a_huge_archive_string_yields_a_short_error() {
 fn the_total_budget_error_names_the_real_limit() {
     assert_eq!(gib(MAX_TOTAL_BYTES), "16 GiB");
 }
+
+// TASK-930: an archive may hold a layer as large as the whole image, and what gzip can add to it.
+#[test]
+fn an_archive_entry_has_room_for_a_layer_of_the_whole_total() {
+    let stored_blocks = MAX_TOTAL_BYTES.div_ceil(65_535) * 5;
+    assert!(MAX_ENTRY_BYTES > MAX_TOTAL_BYTES + stored_blocks);
+    assert_eq!(MAX_ENTRY_BYTES >> 20, 16_400);
+}

@@ -136,7 +136,7 @@ code for such an input since that version. `none` means that nothing fails.
 | 1.8.0 | `pack`, `graph` | A library that is [a FIFO, a device or a socket](#a-library-or-an-nss-module-that-is-not-a-regular-file) is refused, and an `--include` pipe over 256 MiB | `1` |
 | 1.8.0 | `pack`, `graph` | A library or loader that is [not an ELF](#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module) | `1` |
 | 1.8.0 | `pack`, `graph` | A library or loader that is [an ELF of the wrong type](#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module), such as a core dump | `1` |
-| 1.8.0 | `unpack` | A [blob over 2 GiB plus 2 MiB](#an-archive-entry-or-a-piped-archive-with-no-size-limit), or a piped archive over 16 GiB | `1` |
+| 1.8.0 | `unpack` | A [blob over 2 GiB plus 2 MiB](#an-archive-entry-or-a-piped-archive-with-no-size-limit) (since 2.11.0, over 16 GiB plus 16 MiB), or a piped archive over 16 GiB | `1` |
 
 The cases follow, by topic. Select the title of a case to open it. **Changed in** names every version that
 closed or changed a part of the case. **Before** says how it was before the first of them, unless it names a
@@ -1128,12 +1128,17 @@ A realm is the token server that a registry names for logins.
 - **Before:** a crafted archive could fill memory, such as with one large entry through 1.7.2, or with a
   long name in a layer through 2.7.0.
 - **Now:** `unpack` exits `1` for:
-    - a blob over 2 GiB plus 2 MiB, such as an uncompressed layer
-    - a gzip layer that decompresses past 2 GiB, as before
+    - a blob over 16 GiB plus 16 MiB. Up to 2.10.0, the limit was 2 GiB plus 2 MiB
+    - a layer over 16 GiB once decompressed, which is
+      [the limit for all layers together](#an-image-whose-layers-decompress-past-16-gib-in-all). Up to
+      2.10.0, a gzip layer could decompress to 2 GiB at most
     - a pipe that yields more than 16 GiB in all
     - a tar name or header over 1 MiB, in the archive or in a layer
-- **Also hits:** a valid image with a larger layer, and a larger archive from a pipe. No working image
-  needs a name or header over 1 MiB.
+- **Also hits:** a valid image with a larger layer, and a larger archive from a pipe. Since 2.11.0, a
+  crafted archive can take [more disk space](inspect.md#temporary-files-and-the-disk-space-that-unpack-needs)
+  for a short time: about 32 GiB, or 48 GiB from a pipe. Up to 2.10.0, it was about 18 and 34 GiB. In
+  each version, many small files take more than that. No working image needs a name or header over
+  1 MiB.
 - **What to do:** write an archive over 16 GiB to a file, whose only total limit is its own size. There
   is no way around the limit for one blob, and gzip does not help.
 
