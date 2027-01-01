@@ -2234,6 +2234,7 @@ has all of them.</p>
 <li><strong>2.11:</strong> <code>pack</code> takes <a href="../platforms/#pack-a-musl-binary">musl programs</a> on arm64 too. <code>post-pack</code>
   <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> run with <code>pack go</code> and <code>pack github</code>.
   <a href="../pack-go/#confine-the-build"><code>--cgo-confine</code></a> also confines a <code>pack go</code> build with cgo off.
+  <a href="../pack-go/#build-for-another-platform"><code>pack go --platform</code></a> builds for arm64 on amd64, or the other way round.
   <code>pack github</code> can check <a href="../pack-go/#check-githubs-attestation-of-the-file">GitHub's attestation of the file</a>.</li>
 <li><strong>2.10:</strong> <code>unpack</code> reads the AWS Lambda base images. With a newer cosign, <code>pack github</code> takes
   <a href="../pack-go/#check-who-signed-the-file">more signer patterns</a>. The rest are <a href="#deprecated-input-shapes">warnings</a>

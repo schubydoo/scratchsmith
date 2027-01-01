@@ -1533,6 +1533,8 @@ name what to install:</p>
   <code>qemu-user-binfmt</code> packages register) cannot start in it. With none, the smoke run fails
   with exit code <code>1</code> and names the platform.</li>
 </ul>
+<p>With cgo off, <code>pack go</code> builds a static program, so it needs no root:
+<a href="../pack-go/#build-for-another-platform"><code>--platform</code></a> names the other architecture.</p>
 <p>To make a root of another architecture from a distro image, see
 <a href="#a-root-from-a-distro-image">A root from a distro image</a>.</p>
 <h3 id="the-architecture-of-the-image">The architecture of the image<a class="headerlink" href="#the-architecture-of-the-image" title="Permanent link">&para;</a></h3>
@@ -1604,6 +1606,13 @@ the daemonless equivalent of <code>docker manifest create</code>, with no Docker
 <p>With an arm64 root, <code>--sysroot</code> packs a dynamic arm64 glibc binary on an amd64 host, and the other
 way round, so one runner can pack both halves of an index. See
 <a href="#pack-for-another-architecture">Pack for another architecture</a>.</p>
+<p>For a published Go program, one runner can also build both halves, with
+<a href="../pack-go/#build-for-another-platform"><code>pack go --platform</code></a> (from 2.11). Push each to a tag of its own, because
+a second push to the same tag replaces the first:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>github.com/you/tool/cmd/tool@v1.4.2<span class="w"> </span>--platform<span class="w"> </span>linux/amd64<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/tool:1.4.2-amd64
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>github.com/you/tool/cmd/tool@v1.4.2<span class="w"> </span>--platform<span class="w"> </span>linux/arm64<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/tool:1.4.2-arm64
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>ghcr.io/you/tool:1.4.2<span class="w"> </span>ghcr.io/you/tool:1.4.2-amd64<span class="w"> </span>ghcr.io/you/tool:1.4.2-arm64
+</code></pre></div>
 <p>Each source's platform is read from its own image configuration. Nothing is rebuilt, and no
 cross-arch resolution happens. The sources must already be pushed, and must live in the
 target's repository. An index references its children by digest within one repository, so
@@ -1618,9 +1627,9 @@ with push access can swap in another image, and the signature then vouches for i
 reports the digest it pushed in <code>--format json</code> only with one of two flags. With <code>--sign</code>, the
 <code>signed</code> field holds it. With <code>--push-untagged</code>, the <code>pushed</code> field holds it. A plain
 <code>pack --push</code> reports only the tag.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;amd64<span class="w"> </span>digest&gt;<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;arm64<span class="w"> </span>digest&gt;
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;amd64<span class="w"> </span>digest&gt;<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;arm64<span class="w"> </span>digest&gt;
 </code></pre></div>
 <p>A tag source with <code>--sign</code> still works, and prints one warning line to standard error for each
 tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it (see
@@ -1630,21 +1639,21 @@ tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it 
 one with <code>pack --push --sign</code>, and run this script with the digests from their <code>signed</code> fields. Give
 <code>verify</code> the identity and issuer of the signer you expect (see
 <a href="../verifying/#verifying-an-image-you-signed-with-pack">Verifying</a>):</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">set</span><span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="s1">'ghcr.io/you/app@sha256:&lt;amd64 digest&gt;'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="s1">'ghcr.io/you/app@sha256:&lt;arm64 digest&gt;'</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="k">for</span><span class="w"> </span>child<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">  </span><span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">    </span>*@sha256:*<span class="o">)</span><span class="w"> </span><span class="p">;;</span>
-<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="w">    </span>*<span class="o">)</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"not a digest: </span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span><span class="p">;</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="p">;;</span>
-<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="w">  </span><span class="k">esac</span>
-<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">  </span>scratchsmith<span class="w"> </span>verify<span class="w"> </span><span class="s2">"</span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">    </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">    </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
-<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="k">done</span>
-<a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a>
-<a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nb">set</span><span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="s1">'ghcr.io/you/app@sha256:&lt;amd64 digest&gt;'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span><span class="s1">'ghcr.io/you/app@sha256:&lt;arm64 digest&gt;'</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="k">for</span><span class="w"> </span>child<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">  </span><span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">    </span>*@sha256:*<span class="o">)</span><span class="w"> </span><span class="p">;;</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">    </span>*<span class="o">)</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"not a digest: </span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span><span class="p">;</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="p">;;</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">  </span><span class="k">esac</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="w">  </span>scratchsmith<span class="w"> </span>verify<span class="w"> </span><span class="s2">"</span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a><span class="w">    </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a><span class="w">    </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
+<a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a><span class="k">done</span>
+<a id="__codelineno-7-14" name="__codelineno-7-14" href="#__codelineno-7-14"></a>
+<a id="__codelineno-7-15" name="__codelineno-7-15" href="#__codelineno-7-15"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
 </code></pre></div>
 <p>If one child is a tag, has no signature or has another signer, the script exits <code>1</code> and pushes no
 index. Keep the <code>|| exit 1</code>: without it, a shell that does not run with <code>set -e</code> goes on and signs.

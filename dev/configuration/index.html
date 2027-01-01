@@ -1051,6 +1051,11 @@ and the error lists the valid keys. For a small file to start from, see <a href=
 <td>The exact source: <a href="../pack-go/#fetch-and-pack-a-go-module"><code>&lt;package&gt;@&lt;version&gt;</code></a> for <code>go</code>, or <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>&lt;owner&gt;/&lt;repo&gt;@&lt;tag&gt;</code></a> for <code>github</code>. Needs <code>fetch.ecosystem</code>. For <code>go</code>, name only a module you trust, with cgo on or off.</td>
 </tr>
 <tr>
+<td><code>fetch.platform</code></td>
+<td><code>--platform</code></td>
+<td>For <code>go</code>, from 2.11: build for <code>linux/amd64</code> or <code>linux/arm64</code>. Default: the platform of the host. Another platform than the host's does not go with <code>fetch.cgo</code>. See <a href="../pack-go/#build-for-another-platform">Go and GitHub sources</a>.</td>
+</tr>
+<tr>
 <td><code>fetch.cgo</code></td>
 <td><code>--cgo</code></td>
 <td>For <code>go</code>: build the program with cgo on. Set it only for code you trust. See <a href="../pack-go/#build-with-cgo">Go and GitHub sources</a>.</td>
@@ -1366,14 +1371,16 @@ command line replaces whichever of the two the file sets:</p>
 <a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="k">[fetch]</span>
 <a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"go"</span>
 <a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github.com/owner/repo/cmd/tool@v1.4.2"</span>
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="c1"># cgo = true                    # build with cgo on: a dynamic program on the host's libc</span>
-<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="c1"># cgo-confine = true            # confine the build, with or without cgo (Linux 6.7 or later)</span>
-<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="c1"># cgo-confine-read = ["/opt/llvm"]  # let it read this folder too</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="c1"># platform = "linux/arm64"      # build for this platform, with cgo off</span>
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="c1"># cgo = true                    # build with cgo on: a dynamic program on the host's libc</span>
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="c1"># cgo-confine = true            # confine the build, with or without cgo (Linux 6.7 or later)</span>
+<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="c1"># cgo-confine-read = ["/opt/llvm"]  # let it read this folder too</span>
 </code></pre></div>
 <p>A source on the command line replaces the whole <code>[fetch]</code> table. If the table sets <code>cgo</code> and you
 still want it, pass <code>--cgo</code>, and <code>--cgo-confine</code> to confine the build, with each <code>--cgo-confine-read</code>
 folder. Without <code>--cgo-confine</code>, the build is not confined, and the pack warns if the table sets
-<code>cgo-confine</code>. With <code>--cgo-confine</code> but no <code>--cgo</code>, cgo is off, and the pack warns if the table sets <code>cgo</code>.</p>
+<code>cgo-confine</code>. With <code>--cgo-confine</code> but no <code>--cgo</code>, cgo is off, and the pack warns if the table sets <code>cgo</code>.
+If the table sets <code>platform</code>, pass <code>--platform</code> too, or the build is for the host, with no warning.</p>
 <h2 id="pack-a-service">Pack a service<a class="headerlink" href="#pack-a-service" title="Permanent link">&para;</a></h2>
 <p>This file packs a server that listens on port 8080:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># scratchsmith.toml</span>

@@ -1260,11 +1260,11 @@ also does the static build, with cgo off.</p>
 <td><a href="../usage/#sign-the-pushed-image">Push the image</a> with <code>--push</code> or the <code>push</code> key.</td>
 </tr>
 <tr>
-<td><strong><code>pack go</code> builds Go only</strong>, with the host's Go and for the host's architecture. It takes exact versions only.</td>
-<td>For another language, build the program and pack the file. For arm64, run <code>pack go</code> on an arm64 host.</td>
+<td><strong><code>pack go</code> builds Go only</strong>, with the host's Go and, without <code>--platform</code>, for the host's architecture. It takes exact versions only.</td>
+<td>For another language, build the program and pack the file. For arm64 on an amd64 host, or the other way round, <a href="../pack-go/#build-for-another-platform">use <code>--platform</code></a> (from 2.11).</td>
 </tr>
 <tr>
-<td><strong><code>pack go --cgo</code> does not go with <code>--sysroot</code></strong> (exit <code>2</code>), and cannot build for musl on a host other than x86_64 or arm64 (exit <code>1</code>).</td>
+<td><strong><code>pack go --cgo</code> does not go with <code>--sysroot</code> or with another <code>--platform</code> than the host's</strong> (exit <code>2</code>), and cannot build for musl on a host other than x86_64 or arm64 (exit <code>1</code>).</td>
 <td>See <a href="../pack-go/#build-with-cgo">Build with cgo</a>.</td>
 </tr>
 <tr>
