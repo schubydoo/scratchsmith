@@ -246,10 +246,11 @@ through Go's own resolver.
     | 6 | 6.12 | Send a signal to a process outside the build, or connect to its abstract Unix socket |
     | 9 | 7.1 | Connect to any other Unix socket of such a process, such as Docker's |
     | 10 | 7.2 | Use UDP |
+    | 12 (from 2.11) | 7.4 | Make or join a namespace, such as a user namespace, also as root |
 
     The processes of the build can still send signals to each other. A build fails if its compiler
-    needs something that your kernel stops. One example is a wrapper with a server on the host. Set
-    `CC` to the compiler itself.
+    needs something that your kernel stops. Examples are a wrapper with a server on the host, and one
+    that starts the compiler in a namespace, as `unshare` does. Set `CC` to the compiler itself.
 
 - <a id="a-compiler-outside-the-system-folders"></a>**A compiler outside the system folders.**
   `--cgo-confine-read DIR` (from 2.8, repeatable) lets the confined build also read a folder and run
@@ -275,8 +276,8 @@ through Go's own resolver.
     - accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix
     - use Multipath TCP
     - on a kernel without the rule in [the table above](#what-the-kernel-adds), send signals to your
-      other processes, use UDP and Unix sockets, and act outside the confinement through a socket
-      such as Docker's
+      other processes, use UDP and Unix sockets, make a user namespace, and act outside the
+      confinement through a socket such as Docker's
 
     A later minor release can stop more of these (see
     [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md)). The
