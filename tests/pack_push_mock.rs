@@ -10,7 +10,10 @@
 use std::process::Command;
 
 mod common;
-use common::{fake_tools, skip_required, small_fixture, without_settings, FAKE_SYFT, LOG_SETTINGS};
+use common::{
+    fake_tools, refusing_address, skip_required, small_fixture, without_settings, FAKE_SYFT,
+    LOG_SETTINGS,
+};
 
 // A mock registry for repository `app` that accepts any blob and manifest, so a push
 // succeeds with no Docker daemon. A manifest PUT answers with its own digest.
@@ -325,10 +328,9 @@ fn a_token_server_that_gives_no_anonymous_token_is_named_with_its_reason() {
             assert!(warned, "{status}: {stderr}");
         }
     }
-    // A token server that does not answer: the port of a listener that is gone.
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let realm = format!("http://{}/token", gone.local_addr().unwrap());
-    drop(gone);
+    // A token server that does not answer.
+    let (_held, gone) = refusing_address();
+    let realm = format!("http://{gone}/token");
     let (rt, server) = mock_registry();
     need_token(&rt, &server, &realm, "tok");
     let (code, stderr) = push_anonymously(&server, bin);
@@ -949,9 +951,8 @@ fn an_anonymous_token_redirect_that_leads_nowhere_is_named_without_its_query() {
         skip_required("no id binary to pack");
         return;
     };
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let away = format!("http://{}", gone.local_addr().unwrap());
-    drop(gone);
+    let (_held, gone) = refusing_address();
+    let away = format!("http://{gone}");
     let tokens_say = |to: &str| {
         let (rt, server) = mock_registry();
         let tokens = rt.block_on(wiremock::MockServer::start());

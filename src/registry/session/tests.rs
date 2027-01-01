@@ -4,7 +4,7 @@ use crate::registry::{
     blob_check_failure, blob_decision, build_index, digest_ref_from, fetch_child,
     parse_child_manifest,
 };
-use crate::test_support::{tcp_limits, TcpLimits};
+use crate::test_support::{refusing_address, tcp_limits, TcpLimits};
 use reqwest::ResponseBuilderExt;
 use std::future::Future;
 use std::pin::{pin, Pin};
@@ -1797,8 +1797,10 @@ fn a_probe_waits_as_long_as_the_registry_asks_up_to_a_limit() {
 #[test]
 fn a_registry_that_goes_away_between_probes_is_a_failed_probe() {
     for plan in [password, identity_token] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = listener.local_addr().unwrap().to_string();
+        // Keeps the port when the listener is gone.
+        let (_held, address) = refusing_address();
+        let listener = std::net::TcpListener::bind(address).unwrap();
+        let endpoint = address.to_string();
         let server = std::thread::spawn(move || {
             use std::io::{Read, Write};
             let (mut conn, _) = listener.accept().unwrap();
