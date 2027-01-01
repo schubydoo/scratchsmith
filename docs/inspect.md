@@ -167,7 +167,8 @@ scratchsmith diff --exit-code old new  # exit non-zero on any difference (a CI g
 ```
 
 With `--exit-code`, `diff` exits `1` if the trees differ. It also exits `1` if it cannot read a
-directory. The report is on standard output only in the first case.
+directory. The report is on standard output only in the first case. FIFOs, sockets and devices alone
+[do not fail it until 3.0](#special-files-in-a-diff).
 
 `diff` marks an added file with `+`, a removed file with `-`, and a changed file with `~`.
 It also compares permission bits: a regular file or directory in both trees whose mode differs
@@ -176,6 +177,14 @@ prints as `~ path (mode 0755 -> 0644)`, so a lost exec bit or a world-writable d
 directory in only one tree prints as `+ path/ (empty directory)` or `- path/ (empty directory)`.
 A directory that holds anything shows through the files in it. `diff` then prints the total
 size delta.
+
+<a id="special-files-in-a-diff"></a>From 2.11, `diff` also names a FIFO, a socket or a device that is
+in only one tree, such as `+ run/app.sock (socket)`, or whose type or device number differs, such as
+`~ dev/null (character device 1:3 -> character device 1:5)`. It does not compare the mode of such a
+file. If nothing else differs, `--exit-code` still exits `0` and prints a deprecation warning.
+[3.0 exits `1`](deprecations.md#diff-special-files). A directory in only one tree that holds only
+such files also prints as an empty directory, which already fails `--exit-code`. `pack` and `unpack`
+write no such files, but a tree from another tool can hold them.
 
 `diff` does not compare owners, hard links, extended attributes or the image config, such as its
 entrypoint and labels. A difference in only these passes `--exit-code`.
@@ -239,6 +248,7 @@ the text output, and the JSON report tells them apart in `escaped_paths`.
 | `changed` | A list of the changed paths |
 | `mode_changed` | The files whose mode changed, each with `path`, and `before` and `after` as four octal digits |
 | `dirs_added`, `dirs_removed` | The paths of the added and of the removed empty directories |
+| `special_files` | From 2.11. The FIFOs, sockets and devices that differ, each with `path`, and `before` and `after` for the two trees. Each of these is null if that tree has no such file at the path, or has `kind`, which is `"fifo"`, `"socket"`, `"character_device"` or `"block_device"`, **[open to new values](reference.md#for-scripts)**, and `device`, the number of a device such as `"1:3"`, or null |
 | `escaped_paths` | From 2.8. An entry for each path in the lists above that is escaped because the name is not valid UTF-8. `field` is the name of the list, **[open to new values](reference.md#for-scripts)**, and `index` is the place in it, from 0. Any other path is the name itself |
 | `size_before`, `size_after` | The total file bytes of each tree. A total past 18446744073709551615 (2^64 - 1) shows as that number |
 

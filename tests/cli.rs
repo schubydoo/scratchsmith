@@ -1298,6 +1298,77 @@ fn diff_warns_on_a_file_argument_and_keeps_its_exit_code() {
     assert_eq!(stderr.matches("3.0 will refuse it").count(), 2, "{stderr}");
 }
 
+// TASK-1100: 3.0 makes the exit code 1 (TASK-1192).
+#[test]
+fn diff_names_a_lone_fifo_and_warns_but_keeps_its_exit_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(b.join("pipe"))
+        .status()
+        .unwrap()
+        .success());
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+    let warning = "only FIFOs, sockets or devices differ";
+    for (args, warns) in [
+        (&["diff", "--exit-code", a, b][..], true),
+        (&["diff", a, b], false),
+        (&["diff", "--exit-code", b, b], false),
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.contains(warning), warns, "{args:?}: {stderr}");
+        assert_eq!(stderr.contains("3.0 will exit with code 1"), warns);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let named = stdout.starts_with("+ pipe (FIFO)\nsize: ");
+        assert_eq!(named, args.contains(&a), "{args:?}: {stdout}");
+    }
+    // Another difference gives exit 1 in 2.x too, so there is nothing to announce.
+    std::fs::write(tmp.path().join("b/f"), "x").unwrap();
+    let out = run(&["diff", "--exit-code", a, b]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(warning));
+}
+
+// Only root can make a device, so a mount namespace puts the host's own over two files.
+#[test]
+fn diff_names_a_device_by_its_number() {
+    let mut can = Command::new("unshare");
+    can.args(["-rm", "true"]);
+    if !can.status().is_ok_and(|status| status.success()) {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let script = r#"set -e
+mkdir a b
+touch a/gone a/other a/same b/other b/same
+mount --bind /dev/null a/gone
+mount --bind /dev/null a/other
+mount --bind /dev/zero b/other
+mount --bind /dev/null a/same
+mount --bind /dev/null b/same
+exec "$0" diff --exit-code a b"#;
+    let out = Command::new("unshare")
+        .args(["-rm", "sh", "-c", script])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("3.0 will exit with code 1"), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "- gone (character device 1:3)\n\
+         ~ other (character device 1:3 -> character device 1:5)\n\
+         size: 0 B -> 0 B (+0 B)\n"
+    );
+}
+
 #[test]
 fn diff_warns_on_a_file_argument_before_the_walk_fails() {
     let tmp = tempfile::tempdir().unwrap();

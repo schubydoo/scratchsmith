@@ -645,7 +645,7 @@ pub enum Command {
         format: Format,
     },
     /// Compare two staged rootfs directories: files added, removed, changed, mode changes,
-    /// empty directories, size delta.
+    /// empty directories, special files, size delta.
     Diff {
         /// The baseline rootfs directory (e.g. a previous `pack --no-build --output`).
         before: PathBuf,
@@ -864,18 +864,7 @@ fn run_command(command: Command) -> Result<()> {
             after,
             exit_code,
             format,
-        } => {
-            for warning in crate::diff::warnings(&before, &after) {
-                crate::stderr::line(format_args!("warning: {warning}"));
-            }
-            let report = crate::diff::build(&before, &after)?;
-            emit(&report, format)?;
-            // With --exit-code, drift is a failure so CI can gate on it (like `git diff`).
-            if exit_code && report.has_changes() {
-                bail!("rootfs directories differ");
-            }
-            Ok(())
-        }
+        } => run_diff(&before, &after, exit_code, format),
         Command::Unpack {
             archive,
             output,
@@ -897,6 +886,25 @@ fn run_command(command: Command) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn run_diff(before: &Path, after: &Path, exit_code: bool, format: Format) -> Result<()> {
+    for warning in crate::diff::warnings(before, after) {
+        crate::stderr::line(format_args!("warning: {warning}"));
+    }
+    let report = crate::diff::build(before, after)?;
+    if exit_code && report.only_special_files_differ() {
+        crate::stderr::line(format_args!(
+            "warning: only FIFOs, sockets or devices differ, and --exit-code exits with \
+             code 0. This is deprecated, and 3.0 will exit with code 1"
+        ));
+    }
+    emit(&report, format)?;
+    // With --exit-code, drift is a failure so CI can gate on it (like `git diff`).
+    if exit_code && report.has_changes() {
+        bail!("rootfs directories differ");
+    }
+    Ok(())
 }
 
 // Where pack's values come from, for the refusals and warnings that name them: the config file
