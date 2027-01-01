@@ -1757,6 +1757,9 @@ deletes any file:</p>
 <li>in a layer, a PAX value with a newline that changes which name, link target, size or sparse record
   <code>unpack</code> reads</li>
 <li>an empty GNU long name or link</li>
+<li>an entry with an empty name, unless it is a directory. Such a directory is the root of the image, as in
+  the AWS Lambda base images</li>
+<li>in a layer, a directory with an empty name beside <code>./</code> or a second directory with an empty name</li>
 <li>in a layer, a name with a zero byte, or a link whose target has one</li>
 <li>a name prefix or mode that Go reads another way</li>
 <li>in a layer, a PAX global header that is malformed, is over 1 MiB, or has
@@ -1904,8 +1907,10 @@ and can remove the tree that a failed unpack leaves. A finished tree keeps the i
 need <code>chmod -R u+w</code> before <code>rm -rf</code>.</p>
 <p>A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 <code>0755</code> whatever your umask is, as in Docker and podman. The target directory, and a directory that is
-already there, keep their mode. <code>unpack</code> warns if a container runtime can show another mode for a directory of a
-lower layer.</p>
+already there, keep their mode. An entry for the root of the image, such as <code>./</code>, does not change the mode
+of the target directory. Docker 29 ignores the mode of that entry too, but some runtimes use it for <code>/</code>,
+such as podman 6.</p>
+<p><code>unpack</code> warns if a container runtime can show another mode for a directory of a lower layer.</p>
 <p>A file, FIFO or device whose tar entry has a blank mode gets the mode <code>0000</code>, as in Docker and podman.
 If you are not root, run <code>chmod -R u+r</code> on the tree before a <code>diff</code> or a scan of it. <code>unpack</code> refuses a
 directory with a blank mode, with exit <code>1</code>. We know of no tool that writes either.</p>
