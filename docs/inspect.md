@@ -393,9 +393,10 @@ error for each one in the final image, with its path and type. It also warns abo
     - an entry of tar type `7` (a contiguous file) or of an unknown type. Docker and podman refuse the layer.
       `unpack` writes a plain file. [3.0 refuses it](deprecations.md#layer-entry-of-an-unknown-type).
     - an entry for the root of the image, such as `.` or `/.`, that is not a directory. Podman 5.8.7 and newer
-      5.8 releases, and podman from 6.1.2 on, refuse the layer. Older podman and Docker 28 refuse it on some
-      storage. Docker 29 and containerd load it, and leave the entry out as `unpack` does. The cause can be a tool that stored a symlink to the root directory in
-      place of its content, so check that the layer holds your files.
+      5.8 releases, and podman from 6.1.2 on, refuse the layer. Older podman and Docker 28 refuse `/.`, and
+      refuse `.` on `vfs` storage. Docker 29 and containerd load it, and leave the entry out as `unpack` does.
+      The cause can be a tool that stored a symlink to the root directory in place of its content, so check
+      that the layer holds your files.
     - a hard link to a file that only a lower layer holds, or through a symlink of a lower layer. Overlay
       storage, as Docker and podman normally use it, cannot load the layer. Storage without overlay
       loads it, and so does rootless Docker 29 with the containerd image store, with the files that `unpack` shows. The mode and owner of the file's
