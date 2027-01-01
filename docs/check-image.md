@@ -692,8 +692,8 @@ standard error gives the command to run. After a signal, there is no such warnin
 
 `--smoke` needs the default load sink. With `--no-build`, `--oci-archive` or `--push` (or a
 `push` key in the configuration file), it is a usage error, exit code 2. An image for
-another architecture runs under an emulator, as
-[Pack for another architecture](platforms.md#pack-for-another-architecture) explains.
+another architecture runs under an emulator, unless the host's CPU runs the program itself, as with
+`386` on amd64. [Pack for another architecture](platforms.md#pack-for-another-architecture) explains it.
 
 Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
 
