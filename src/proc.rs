@@ -771,6 +771,7 @@ pub fn leave_exit_to_signal() {
             let _ = thread.1.recv();
         }
     }
+    // For a signal that came after the answer, or an ask that failed.
     if ending() {
         park();
     }
