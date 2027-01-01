@@ -270,6 +270,7 @@ fn a_link_at_any_part_of_a_long_path_is_left_to_the_walk() {
                 let root = Root {
                     path: &host,
                     fd: host_root.as_fd(),
+                    added: None,
                 };
                 make_dir_in_root(root, Path::new(&beneath), &own, &mut true).unwrap();
             }

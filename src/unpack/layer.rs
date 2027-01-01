@@ -12,20 +12,22 @@ use super::scan::{
     markers_by_path, read_paths_two_ways, scan_layer, still_absent, Entries, HeaderDir, LayerPlan,
     MarkerDir,
 };
-use super::sorted::{ends_above, ends_part, shared_len};
+use super::sorted::{ends_above, ends_part, path_order, shared_len};
 use super::tar_guard::Described;
 use super::walk::{
-    chmod_fd, clear_dir, dir_mode, held_root, make_dir_in_root, make_dir_with, make_marker_dir,
-    open_dir_handle, open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at,
-    remove_empty_dirs, set_dir_mode, stat_nofollow, walk_in_root_at, DirId, MarkerParts, Root,
-    Walk, Walked, AUFS_DIRS,
+    chmod_fd, clear_dir, dir_mode, held_root, is_empty, make_dir_in_root, make_dir_with,
+    make_marker_dir, open_dir_handle, open_dir_in_root, open_dir_in_root_at, open_image_dir,
+    remove_at, remove_empty_dirs, set_dir_mode, stat_nofollow, walk_in_root_at, Added, DirId,
+    MarkerParts, Root, Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
+use sha2::Digest as _;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek};
+use std::ops::Bound::{Included, Unbounded};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -747,11 +749,11 @@ pub(super) fn apply_layer<R: Read + Seek>(
         given: dest,
     };
 
-    // Pass 1: read the whole layer before changing anything, so a refused layer leaves `dest`
-    // as it was. Then honor its whiteouts: `.wh.<name>` deletes `<name>`; `.wh..wh..opq` clears
-    // the directory. The opaque ones come first, then the directories of whiteouts, then the rest.
-    // Every marker path is cleaned before any is applied, so a refused one leaves `dest` as it
-    // was.
+    // Pass 1: read the whole layer before changing anything, so a layer that it refuses leaves `dest`
+    // as it was. Pass 2 refuses some only as it writes, such as those of `Dropped`. Then honor the
+    // layer's whiteouts: `.wh.<name>` deletes `<name>`; `.wh..wh..opq` clears the directory. The opaque
+    // ones come first, then the directories of whiteouts, then the rest. Every marker path is cleaned
+    // before any is applied, so a refused one leaves `dest` as it was.
     let mut scan = scan_layer(&mut tar)?;
     // Refuse a layer that holds more entries than the image may make before it changes
     // anything. The walks below count the parent directories that entries make too.
@@ -790,13 +792,19 @@ pub(super) fn apply_layer<R: Read + Seek>(
         applied.marker_dirs += marker_dirs_new;
     }
     // The opaque markers first, since they keep a directory of this layer. A plain one deletes it.
-    let (opaque, plain): (Vec<&Path>, _) = honored.into_iter().partition(|path| is_opaque(path));
-    apply_whiteouts(dest, &opaque, applied)?;
-    make_marker_dirs(dest, &marker_dirs, applied)?;
-    apply_whiteouts(dest, &plain, applied)?;
+    let (opaque, plain): (Vec<_>, _) = honored.into_iter().partition(|(path, _)| is_opaque(path));
+    let by_path = markers_by_path(&markers);
+    let added = Added::default();
+    let mut dropped = scan.entries.can_meet().then(|| Dropped::new(&added));
+    // Overlay storage does not load a layer whose whiteouts clash. One that gets the warning of `differs`
+    // can still load in some.
+    let loads = |_: &&mut Dropped<'_>| differs.is_some() || !whiteouts_clash(&by_path);
+    let mut whiteouts = dropped.as_mut().filter(loads);
+    apply_whiteouts(dest, &opaque, whiteouts.as_deref_mut(), applied)?;
+    make_marker_dirs(dest, &marker_dirs, &added, applied)?;
+    apply_whiteouts(dest, &plain, whiteouts, applied)?;
     applied.differs = applied.differs.take().or(differs);
     applied.refused_type = applied.refused_type.take().or(scan.refused_type);
-    let by_path = markers_by_path(&markers);
     if applied.repeated.is_none() {
         let same = by_path.windows(2).filter(|two| two[0].0 == two[1].0);
         let marker = same
@@ -831,6 +839,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
         entries: &scan.entries,
         count: 0,
         moved: HashSet::new(),
+        dropped,
         described,
     };
     for entry in ar.entries()? {
@@ -846,19 +855,226 @@ pub(super) fn apply_layer<R: Read + Seek>(
         pass.extract_entry(&mut e, &path, applied)?;
         pass.count += 1;
     }
+    if let Some(dropped) = &pass.dropped {
+        dropped.check(dest)?;
+    }
     Ok(pass.count)
 }
 
-// Honor the whiteout markers that `read_paths_two_ways` gives.
-fn apply_whiteouts(dest: Dest<'_>, markers: &[&Path], applied: &mut Applied) -> Result<()> {
-    for path in markers {
+// The directories whose lower files unpack drops for a whiteout or entry of a layer, by their path in the
+// image (TASK-1185, TASK-1188). Overlay storage hides those files with what the whiteout or entry leaves in
+// the layer's own tree. A later entry that makes the directory again takes that away, and the files are back.
+struct Dropped<'a> {
+    // Those that a whiteout deletes or clears, each with how many entries come before it. One of them that
+    // makes the directory brings nothing back.
+    deleted: BTreeMap<PathBuf, u32>,
+    // The directories in which a plain whiteout deletes something, each with how many entries come before
+    // the first one.
+    thinned: BTreeMap<PathBuf, u32>,
+    // Those that an entry replaces, by the hash of their path: through a link, a short name can land at a
+    // long one.
+    replaced: HashMap<[u8; 32], Replaced>,
+    // Those that an entry made again, and the bytes of their paths.
+    back: BTreeMap<PathBuf, Back>,
+    back_bytes: u64,
+    added: &'a Added,
+}
+
+enum Replaced {
+    // The path of the entry.
+    ByEntry(PathBuf),
+    // A whiteout deleted what the lower layers held there, after that many entries.
+    Thinned(u32),
+}
+
+// The path of the entry that made a directory again, and that of the one that replaced it, if no whiteout
+// deleted its files.
+struct Back {
+    made: PathBuf,
+    by: Option<PathBuf>,
+}
+
+fn path_hash(image: &Path) -> [u8; 32] {
+    sha2::Sha256::digest(image.as_os_str().as_bytes()).into()
+}
+
+impl<'a> Dropped<'a> {
+    fn new(added: &'a Added) -> Self {
+        Self {
+            deleted: BTreeMap::new(),
+            thinned: BTreeMap::new(),
+            replaced: HashMap::new(),
+            back: BTreeMap::new(),
+            back_bytes: 0,
+            added,
+        }
+    }
+
+    // Record the whiteout that is about to delete `name` in `dir`, or to clear `dir`, which is at `image`.
+    // `before` entries come before it.
+    fn by_whiteout(&mut self, dir: &OwnedFd, image: &Path, name: &OsStr, before: u32) {
+        let holds_some = |dir: &OwnedFd| !is_empty(dir).unwrap_or(false);
+        let (mut path, held) = if name == ".wh..opq" {
+            (image.to_path_buf(), holds_some(dir))
+        } else {
+            if matches!(stat_nofollow(dir, name, image), Ok(Some(_))) {
+                if let Some(first) = self.thinned.get_mut(image) {
+                    *first = before.min(*first);
+                } else {
+                    self.thinned.insert(image.to_path_buf(), before);
+                }
+            }
+            // A symlink there is deleted itself, and not what it leads to.
+            let sub = open_dir_handle(dir, name);
+            (image.join(name), sub.is_ok_and(|sub| holds_some(&sub)))
+        };
+        if held {
+            // This whiteout hides what lies beneath it too, whatever an entry makes there.
+            while let Some(beneath) = first_in(&self.deleted, &path).cloned() {
+                self.deleted.remove(&beneath);
+            }
+            // `join` can leave half of it empty.
+            path.shrink_to_fit();
+            self.deleted.insert(path, before);
+        } else if let Some(after) = self.deleted.get_mut(&path) {
+            *after = before.max(*after);
+        }
+    }
+
+    // Record the entry `path`, which is about to go to `at`.
+    fn by_entry(&mut self, at: Place<'_>, path: &Path, is_dir: bool) -> Result<()> {
+        use rustix::fs::FileType;
+        let reading = || format!("reading {}", shown(at.image.display(), SHOWN_MAX));
+        let shown_dir = at.image.parent().unwrap_or(Path::new("/"));
+        let Some(stat) = stat_nofollow(at.parent, at.name, shown_dir)? else {
+            return self.added.add(at.parent, 1).with_context(reading);
+        };
+        if is_dir || FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+            return Ok(());
+        }
+        let dir = open_dir_handle(at.parent, at.name).with_context(reading)?;
+        let mut first = None;
+        while let Some(beneath) = first_in(&self.thinned, at.image).cloned() {
+            first = first.into_iter().chain(self.thinned.remove(&beneath)).min();
+        }
+        let by = if self.added.has_lower(&dir).with_context(reading)? {
+            Replaced::ByEntry(path.to_path_buf())
+        } else if let Some(after) = first {
+            Replaced::Thinned(after)
+        } else {
+            return Ok(());
+        };
+        self.replaced.insert(path_hash(at.image), by);
+        Ok(())
+    }
+
+    // The entry `path`, with `before` entries before it, made the directory `image`, which was not there.
+    fn made_dir(&mut self, dest: Dest<'_>, path: &Path, image: &Path, before: usize) -> Result<()> {
+        let replaced = (!self.replaced.is_empty())
+            .then(|| self.replaced.get(&path_hash(image)))
+            .flatten();
+        let (by, after) = match replaced {
+            Some(Replaced::ByEntry(by)) => (Some(by.clone()), 0),
+            Some(Replaced::Thinned(after)) => (None, *after),
+            None => match self.deleted.get(image) {
+                Some(after) => (None, *after),
+                None => return Ok(()),
+            },
+        };
+        if after as usize > before {
+            return Ok(());
+        }
+        let made = path.to_path_buf();
+        if self
+            .back
+            .insert(image.to_path_buf(), Back { made, by })
+            .is_none()
+        {
+            self.back_bytes += image.as_os_str().len() as u64;
+        }
+        // Past the limit, do not wait for an entry that replaces them: this one is back now.
+        if self.back_bytes > MAX_RECORD_BYTES {
+            return self.check(dest);
+        }
+        Ok(())
+    }
+
+    // Refuse the layer if lower files are back at its end. A later entry can replace the directory.
+    fn check(&self, dest: Dest<'_>) -> Result<()> {
+        for (image, Back { made, by }) in &self.back {
+            let found = open_image_dir(dest.canon, image).ok().flatten();
+            if found.is_some_and(|at| at.image == *image) {
+                let by = by.as_ref().map_or_else(
+                    || "a whiteout of the same layer deletes".to_owned(),
+                    |by| {
+                        let by = shown(by.display(), SHOWN_MAX);
+                        format!("the entry {by} of the same layer replaces")
+                    },
+                );
+                bail!(
+                    "refusing entry {} in a layer: it makes the directory {}, whose lower files {by}, \
+                     and runtimes disagree on whether they stay",
+                    shown(made.display(), SHOWN_MAX),
+                    shown(image.display(), SHOWN_MAX)
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+// The first of the `paths` that is `dir` or lies in it. Those come right after each other.
+fn first_in<'a, V>(paths: &'a BTreeMap<PathBuf, V>, dir: &Path) -> Option<&'a PathBuf> {
+    let first = paths.range::<Path, _>((Included(dir), Unbounded)).next();
+    first
+        .map(|(path, _)| path)
+        .filter(|path| path.starts_with(dir))
+}
+
+// The path that a clean `marker` deletes, or the directory that it clears.
+fn deleted_path(marker: &Path) -> PathBuf {
+    let dir = marker.parent().unwrap_or(Path::new(""));
+    let name = marker.file_name().unwrap_or_default().as_bytes();
+    match name.strip_prefix(b".wh.") {
+        Some(name) if !is_opaque(marker) => dir.join(OsStr::from_bytes(name)),
+        _ => dir.to_path_buf(),
+    }
+}
+
+// Whether a whiteout deletes a path that another one deletes too, or has its directory at or in. Overlay
+// storage cannot make the first one then, and does not load the layer. `markers` are sorted by path.
+fn whiteouts_clash(markers: &[(&Path, usize)]) -> bool {
+    let twice = |two: &[(&Path, usize)]| two[0].0 == two[1].0 && !is_opaque(two[0].0);
+    let mut plain = markers.iter().filter(|(marker, _)| !is_opaque(marker));
+    markers.windows(2).any(twice)
+        || plain.any(|(marker, _)| {
+            let path = deleted_path(marker);
+            // What lies beneath a path comes right after it.
+            let past = |marker: &Path| {
+                path_order(marker.as_os_str().as_bytes(), path.as_os_str().as_bytes()).is_le()
+            };
+            let beneath = markers.partition_point(|(marker, _)| past(marker));
+            let beneath = markers.get(beneath);
+            beneath.is_some_and(|(marker, _)| marker.starts_with(&path))
+        })
+}
+
+// Honor the whiteout markers that `read_paths_two_ways` gives, and record them in `dropped`.
+fn apply_whiteouts(
+    dest: Dest<'_>,
+    markers: &[(&Path, u32)],
+    mut dropped: Option<&mut Dropped<'_>>,
+    applied: &mut Applied,
+) -> Result<()> {
+    for &(path, before) in markers {
         let Some(name) = path.file_name() else {
             continue;
         };
         if let Some(stripped) = name.as_bytes().strip_prefix(b".wh.") {
             let stripped = OsStr::from_bytes(stripped);
             let parent = path.parent().unwrap_or(Path::new(""));
-            apply_whiteout(dest, parent, stripped, applied)?;
+            let dropped = dropped.as_deref_mut().map(|dropped| (dropped, before));
+            apply_whiteout(dest, parent, stripped, dropped, applied)?;
         }
     }
     Ok(())
@@ -870,12 +1086,16 @@ fn apply_whiteouts(dest: Dest<'_>, markers: &[&Path], applied: &mut Applied) -> 
 fn make_marker_dirs(
     dest: Dest<'_>,
     marker_dirs: &[MarkerDir<'_>],
+    added: &Added,
     applied: &mut Applied,
 ) -> Result<()> {
     let mut held = None;
     let mut unsure = Unsure::default();
     for (at, new) in marker_dirs.iter().enumerate() {
-        let root = held_root(&mut held, dest.canon, new.dir)?;
+        let root = Root {
+            added: Some(added),
+            ..held_root(&mut held, dest.canon, new.dir)?
+        };
         let made = make_one_marker_dir(root, dest, new, &mut unsure, applied)
             .with_context(|| format!("making {}", shown(new.dir.display(), SHOWN_MAX)));
         if matches!(made, Ok(true)) {
@@ -908,6 +1128,7 @@ fn make_one_marker_dir<'a>(
     unsure: &mut Unsure<'a>,
     applied: &mut Applied,
 ) -> Result<bool> {
+    use rustix::fs::FileType;
     if let Some(file) = new.over() {
         let parent = file.parent().unwrap_or(Path::new(""));
         let found = open_dir_in_root_at(root, parent, Walk::Strict)?;
@@ -919,9 +1140,17 @@ fn make_one_marker_dir<'a>(
                     name,
                     image: &image,
                 };
-                replace_existing(at, &dest.given.join(parent), true, applied)?;
+                let shown_dir = dest.given.join(parent);
+                let lower = stat_nofollow(&dir, name, &shown_dir)?;
+                let is_dir = |mode| FileType::from_raw_mode(mode) == FileType::Directory;
+                if lower.is_some_and(|stat| !is_dir(stat.st_mode)) {
+                    // The directory in its place is no new name.
+                    root.count(dir.as_fd(), -1)?;
+                }
+                replace_existing(at, &shown_dir, true, applied)?;
                 forget_under(applied, &image, false);
             } else if let Some(aside) = set_aside(dir, name, &dest.given.join(parent))? {
+                root.count(aside.parent.as_fd(), -1)?;
                 unsure.aside = Some((aside, image, file.as_os_str().len()));
                 #[cfg(test)]
                 tests::step();
@@ -966,7 +1195,9 @@ impl Unsure<'_> {
         let back = if failed && !aside.is_place_free() {
             Err(rustix::io::Errno::EXIST)
         } else {
-            aside.put_back()
+            // The pair of the -1 of `make_one_marker_dir`.
+            let back = aside.put_back();
+            back.and_then(|()| root.count(aside.parent.as_fd(), 1))
         };
         let back = back.with_context(|| {
             let (image, kept) = (shown(image.display(), SHOWN_MAX), aside.kept.display());
@@ -1064,7 +1295,6 @@ struct Kept {
 // or if it is no directory and lies above such a name. Pass 1 compared the paths as written, so
 // this finds an entry written through one of the layer's own links.
 fn check_globals(globals: &BTreeSet<PathBuf>, image: &Path, is_dir: bool) -> Result<()> {
-    use std::ops::Bound::{Included, Unbounded};
     let landed = image.strip_prefix("/").unwrap_or(image);
     // Sorted by component, a path comes right after the name above it and right before the
     // names beneath it.
@@ -1102,6 +1332,8 @@ struct Extraction<'a> {
     entries: &'a Entries,
     count: usize,
     moved: HashSet<DirId>,
+    // `None` if no entry can land where another one did.
+    dropped: Option<Dropped<'a>>,
     // The bytes before the entry that tar handed out last.
     described: Rc<RefCell<Described>>,
 }
@@ -1125,8 +1357,12 @@ impl Extraction<'_> {
         // the walk reaches it through one of this layer's links (TASK-430).
         let parent_rel = rel.parent().unwrap_or(Path::new(""));
         let extracting = || format!("extracting {}", shown(path.display(), SHOWN_MAX));
-        let root =
+        let held =
             held_root(&mut self.root, self.dest.canon, parent_rel).with_context(extracting)?;
+        let root = Root {
+            added: self.dropped.as_ref().map(|dropped| dropped.added),
+            ..held
+        };
         let Walked {
             dir: parent,
             image: parent_image,
@@ -1147,6 +1383,9 @@ impl Extraction<'_> {
         let keep = kind.is_file() && !path.has_root() && in_aufs_links(&rel);
         if let Some(kept) = self.kept.get_mut(&name) {
             kept.replaced |= kept.image == image;
+        }
+        if let Some(dropped) = &mut self.dropped {
+            dropped.by_entry(at, path, kind.is_dir())?;
         }
         replace_existing(
             at,
@@ -1176,7 +1415,10 @@ impl Extraction<'_> {
             link_mode(e, &image, &target, &file, given, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else if kind.is_dir() {
-            put_dir(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
+            let new = put_dir(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
+            if let Some(dropped) = self.dropped.as_mut().filter(|_| new) {
+                dropped.made_dir(self.dest, path, &image, self.count)?;
+            }
             self.note_inode(at, false, keep, applied)?;
             set_dir_mtime(at, e.header())?;
         } else {
@@ -1239,7 +1481,8 @@ impl Extraction<'_> {
             && self.root.as_ref().is_some_and(|fd| {
                 let (path, fd) = (self.dest.canon, fd.as_fd());
                 let own = Some(&self.own_links);
-                walk_in_root_at(Root { path, fd }, &parent, Walk::Strict, own).is_err()
+                let added = None;
+                walk_in_root_at(Root { path, fd, added }, &parent, Walk::Strict, own).is_err()
             });
         let why = if through_lower {
             "reaches its target through a symlink of a lower layer"
@@ -1345,6 +1588,7 @@ fn apply_whiteout(
     dest: Dest<'_>,
     parent: &Path,
     stripped: &OsStr,
+    dropped: Option<(&mut Dropped<'_>, u32)>,
     applied: &mut Applied,
 ) -> Result<()> {
     // `.wh.` alone, or a marker naming `.`/`..`/a path, is not a single-file deletion. Pass 1 refused
@@ -1365,6 +1609,9 @@ fn apply_whiteout(
     let Some(Walked { dir, image, .. }) = open_dir_in_root(dest.canon, parent)? else {
         return Ok(()); // absent, or not a directory — nothing to delete
     };
+    if let Some((dropped, before)) = dropped {
+        dropped.by_whiteout(&dir, &image, stripped, before);
+    }
     if stripped == ".wh..opq" {
         // An opaque marker clears the directory's contents, not the directory.
         clear_dir(&dir, &shown_dir)?;
@@ -1575,11 +1822,11 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
 
 // Make the directory of an entry, or keep the one that is there, and set its mode. tar sets the mode
 // by path, and what is at that path can be a link by then. Here the mode goes to the directory that
-// was opened, never through a link.
+// was opened, never through a link. Returns whether it made the directory.
 //
 // When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
 // record it for `restore_dir_modes` and leave the directory open to its owner until then.
-fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
+fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<bool> {
     let image = at.image;
     let shown_image = || shown(image.display(), SHOWN_MAX);
     let wanted = mode & 0o7777 & !0o6000;
@@ -1603,7 +1850,7 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     {
         applied.record(image)?;
     }
-    Ok(())
+    Ok(new == 1)
 }
 
 // Set each held-back directory mode, children before parents: `Path` orders by component, so

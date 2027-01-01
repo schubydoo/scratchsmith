@@ -6,7 +6,8 @@ use super::limits::{shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, SHOWN_MAX};
 use super::sorted::count_read;
 use super::sorted::{ends_above, longest};
 use anyhow::{bail, Context, Result};
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -113,6 +114,7 @@ pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>
     let root = Root {
         path: root,
         fd: fd.as_fd(),
+        added: None,
     };
     open_dir_in_root_at(root, rel, Walk::Lookup)
 }
@@ -124,6 +126,7 @@ pub(super) fn open_image_dir(root: &Path, image: &Path) -> Result<Option<Walked>
     let root = Root {
         path: root,
         fd: fd.as_fd(),
+        added: None,
     };
     let plain = image.strip_prefix("/").unwrap_or(image);
     open_or_walk(root, plain, image, Walk::Lookup)
@@ -283,6 +286,9 @@ fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
             return Ok(None);
         }
         let new = new.with_context(opening)?;
+        if new == 1 {
+            root.count(at, 1).with_context(opening)?;
+        }
         made += new;
         let fd = open_dir_handle(at, name).with_context(opening)?;
         if new == 1 {
@@ -323,6 +329,9 @@ pub(super) fn make_marker_dir(
                 made.first.get_or_insert(end);
             }
             made.last = end;
+            if new == 1 {
+                root.count(at, 1)?;
+            }
             #[cfg(test)]
             MARKER_DIRS_MADE.with(|n| n.set(n.get() + new));
             Ok((new, open_dir_handle(at, name)?))
@@ -364,6 +373,50 @@ thread_local!(pub(super) static MARKER_DIRS_MADE: std::cell::Cell<usize> =
 pub(super) struct Root<'a> {
     pub(super) path: &'a Path,
     pub(super) fd: BorrowedFd<'a>,
+    // Where a walk counts the directories that it makes or removes, if the caller needs that.
+    pub(super) added: Option<&'a Added>,
+}
+
+impl Root<'_> {
+    pub(super) fn count(&self, parent: BorrowedFd<'_>, by: isize) -> rustix::io::Result<()> {
+        self.added.map_or(Ok(()), |added| added.add(parent, by))
+    }
+}
+
+// How many names a layer added to each directory, where none was before. A new directory can get the number
+// of a removed one, but then all its names are the layer's.
+#[derive(Debug, Default)]
+pub(super) struct Added(RefCell<HashMap<DirId, isize>>);
+
+impl Added {
+    pub(super) fn add(&self, parent: impl AsFd, by: isize) -> rustix::io::Result<()> {
+        let id = DirId::of(&rustix::fs::fstat(parent)?);
+        *self.0.borrow_mut().entry(id).or_default() += by;
+        Ok(())
+    }
+
+    // The counts that are not 0.
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> Vec<isize> {
+        let counts = self.0.borrow();
+        counts.values().copied().filter(|n| *n != 0).collect()
+    }
+
+    // Whether `dir` holds more names than that, so one of a lower layer.
+    pub(super) fn has_lower(&self, dir: &OwnedFd) -> rustix::io::Result<bool> {
+        let id = DirId::of(&rustix::fs::fstat(dir)?);
+        let mut own = self.0.borrow().get(&id).copied().unwrap_or(0);
+        for entry in rustix::fs::Dir::new(open_dir(dir, OsStr::new("."))?)? {
+            if matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                continue;
+            }
+            if own <= 0 {
+                return Ok(true);
+            }
+            own -= 1;
+        }
+        Ok(false)
+    }
 }
 
 // Where a walk landed: the directory, its path in the image, and how many directories the walk
@@ -389,6 +442,7 @@ pub(super) fn held_root<'a>(
     Ok(Root {
         path,
         fd: fd.as_fd(),
+        added: None,
     })
 }
 
@@ -470,6 +524,7 @@ fn walk_in_root(
     let root = Root {
         path: root,
         fd: fd.as_fd(),
+        added: None,
     };
     walk_in_root_at(root, rel, mode, own)
 }
@@ -542,7 +597,7 @@ pub(super) fn walk_in_root_at(
                         shown(rel.display(), SHOWN_MAX)
                     );
                 }
-                let (new, fd) = make_and_open(at, &name, opening)?;
+                let (new, fd) = make_and_open(root, at, &name, opening)?;
                 new_dirs += new;
                 fd
             }
@@ -684,6 +739,7 @@ impl Chain {
 
 // Make the part `name` of a walked path in `at` and open it. Returns also what `make_dir` does.
 fn make_and_open(
+    root: Root<'_>,
     at: BorrowedFd<'_>,
     name: &OsStr,
     opening: impl Fn() -> String,
@@ -691,6 +747,7 @@ fn make_and_open(
     let new = make_dir(at, name).with_context(&opening)?;
     let fd = open_path(at, name).with_context(&opening)?;
     if new == 1 {
+        root.count(at, 1).with_context(&opening)?;
         set_dir_mode(at, &fd, true, UNLISTED_DIR, Path::new(name)).with_context(opening)?;
     }
     Ok((new, fd))
@@ -748,7 +805,7 @@ fn image_of(chain: &[(OsString, DirId)]) -> PathBuf {
 }
 
 // A directory's identity, so a step back up through `..` can check where it landed.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct DirId(u64, u64);
 
 impl DirId {
@@ -919,7 +976,11 @@ pub(super) fn remove_empty_dirs(root: Root<'_>, path: &[u8], ends: &[usize]) -> 
             _ => break,
         }
         match rustix::fs::unlinkat(&up, name, AtFlags::REMOVEDIR) {
-            Ok(()) | Err(Errno::NOENT) => below = Some(up),
+            Ok(()) => {
+                root.count(up.as_fd(), -1).with_context(removing)?;
+                below = Some(up);
+            }
+            Err(Errno::NOENT) => below = Some(up),
             Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOTDIR) => break,
             Err(e) => return Err(e).with_context(removing),
         }

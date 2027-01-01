@@ -2656,6 +2656,7 @@ fn layers_that_unpack() {
     whiteouts_over_a_lower_layer_unpack();
     a_whiteout_beneath_a_replaced_link_unpacks();
     a_whiteout_of_the_name_of_another_unpacks();
+    a_lower_directory_that_is_back_refuses_the_layer();
     a_long_path_unpacks();
     refused_types_unpack();
     a_whiteout_beneath_another_one_unpacks();
@@ -3045,6 +3046,28 @@ fn a_whiteout_of_the_name_of_another_unpacks() {
     };
     let spec = only(vec![marker(3 << 2), marker(15 << 2)]);
     assert_eq!(run(&spec).expect("the target's own files"), Ok(0));
+}
+
+// The file `a/a/a`. Then a link `b` to `a`, a whiteout of `a/a` or a file there, and the folder `b/a` or
+// `b/b`. Then that file and the folder `a/a`, with no link.
+fn a_lower_directory_that_is_back_refuses_the_layer() {
+    let extra = |what, at, to, how| Extra { what, at, to, how };
+    let (lower, link) = (extra(0, 0o110, 0, 0), extra(0x12, 1, 0, 1));
+    let (whiteout, file) = (extra(0x18, 0, 8 << 2, 0), extra(0x10, 0o10, 0, 0));
+    let folder = |at| extra(0x11, at, 0, 8);
+    let again = extra(0x11, 0o10, 0, 0);
+    let run = |extras| run(&only(extras)).expect("the target's own files");
+    for (extras, by) in [
+        (vec![lower, link, whiteout, folder(0)], "a whiteout"),
+        (vec![lower, link, file, folder(0)], "the entry \"a/a\""),
+        (vec![lower, file, again], "the entry \"a/a\""),
+    ] {
+        let err = run(extras).expect_err("lower files come back");
+        let want = format!("the directory \"/a/a\", whose lower files {by} of the same layer");
+        assert!(err.contains(&want), "{err}");
+    }
+    assert_eq!(run(vec![lower, link, whiteout, folder(1)]), Ok(3));
+    assert_eq!(run(vec![lower, link, file, folder(1)]), Ok(4));
 }
 
 // Without this, an `unpack` that refuses every PAX header with a newline in a value could pass a short
