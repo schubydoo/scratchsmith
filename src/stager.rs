@@ -3046,8 +3046,9 @@ fn write_musl_path_file(
 // ld.so.conf, so make the soname links, write one listing every dir we staged into, then let
 // ldconfig (which knows the glibc cache format) build the cache against that root. The host's
 // ldconfig skips libraries of another architecture, so for a loader of another
-// architecture the cache is built in Rust instead (`ldcache`). The dirs are sorted, unless the
-// loader would then take another copy of a library than the resolver (`ldcache::search_order`).
+// architecture the cache is built in Rust instead (`ldcache`). The dirs are sorted, unless a
+// `glibc-hwcaps` copy could then hide its baseline (`hwcaps_last`), or the loader would take
+// another copy of a library than the resolver (`ldcache::search_order`).
 fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
     generate_ld_cache_for(dest, resolution, foreign_loader(resolution))
 }
@@ -3072,10 +3073,12 @@ fn generate_ld_cache_for(
 
     let needs = cache_needs(dest, resolution);
     let wishes = needs.iter().map(|(e, dir)| (&e.soname[..], dir.as_path()));
+    let needed = |name: &[u8]| needs.iter().any(|(e, _)| e.soname.as_bytes() == name);
     let conf = Path::new("/etc/ld.so.conf");
     let cache = Path::new("/etc/ld.so.cache");
     let (cached, mut warnings) = if let Some(machine) = foreign {
-        let all: Vec<PathBuf> = dirs.into_iter().collect();
+        // The cache written here has no mark for a CPU level.
+        let (all, by_cpu) = hwcaps_last(resolution, dirs, |_| false);
         let mut entries = crate::ldcache::scan(dest, &all, machine)?;
         let ordered = crate::ldcache::search_order(&all, &entries, machine, wishes);
         crate::ldcache::reorder(&mut entries, &ordered, machine);
@@ -3083,10 +3086,14 @@ fn generate_ld_cache_for(
         let (listed, _) = listable(ordered.clone());
         write_into(dest, conf, &lines(&listed))?;
         write_into(dest, cache, &crate::ldcache::encode(&entries)?)?;
-        (ordered, Vec::new())
+        (ordered, hwcaps_warning(&by_cpu).into_iter().collect())
     } else {
         let (listed, left_out) = listable(dirs);
-        let warnings = left_out_warnings(&left_out, conf);
+        let mut warnings = left_out_warnings(&left_out, conf);
+        let (listed, by_cpu) = hwcaps_last(resolution, listed.into_iter().collect(), |name| {
+            !needed(name)
+        });
+        warnings.extend(hwcaps_warning(&by_cpu));
         refuse_climbing_sonames(dest)?;
         let host = crate::resolver::host_machine();
         let mut scan = crate::ldcache::link_sonames(dest, &listed, host)?;
@@ -3128,18 +3135,96 @@ fn generate_ld_cache_for(
     Ok(warnings)
 }
 
+// `dirs`, sorted, but with each `glibc-hwcaps/<level>` directory last that holds a copy of a library
+// whose baseline is in another kind of directory: in the order of the names, the copy could hide the
+// baseline from a CPU without the level. And the copies that have no baseline in `dirs`.
+//
+// If each copy in such a directory has one and `by_level` takes its name, the directory that holds
+// `glibc-hwcaps` goes before it. The ldconfig of glibc 2.33 and later then marks the copies with their
+// level, so a CPU that has it still gets them. An older one marks nothing, and the baseline is first.
+// A copy with no baseline gets no mark: some loaders would not find it.
+fn hwcaps_last(
+    resolution: &Resolution,
+    mut dirs: BTreeSet<PathBuf>,
+    by_level: impl Fn(&[u8]) -> bool,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut baselines: BTreeSet<&[u8]> = BTreeSet::new();
+    // The names and paths of the copies in each level directory.
+    let mut levels: BTreeMap<PathBuf, Vec<(&[u8], PathBuf)>> = BTreeMap::new();
+    for lib in &resolution.libs {
+        let at = resolution.image_path(&lib.path);
+        let Some(dir) = at.parent().filter(|dir| dirs.contains(*dir)) else {
+            continue;
+        };
+        let object = resolution.objects.get(&lib.path);
+        let soname = object.and_then(|object| object.info.soname.as_deref());
+        let file_name = lib.path.file_name().unwrap_or_default();
+        let name = soname.map_or(file_name.as_bytes(), str::as_bytes);
+        if crate::resolver::hwcaps_baseline(&at).is_some() {
+            let copies = levels.entry(dir.to_path_buf()).or_default();
+            copies.push((name, at));
+        } else {
+            baselines.insert(name);
+        }
+    }
+    let (mut unmarked, mut marked, mut alone) = (Vec::new(), Vec::new(), Vec::new());
+    for (dir, copies) in levels {
+        let count = copies.len();
+        let by_level = copies.iter().all(|(name, _)| by_level(name));
+        let lone = copies
+            .into_iter()
+            .filter(|(name, _)| !baselines.contains(name));
+        let lone: Vec<_> = lone.map(|(_, at)| at).collect();
+        if lone.len() < count {
+            dirs.remove(&dir);
+            if lone.is_empty() && by_level {
+                let holder = dir.ancestors().nth(2).map(Path::to_path_buf);
+                marked.extend(holder.into_iter().chain([dir]));
+            } else {
+                unmarked.push(dir);
+            }
+        }
+        alone.extend(lone);
+    }
+    let mut order = Vec::from_iter(dirs);
+    order.extend(unmarked);
+    for dir in marked {
+        if !order.contains(&dir) {
+            order.push(dir);
+        }
+    }
+    (order, alone)
+}
+
+fn hwcaps_warning(alone: &[PathBuf]) -> Option<String> {
+    let shown = alone
+        .iter()
+        .map(|at| crate::display::quoted(&at.to_string_lossy()));
+    (!alone.is_empty()).then(|| {
+        format!(
+            "the image has these libraries only as copies for some CPUs, from a `glibc-hwcaps` \
+             directory: {}. On a CPU without the level of its directory, a program that opens such a \
+             copy can crash, or not find it. Add the baseline copy of each with --include too, unless \
+             each CPU that runs the image has that level",
+            shown_list(&shown.collect::<Vec<_>>())
+        )
+    })
+}
+
+// At most ten of `names`, and how many more there are.
+fn shown_list(names: &[String]) -> String {
+    const SHOWN: usize = 10;
+    let more = match names.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{}{more}", names[..names.len().min(SHOWN)].join(", "))
+}
+
 // One warning for the names that the loader does not find, and two for those of which it opens another
 // library: with a long number, and with zeros before a number.
 fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
-    const SHOWN: usize = 10;
     let quoted = |bytes: &[u8]| crate::display::quoted(&String::from_utf8_lossy(bytes));
-    let list = |names: Vec<String>| {
-        let more = match names.len().saturating_sub(SHOWN) {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
-        format!("{}{more}", names[..names.len().min(SHOWN)].join(", "))
-    };
     let (mut absent, mut taken, mut zeros) = (Vec::new(), Vec::new(), Vec::new());
     for (name, other) in missed {
         match other {
@@ -3161,7 +3246,7 @@ fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
         warnings.push(format!(
             "the loader does not find these libraries in the image's /etc/ld.so.cache: {}. {why} A \
              program that finds one of them only there cannot load it. {then}",
-            list(absent)
+            shown_list(&absent)
         ));
     }
     if !taken.is_empty() {
@@ -3169,7 +3254,7 @@ fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
             "the loader can take another library than the one with the name from the image's \
              /etc/ld.so.cache: {}. {why} A program that finds one of these names only there can get \
              the wrong library. {then}",
-            list(taken)
+            shown_list(&taken)
         ));
     }
     if !zeros.is_empty() {
@@ -3178,7 +3263,7 @@ fn missed_warnings(missed: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Vec<String> {
              /etc/ld.so.cache: {}. Two names that differ only in zeros before a number, such as \
              lib1.so and lib01.so, are one name for it. A program that finds one of these names only \
              there can get the wrong library. Give one of the two libraries another name",
-            list(zeros)
+            shown_list(&zeros)
         ));
     }
     warnings

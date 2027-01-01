@@ -3240,6 +3240,52 @@ fn an_added_musl_library_gets_what_each_program_leads_it_to() {
     assert_eq!(packed, ran(1));
 }
 
+// TASK-1198. No CPU has the level `none`, so the loader of each image must take the baseline, and a
+// copy with no baseline still loads.
+#[test]
+fn the_loader_takes_the_baseline_and_not_a_hwcaps_copy_of_another_level() {
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir_all(at("a/glibc-hwcaps/none")).unwrap();
+    std::fs::create_dir(at("b")).unwrap();
+    std::fs::write(at("lib.c"), "int value(void){return VALUE;}").unwrap();
+    std::fs::write(
+        at("main.c"),
+        "#include <dlfcn.h>\nint main(void){void*h=dlopen(\"libv.so\",RTLD_NOW);\
+         return h?((int(*)(void))dlsym(h,\"value\"))():9;}",
+    )
+    .unwrap();
+    let (copy, baseline) = (at("a/glibc-hwcaps/none/libv.so"), at("b/libv.so"));
+    for (lib, value) in [(&copy, 3), (&baseline, 4)] {
+        let (soname, value) = ("-Wl,-soname,libv.so", format!("-DVALUE={value}"));
+        cc(&["-shared", "-fPIC", soname, &value, "-o", lib, &at("lib.c")]);
+    }
+    cc(&["-o", &at("app"), &at("main.c"), "-ldl"]);
+    let pack = |includes: &[&String]| {
+        let rootfs = dir.join("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let opts = PackOptions {
+            includes: includes.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        };
+        let app = dir.join("app");
+        let report = scratchsmith::pack::stage_only(&app, &rootfs, &opts).unwrap();
+        let warned = report.warnings.iter().any(|w| w.contains("only as copies"));
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let ran = in_rootfs(&rootfs, &app).output().unwrap();
+        (ran.status.code(), warned)
+    };
+    assert_eq!(pack(&[&copy, &baseline]), (Some(4), false));
+    assert_eq!(pack(&[&copy]), (Some(3), true));
+}
+
 // TASK-985. musl finds a loaded library again by its file, so the image needs the path that leads there.
 #[test]
 fn a_musl_library_that_is_needed_back_is_found_at_its_other_path() {

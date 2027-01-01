@@ -3796,6 +3796,94 @@ fn the_cache_leads_to_the_copy_that_the_resolver_picked() {
     }
 }
 
+// TASK-1198. A `glibc-hwcaps` copy goes after a baseline of its soname in another directory, for the
+// host's ldconfig and for the writer here. Only ldconfig marks levels, so only its list gets `/a`.
+#[test]
+fn a_hwcaps_copy_does_not_hide_its_baseline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let host = crate::resolver::host_machine();
+    for machine in [host, foreign_machine()] {
+        let source = base.join(format!("{machine}.so"));
+        let source = make_file(
+            &source,
+            &crate::ldcache::tests::tiny_dso_bytes(machine, None),
+        );
+        // The list of directories, the paths of `libf.so` in the cache, and the warnings.
+        let staged = |libs: &[&str], needed: Option<&str>| {
+            let dest = base.join("dest");
+            let _ = fs::remove_dir_all(&dest);
+            let lib = |path: &&str| {
+                let path = PathBuf::from(path);
+                let name = path.file_name().unwrap().as_bytes();
+                let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(name));
+                make_file(&under(&dest, &path), &bytes);
+                ResolvedLib {
+                    soname: path.display().to_string(),
+                    path,
+                }
+            };
+            let need = |path| DepEdge {
+                beside_file: true,
+                declared: true,
+                ..edge(Path::new("/app"), "libf.so", Path::new(path))
+            };
+            let res = Resolution {
+                libs: libs.iter().map(lib).collect(),
+                edges: needed.map(need).into_iter().collect(),
+                ..with_interp("/lib/ld.so", &source)
+            };
+            let warnings = generate_ld_cache(&dest, &res).unwrap();
+            let conf = fs::read_to_string(dest.join("etc/ld.so.conf")).unwrap();
+            let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
+            // An entry with a level comes first, and only a CPU that has the level takes it.
+            let entries = crate::ldcache::parse(&cache).unwrap().into_iter().zip(0..);
+            let plain = entries.filter(|(e, at)| {
+                e.soname == b"libf.so" && cache[48 + at * 24 + 16..48 + at * 24 + 24] == [0; 8]
+            });
+            let first = plain
+                .map(|(e, _)| String::from_utf8(e.path).unwrap())
+                .next();
+            (conf.replace('\n', " "), first.unwrap_or_default(), warnings)
+        };
+        let (copy, alone) = ("/a/glibc-hwcaps/x/libf.so", "/a/glibc-hwcaps/x/libg.so");
+        let baseline = "/b/libf.so";
+        let (marked, unmarked) = (
+            "/b /lib /a /a/glibc-hwcaps/x ",
+            "/b /lib /a/glibc-hwcaps/x ",
+        );
+        let both = if machine == host { marked } else { unmarked };
+        let quiet = |conf: &str| (conf.to_owned(), baseline.to_owned(), Vec::new());
+        assert_eq!(staged(&[copy, baseline], None), quiet(both), "{machine}");
+        // The directory that holds `glibc-hwcaps` is listed already.
+        let listed = staged(&[copy, baseline, "/a/libh.so"], None);
+        assert_eq!(listed, quiet("/a /b /lib /a/glibc-hwcaps/x "), "{machine}");
+        // A program needs the baseline, so each CPU gets that one, as before.
+        let needed = staged(&[copy, baseline], Some(baseline));
+        assert_eq!(needed, quiet(unmarked), "{machine}");
+        // A copy with no baseline gets no mark, and a warning that names no other copy.
+        let (conf, first, warnings) = staged(&[copy, alone, baseline], None);
+        assert_eq!((&conf[..], &first[..]), (unmarked, baseline), "{machine}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains(&format!(": \"{alone}\". ")),
+            "{warnings:?}"
+        );
+        // With no baseline at all, nothing moves.
+        let (conf, first, warnings) = staged(&[copy], None);
+        assert_eq!(
+            (&conf[..], &first[..]),
+            ("/a/glibc-hwcaps/x /lib ", copy),
+            "{machine}"
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains(&format!(": \"{copy}\". ")),
+            "{warnings:?}"
+        );
+    }
+}
+
 // Two types of the host with one soname in one directory. ldconfig alone records the type of the
 // entry that the file system lists first. Ten sonames, with their files made in both orders, would
 // not all come out right by chance.
