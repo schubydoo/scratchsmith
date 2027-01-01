@@ -18,8 +18,8 @@ The words after the image name are arguments for your program. If it has no `--v
 out. To try scratchsmith without a program of your own, pack `/usr/bin/id` and run
 `scratchsmith/id:packed`.
 
-The program sees a file of your host only with `-v`, and piped input only with `-i`. User `65532` must be able to read
-the file:
+The program sees a file of your host only with `-v`, and piped input only with `-i`. The program runs as user
+`65532`, which must be able to read the file:
 
 ```sh
 cat input.txt | docker run --rm -i -v "$PWD/data.json:/data.json" scratchsmith/app:packed /data.json

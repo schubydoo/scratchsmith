@@ -28,10 +28,11 @@ First try the new version once in a branch, without `--push` or with a test tag:
 
 The table lists the changes that are most likely to stop a job or to change its result. Not each
 of them fails a job, so **also read each row whose version is newer than the one you use
-now.** From 2.6.3, for example, start at the rows for 2.6.4 and read up. Skip a row that names a flag or a command
-that you do not use. Most rows are about one flag, such as `--scan-fail-on`, `--smoke` or `--sysroot`. So a job
-that runs only `pack` with `--push` can skip those, but not the rows that name `--push` or no flag. A release with no row has only rarer changes, or none. A command that fails exits `1`,
-unless the row names another code.
+now.** From 2.6.3, for example, start at the rows for 2.6.4 and read up. Skip a row if its change needs a flag or a
+command that you do not use. That holds for most rows, which are about a flag such as `--scan-fail-on`, `--smoke` or
+`--sysroot`. But some rows that name such a flag also change a plain `pack`, such as those for 2.9.0 and 2.9.4. A
+release with no row has only rarer changes, or none. A command that fails exits `1`, unless the row names another
+code.
 
 If no row explains a failure, look for a rarer case:
 

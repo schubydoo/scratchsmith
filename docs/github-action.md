@@ -99,8 +99,8 @@ Use `args` for the push, as above. The `push` input cannot sign. The action inst
     ```
 
     The digest is the same, so the signature counts for `latest` too. If you release a fix for an older version,
-    such as v1.4.3 after v2.0.0, this step moves `latest` back to the older version. Remove the step before you push
-    such a tag.
+    such as v1.4.3 after v2.0.0, this step moves `latest` back to the older version. For such a tag, remove the
+    step in the commit that you tag.
 
 - `smoke` does not work with `--push`. To test the image first, add this step before the one that pushes:
 

@@ -377,8 +377,8 @@ plugins although `pack` prints no warning.
       grep -vE '^/(proc|sys|dev)/|\.so(\.|$)'
     ```
 
-    Ignore a path that is a directory, and a file that the program made itself and removed again. The list leaves
-    out libraries, `/proc`, `/sys`, `/dev` and files opened by a path relative to an open directory.
+    Ignore a path that is a directory or does not exist, such as a file that the program made and removed again. The
+    list leaves out libraries, `/proc`, `/sys`, `/dev` and files opened by a path relative to an open directory.
 
 ### Add what you found
 
@@ -618,8 +618,9 @@ Try these in order, and test the image after each step:
 
 1. **Build a static program**, if you can. The image then has no libraries.
     - Go: `CGO_ENABLED=0 go build`. [Test whether your program needs cgo](pack-go.md#pack-your-own-go-code). If
-      it does, keep your normal build and go on with step 2. A cgo program can also be linked statically with
-      `musl-gcc`, but each C library that it uses must then be there as a static musl library.
+      it does, keep your normal build and go on with step 2. A cgo program can also be static, with
+      `CC=musl-gcc CGO_ENABLED=1 go build -ldflags '-linkmode external -extldflags "-static"'`. But each C library that
+      it uses must then be there as a static musl library.
     - Rust: `cargo build --release --target x86_64-unknown-linux-musl`, after
       `rustup target add x86_64-unknown-linux-musl`. The program is then in
       `target/x86_64-unknown-linux-musl/release/`. If the build fails with

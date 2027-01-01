@@ -99,7 +99,7 @@ For the scan gate, use `--scan-fail-on negligible`, which fails on every finding
 | [`lint --fail-on`](#check-the-hardening-of-a-binary) | the program lacks a hardening feature that you name |
 | [`pack --scan-fail-on high`](#scan-for-vulnerabilities) | grype finds a vulnerability of severity high or critical. The flag also turns the scan on |
 | [`pack --deny`](#gate-on-libraries) | the image holds a library with that file name or soname |
-| [`pack --require`](#gate-on-libraries) | the image does not hold that library |
+| [`pack --require`](#gate-on-libraries) | the image does not hold that library. One that only a dynamic tini needs does not count |
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
 | [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
 
@@ -243,8 +243,8 @@ scratchsmith step. For the gates alone, leave out the `args` line:
     This is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
 
     If you set `--packages sbom`, as in [the script above](#security-gates-in-ci), the pack already fails in these
-    cases and on a host with no database. Two cases still pass with a warning: the damaged rpm database, and the
-    rpm one of two databases.
+    cases and on a host with no database. Two cases still pass with a warning: an rpm database in which `rpm` can
+    name no package, and the rpm one of two databases.
 
 - The packages of a dpkg database, if there is an rpm database too and `pack` can read only that one, because
   `dpkg-query` is missing or a link leads the dpkg database out of the `--sysroot` root. If `rpm` names a package,
@@ -268,7 +268,7 @@ mostly in code the program never links, and grype warns that it may report false
 give: `negligible`, `low`, `medium`, `high` or `critical`. `negligible` blocks every finding, also
 one that grype cannot rank. The other levels ignore a finding that grype cannot rank.
 
-The scan cannot see everything, and the gate fails if grype had to leave out a file for lack of room in
+The scan cannot see everything, and the gate normally fails if grype had to leave out a file for lack of room in
 [`$TMPDIR`](#files-that-syft-and-grype-copy-to-tmpdir). Read
 [What the scan gate can miss](#what-the-scan-gate-can-miss) before you trust a pass.
 
@@ -439,7 +439,8 @@ tools start in the private folder, some other things change:
 
 Scratchsmith copies libraries from the build host into the image. The host knows which package owns each of them,
 and `--packages` records that. By default, on a host with a dpkg or rpm database and the tool that reads it,
-`--sbom` and `--scan` see these packages. The image itself gets no package records by default. So a scanner that
+`--sbom` and `--scan` see these packages. With rpm 4.11, as on CentOS 7 and Amazon Linux 2,
+[they do not](#when-the-package-records-cannot-be-written). The image itself gets no package records by default. So a scanner that
 reads only the finished image sees almost none of them, unless you pack with `--packages report,sbom,image`.
 
 `--packages` takes a comma-separated list of the places the data goes:
