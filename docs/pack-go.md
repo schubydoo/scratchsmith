@@ -142,7 +142,7 @@ Without it, `pack go` builds for the architecture of the host.
   the second image that you load takes the name from the first. Push each to a tag of its own, or rename the
   first with `docker tag` before you load the second. [Multi-arch images](platforms.md#multi-arch-images)
   shows how to join them under one tag.
-- **`$TMPDIR`.** Its path must have no `:`, or the pack exits `1` before the build.
+- **`$TMPDIR`.** For the other platform, its path must have no `:`, or the pack exits `1` before the build.
 - **Time.** The first build for a platform also compiles Go's standard library for it, so it takes longer.
 - **Other tools.** `--smoke` needs an emulator, and `--strip` needs a `strip` for that platform. `--init` takes
   the tini of this host, which does not start in that image, and the pack only warns. To avoid that, name a

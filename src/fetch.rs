@@ -611,7 +611,7 @@ fn go_install(
     if cross || confine.is_some() {
         all = all_settings(&settings)?;
     }
-    // All that the build writes. For another platform, `bin` is outside it: the program is copied there
+    // The folder that a confined build can write in. For another platform, `bin` is outside it: the program is copied there
     // by this process, which is not confined, so a confined build must not be able to change `bin`.
     let (area, installed) = if cross {
         let area = make_dir(dir, "build")?;
@@ -684,7 +684,7 @@ fn go_install(
         // copy, because the build can leave a link in place of a folder or of the program.
         std::fs::copy(&program, &binary)
             .with_context(|| format!("copying {}", crate::display::printable(&program)))?;
-        // The pack needs the room. The build cannot replace `area`, and a link in it is not followed.
+        // The pack needs the room. No link in `area` or in its place is followed.
         let _ = std::fs::remove_dir_all(&area);
     }
     Ok(binary)
