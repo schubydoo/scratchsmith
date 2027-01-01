@@ -279,8 +279,8 @@ through Go's own resolver.
     a secret below home, another user's home, or a second path to your home or a host root mounted
     below the folder.
 
-- **What the confinement does not stop.** The build can still read the module cache, the Go root
-  and each `--cgo-confine-read` folder. C code can copy a file from there into the image, such as
+- **What the confinement does not stop.** The build can still read the system's folders such as `/usr`,
+  the module cache, the Go root and each `--cgo-confine-read` folder. C code can copy a file from there into the image, such as
   one of a private module in your module cache, and with cgo off an assembly file can `#include` it. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:
     - read the environment variables that the build gets, and see that a file exists
