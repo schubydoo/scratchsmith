@@ -1668,7 +1668,7 @@ fn check_odd_files(name: u8) {
     };
     let (app, tool, tini) = ("/ssfz-app", "/ssfz-tool", "/tini");
     let library = Place { dir: 1, name }.path();
-    let library = library.to_string_lossy().escape_debug().to_string();
+    let library = scratchsmith::display::escape_for_display(&library.to_string_lossy());
     let all = [app, tool, tini];
     for (kind, of, which, files, text) in [
         (big_endian, of_added, 0, &[tool][..], "is a big-endian"),
