@@ -70,7 +70,8 @@ pub struct ElfInfo {
     /// What is wrong with the bytes of `PT_INTERP`, also if `interpreter` is `None` for it.
     pub loader_fault: Option<LoaderFault>,
     /// Why musl's loader could read an arm64 file in another way than this reader. Such a file for
-    /// x86_64 does not parse. Only the musl walk reads this, and refuses the file.
+    /// x86_64 does not parse. Only the musl walk reads this, and refuses the file if the program is
+    /// for arm64 too.
     pub musl_fault: Option<String>,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol

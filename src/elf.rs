@@ -1200,7 +1200,7 @@ fn loaders_differ(elf: &Elf, bytes: &[u8]) -> Option<String> {
     let ours: Vec<Dyn> = elf.dynamic.iter().flat_map(Dynamic::entries).collect();
     let loads = elf.loads();
     for loader in Loader::ALL {
-        // The musl walk refuses it.
+        // The musl walk refuses it for an arm64 program.
         if loader == Loader::Musl && elf.musl_differs(bytes).is_some() {
             continue;
         }

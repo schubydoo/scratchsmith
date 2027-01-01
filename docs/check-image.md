@@ -746,8 +746,8 @@ RELRO that nothing applies, for static glibc before 2.31, and
 
 `lint` refuses a binary that [the loader can read in another
 way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way): it prints no report and exits `1`.
-For arm64, it does not check what only musl's loader reads in another way. `pack` refuses such a file for an
-arm64 musl program.
+For arm64, it does not check what only musl's loader reads in another way. `pack` and `graph` refuse such a
+file for an arm64 musl program.
 
 musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a musl binary the
 text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` without such a symbol, and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
