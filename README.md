@@ -143,7 +143,7 @@ Open the table for each capability and its flag.
 | Make the image smaller, or limit its size | `--strip`, `--upx`, `--max-size` |
 | Write an SBOM (CycloneDX or SPDX, with syft) | `--sbom` |
 | Scan for vulnerabilities (with grype), and fail on a severity | `--scan`, `--scan-fail-on` |
-| Check the ELF hardening (PIE, RELRO, NX, canary, FORTIFY; no FORTIFY for musl) | `lint`, `--fail-on` |
+| Check the ELF hardening (PIE, RELRO, NX, canary, FORTIFY; no FORTIFY for musl, no canary or FORTIFY for a static program) | `lint`, `--fail-on` |
 | Forbid or require a library | `--deny`, `--require` |
 | Name the dpkg or rpm package behind each library | `--packages` |
 | Run the image once to check that it starts | `--smoke` |

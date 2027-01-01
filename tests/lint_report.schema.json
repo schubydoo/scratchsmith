@@ -48,6 +48,9 @@
     "binary": {
       "type": "string"
     },
+    "canary_detectable": {
+      "type": "boolean"
+    },
     "fail_on": {
       "items": {
         "type": "string"
@@ -79,6 +82,7 @@
   },
   "required": [
     "binary",
+    "canary_detectable",
     "fail_on",
     "fortify_detectable",
     "hardening",
