@@ -149,7 +149,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
 | [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory that syft and grype can read, and [enough room](usage.md#stage-a-rootfs-directory-and-build-no-image) there and in the output directory |
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
-| [A program with a loader path that the kernel cannot use](#loader-path-that-the-kernel-cannot-use): one with no NUL byte at its end, a relative one that is not UTF-8, or, with `--sysroot`, one that ends in `/` or `/.`. Also a tini from `--init` with such a path | 2.10.0 | Refused by `pack`, and a program also by `graph` | `-Wl,--dynamic-linker=` with the absolute path of the loader, or another tini |
+| [A program with a loader path that the kernel cannot use](#loader-path-that-the-kernel-cannot-use): one with no NUL byte at its end, a relative one that is not UTF-8 (it works only if the image has that loader), or, with `--sysroot`, one that ends in `/` or `/.`. Also a tini from `--init` with such a path | 2.10.0 | Refused by `pack`, and a program also by `graph` | `-Wl,--dynamic-linker=` with the absolute path of the loader, or another tini |
 | [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 | [`--scan-fail-on` when the scan cannot see the packages](#gate-without-package-records), with the default `--packages`, or for an rpm database that is damaged or beside an unread dpkg one, and names no package, also with `sbom` or `image`. A limit in a project's grype file or in [grype's own configuration](check-image.md#the-configuration-of-syft-and-grype) counts too | 2.8.0, 2.10.0 (a database that an I/O error hides, the only one if it is behind a link out of the `--sysroot` root, or an unread dpkg one beside an rpm one that names no package) | Fails the pack | Fix the cause that the warning names, or set `--packages report` to scan without the packages |
@@ -392,18 +392,20 @@ from starting.
 <details markdown="1" id="loader-path-that-the-kernel-cannot-use">
 <summary markdown="block">
 
-### A loader path that the kernel cannot use: the program does not start by itself
+### A loader path that the kernel cannot use: the program may not start by itself
 
 </summary>
 
-A linker writes no such path (`PT_INTERP`), but a tool that edits the finished file can. The kernel refuses a
-program whose path has no NUL byte at its end, with `Exec format error`. It cannot open a file by a path that
-ends in `/` or `/.`. Without `--sysroot`, `pack` and `graph` already fail for a program with that end. They do
-not read a relative path that is not UTF-8, so the image lacks that loader.
+Only an edited file has a path (`PT_INTERP`) with no NUL byte at its end. The kernel refuses it with
+`Exec format error`. A path that only lost its NUL mostly fails already, because `pack` reads it without its
+last letter. The other two come from a wrong `-Wl,--dynamic-linker=` value. The kernel opens no file by a path
+that ends in `/` or `/.`. Without `--sysroot`, such a program already fails the pack. `pack` and `graph` do not
+read a relative path that is not UTF-8, so the image can lack that loader.
 
-An image that starts the loader itself, with the program as its argument, can still work in 2.x. 3.0 refuses
-that program too. A file of `--add-binary` with such a path gets a warning that names no later version. So does
-a program whose loader path leads to a file that is no loader, because it names a loader itself.
+In 2.x, an image that starts the loader itself, with the program as its argument, can still work. 3.0 refuses
+that too. An `--add-binary` file with such a path gets a plain warning. So does a program whose loader path
+leads to a file that names a loader itself, as a program does. That is probably no loader, but a custom one can
+work.
 
 </details>
 

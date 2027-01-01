@@ -169,6 +169,7 @@ fn resolve_tini(
     if walk.drop_loader_faults() {
         bail!("the kernel cannot open its loader path");
     }
+    walk.name_init_loader();
     let gaps = symbol_version_warnings(&[(Path::new(TINI), &tini)], &walk);
     let warnings = walk.warnings_of_295().map(|warning| &**warning);
     if let Some(why) = warnings.chain(gaps.iter().map(|gap| &**gap)).next() {

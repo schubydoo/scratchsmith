@@ -251,7 +251,7 @@ One image has one loader. The pack fails when the added file:
 
 If `pack` warns that the file has
 [another byte order or ARM float type](deprecations.md#library-of-another-byte-order) than the program, 3.0
-refuses it. `pack` also warns if the kernel cannot start the file through its loader path.
+refuses it. `pack` also warns if the kernel may not start the file through its loader path.
 
 A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
 

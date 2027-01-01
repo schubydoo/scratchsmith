@@ -5256,18 +5256,18 @@ fn init_announces_a_tini_with_a_loader_path_that_the_kernel_cannot_use() {
         return;
     };
     let loader = &root.libs[0];
+    let no_nul =
+        "has a loader path (PT_INTERP) with no NUL at its end, so the kernel refuses to start it";
     let slash = format!(
         "has the loader path `{loader}/`, which ends in `/`, so the kernel cannot open it and cannot start \
          the file"
     );
     for (name, raw, why, adds) in [
         ("good", [loader.as_bytes(), b"\0"].concat(), "", true),
-        (
-            "no-nul",
-            [loader.as_bytes(), b"x"].concat(),
-            "has a loader path (PT_INTERP) with no NUL at its end, so the kernel refuses to start it",
-            true,
-        ),
+        ("no-nul", [loader.as_bytes(), b"x"].concat(), no_nul, true),
+        // Read without the last byte, so it ends in a slash too.
+        ("slash-no-nul", [loader.as_bytes(), b"/x"].concat(), no_nul, false),
+        ("slash-dot-no-nul", [loader.as_bytes(), b"/.x"].concat(), no_nul, false),
         (
             "not-utf8",
             b"lib\xff/ld.so\0".to_vec(),
@@ -5276,7 +5276,7 @@ fn init_announces_a_tini_with_a_loader_path_that_the_kernel_cannot_use() {
             false,
         ),
         ("slash", [loader.as_bytes(), b"/\0"].concat(), &slash, false),
-        // It names a loader itself, so it is none. That is a plain warning.
+        // It names a loader itself. That is a plain warning.
         ("no-loader", b"/app/dynamic\0".to_vec(), "", true),
     ] {
         let filler = format!("/{}", "x".repeat(raw.len() - 2));
@@ -5306,10 +5306,12 @@ fn init_announces_a_tini_with_a_loader_path_that_the_kernel_cannot_use() {
         assert_eq!(warning.is_empty(), adds, "{name}: {warning}");
         if name == "no-loader" {
             let run = root.pack("app/prog", &["--init", "-n", "-o", "again"]);
-            let says = "has the loader path `/app/dynamic`, but that file names a loader itself, so";
+            let says = "warning: --init: /tini may not start: its loader path `/app/dynamic` leads to a \
+                        file that names a loader itself, as a program does, so that is probably no \
+                        loader. Install another tini, or drop --init\n";
             assert!(text(&run).contains(says), "{}", text(&run));
         }
-        if name == "slash" {
+        if name.starts_with("slash") {
             let says = "`pack` did not add them: the kernel cannot open its loader path";
             assert!(warning.ends_with(says), "{warning}");
         }

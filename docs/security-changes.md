@@ -336,7 +336,7 @@ image.
 - **Now:** `pack`, `graph` and `lint` exit `1` for such a file, and `lint` prints no report for it. Examples are
   a second, different loader path (`PT_INTERP`), or another layout (32-bit or 64-bit, and the byte order)
   than the one that a kernel loads it by. `pack` and `graph` check the libraries and the loader too.
-- **Also hits:** a program with a loader path that is not UTF-8, and rarely a genuine 64-bit file of about
+- **Also hits:** a program with an absolute loader path that is not UTF-8, and rarely a genuine 64-bit file of about
   12 GiB or more. An x32 program is not refused.
 - **What to do:** link the program with a loader path in UTF-8. If the large file has debug info or symbols,
   strip it, or run `lint` on a stripped copy.

@@ -827,6 +827,17 @@ impl Resolution {
         had
     }
 
+    /// Word the line of `doubtful_loader` for a tini, if there is one.
+    pub(crate) fn name_init_loader(&mut self) {
+        let Some(loader) = &self.interpreter else {
+            return;
+        };
+        let doubt = |w: &&mut Line| w.about == NO_LOADER;
+        for line in self.arch_warnings.iter_mut().filter(doubt) {
+            *line = doubtful_loader("--init: /tini", loader, OTHER_TINI);
+        }
+    }
+
     /// Drop the lines of `OTHER_ABI`.
     pub(crate) fn keep_warnings_of_295(&mut self) {
         self.arch_warnings.retain(|w| w.about != OTHER_ABI);
@@ -4127,14 +4138,13 @@ pub(crate) fn added_loader_fault(shown: &str, added: &ElfInfo, root: &Root) -> O
 pub(crate) fn init_loader_fault(tini: &ElfInfo, root: &Root) -> Option<Line> {
     let why = loader_path_fault(tini, root)?;
     let warning = format!(
-        "--init: /tini {why}. This is deprecated, and 3.0 will refuse the file. Install another tini, or \
-         drop --init"
+        "--init: /tini {why}. This is deprecated, and 3.0 will refuse the file. {OTHER_TINI}"
     );
     Some(Line::new(NOT_TAKEN, warning))
 }
 
-// Add a warning if the kernel cannot start `binary` through its loader path. 3.0 refuses each but the one
-// for a loader that is none.
+// Add a warning if the kernel cannot start `binary` through its loader path, or may not. 3.0 refuses each
+// but the last.
 fn note_loader_path(
     resolution: &mut Resolution,
     binary: &Path,
@@ -4148,10 +4158,13 @@ fn note_loader_path(
     }
     let shown = printable(binary);
     if let Some(why) = loader_path_fault(info, &resolution.sysroot) {
-        let about = if info.loader_fault.is_some() {
-            NOT_TAKEN
-        } else {
+        // 2.9.5 warned of the end of a path with no NUL too, because `interpreter` is without its last byte.
+        let interp = info.interpreter.as_deref();
+        let interp = interp.filter(|_| !resolution.sysroot.is_host());
+        let about = if interp.and_then(slash_end).is_some() {
             LOADER_SLASH
+        } else {
+            NOT_TAKEN
         };
         let warning = format!(
             "{shown} {why}. This is deprecated, and 3.0 will refuse such a program. {LINK_LOADER}"
@@ -4167,14 +4180,19 @@ fn note_loader_path(
     // `find_loader` read it, and `OnceSource` has kept that.
     let read = source.read_regular_in(resolution.sysroot.path(), &loader.source);
     if read.is_ok_and(|read| read.is_some_and(|read| read.interpreter.is_some())) {
-        let warning = format!(
-            "{shown} has the loader path `{}`, but that file names a loader itself, so it is no loader \
-             and the kernel cannot start {shown} through it. {LINK_LOADER}",
-            escape_for_display(&loader.image_path.to_string_lossy())
-        );
-        let warning = Line::new(NO_LOADER, warning);
+        let warning = doubtful_loader(&shown, loader, LINK_LOADER);
         resolution.arch_warnings.push(warning);
     }
+}
+
+// A linker gives some custom loaders a PT_INTERP, which the kernel ignores, so these can work.
+fn doubtful_loader(shown: &str, loader: &ResolvedInterp, advice: &str) -> Line {
+    let warning = format!(
+        "{shown} may not start: its loader path `{}` leads to a file that names a loader itself, as a \
+         program does, so that is probably no loader. {advice}",
+        escape_for_display(&loader.image_path.to_string_lossy())
+    );
+    Line::new(NO_LOADER, warning)
 }
 
 // Add a warning for each needed name in `resolution` that ends in `/` or `/.` after a file. No loader opens
@@ -4520,11 +4538,12 @@ const OTHER_ARCH: &str = "a library of another architecture, which 3.0 will refu
 const OTHER_ABI: &str = "a library of another byte order or ARM float type, which 3.0 will refuse,";
 const LOADER_SLASH: &str = "a loader path that ends in a slash, which 3.0 will refuse,";
 const NOT_TAKEN: &str = "a loader path that the kernel does not take";
-const NO_LOADER: &str = "a loader path that leads to no loader";
+const NO_LOADER: &str = "a loader path that probably leads to no loader";
 // Those that 2.9.5 did not have.
 const SINCE_295: [&str; 3] = [OTHER_ABI, NOT_TAKEN, NO_LOADER];
 
 const LINK_LOADER: &str = "Link it with the absolute path of its loader";
+const OTHER_TINI: &str = "Install another tini, or drop --init";
 
 /// Append `item` to `v` unless already present.
 pub(crate) fn push_unique<T: PartialEq>(v: &mut Vec<T>, item: T) {

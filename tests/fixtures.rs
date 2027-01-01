@@ -966,6 +966,47 @@ fn check_starts(rootfs: &Path, app: &Path, starts: bool, loader: Option<&str>, c
     }
 }
 
+const NAMES_A_LOADER: &str =
+    "leads to a file that names a loader itself, as a program does, so that is probably no loader";
+
+// A linker gives this loader a PT_INTERP, which the kernel ignores. So the warning is only a doubt.
+#[test]
+fn a_custom_loader_that_names_a_loader_works() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let [source, loader, app, rootfs] =
+        ["ld.c", "ld.so", "app", "rootfs"].map(|name| base.join(name));
+    let code = "void _start(void) {\n\
+                #ifdef __x86_64__\n\
+                __asm__ volatile(\"syscall\" :: \"a\"(231), \"D\"(7));\n\
+                #else\n\
+                register long call __asm__(\"x8\") = 94, code __asm__(\"x0\") = 7;\n\
+                __asm__ volatile(\"svc 0\" :: \"r\"(call), \"r\"(code));\n\
+                #endif\n\
+                for (;;); }";
+    std::fs::write(&source, code).unwrap();
+    let flags = ["-nostdlib", "-pie", "-fPIE", "-o"].map(std::ffi::OsStr::new);
+    cc(&[&flags[..], &[loader.as_ref(), source.as_ref()]].concat());
+    with_loader_path(
+        &app,
+        cc::<String>,
+        format!("{}\0", loader.display()).as_bytes(),
+    );
+    let args = ["pack", "-n", "--packages=none", "-o"].map(std::ffi::OsStr::new);
+    let lines = loader_lines(&[&args[..], &[rootfs.as_ref(), app.as_ref()]].concat()).0;
+    let (shown, loader) = (app.display(), loader.display());
+    let want = format!(
+        "warning: {shown} may not start: its loader path `{loader}` {NAMES_A_LOADER}. Link it with the \
+         absolute path of its loader"
+    );
+    assert_eq!(lines, [want]);
+    check_starts(&rootfs, &app, true, None, "custom");
+}
+
 // TASK-1094. The kernel does not start such a program, and an image that starts the loader itself works.
 #[test]
 fn a_loader_path_that_the_kernel_cannot_use_warns() {
@@ -999,10 +1040,7 @@ fn a_loader_path_that_the_kernel_cannot_use_warns() {
     };
     let link = "Link it with the absolute path of its loader";
     let old = format!("This is deprecated, and 3.0 will refuse such a program. {link}");
-    let no_loader = format!(
-        "has the loader path `{bin}`, but that file names a loader itself, so it is no loader and the \
-         kernel cannot start {shown} through it. {link}"
-    );
+    let doubtful = format!("may not start: its loader path `{bin}` {NAMES_A_LOADER}. {link}");
     // The loader, what follows it in the entry, and what is wrong. The image has the loader if `has`.
     for (sysroot, loader, rest, why, has) in [
         (&host, &*glibc, &b"\0"[..], String::new(), true),
@@ -1015,7 +1053,7 @@ fn a_loader_path_that_the_kernel_cannot_use_warns() {
         (&host, &glibc[1..], b"\0\xff\0", unread.into(), false),
         (&in_root, &glibc, b"/\0", slash("/"), true),
         (&in_root, &glibc, b"/.\0", slash("/."), true),
-        (&host, bin, b"\0", no_loader.clone(), false),
+        (&host, bin, b"\0", doubtful.clone(), false),
     ] {
         let raw = [loader.as_bytes(), rest].concat();
         let case = String::from_utf8_lossy(&raw).into_owned();
@@ -1026,7 +1064,7 @@ fn a_loader_path_that_the_kernel_cannot_use_warns() {
         };
         with_loader_path(&app, compile, &raw);
         // A plain warning is only in the report of `graph`.
-        let plain = why == no_loader;
+        let plain = why == doubtful;
         let want = match (&*why, plain) {
             ("", _) => vec![],
             (_, true) => vec![format!("warning: {shown} {why}")],
@@ -1047,20 +1085,19 @@ fn a_loader_path_that_the_kernel_cannot_use_warns() {
         let real = if loader == musl { musl } else { &glibc };
         check_starts(&rootfs, &app, why.is_empty(), has.then_some(real), &case);
 
-        // The same file beside a program of the same loader, so that one has the slash too. With `/x`, no
-        // program has it.
-        if why.is_empty() || plain || rest == b"/x" {
+        // The same file beside a program of the same loader, so that one has the slash too.
+        if why.is_empty() || plain {
             continue;
         }
-        let ends = why.starts_with("has the loader path");
-        let raw = if ends {
-            raw
-        } else {
-            [real, "\0"].concat().into()
+        let end = match rest {
+            b"/\0" | b"/x" => "/",
+            b"/.\0" => "/.",
+            _ => "",
         };
-        with_loader_path(&good, compile, &raw);
+        with_loader_path(&good, compile, [real, end, "\0"].concat().as_bytes());
         let mut want = vec![format!("warning: --add-binary {shown} {why}. {link}")];
-        if ends {
+        if !end.is_empty() {
+            let why = slash(end);
             want.insert(0, format!("warning: {} {why}. {old}", good.display()));
         }
         let _ = std::fs::remove_dir_all(&rootfs);
