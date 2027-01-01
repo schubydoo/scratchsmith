@@ -135,7 +135,7 @@ pub(super) async fn execute(
     }
 }
 
-/// `send`, with the warning until it is done. The tests give a `send` with no socket.
+/// `send`, with the warning until it is done. The tests give their own `send`.
 pub(super) async fn watch<F: Future<Output = reqwest::Result<reqwest::Response>>>(
     mut request: reqwest::Request,
     silence: &Arc<Silence>,
