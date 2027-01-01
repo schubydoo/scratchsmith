@@ -24,6 +24,9 @@ serde_json = "1"
 http-auth = { version = "0.1", default-features = false }
 # registry_text plants its secrets in URLs as reqwest writes them.
 url = "2"
+# github_attestations packs its bundles as GitHub does.
+snap = "1"
+base64 = "0.23"
 
 [dependencies.scratchsmith]
 path = ".."
@@ -165,6 +168,13 @@ bench = false
 [[bin]]
 name = "github_bundle"
 path = "fuzz_targets/github_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "github_attestations"
+path = "fuzz_targets/github_attestations.rs"
 test = false
 doc = false
 bench = false

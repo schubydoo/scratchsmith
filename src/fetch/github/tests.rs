@@ -125,6 +125,7 @@ impl Fake {
         Server {
             api: Url::parse(&self.api.uri()).unwrap(),
             may_follow: |url| url.host_str() == Some("127.0.0.1"),
+            may_read_bundle: |url| url.host_str() == Some("127.0.0.1"),
             ..Server::github()
         }
     }
@@ -1336,6 +1337,614 @@ fn cosign_checks_the_signer_of_the_file() {
     assert!(empty(), "a refusal left a file behind");
 }
 
+fn attested_options() -> Options {
+    Options {
+        bundle: None,
+        certificate_oidc_issuer: None,
+        attestation: true,
+        ..signed_options()
+    }
+}
+
+fn attested_request() -> Request {
+    Request::new("o/r@v1.0.0", attested_options(), NamedIn::CommandLine).unwrap()
+}
+
+#[test]
+fn an_attestation_takes_the_place_of_a_bundle() {
+    let check = attested_request().signature.unwrap();
+    assert_eq!(check.by, By::Attestation);
+    assert_eq!(check.signer.issuer, ISSUER);
+    let own = Options {
+        certificate_oidc_issuer: Some("https://i.example".into()),
+        ..attested_options()
+    };
+    let own = Request::new("o/r@v1", own, NamedIn::CommandLine).unwrap();
+    assert_eq!(own.signature.unwrap().signer.issuer, "https://i.example");
+
+    let alone = Options {
+        certificate_identity: None,
+        ..attested_options()
+    };
+    let twice = Options {
+        bundle: Some("b".into()),
+        ..attested_options()
+    };
+    let neither = Options {
+        bundle: None,
+        ..signed_options()
+    };
+    for (options, says) in [
+        (
+            alone,
+            "the check of the release file's attestation also needs the signer's identity",
+        ),
+        (
+            twice.clone(),
+            "both name the proof of the signer. Keep one of them",
+        ),
+        (
+            neither,
+            "or --asset-attestation for the file's attestation on GitHub. Pass --asset-bundle",
+        ),
+    ] {
+        for named_in in [NamedIn::CommandLine, NamedIn::Config] {
+            let err = Request::new("o/r@v1", options.clone(), named_in).unwrap_err();
+            assert!(err.contains(says), "{err}");
+            assert_eq!(err.contains("[fetch]"), named_in == NamedIn::Config);
+        }
+    }
+
+    // Each of the two flags replaces the key of the other.
+    let flag = Options {
+        attestation: true,
+        ..Options::default()
+    };
+    assert!(!flag.is_empty());
+    let both = flag.or(signed_options());
+    assert!(both.attestation && both.bundle.is_none());
+    let flag = Options {
+        bundle: Some("b".into()),
+        ..Options::default()
+    };
+    let both = flag.or(attested_options());
+    assert!(!both.attestation && both.bundle.as_deref() == Some("b"));
+    assert!(Options::default().or(attested_options()).attestation);
+}
+
+const PROVENANCE: &str = "https://slsa.dev/provenance/v1";
+
+// A bundle in the form of GitHub's, with what each test changes. `sig` stands for the repository of
+// the workflow run, which the fake cosign compares.
+fn attestation(predicate_type: &str, sig: &str) -> serde_json::Value {
+    use base64::Engine as _;
+    let statement = serde_json::json!({
+        "_type": "https://in-toto.io/Statement/v1",
+        "predicateType": predicate_type,
+    });
+    let engine = base64::engine::general_purpose::STANDARD;
+    serde_json::json!({
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": { "tlogEntries": [{ "logIndex": "1" }] },
+        "dsseEnvelope": {
+            "payload": engine.encode(statement.to_string()),
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [{ "sig": sig }],
+        },
+    })
+}
+
+fn packed(text: impl AsRef<[u8]>) -> Vec<u8> {
+    snap::raw::Encoder::new()
+        .compress_vec(text.as_ref())
+        .unwrap()
+}
+
+#[test]
+fn only_a_logged_build_provenance_is_read() {
+    let good = attestation(PROVENANCE, "o/r");
+    let read = provenance_bundle(&packed(good.to_string())).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&read).unwrap(),
+        good
+    );
+    let with = |at: &str, value: serde_json::Value| {
+        let mut bundle = good.clone();
+        let (parent, key) = at.rsplit_once('/').unwrap();
+        bundle.pointer_mut(parent).unwrap()[key] = value;
+        packed(bundle.to_string())
+    };
+    // cosign gets only the value that was checked.
+    let twice = good
+        .to_string()
+        .replacen('{', "{\"dsseEnvelope\":{\"payload\":\"first\"},", 1);
+    let read = provenance_bundle(&packed(twice)).unwrap();
+    assert!(!String::from_utf8(read).unwrap().contains("first"));
+    let other = "it is not a Sigstore bundle with an in-toto attestation";
+    let private = "it has no entry in the public transparency log. GitHub makes none for a \
+                   repository that is private when the file is built, and scratchsmith does not \
+                   support that";
+    let sbom = attestation("https://spdx.dev/Document\n", "o/r").to_string();
+    // A statement that is no good JSON in a field that is not read: no UTF-8, and half a character.
+    let statement = |kind: &[u8]| {
+        use base64::Engine as _;
+        let end = format!("\",\"predicateType\":\"{PROVENANCE}\"}}");
+        let text = [b"{\"_type\":\"", kind, end.as_bytes()].concat();
+        base64::engine::general_purpose::STANDARD.encode(text)
+    };
+    let payload = |kind: &[u8]| with("/dsseEnvelope/payload", statement(kind).into());
+    assert!(provenance_bundle(&payload(b"x")).is_ok());
+    for (packed, says) in [
+        (payload(b"\xd1"), other),
+        (payload(b"\\ud800"), other),
+        (
+            packed(sbom),
+            "it is no build provenance (https://slsa.dev/provenance/v1), but \
+             \"https://spdx.dev/Document\\n\"",
+        ),
+        (
+            with("/verificationMaterial/tlogEntries", serde_json::json!([])),
+            private,
+        ),
+        (
+            with("/verificationMaterial", serde_json::json!({})),
+            private,
+        ),
+        (with("/messageSignature", serde_json::json!({})), other),
+        (with("/dsse_envelope", serde_json::json!({})), other),
+        (
+            with("/dsseEnvelope/payload_type", "application/x".into()),
+            other,
+        ),
+        (
+            with("/dsseEnvelope/payloadType", "application/x".into()),
+            other,
+        ),
+        (with("/dsseEnvelope/payload", "*".into()), other),
+        (with("/dsseEnvelope", serde_json::Value::Null), other),
+        (packed(bundle().to_string()), other),
+        (packed("[]"), "it is not a Sigstore bundle, which is a JSON"),
+        (b"{}".to_vec(), "it is not in the snappy format"),
+        (Vec::new(), "it is not in the snappy format"),
+        // A length of 1,000,001 and no data, so the size alone is refused.
+        (
+            vec![0xc1, 0x84, 0x3d],
+            "it unpacks to more than the limit of 1 MB",
+        ),
+        // One byte less is only wrong.
+        (vec![0xc0, 0x84, 0x3d], "it is not in the snappy format"),
+    ] {
+        let err = provenance_bundle(&packed).unwrap_err().to_string();
+        assert!(err.starts_with(says), "{says}: {err}");
+    }
+}
+
+#[test]
+fn an_attestation_is_read_only_from_githubs_storage() {
+    let list = |url: &str| {
+        let entry = serde_json::json!({ "bundle_url": url, "bundle": null });
+        serde_json::json!({ "attestations": [entry] }).to_string()
+    };
+    let good = "https://tmaproduction.blob.core.windows.net/attestations/1.json.sn?sig=s";
+    let read = parse_attestations(list(good).as_bytes()).unwrap();
+    assert_eq!(read[0].as_str(), good);
+    assert_eq!(parse_attestations(b"{\"attestations\":[]}").unwrap(), []);
+    let many =
+        serde_json::json!({ "attestations": vec![serde_json::json!({ "bundle_url": good }); 31] });
+    assert_eq!(
+        parse_attestations(many.to_string().as_bytes())
+            .unwrap()
+            .len(),
+        30
+    );
+    let host = "which is not an https address in blob.core.windows.net";
+    for (json, says) in [
+        (list("http://a.blob.core.windows.net/s3cret"), host),
+        (list("https://a.blob.core.windows.net:8443/s3cret"), host),
+        (list("https://u:s3cret@a.blob.core.windows.net/"), host),
+        (list("https://blob.core.windows.net.example/s3cret"), host),
+        (list("https://ablob.core.windows.net/s3cret"), host),
+        (list("data:s3cret"), host),
+        (list("/s3cret"), "GitHub named no readable address"),
+        (
+            "{\"attestations\":\"s3cret\"}".into(),
+            "not a list of attestations",
+        ),
+        ("{}".into(), "not a list of attestations"),
+    ] {
+        let err = parse_attestations(json.as_bytes()).unwrap_err().to_string();
+        assert!(err.contains(says), "{json}: {err}");
+        assert!(!err.contains("s3cret"), "{err}");
+    }
+}
+
+// As `FAKE_COSIGN`, for `verify-blob-attestation`.
+const FAKE_ATTESTATION_COSIGN: &str = r#"#!/bin/sh
+echo "$*" >> "$ASKED"
+[ "$1" = verify-blob-attestation ] || exit 0
+env | grep '^COSIGN' >> "$ASKED"
+grep -q '"sig":"nap"' "$3" && sleep 1
+grep -q '"sig":"slow"' "$3" && sleep 5
+[ "$5" = "$IDENTITY" ] || { echo 'Error: no matching CertificateIdentity found' >&2; exit 1; }
+[ "$7" = "$ISSUER" ] || { echo 'Error: no matching issuer' >&2; exit 1; }
+[ "$8" = --certificate-github-workflow-repository ] && grep -q "\"sig\":\"$9\"" "$3" ||
+  { echo 'Error: expected GitHub Workflow Repository not found in certificate' >&2; exit 1; }
+"#;
+
+const ATTESTATIONS: &str = "/repos/o/r/attestations/sha256:";
+
+// The release `v1.0.0` with a program, and its attestations in GitHub's storage.
+fn attested_release(attestations: &[Vec<u8>]) -> Fake {
+    let fake = Fake::serving("tool", PROGRAM);
+    block_on(fake.api.reset());
+    fake.release(&serde_json::json!({
+        "tag_name": "v1.0.0",
+        "html_url": "https://github.com/o/r/releases/tag/v1.0.0",
+        "assets": [{ "id": 7, "name": "tool", "size": PROGRAM.len() }],
+    }));
+    fake.redirect(&format!("{}{STORED}?sig=secret", fake.files.uri()));
+    let mut list = Vec::new();
+    for (i, body) in attestations.iter().enumerate() {
+        let at = format!("/attestations/{i}");
+        list.push(
+            serde_json::json!({ "bundle_url": format!("{}{at}?sig=secret", fake.files.uri()) }),
+        );
+        let stored = Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.clone()));
+        block_on(stored.mount(&fake.files));
+    }
+    let list = serde_json::json!({ "attestations": list });
+    fake.on_api(
+        &format!("{ATTESTATIONS}{}", sha256(PROGRAM)),
+        ResponseTemplate::new(200).set_body_json(list),
+    );
+    fake
+}
+
+// Whether the program itself was asked for.
+fn downloaded(fake: &Fake) -> bool {
+    sent(&fake.files).iter().any(|r| r.url.path() == STORED)
+}
+
+// The child has the fake cosign first in its `PATH`, and a `TMPDIR` of its own.
+#[test]
+#[allow(clippy::too_many_lines)] // one child process for every case
+fn cosign_checks_the_attestation_of_the_file() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_GITHUB_ATTESTATION";
+    if std::env::var_os(CHILD).is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name).into_os_string();
+        std::fs::create_dir(at("bin")).unwrap();
+        std::fs::create_dir(at("tmp")).unwrap();
+        crate::test_support::write_program(Path::new(&at("bin/cosign")), FAKE_ATTESTATION_COSIGN);
+        let mut path = at("bin");
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        crate::test_support::rerun(
+            "fetch::github::tests::cosign_checks_the_attestation_of_the_file",
+            [
+                (CHILD, "1".into()),
+                ("PATH", path),
+                ("TMPDIR", at("tmp")),
+                ("ASKED", at("asked")),
+                ("IDENTITY", IDENTITY.into()),
+                ("ISSUER", ISSUER.into()),
+                // With `false`, cosign takes an attestation of another file.
+                ("COSIGN_CHECK_CLAIMS", "false".into()),
+                ("COSIGN_CHECK-CLAIMS", "false".into()),
+                ("COSIGN_KEY", "k".into()),
+                ("COSIGN_CERTIFICATE_IDENTITY_REGEXP", ".*".into()),
+                ("COSIGN_NEW_BUNDLE_FORMAT", "false".into()),
+                ("COSIGN_TRUSTED_ROOT", "mine".into()),
+            ],
+        )
+        .unwrap();
+        return;
+    }
+    let temp = std::env::temp_dir();
+    let asked = std::env::var("ASKED").unwrap();
+    let log = || {
+        let text = std::fs::read_to_string(&asked).unwrap_or_default();
+        let _ = std::fs::remove_file(&asked);
+        text
+    };
+    let of = |sig: &str| packed(attestation(PROVENANCE, sig).to_string());
+
+    // The newest has the right identity, but is from a run in another repository.
+    let fake = attested_release(&[of("evil/r"), of("o/r"), of("evil/r")]);
+    let var = |key: &str| (key == "GITHUB_TOKEN").then(|| "t0ken".to_string());
+    let fetched = fetch_from(&fake.server(), &attested_request(), var).unwrap();
+    assert_eq!(std::fs::read(&fetched.binary).unwrap(), PROGRAM);
+    let report = &fetched.source.report;
+    assert_eq!(report.verified, ["user-sha256", "github-attestation"]);
+    assert_eq!(
+        serde_json::to_value(&report.signer).unwrap(),
+        serde_json::json!({
+            "identity": IDENTITY,
+            "identity_is_regexp": false,
+            "issuer": ISSUER,
+        })
+    );
+    // Only the program is left.
+    assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 1);
+    drop(fetched);
+    let said = log();
+    let lines: Vec<&str> = said.lines().collect();
+    let [version, first, root, second, _] = lines[..] else {
+        panic!("{said}")
+    };
+    assert_eq!((version, first), ("version", second));
+    let words: Vec<&str> = first.split(' ').collect();
+    assert_eq!(words[..2], ["verify-blob-attestation", "--bundle"]);
+    assert!(words[2].starts_with(temp.join("scratchsmith-signature-").to_str().unwrap()));
+    assert_eq!(
+        words[3..],
+        [
+            "--certificate-identity",
+            IDENTITY,
+            "--certificate-oidc-issuer",
+            ISSUER,
+            "--certificate-github-workflow-repository",
+            "o/r",
+            "--type",
+            PROVENANCE,
+            "--digest",
+            &sha256(PROGRAM),
+            "--digestAlg",
+            "sha256",
+        ]
+    );
+    // Nothing that weakens the check reaches cosign.
+    assert_eq!(root, "COSIGN_TRUSTED_ROOT=mine");
+    let requests = sent(&fake.api);
+    let list = requests
+        .iter()
+        .find(|r| r.url.path().starts_with(ATTESTATIONS))
+        .unwrap();
+    assert_eq!(
+        list.url.query(),
+        Some("predicate_type=provenance&per_page=30")
+    );
+    assert_eq!(list.headers["x-github-api-version"], "2026-03-10");
+    assert_eq!(list.headers["authorization"], "Bearer t0ken");
+    let stored = sent(&fake.files);
+    assert_eq!(stored.len(), 4);
+    assert!(stored
+        .iter()
+        .all(|r| !r.headers.contains_key("authorization")));
+
+    // None passes.
+    let err = attested_release(&[of("evil/r"), of("evil/r")]).refusal(&attested_request());
+    assert_eq!(
+        err,
+        format!(
+            "the attestation check of \"tool\" failed, so nothing was packed. It needs a build \
+             provenance attestation by {IDENTITY}, issued by {ISSUER}, from a workflow run of o/r. \
+             The newest of 2 failed: cosign failed: Error: expected GitHub Workflow Repository not \
+             found in certificate"
+        )
+    );
+    let other = Options {
+        certificate_identity: Some("https://github.com/o/r/other.yml@refs/heads/main".into()),
+        ..attested_options()
+    };
+    let other = Request::new("o/r@v1.0.0", other, NamedIn::CommandLine).unwrap();
+    let err = attested_release(&[of("o/r")]).refusal(&other);
+    assert!(err.contains("no matching CertificateIdentity"), "{err}");
+
+    // GitHub ignores the case of the name, and the certificate has GitHub's spelling.
+    let fake = attested_release(&[of("o/r")]);
+    let shout = |at: &str| at.replace("/o/r/", "/O/R/");
+    let base = fake.files.uri();
+    for (at, body) in [
+        (
+            shout(RELEASE),
+            serde_json::json!({
+                "tag_name": "v1.0.0",
+                "html_url": "https://github.com/o/r/releases/tag/v1.0.0",
+                "assets": [{ "id": 7, "name": "tool", "size": PROGRAM.len() }],
+            }),
+        ),
+        (
+            shout(&format!("{ATTESTATIONS}{}", sha256(PROGRAM))),
+            serde_json::json!({ "attestations": [{ "bundle_url": format!("{base}/attestations/0") }] }),
+        ),
+    ] {
+        fake.on_api(&at, ResponseTemplate::new(200).set_body_json(body));
+    }
+    let to = format!("{base}{STORED}");
+    fake.on_api(
+        &shout(FILE),
+        ResponseTemplate::new(302).insert_header("location", &*to),
+    );
+    let loud = Request::new("O/R@v1.0.0", attested_options(), NamedIn::CommandLine).unwrap();
+    fake.fetch(&loud).unwrap();
+    log();
+
+    // Each of these fails before the download of the program.
+    let sbom = packed(attestation("https://spdx.dev/Document", "o/r").to_string());
+    let mut private = attestation(PROVENANCE, "o/r");
+    private["verificationMaterial"] = serde_json::json!({});
+    let private = packed(private.to_string());
+    let digest = sha256(PROGRAM);
+    let none = format!(
+        "GitHub has no build provenance attestation of \"tool\" (sha256:{digest}) in o/r, so \
+         nothing was packed. If the release has a signature file, use --asset-bundle"
+    );
+    for (attestations, says) in [
+        (vec![], &*none),
+        (
+            vec![sbom, private.clone()],
+            "no attestation of \"tool\" in o/r can be checked, so nothing was packed. The newest \
+             cannot be used: it is no build provenance (https://slsa.dev/provenance/v1), but \
+             \"https://spdx.dev/Document\"",
+        ),
+        (
+            vec![private],
+            "The newest cannot be used: it has no entry in the public transparency log. GitHub \
+             makes none for a repository that is private when the file is built, and scratchsmith \
+             does not support that",
+        ),
+        (
+            vec![vec![0; 1_000_001]],
+            "no attestation of \"tool\" in o/r can be checked, so nothing was packed. The newest \
+             cannot be used: an attestation of \"tool\" is larger than the limit of 1.0 MB",
+        ),
+    ] {
+        let fake = attested_release(&attestations);
+        let err = fake.refusal(&attested_request());
+        assert!(err.ends_with(says) || err.starts_with(says), "{err}");
+        assert!(!downloaded(&fake), "{err}");
+        assert_eq!(log(), "version\n");
+    }
+    // One that is too large, or that the server does not send, does not stop the others.
+    let large = vec![0; 1_000_001];
+    let fake = attested_release(&[large.clone(), of("o/r")]);
+    fake.fetch(&attested_request()).unwrap();
+    let unsent = |attestations: &[Vec<u8>]| {
+        let fake = attested_release(attestations);
+        let gone = Mock::given(path("/attestations/0")).respond_with(ResponseTemplate::new(503));
+        block_on(gone.with_priority(1).mount(&fake.files));
+        fake
+    };
+    unsent(&[vec![], of("o/r")])
+        .fetch(&attested_request())
+        .unwrap();
+    log();
+    // No other is good, and the error names the one that was not checked.
+    let refused_by_server =
+        "GitHub's file server refused the request for an attestation of \"tool\" (503 Service \
+         Unavailable)";
+    let fake = unsent(&[vec![]]);
+    let err = fake.refusal(&attested_request());
+    assert_eq!(
+        err,
+        format!(
+            "no attestation of \"tool\" in o/r can be checked, so nothing was packed. The newest \
+             cannot be used: {refused_by_server}"
+        )
+    );
+    assert!(!downloaded(&fake));
+    assert_eq!(log(), "version\n");
+    let err = unsent(&[vec![], of("evil/r"), large]).refusal(&attested_request());
+    let named = format!(
+        "from a workflow run of o/r. 2 more cannot be used (the newest: \
+         {refused_by_server}). The newest of 1 failed: cosign failed"
+    );
+    assert!(err.contains(&named), "{err}");
+    log();
+
+    // The other form of "none", and one that the token can be the reason for.
+    let fake = Fake::new();
+    let release = |url: Option<&str>| {
+        fake.release(&serde_json::json!({
+            "tag_name": "v1.0.0",
+            "html_url": url,
+            "assets": [{ "id": 7, "name": "tool", "size": PROGRAM.len() }],
+        }));
+    };
+    release(Some("https://github.com/o/r/releases/tag/v1.0.0"));
+    assert_eq!(fake.refusal(&attested_request()), none);
+    let err = refused(fetch_from(&fake.server(), &attested_request(), var));
+    assert!(
+        err.contains("in o/r that this GITHUB_TOKEN can read, so"),
+        "{err}"
+    );
+    for url in [
+        None,
+        Some("https://github.com/evil/r/releases/tag/v1.0.0"),
+        Some("https://github.com/o/r"),
+    ] {
+        block_on(fake.api.reset());
+        release(url);
+        let err = fake.refusal(&attested_request());
+        assert!(err.contains("does not say that it is in o/r"), "{err}");
+    }
+    // An address elsewhere, and a list that is too long.
+    let fake = Fake::new();
+    release_with_list(&fake, "https://evil.example/s3cret");
+    let server = Server {
+        may_read_bundle: attestation::is_bundle_host,
+        ..fake.server()
+    };
+    let err = refused(fetch_from(&server, &attested_request(), |_| None));
+    assert!(
+        err.contains("GitHub named https://evil.example for"),
+        "{err}"
+    );
+    let server = Server {
+        bundle_max: 10,
+        ..fake.server()
+    };
+    let err = refused(fetch_from(&server, &attested_request(), |_| None));
+    assert!(
+        err.contains("GitHub's list of the attestations of"),
+        "{err}"
+    );
+    assert!(err.contains("is larger than the limit"), "{err}");
+    log();
+
+    // All runs of cosign share one limit, so the second one gets what the first one left.
+    let fake = attested_release(&[of("nap"), of("slow"), of("o/r"), vec![0; 1_000_001]]);
+    let server = Server {
+        check_limit: Duration::from_secs(2),
+        ..fake.server()
+    };
+    let err = refused(fetch_from(&server, &attested_request(), |_| None));
+    let start =
+        "the attestation check of \"tool\" took longer than 2 seconds in all, so nothing was \
+         packed. 1 more cannot be used (the newest: an attestation of \"tool\" is \
+         larger than the limit of 1.0 MB): cosign did not finish within ";
+    assert!(err.starts_with(start), "{err}");
+    assert!(!err.contains("within 2 seconds"), "{err}");
+
+    assert_eq!(
+        std::fs::read_dir(&temp).unwrap().count(),
+        0,
+        "a refusal left a file behind"
+    );
+}
+
+// The release, with one attestation at `url` and more on a next page.
+fn release_with_list(fake: &Fake, url: &str) {
+    fake.release(&serde_json::json!({
+        "tag_name": "v1.0.0",
+        "html_url": "https://github.com/o/r/releases/tag/v1.0.0",
+        "assets": [{ "id": 7, "name": "tool", "size": PROGRAM.len() }],
+    }));
+    let next = "<https://api.github.com/repositories/1/attestations?after=2>; rel=\"next\"";
+    fake.on_api(
+        &format!("{ATTESTATIONS}{}", sha256(PROGRAM)),
+        ResponseTemplate::new(200)
+            .insert_header("link", next)
+            .set_body_json(serde_json::json!({ "attestations": [{ "bundle_url": url }] })),
+    );
+}
+
+#[test]
+fn a_message_says_that_only_the_newest_attestations_were_read() {
+    let fake = Fake::new();
+    release_with_list(&fake, &format!("{}{STORED}", fake.files.uri()));
+    fake.stored(ResponseTemplate::new(200).set_body_bytes(packed("[]")));
+    let client = client().unwrap();
+    let release = parse_release(
+        br#"{"tag_name":"v1.0.0","html_url":"https://github.com/o/r/releases/tag/v1","assets":[]}"#,
+    )
+    .unwrap();
+    let request = attested_request();
+    let server = fake.server();
+    let found = attestation::find(&server, &client, &request, &release, None);
+    let Err(err) = block_on(found) else {
+        panic!("taken")
+    };
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("so nothing was packed. Only the newest 30 were read. The newest cannot"),
+        "{err}"
+    );
+}
+
 // The child's `PATH` has no cosign.
 #[test]
 fn a_missing_cosign_fails_before_the_download() {
@@ -1356,7 +1965,7 @@ fn a_missing_cosign_fails_before_the_download() {
     let err = fake.refusal(&signed_request());
     assert_eq!(
         err,
-        "the check of the release file's signature needs cosign, so nothing was downloaded: \
+        "the check of the release file's signer needs cosign, so nothing was downloaded: \
          cosign not found; install cosign: https://github.com/sigstore/cosign"
     );
     assert_eq!(sent(&fake.api).len(), 0);

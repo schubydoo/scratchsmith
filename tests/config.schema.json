@@ -16,6 +16,10 @@
             "null"
           ]
         },
+        "asset-attestation": {
+          "default": false,
+          "type": "boolean"
+        },
         "asset-bundle": {
           "type": [
             "string",
