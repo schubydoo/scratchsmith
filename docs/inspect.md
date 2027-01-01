@@ -84,8 +84,9 @@ A line that names 3.0 is a [deprecation](deprecations.md#deprecated-input-shapes
 standard error too.
 
 Some lines are only on standard error, and in no field: the `note:` lines that are only about a
-missing library, the warning that a relative loader path was read from the current directory, the warning about a
-path that cannot be read, and the warnings about libraries that a file names in a `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
+missing library, the warning that a relative loader path was read from the current directory, the warning
+about a path that cannot be read, and the warnings about libraries that a file names in a `DT_AUDIT`,
+`DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
 
 Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
 more line says how many are left out. Many lines about one thing hide no line about another. The fields

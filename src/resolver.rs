@@ -330,8 +330,8 @@ pub struct Resolution {
     /// (`GapKind::ThroughFile`) that leads to a library, and one line for all copies that ld.so skips but
     /// the walk keeps, or for the old value of `$LIB`, because a library is missing or refused with those
     /// that ld.so takes (`Rules::Of293`, `Rules::Of292`). With a `--sysroot` root, also each needed name
-    /// that ends in `/` or `/.` after a file. Also a loader path that the kernel cannot start the program
-    /// through (`note_loader_path`). A library of another byte order or ARM float
+    /// that ends in `/` or `/.` after a file. Also a loader path that the kernel cannot, or may not, start
+    /// the program through (`note_loader_path`). A library of another byte order or ARM float
     /// type gets a line as one of another machine does.
     pub arch_warnings: Vec<Line>,
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on

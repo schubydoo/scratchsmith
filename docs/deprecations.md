@@ -396,9 +396,9 @@ from starting.
 
 </summary>
 
-Only an edited file has a path (`PT_INTERP`) with no NUL byte at its end. The kernel refuses it with
-`Exec format error`. A path that only lost its NUL mostly fails already, because `pack` reads it without its
-last letter. The other two come from a wrong `-Wl,--dynamic-linker=` value. The kernel opens no file by a path
+A path (`PT_INTERP`) with no NUL byte at its end usually comes from a tool that edited the file. The kernel
+refuses it with `Exec format error`. A path that only lost its NUL mostly fails already, because `pack` reads it without its
+last letter. The other two usually come from a wrong `-Wl,--dynamic-linker=` value. The kernel opens no file by a path
 that ends in `/` or `/.`. Without `--sysroot`, such a program already fails the pack. `pack` and `graph` do not
 read a relative path that is not UTF-8, so the image can lack that loader.
 
