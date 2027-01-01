@@ -3810,7 +3810,7 @@ fn a_hwcaps_copy_does_not_hide_its_baseline() {
             &crate::ldcache::tests::tiny_dso_bytes(machine, None),
         );
         // The list of directories, the paths of `libf.so` in the cache, and the warnings.
-        let staged = |libs: &[&str], needed: Option<&str>| {
+        let staged = |libs: &[&str], opened: &[(&str, &str)]| {
             let dest = base.join("dest");
             let _ = fs::remove_dir_all(&dest);
             let lib = |path: &&str| {
@@ -3823,14 +3823,14 @@ fn a_hwcaps_copy_does_not_hide_its_baseline() {
                     path,
                 }
             };
-            let need = |path| DepEdge {
+            let need = |(name, path): &(&str, &str)| DepEdge {
                 beside_file: true,
                 declared: true,
-                ..edge(Path::new("/app"), "libf.so", Path::new(path))
+                ..edge(Path::new("/app"), name, Path::new(path))
             };
             let res = Resolution {
                 libs: libs.iter().map(lib).collect(),
-                edges: needed.map(need).into_iter().collect(),
+                edges: opened.iter().map(need).collect(),
                 ..with_interp("/lib/ld.so", &source)
             };
             let warnings = generate_ld_cache(&dest, &res).unwrap();
@@ -3854,15 +3854,39 @@ fn a_hwcaps_copy_does_not_hide_its_baseline() {
         );
         let both = if machine == host { marked } else { unmarked };
         let quiet = |conf: &str| (conf.to_owned(), baseline.to_owned(), Vec::new());
-        assert_eq!(staged(&[copy, baseline], None), quiet(both), "{machine}");
+        assert_eq!(staged(&[copy, baseline], &[]), quiet(both), "{machine}");
         // The directory that holds `glibc-hwcaps` is listed already.
-        let listed = staged(&[copy, baseline, "/a/libh.so"], None);
+        let listed = staged(&[copy, baseline, "/a/libh.so"], &[]);
         assert_eq!(listed, quiet("/a /b /lib /a/glibc-hwcaps/x "), "{machine}");
         // A program needs the baseline, so each CPU gets that one, as before.
-        let needed = staged(&[copy, baseline], Some(baseline));
+        let needed = staged(&[copy, baseline], &[("libf.so", baseline)]);
         assert_eq!(needed, quiet(unmarked), "{machine}");
-        // A copy with no baseline gets no mark, and a warning that names no other copy.
-        let (conf, first, warnings) = staged(&[copy, alone, baseline], None);
+        // Or that of another library in the same level directory.
+        let sibling = "/b/libg.so";
+        let libs = [copy, alone, baseline, sibling];
+        assert_eq!(staged(&libs, &[]), quiet(both), "{machine}");
+        let needed = staged(&libs, &[("libg.so", sibling)]);
+        assert_eq!(needed, quiet(unmarked), "{machine}");
+        // A baseline that sorts before the copy is first already.
+        let (conf, first, warnings) = staged(&[copy, "/0/libf.so"], &[]);
+        assert_eq!(
+            (&conf[..], &first[..], warnings.len()),
+            ("/0 /a/glibc-hwcaps/x /lib ", "/0/libf.so", 0),
+            "{machine}"
+        );
+        // `/aa` holds a copy that a link in `/e` leads to, and the baseline of the copy in `/c`.
+        let libs = [
+            "/aa/libf.so",
+            "/aa/libg.so",
+            baseline,
+            "/c/glibc-hwcaps/x/libg.so",
+        ];
+        let linked = staged(&libs, &[("/e/glibc-hwcaps/x/libf.so", libs[0])]);
+        let holder = if machine == host { "/e " } else { "" };
+        let want = format!("/b /aa /c/glibc-hwcaps/x /lib {holder}");
+        assert_eq!(linked, quiet(&want), "{machine}");
+        // A copy with no baseline does not get its holder listed, and a warning names only that copy.
+        let (conf, first, warnings) = staged(&[copy, alone, baseline], &[]);
         assert_eq!((&conf[..], &first[..]), (unmarked, baseline), "{machine}");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
@@ -3870,7 +3894,7 @@ fn a_hwcaps_copy_does_not_hide_its_baseline() {
             "{warnings:?}"
         );
         // With no baseline at all, nothing moves.
-        let (conf, first, warnings) = staged(&[copy], None);
+        let (conf, first, warnings) = staged(&[copy], &[]);
         assert_eq!(
             (&conf[..], &first[..]),
             ("/a/glibc-hwcaps/x /lib ", copy),
