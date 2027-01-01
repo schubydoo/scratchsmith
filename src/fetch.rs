@@ -74,8 +74,8 @@ pub enum Cgo {
     On,
 }
 
-/// The `GOARCH` of a platform that `pack go --platform` takes. It is exactly one of the two that
-/// `image::image_architecture` reads from the program, so the image names the right one.
+/// The `GOARCH` of a platform that `pack go --platform` takes. `image::image_architecture`
+/// reads both from the program, so the image names the right one.
 ///
 /// # Errors
 ///

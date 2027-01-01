@@ -154,8 +154,8 @@ fn archive_listing_one_layer(dir: &Path, media: &str, blob: &[u8], times: usize)
 
 #[test]
 fn one_gzip_layer_listed_many_times_stops_at_the_total_budget() {
-    // TASK-237. Each listing of the same gzip layer inflates again, so the total, not the
-    // layer cap, bounds it. 100 KiB of zeros compresses to about 100 bytes.
+    // TASK-237. Each listing of the same gzip layer inflates again, so the total
+    // bounds it. 100 KiB of zeros compresses to about 100 bytes.
     let tmp = tempfile::tempdir().unwrap();
     let tar = tar_of(&[("z", &vec![0u8; 100 * 1024])]);
     let len = tar.len() as u64;
@@ -173,6 +173,24 @@ fn one_gzip_layer_listed_many_times_stops_at_the_total_budget() {
     // With room for all four, it unpacks.
     let report = run_within(&archive, &tmp.path().join("ok"), None, 4 * len).unwrap();
     assert_eq!((report.layers, report.files), (4, 4));
+}
+
+// TASK-930: one layer may take the whole total, and not a byte more.
+#[test]
+fn one_layer_may_take_the_whole_total() {
+    let tar = tar_of(&[("z", &vec![0u8; 100 * 1024])]);
+    let len = tar.len() as u64;
+    for (media, blob) in [(GZIP_LAYER, gzip_of(&tar)), (TAR, tar)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = one_layer_archive(tmp.path(), media, &blob);
+        let out = tmp.path().join("out");
+        let err = run_within(&archive, &out, None, len - 1).unwrap_err();
+        let want = format!("the image's layers decompress past {} bytes", len - 1);
+        assert!(err.to_string().starts_with(&want), "{media}: {err:#}");
+        assert!(!out.join("z").exists(), "{media}: refused before it writes");
+        let report = run_within(&archive, &out, None, len).unwrap();
+        assert_eq!((report.layers, report.files), (1, 1), "{media}");
+    }
 }
 
 #[test]

@@ -347,6 +347,126 @@ fn a_32_bit_include_library_gets_its_soname_link() {
     assert_eq!(link.unwrap(), Path::new("libsmall.so.1.0"));
 }
 
+// A static program of this machine, class and byte order: a header and one PT_LOAD.
+fn static_program(machine: u16, is_64: bool, big: bool) -> Vec<u8> {
+    fn put_int(b: &mut Vec<u8>, value: u64, width: usize, big: bool) {
+        let bytes = value.to_be_bytes();
+        let bytes = &bytes[8 - width..];
+        if big {
+            b.extend(bytes);
+        } else {
+            b.extend(bytes.iter().rev());
+        }
+    }
+    let (word, header, entry) = if is_64 { (8, 64, 56) } else { (4, 52, 32) };
+    let mut b = b"\x7fELF".to_vec();
+    b.extend([1 + u8::from(is_64), 1 + u8::from(big), 1]);
+    b.resize(16, 0);
+    let size = header + entry;
+    // ET_EXEC, the machine, EV_CURRENT, e_entry, e_phoff, e_shoff, e_flags, the sizes and counts.
+    let mut fields = vec![(2, 2), (machine.into(), 2), (1, 4)];
+    fields.extend([(0x10000, word), (header, word), (0, word), (0, 4)]);
+    fields.extend([header, entry, 1, 0, 0, 0].map(|v| (v, 2)));
+    // PT_LOAD, whose flags come second in a 64-bit file and after the sizes in a 32-bit one.
+    fields.push((1, 4));
+    if is_64 {
+        fields.push((5, 4));
+    }
+    fields.extend([0, 0x10000, 0x10000, size, size].map(|v| (v, word)));
+    if !is_64 {
+        fields.push((5, 4));
+    }
+    fields.push((0x1000, word));
+    for (value, width) in fields {
+        put_int(&mut b, value, width, big);
+    }
+    b
+}
+
+// TASK-1196: the config and the index of an archive name the program's architecture, and another
+// machine keeps the host's with a warning. `--no-build` marks no image, so it does not warn.
+#[test]
+fn a_static_program_gives_the_image_its_own_architecture() {
+    let host = if cfg!(target_arch = "x86_64") {
+        "amd64"
+    } else {
+        "arm64"
+    };
+    for (machine, is_64, big, own) in [
+        (3, false, false, Some("386")),
+        (40, false, false, Some("arm")),
+        (243, true, false, Some("riscv64")),
+        (21, true, false, Some("ppc64le")),
+        (22, true, true, Some("s390x")),
+        (21, true, true, None), // big-endian ppc64
+        (8, false, true, None), // MIPS
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (app, archive) = (tmp.path().join("app"), tmp.path().join("app.tar"));
+        put(&app, static_program(machine, is_64, big));
+        let pack = |to: &[&std::ffi::OsStr]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .current_dir(tmp.path())
+                .args(["pack", "--packages", "none"])
+                .args(to)
+                .arg(&app)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{machine}: {}", text(&out));
+            text(&out)
+        };
+        let warning = format!("so the image is marked {host}");
+        let said = pack(&["--oci-archive".as_ref(), archive.as_ref()]);
+        assert_eq!(said.contains(&warning), own.is_none(), "{machine}: {said}");
+        let (blobs, manifest) = common::read_oci_archive(&archive);
+        let config = common::oci_blob(&blobs, &manifest["config"]["digest"]);
+        let index: serde_json::Value = serde_json::from_slice(&blobs["index.json"]).unwrap();
+        let platform = &index["manifests"][0]["platform"];
+        let want = own.unwrap_or(host);
+        assert_eq!(config["architecture"], want, "{machine}");
+        assert_eq!(platform["architecture"], want, "{machine}");
+        assert!(platform.get("variant").is_none() && config.get("variant").is_none());
+        let rootfs = tmp.path().join("rootfs");
+        let said = pack(&["--no-build".as_ref(), "--output".as_ref(), rootfs.as_ref()]);
+        assert!(!said.contains(&warning), "{machine}: {said}");
+    }
+}
+
+// TASK-1196: nerdctl leaves out an image for another platform unless `load` names it. docker and
+// podman load any image, and an old docker does not know the option.
+#[test]
+fn only_nerdctl_gets_the_platform_at_the_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = r#"[ "$1" = load ] && echo "$@" >> "$LOG""#;
+    let engines = ["docker", "podman", "nerdctl"];
+    let tools = fake_tools_dir(tmp.path(), &engines.map(|engine| (engine, script)));
+    let (small, own) = (tmp.path().join("small"), tmp.path().join("own"));
+    put(&small, static_program(3, false, false)); // 386
+    put(&own, static_program(machines().0, true, false));
+    for engine in engines {
+        for (app, foreign) in [(&small, true), (&own, false)] {
+            let log = tmp.path().join("log");
+            put(&log, "");
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "--packages", "none", "--runtime", engine])
+                .arg(app)
+                .env("PATH", &tools)
+                .env("LOG", &log)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{engine}: {}", text(&out));
+            let args = std::fs::read_to_string(&log).unwrap();
+            assert!(args.starts_with("load -i "), "{engine}: {args}");
+            assert_eq!(
+                args.contains(" --platform linux/386"),
+                engine == "nerdctl" && foreign,
+                "{engine}: {args}"
+            );
+            assert_eq!(args.contains("--platform"), args.contains("linux/386"));
+        }
+    }
+}
+
 // TASK-371: the foreign-arch cache writer names a link it cannot make with the path escaped. The
 // stager's own soname link (TASK-361), made on every architecture before the cache step, has only
 // the unit test `stager::tests::a_failed_soname_link_escapes_its_path`.

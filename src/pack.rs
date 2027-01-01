@@ -497,7 +497,7 @@ fn build_rootfs(
             nss: &opts.nss,
         },
     )?;
-    tree.machine = Some(info.machine);
+    tree.machine = Some(info.into());
     default_includes.print_nss_misfits(binary, info);
     added.starts = default_includes.starts;
     warnings.extend(default_includes.warnings);
@@ -1371,7 +1371,7 @@ fn finish_staging(
     bundled: Vec<(PathBuf, PathBuf)>,
     mut added: Added,
 ) -> Result<Finished> {
-    let (dest, machine) = (tree.root.as_path(), tree.machine);
+    let (dest, machine) = (tree.root.as_path(), tree.machine.map(|m| m.number));
     let staging = Instant::now();
     let db_root = database_root(opts)?;
     let from = stager::ExtrasFrom {
@@ -2015,6 +2015,9 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         added,
     )?;
     size.add(init_libs);
+    if let Some(machine) = tree.machine {
+        warnings.extend(image::architecture_warning(binary, machine));
+    }
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
     warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));
@@ -2150,7 +2153,8 @@ fn smoke_verdict(
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
-    if let (Some(platform), true) = (platform, outcome.exec_format_failed()) {
+    let emulated = platform.filter(|platform| !smoke::host_cpu_runs(platform));
+    if let (Some(platform), true) = (emulated, outcome.exec_format_failed()) {
         bail!(
             "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
              emulator registered for that architecture. Register a static qemu-user \
@@ -2741,16 +2745,39 @@ mod tests {
         // The kernel refused the entrypoint.
         let err = verdict(ran(Some(255), "exec /app: exec format error"), &[]).unwrap_err();
         assert!(err.contains("could not start the binary"), "{err}");
-        // TASK-1104: under an emulator too, a program that exits 0 or still runs started, whatever it
-        // prints.
-        let foreign = |code| {
-            let said = ran(code, "plugin: exec format error, ignored");
-            smoke_verdict(&said, Some("linux/arm64"), "/app", &[], runtime)
+        // TASK-1104: under an emulator too, a program that exits 0 or still runs started, also if it
+        // prints this phrase.
+        let on = |platform, code, says| {
+            smoke_verdict(&ran(code, says), Some(platform), "/app", &[], runtime)
+                .map_err(|e| format!("{e:#}"))
         };
-        assert_eq!(foreign(Some(0)).unwrap(), Vec::<String>::new());
-        assert_eq!(foreign(None).unwrap(), Vec::<String>::new());
-        let err = foreign(Some(255)).unwrap_err().to_string();
-        assert!(err.contains("cannot run a linux/arm64 image"), "{err}");
+        let phrase = "plugin: exec format error, ignored";
+        assert_eq!(on("linux/arm64", Some(0), phrase), Ok(Vec::new()));
+        assert_eq!(on("linux/arm64", None, phrase), Ok(Vec::new()));
+        // crun with a bare entrypoint, and tini, do not name the entrypoint of the image.
+        let crun = "Error: crun: exec container process `/usr/bin/app`: Exec format error";
+        let tini = "[FATAL tini (7)] exec /opt/app failed: Exec format error";
+        for (platform, says) in [
+            ("linux/arm64", phrase),
+            ("linux/arm", phrase),
+            ("linux/arm64", crun),
+            ("linux/arm64", tini),
+        ] {
+            let err = on(platform, Some(1), says).expect_err(says);
+            assert!(
+                err.contains(&format!("cannot run a {platform} image")),
+                "{err}"
+            );
+        }
+        // TASK-1196: an amd64 CPU runs a `386` program itself, so the phrase alone says nothing there.
+        let small = on("linux/386", Some(3), phrase);
+        if image::host_architecture() == "amd64" {
+            assert_eq!(small, Ok(Vec::new()));
+            let err = on("linux/386", Some(255), "exec /app: exec format error").unwrap_err();
+            assert!(err.contains("could not start the binary"), "{err}");
+        } else {
+            assert!(small.unwrap_err().contains("cannot run a linux/386 image"));
+        }
         // At the time limit, nothing fails, and only a running container gives no warning.
         for (says, warning) in [
             (smoke::Started::Yes, None),

@@ -298,9 +298,9 @@ name what to install:
 - `--ca-certs`, `--tz` and `--locale` take their files from the root too. When the root
   lacks one, the host's is staged with a warning. A locale the root lacks comes from this
   host, as its compiled copy or built by its `localedef`, and may not match the root's libc.
-- `--smoke` runs the image with `--platform linux/<arch>`, so the runtime needs a static
-  qemu-user emulator registered for that architecture with binfmt_misc, such as the
-  `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
+- `--smoke` runs the image with `--platform linux/<arch>`. Unless the host's CPU runs the program
+  itself, as with `386` on amd64, the runtime needs a static qemu-user emulator registered for that
+  architecture with binfmt_misc, such as the `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
   sets up. A `FROM scratch` image holds no emulator, so a dynamic one (as some
   `qemu-user-binfmt` packages register) cannot start in it. With none, the smoke run fails
   with exit code `1` and names the platform.
@@ -308,13 +308,34 @@ name what to install:
 With cgo off, `pack go` builds a static program, so it needs no root:
 [`--platform`](pack-go.md#build-for-another-platform) names the other architecture.
 
-A static x86_64 or aarch64 binary takes its own architecture (`amd64` or `arm64`) on any host. To
-`--strip` a static binary of the other architecture, install `aarch64-linux-gnu-strip` or
-`x86_64-linux-gnu-strip`, or `llvm-strip`. Without one, the pack fails with exit `1`, or with exit
-`2` if you also pass a `--sysroot` other than `/`.
-
 To make a root of another architecture from a distro image, see
 [A root from a distro image](#a-root-from-a-distro-image).
+
+### The architecture of the image
+
+The image is marked with the architecture of the program, on any host:
+
+| Program | Mark |
+|---|---|
+| x86_64 | `amd64` |
+| aarch64 | `arm64` |
+| 32-bit x86 | `386` |
+| 32-bit ARM, little-endian | `arm`, without a variant. Docker reads that as `arm/v7` |
+| 64-bit RISC-V | `riscv64` |
+| 64-bit POWER, little-endian | `ppc64le` |
+| 64-bit s390x | `s390x` |
+| Any other | The architecture of the host, with a warning |
+
+Up to 2.10.0, a program for any architecture but x86_64 and aarch64 got the mark of the host, without a warning. So a
+`386` program that you packed on an amd64 host now gives an image for `linux/386`, with a new digest. An
+amd64 host still runs it, without an emulator. But `docker run --platform linux/amd64` refuses it: name
+`linux/386`, or leave the option out.
+
+### Strip a static program of another architecture
+
+To `--strip` a static x86_64 or aarch64 binary on a host of the other architecture, install its own
+strip, such as `aarch64-linux-gnu-strip`, or `llvm-strip`. For any other architecture, install
+`llvm-strip`. Without one, the pack fails with exit `1`, or with exit `2` if you also pass a `--sysroot` other than `/`.
 
 ## Multi-arch images
 
