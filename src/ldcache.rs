@@ -2,8 +2,9 @@
 //! of another architecture and writes an empty cache, so a foreign-arch pack builds it here.
 //! It scans the staged directories the way `ldconfig -r` does (glibc 2.39 `elf/ldconfig.c`
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
-//! pack keeps the cache of the host's `ldconfig`, but makes the soname links here
-//! (`link_sonames`), and corrects a type that depends on the file system and an order that hides
+//! pack makes the soname links here (`link_sonames`). With `--sysroot`, it writes the cache from that
+//! scan too (`encode`), unless the image has a `glibc-hwcaps` directory. Otherwise it keeps the cache of
+//! the host's `ldconfig`, and corrects a type that depends on the file system and an order that hides
 //! names from ld.so (`rewrite`).
 //! `search_order` picks the order of the directories for both.
 
@@ -73,6 +74,11 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
     }
 }
 
+/// Whether the flags of [`link_sonames`] for a `machine` host name the types of the libraries.
+pub(crate) fn has_types(machine: u16) -> bool {
+    target(machine).is_some()
+}
+
 // Whether the C `char` of `machine` is signed: that of this host for one that `target` does not list.
 fn signed_char(machine: u16) -> bool {
     target(machine).map_or(std::ffi::c_char::MIN != 0, |(_, _, signed)| signed)
@@ -105,7 +111,7 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
 /// `glibc-hwcaps` listed after the directory that holds it (glibc 2.33 or later), and one whose
 /// name `ldconfig` does not read whole, such as one with a `#`.
 ///
-/// Returns what `ldconfig` will cache, as far as this scan sees it.
+/// Returns what `ldconfig` would cache, as far as this scan sees it.
 ///
 /// # Errors
 ///
@@ -133,7 +139,7 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
             made => made,
         },
     )?;
-    scan.mixed &= target(machine).is_some();
+    scan.mixed &= has_types(machine);
     Ok(scan)
 }
 
@@ -183,8 +189,9 @@ pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<V
     Ok(entries)
 }
 
-// `compare` in cache.c: descending by soname. All entries that `encode` gets share one flags value
-// and no hwcaps, and the sort is stable, as ldconfig's insertion is.
+// `compare` in cache.c: descending by soname. No entry that `encode` gets has hwcaps, and the sort is
+// stable, as ldconfig's insertion is. ldconfig puts a 32-bit library after a 64-bit one of the same name,
+// which the search of ld.so does not need.
 fn sort(entries: &mut Vec<Entry>, signed: bool) {
     sort_by_soname(entries, |e| &e.soname, signed, |_, _| Ordering::Equal);
 }

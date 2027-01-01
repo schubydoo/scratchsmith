@@ -65,7 +65,7 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
 - **A static program.** With cgo off, which is the default, the program is static. The image gets
   no loader, no libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works
   on Alpine too. With an `--include` library, or an `--add-binary` library that brings libraries of
-  its own, the image still gets the cache, so that pack still needs `ldconfig`. A dynamic tini
+  its own, the image still gets the cache, so that pack still needs `ldconfig` without a `--sysroot`. A dynamic tini
   [brings a loader and libraries too](configure-image.md#add-an-init). Without an `--include` or
   `--add-binary` library, the pack stages no NSS module, since a static program links no libc, and
   prints a warning that says so. That warning is expected. The image still gets `/etc/passwd` and `/etc/group`.
