@@ -570,6 +570,13 @@ fn check_host_cache(root: &Path, conf: &[PathBuf], machine: u16, tree: &Tree) ->
         let found = found.unwrap_or_else(|| panic!("{entry:?} is not cached"));
         assert!(entry.flags == 0 || found.flags == entry.flags, "{found:?}");
     }
+    // The cache of `--sysroot` has the same entries, less those that are no library.
+    let own = ldcache::parse(&made.own).expect("the own cache reads back");
+    check_reads_back(&made.own, &own, &tree.before, machine);
+    check_first(machine, &made, &own);
+    assert!(own.iter().all(|e| e.flags != 0 && made.entries.contains(e)));
+    let mut listed = made.entries.iter().filter(|e| e.flags != 0);
+    assert!(listed.all(|e| own.contains(e)), "{own:?}");
     made.cache
 }
 

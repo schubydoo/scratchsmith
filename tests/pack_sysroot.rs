@@ -576,7 +576,8 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
 }
 
 // TASK-051 slice 2: a copy of the host's libraries under `--sysroot` stages the same tree as
-// the host itself, so every file read under the root lands at its path without the prefix.
+// the host itself, so every file read under the root lands at its path without the prefix. Only the host's
+// own pack has the cache of its `ldconfig`, and both caches list the same.
 #[test]
 fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
     let Some(bin) = small_fixture() else {
@@ -599,6 +600,13 @@ fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
         report.sysroot,
         std::fs::canonicalize(&root).unwrap().display().to_string()
     );
+    let [own, ldconfig] = [&under, &host].map(|image| {
+        let cache = image.join("etc/ld.so.cache");
+        let listed = scratchsmith::ldcache::parse(&std::fs::read(&cache).unwrap()).unwrap();
+        std::fs::remove_file(cache).unwrap();
+        listed
+    });
+    assert_eq!(own, ldconfig);
     assert_eq!(tree(&under), tree(&host));
 }
 

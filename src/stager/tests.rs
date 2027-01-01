@@ -3699,6 +3699,24 @@ fn ldconfig_changes_nothing_outside_the_staging_root() {
 // lead to a pipe that nothing writes to. Other names stay, even those that ldconfig cuts.
 #[test]
 fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
+    line_break_adds_no_line(crate::resolver::Root::default());
+}
+
+// With `--sysroot`, the cache leaves the directory out too, and lists one that ldconfig cuts.
+#[test]
+fn a_directory_name_with_a_line_break_is_in_no_cache_of_a_sysroot_pack() {
+    let cache = line_break_adds_no_line(crate::resolver::Root::new("/srv"));
+    let listed = crate::ldcache::parse(&cache).unwrap();
+    let paths: Vec<_> = listed
+        .iter()
+        .map(|e| String::from_utf8_lossy(&e.path))
+        .collect();
+    let dirs = ["/opt/a b", "/opt/a=b", "/opt/c#/lib"];
+    assert_eq!(paths, dirs.map(|dir| format!("{dir}/libfoo.so.1")));
+}
+
+// The cache of a pack with `sysroot`, which holds none of the libraries.
+fn line_break_adds_no_line(sysroot: crate::resolver::Root) -> Vec<u8> {
     let machine = crate::resolver::host_machine();
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("dest");
@@ -3711,6 +3729,7 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
         libs: ["/opt/c#/lib", "/opt/a=b", "/opt/a b", broken]
             .map(lib)
             .into(),
+        sysroot,
         ..Default::default()
     };
     for lib in &res.libs {
@@ -3732,6 +3751,38 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
         "{warning}"
     );
     assert!(!warning.contains('\n'), "{warning}");
+    fs::read(dest.join("etc/ld.so.cache")).unwrap()
+}
+
+// TASK-1112. A file that is no library keeps the soname of the one beside it, so the loader finds none
+// there.
+#[test]
+fn the_cache_of_a_sysroot_pack_lists_no_file_that_is_no_library() {
+    let machine = crate::resolver::host_machine();
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"libfoo.so.1"));
+    make_file(&dest.join("usr/lib/libfoo.so.1.0"), &bytes);
+    make_file(&dest.join("usr/lib/libfoo.so.1"), b"no library");
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"libbar.so.1"));
+    make_file(&dest.join("usr/lib/libbar.so.1"), &bytes);
+    // ldconfig lists this pair as `plugin.so`, a name that it does not read.
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"plugin.so"));
+    make_file(&dest.join("usr/lib/libreal.so"), &bytes);
+    make_file(&dest.join("usr/lib/plugin.so"), &bytes);
+    let res = Resolution {
+        libs: vec![ResolvedLib {
+            soname: "libfoo.so.1.0".into(),
+            path: "/usr/lib/libfoo.so.1.0".into(),
+        }],
+        sysroot: crate::resolver::Root::new("/srv"),
+        ..Default::default()
+    };
+    generate_ld_cache(&dest, &res).unwrap();
+    let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
+    let listed = crate::ldcache::parse(&cache).unwrap();
+    let names: Vec<_> = listed.iter().map(|e| &e.soname[..]).collect();
+    assert_eq!(names, [&b"plugin.so"[..], b"libbar.so.1"]);
 }
 
 // TASK-1198. The directory that holds `glibc-hwcaps` is in no path of a library if the copy is a link

@@ -86,6 +86,11 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `localedef` can also build a locale that both lack. For another architecture, `--init` needs the
   root's tini, as
   [Pack for another architecture](#pack-for-another-architecture) says.
+- **The loader cache.** On an x86_64 or arm64 host, `pack` writes the image's `ld.so.cache` itself, so
+  the image does not depend on the `ldconfig` of the host, and the host needs none. If a library that
+  `--include` names or a program needs comes from a `glibc-hwcaps` directory, `pack` still runs `ldconfig`.
+  A file that only `--add-file` or `--add-binary` brings there does not count. Up to 2.10.0, `pack` ran
+  `ldconfig` for each glibc image of the host's architecture.
 - **Another architecture.** [Pack for another architecture](#pack-for-another-architecture) shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.
 - **Not yet covered.** With `pack` and a root other than `/`, a dynamic musl binary exits `2`, and so does

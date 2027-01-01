@@ -258,10 +258,14 @@ only. With no such `libc.so.6`, the old value is the only one.
   [check](configure-image.md#trim-the-nss-modules) is stricter than that of a library.
 - **The loader cache**, `ld.so.cache`, is regenerated. For a binary of the host's architecture, the
   host's `ldconfig` writes it. For [another architecture](platforms.md#pack-for-another-architecture),
-  Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load. If the image holds
-  two copies of a library, the cache leads each program that takes the library from it to the copy that
-  Scratchsmith found, if one order of the directories can do that for each program. If none can,
-  `pack` warns.
+  Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load. Since 2.11.0, it
+  also does so for the host's own architecture with a `--sysroot` other than `/`, on an x86_64 or arm64
+  host. The bytes that `ldconfig` writes depend on its version, so the same root gave another image
+  digest on another host. If a needed or `--include` library comes from a `glibc-hwcaps` directory,
+  `ldconfig` still writes the cache, because Scratchsmith's own cache cannot mark a library for a CPU
+  level. If the image holds two copies of a library, the cache leads each program that takes the library
+  from it to the copy that Scratchsmith found, if one order of the directories can do that for each
+  program. If none can, `pack` warns.
   The image can hold a library from a `glibc-hwcaps/<level>` directory and, in another directory, its
   baseline copy, from `--include` or because a program needs it. If Scratchsmith finds an order of the
   directories for it, a CPU without the level then gets the baseline from the cache. `pack` warns about each library name
@@ -281,7 +285,7 @@ only. With no such `libc.so.6`, the old value is the only one.
   `ldconfig`, one per line. musl's search path file lists them for musl's loader. `pack` leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
   library there. [3.0 refuses it](deprecations.md#deprecated-input-shapes). The cache that
-  Scratchsmith writes for another architecture still holds it.
+  Scratchsmith writes for another architecture still holds it, but not the one for the host's own.
 - **No loader cache.** A musl binary gets no cache and no NSS. A static binary has no loader to read a
   cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, an
   `--add-binary` library that brings libraries of its own, and a dynamic glibc tini from `--init`.
@@ -289,14 +293,15 @@ only. With no such `libc.so.6`, the old value is the only one.
   next to the library, but not for a file that only `--add-file` or `--add-binary` brings.
   An `--add-binary` library that no other file in the image needs gets a link only where a library that
   it loads needs it back.
-  For a binary of the host's architecture, the host's `ldconfig` runs with `-X`,
+  If the host's `ldconfig` writes the cache, it runs with `-X`,
   so it makes no link itself. The links follow the rules of `ldconfig`, but they are not always the
   same: a soname that holds a `/`, or that is not UTF-8, gets none. A host other than x86_64 can get
   more links than its `ldconfig` makes. So can a subdirectory of `glibc-hwcaps` that holds a staged
   library, and a directory whose name `ldconfig` cuts short, such as at a `#`.
   A link can lead to another version than on the host. If a program or library then gets another
   library, or finds none, `pack` warns if it can tell.
-- **Soname check.** Before `ldconfig` runs, Scratchsmith also checks every ELF in the tree. It
+- **Soname check.** For a binary of the host's architecture, Scratchsmith also checks every ELF in the
+  tree before it makes the links. It
   refuses one whose soname has
   [a `..` part](security-changes.md#soname-with-a-dot-dot-part), or that has
   [more than 65536 `DT_SONAME` entries to check](security-changes.md#an-elf-with-more-than-65536-dt_soname-entries-to-check).

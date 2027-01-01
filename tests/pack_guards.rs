@@ -263,13 +263,18 @@ fn program(root: &Path, machine: u16, runpath: &str) -> PathBuf {
 
 // `pack --rootfs` of `app` against `root`, with the fake tools in `base`.
 fn pack(base: &Path, root: &Path, app: &Path, args: &[&str]) -> Output {
-    let tools = fake_tools_dir(
-        base,
-        &[(
-            "ldconfig",
-            r#"echo run >> "$LDCONFIG_LOG"; : > "$2/etc/ld.so.cache""#,
-        )],
-    );
+    let ldconfig = r#"echo run >> "$LDCONFIG_LOG"; : > "$2/etc/ld.so.cache""#;
+    pack_with(base, root, app, args, &[("ldconfig", ldconfig)])
+}
+
+fn pack_with(
+    base: &Path,
+    root: &Path,
+    app: &Path,
+    args: &[&str],
+    tools: &[(&str, &str)],
+) -> Output {
+    let tools = fake_tools_dir(base, tools);
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "-n", "-o"])
         .arg(base.join("rootfs"))
@@ -283,17 +288,17 @@ fn pack(base: &Path, root: &Path, app: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-// TASK-313: `pack` makes a link named for each library's soname and then runs `ldconfig -X`. It
-// refuses a soname with a `..` part before both. For another architecture `ldconfig` never runs, and scratchsmith's own
-// cache writer makes no link for such a name.
+// TASK-313: `pack` makes a link named for each library's soname before it writes the cache. It
+// refuses a soname with a `..` part before both. For another architecture it does not refuse it, and makes no
+// link for such a name.
 #[test]
 fn a_soname_with_a_dotdot_part_makes_no_link_on_either_cache_route() {
     let (host, foreign) = machines();
     let climbing: &[u8] = b"../../ESCAPED.so";
-    for (machine, soname, refused, ldconfig_ran) in [
-        (host, climbing, true, false),
-        (foreign, climbing, false, false),
-        (host, b"libx.so.1", false, true),
+    for (machine, soname, refused) in [
+        (host, climbing, true),
+        (foreign, climbing, false),
+        (host, b"libx.so.1", false),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
@@ -316,7 +321,7 @@ fn a_soname_with_a_dotdot_part_makes_no_link_on_either_cache_route() {
             refused,
             "{case}"
         );
-        assert_eq!(base.join("ldconfig.log").exists(), ldconfig_ran, "{case}");
+        assert!(!base.join("ldconfig.log").exists(), "{case}");
         let escaped = walkdir::WalkDir::new(&base)
             .into_iter()
             .any(|e| e.unwrap().file_name() == "ESCAPED.so");
@@ -324,7 +329,8 @@ fn a_soname_with_a_dotdot_part_makes_no_link_on_either_cache_route() {
     }
 }
 
-// The host's `ldconfig` caches a 32-bit library in a 64-bit image too, so `pack` makes its link.
+// `ldconfig` caches a 32-bit library in a 64-bit image too, so `pack` makes its link, and the cache
+// that it writes itself lists it.
 #[test]
 fn a_32_bit_include_library_gets_its_soname_link() {
     let tmp = tempfile::tempdir().unwrap();
@@ -345,6 +351,82 @@ fn a_32_bit_include_library_gets_its_soname_link() {
     assert!(out.status.success(), "{}", text(&out));
     let link = std::fs::read_link(base.join("rootfs/opt/small/libsmall.so.1"));
     assert_eq!(link.unwrap(), Path::new("libsmall.so.1.0"));
+    let cache = std::fs::read(base.join("rootfs/etc/ld.so.cache")).unwrap();
+    let listed = scratchsmith::ldcache::parse(&cache).unwrap();
+    let small = listed.iter().find(|e| e.soname == b"libsmall.so.1");
+    let small = small.unwrap_or_else(|| panic!("{listed:?}"));
+    assert_eq!(small.path, b"/opt/small/libsmall.so.1");
+    assert_eq!(small.flags, 3); // FLAG_ELF_LIBC6, and no 64-bit type.
+}
+
+// TASK-1112: with `--sysroot`, the image is the same whatever `ldconfig` the host has.
+#[test]
+fn the_cache_of_a_sysroot_pack_depends_on_no_ldconfig() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    let host = machines().0;
+    let app = program(&root, host, "$ORIGIN/lib");
+    put(&root.join("a/lib/libx.so.1"), plain(host).bytes());
+    let cache = |name: &str, tools: &[(&str, &str)]| {
+        let base = base.join(name);
+        std::fs::create_dir(&base).unwrap();
+        let out = pack_with(&base, &root, &app, &["--packages", "none"], tools);
+        assert!(out.status.success(), "{name}: {}", text(&out));
+        std::fs::read(base.join("rootfs/etc/ld.so.cache")).unwrap()
+    };
+    let one = cache("one", &[("ldconfig", r#"echo 1 > "$2/etc/ld.so.cache""#)]);
+    let two = cache("two", &[("ldconfig", r#"echo 2 > "$2/etc/ld.so.cache""#)]);
+    assert!(one == two);
+    assert!(one == cache("fails", &[("ldconfig", "exit 1")]));
+    // The host can still have one in /usr/sbin.
+    assert!(one == cache("none", &[]));
+    let listed = scratchsmith::ldcache::parse(&one).unwrap();
+    let library = listed.iter().find(|e| e.soname == b"libx.so.1");
+    assert_eq!(library.unwrap().path, b"/a/lib/libx.so.1");
+}
+
+// TASK-1112. scratchsmith's own cache has no mark for a CPU level, so a library in a `glibc-hwcaps`
+// directory keeps `ldconfig`, a link to the baseline too. So does a pack from the host's own root.
+#[test]
+fn ldconfig_still_runs_without_a_root_and_for_a_glibc_hwcaps_library() {
+    let host = machines().0;
+    let (level, baseline) = ("opt/glibc-hwcaps/x/liby.so.1", "opt/liby.so.1");
+    for (case, own_root, files, ran) in [
+        ("plain", true, &[baseline][..], false),
+        ("copy", true, &[baseline, level], true),
+        ("link", true, &[baseline, level], true),
+        ("needed", true, &[], true),
+        ("host", false, &[], true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("root");
+        let folder = match case {
+            "needed" => "glibc-hwcaps/x",
+            _ => "lib",
+        };
+        let app = program(&root, host, &format!("$ORIGIN/{folder}"));
+        put(
+            &root.join("a").join(folder).join("libx.so.1"),
+            plain(host).bytes(),
+        );
+        for file in files {
+            if case == "link" && *file == level {
+                std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+                symlink("../../liby.so.1", root.join(file)).unwrap();
+            } else {
+                put(&root.join(file), plain(host).bytes());
+            }
+        }
+        let includes: Vec<String> = files.iter().map(|file| format!("/{file}")).collect();
+        let mut args = vec!["--packages", "none"];
+        args.extend(includes.iter().flat_map(|file| ["--include", file]));
+        let from = if own_root { &root } else { Path::new("/") };
+        let out = pack(&base, from, &app, &args);
+        assert!(out.status.success(), "{case}: {}", text(&out));
+        assert_eq!(base.join("ldconfig.log").exists(), ran, "{case}");
+    }
 }
 
 // A static program of this machine, class and byte order: a header and one PT_LOAD.
