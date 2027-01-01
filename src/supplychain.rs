@@ -4,7 +4,7 @@
 //! Signing/attestation act on a registry image reference (cosign works by digest in a
 //! registry), so `pack --push --sign` runs them against the digest the push returns.
 //! SBOM runs against the staged rootfs and is usable on its own. `pack github` has cosign check
-//! the signature of a release file.
+//! the signature or the GitHub attestation of a release file.
 
 use crate::error::{tool_failed, ToolFailed, ToolMissing};
 use anyhow::{anyhow, bail, Context, Result};
@@ -120,15 +120,14 @@ pub fn check_cosign_to_verify() -> Result<()> {
     cosign_runs().context("verify needs cosign")
 }
 
-/// Check that cosign runs, before `pack github` downloads a file whose signature it must check.
+/// Check that cosign runs, before `pack github` downloads a file whose signer it must check.
 ///
 /// # Errors
 ///
 /// As [`check_cosign`].
 pub fn check_cosign_to_verify_a_file() -> Result<()> {
-    cosign_runs().context(
-        "the check of the release file's signature needs cosign, so nothing was downloaded",
-    )
+    cosign_runs()
+        .context("the check of the release file's signer needs cosign, so nothing was downloaded")
 }
 
 fn cosign_runs() -> Result<()> {
@@ -173,12 +172,14 @@ const NOT_FOR_VERIFY: [&str; 8] = [
     "sk",
 ];
 // Another signer, or another signature or certificate than those in the bundle. The last one can turn
-// off the reader of the bundle.
-const NOT_FOR_VERIFY_BLOB: [&str; 8] = [
+// off the reader of the bundle. `check-claims` is for an attestation: with `false`, cosign does not
+// compare its digests with the file's.
+const NOT_FOR_VERIFY_BLOB: [&str; 9] = [
     "certificate",
     "certificate-identity",
     "certificate-identity-regexp",
     "certificate-oidc-issuer-regexp",
+    "check-claims",
     "key",
     "signature",
     "sk",
@@ -190,6 +191,16 @@ const NOT_FOR_ATTEST: [&str; 1] = ["no-upload"];
 
 // Run cosign without the variables of the options in `ignored`.
 fn run_cosign(args: &[OsString], ignored: &[&str], io: Io, reads: Reads) -> Result<Vec<u8>> {
+    run_cosign_within(limit_for(Tool::Cosign), args, ignored, io, reads)
+}
+
+fn run_cosign_within(
+    limit: Duration,
+    args: &[OsString],
+    ignored: &[&str],
+    io: Io,
+    reads: Reads,
+) -> Result<Vec<u8>> {
     let tool = Tool::Cosign;
     let mut command = crate::proc::tool(tool.name());
     command.args(args);
@@ -199,7 +210,7 @@ fn run_cosign(args: &[OsString], ignored: &[&str], io: Io, reads: Reads) -> Resu
         command.env_remove(name.replace('-', "_")).env_remove(name);
     }
     let hint = tool.install_hint();
-    let (out, _) = run_to_end(command, tool.name(), &hint, io, limit_for(tool), reads)?;
+    let (out, _) = run_to_end(command, tool.name(), &hint, io, limit, reads)?;
     Ok(out)
 }
 
@@ -433,6 +444,47 @@ pub fn cosign_verify_blob(
     args.extend(identity_args(identity, issuer));
     args.push(blob.into());
     run_cosign(&args, &NOT_FOR_VERIFY_BLOB, Io::Captured, Reads::Nothing).map(|_| ())
+}
+
+/// Check with cosign that the Sigstore bundle `bundle` holds an attestation of `predicate_type` for a
+/// file with the SHA-256 `digest`, made in a workflow run of the GitHub repository `repository`.
+/// `bundle` passed [`crate::fetch::github::provenance_bundle`], because some versions of cosign accept
+/// another type. Needs cosign 2.6.0 or later.
+///
+/// # Errors
+///
+/// Fails when the attestation is not good for all of these, `identity` and `issuer`, and when cosign is
+/// missing, fails for another reason, or runs past `limit`.
+pub fn cosign_verify_blob_attestation(
+    digest: &str,
+    bundle: &Path,
+    predicate_type: &str,
+    repository: &str,
+    identity: &CertificateIdentity,
+    issuer: &str,
+    limit: Duration,
+) -> Result<()> {
+    let mut args: Vec<OsString> = vec![
+        "verify-blob-attestation".into(),
+        "--bundle".into(),
+        bundle.into(),
+    ];
+    args.extend(identity_args(identity, issuer));
+    args.extend(
+        [
+            "--certificate-github-workflow-repository",
+            repository,
+            "--type",
+            predicate_type,
+            "--digest",
+            digest,
+            "--digestAlg",
+            "sha256",
+        ]
+        .map(OsString::from),
+    );
+    let ignored = &NOT_FOR_VERIFY_BLOB;
+    run_cosign_within(limit, &args, ignored, Io::Captured, Reads::Nothing).map(|_| ())
 }
 
 fn identity_args(identity: &CertificateIdentity, issuer: &str) -> [OsString; 4] {
