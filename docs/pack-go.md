@@ -105,8 +105,8 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   runs after the image is delivered. A `pre-pack` hook could change the program after its source
   was checked, so a `[hooks]` table that lists one exits `2` with `pack go` or `[fetch]`, before the
   build. Use a configuration file without `pre-pack`, or turn off all hooks with `--no-hooks`.
-  Do not run the built program in a hook: it is
-  [someone else's program](ci.md#the-variables-that-a-hook-gets).
+  Do not run the built program in a hook:
+  [someone else may have written it](ci.md#the-variables-that-a-hook-gets).
 
 The `[fetch]` table of `scratchsmith.toml` can name the same build, with `ecosystem = "go"`,
 `source`, `cgo`, `cgo-confine` and `cgo-confine-read` (see [Configuration](configuration.md)). A path, `pack go`
@@ -359,7 +359,8 @@ The labels and the image name work as with `pack go`, with the repository and ta
 version. `latest` exits `2`, because it names no exact release. `--watch`, and a `[hooks]` table that
 lists a `pre-pack` command, are refused in the same way. `post-pack` hooks run.
 
-Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
+Set `GITHUB_TOKEN` for a private repository or a higher rate limit. scratchsmith sends it only to `api.github.com`.
+A `post-pack` hook gets it too, with the rest of your environment.
 If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
 The limits are 500 MB for the file, 1 MB for [its signature file](#check-who-signed-the-file), 2 GB

@@ -371,8 +371,9 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 - With a program from a source, `SCRATCHSMITH_BINARY` is the program that was built or downloaded,
   before `--strip` or `--upx`. It is in a temporary folder that is removed when the pack ends, so
   copy it to keep it.
-- Such a program is someone else's. Do not run it in a hook: it would run on this host, as
-  you, outside any container, and `--cgo-confine` does not limit a hook. Run the image instead.
+- Someone else may have written such a program. Do not run it in a hook: it would run on this host,
+  as you, outside any container, with the tokens in your environment, and `--cgo-confine` does not
+  limit a hook. Run the image instead.
 - The report of such a pack names the module or the repository, the version and the checks in its `source`
   field.
 - The report file is removed when the `post-pack` hooks finish, so copy it to keep it. If
