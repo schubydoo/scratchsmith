@@ -327,7 +327,7 @@ impl StoredLayers<'_> {
             stored.check(digest)?;
             Region::new(&spooled, SPOOL, digest, (0, len))
         } else if media.ends_with("tar") && self.blobs.source == Source::File {
-            // Copied as it is, so MAX_ENTRY_BYTES, which `read_archive` held it to, bounds it.
+            // Copied as it is, so `self.left`, which the check above held it to, bounds it.
             spooled = spool_file(self.spool)?;
             copy_layer(std::io::Cursor::new(&head).chain(&mut stored), &spooled)?;
             stored.check(digest)?;

@@ -20,13 +20,14 @@ from check_markdown_links import slugs
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMITS = {
-    "One layer, once decompressed": "MAX_LAYER_BYTES",
+    "One layer, once decompressed": "MAX_TOTAL_BYTES",
     "All layers together, once decompressed": "MAX_TOTAL_BYTES",
     "Layers that one manifest lists": "MAX_LAYERS",
     "Files, directories and links in all": "MAX_IMAGE_ENTRIES",
     "Directories that whiteouts alone make": "MAX_MARKER_DIRS",
     "The path of one entry": "MAX_IMAGE_PATH",
     "The paths of one layer's entries": "MAX_LAYER_PATHS",
+    "Entries, whiteouts and names of PAX global headers": "MAX_LAYER_RECORDS",
     "Parent directories that one entry makes": "MAX_DIRS_PER_ENTRY",
     "The setuid, setgid, restricted directory, device": "MAX_RECORD_BYTES",
     "The paths of lower directories": "MAX_RECORD_BYTES",

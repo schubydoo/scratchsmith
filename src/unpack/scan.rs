@@ -7,7 +7,8 @@ use super::headers::{
     read_two_ways, refuse_zero_byte,
 };
 use super::limits::{
-    escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
+    escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, MAX_LAYER_RECORDS,
+    SHOWN_MAX,
 };
 #[cfg(test)]
 use super::sorted::count_read;
@@ -298,8 +299,26 @@ pub(super) fn is_marker(path: &Path) -> bool {
         .is_some_and(|n| n.as_bytes().starts_with(b".wh."))
 }
 
+// What the paths of one layer took so far.
+struct Charged {
+    bytes: u64,
+    records: u64,
+    // MAX_LAYER_RECORDS, but for a test.
+    max_records: u64,
+}
+
+impl Charged {
+    fn up_to(max_records: u64) -> Self {
+        Self {
+            bytes: 0,
+            records: 0,
+            max_records,
+        }
+    }
+}
+
 // Check one path's length and depth, and charge it to the `total` of its layer.
-fn charge_path(path: &Path, total: &mut u64) -> Result<()> {
+fn charge_path(path: &Path, total: &mut Charged) -> Result<()> {
     if path.as_os_str().len() > MAX_IMAGE_PATH {
         bail!(
             "refusing entry or PAX global header {} in a layer: its path runs past \
@@ -307,8 +326,15 @@ fn charge_path(path: &Path, total: &mut u64) -> Result<()> {
             shown(path.display(), SHOWN_MAX)
         );
     }
-    *total += path.as_os_str().len() as u64;
-    if *total > MAX_LAYER_PATHS {
+    total.records += 1;
+    if total.records > total.max_records {
+        bail!(
+            "refusing a layer with more than {} entries, whiteouts and names of PAX global headers",
+            total.max_records
+        );
+    }
+    total.bytes += path.as_os_str().len() as u64;
+    if total.bytes > MAX_LAYER_PATHS {
         bail!(
             "refusing a layer whose paths take more than {} MiB in all",
             MAX_LAYER_PATHS >> 20
@@ -373,11 +399,15 @@ pub(super) fn global_in_use(name: &Path) -> anyhow::Error {
 // bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
 // Docker and BuildKit use, cannot).
 pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
+    scan_within(tar, Charged::up_to(MAX_LAYER_RECORDS))
+}
+
+// As `scan_layer`, with the limit on records that `charged` has, so a test can reach it.
+fn scan_within<R: Read>(tar: R, mut charged: Charged) -> Result<LayerScan> {
     let mut tar = super::bound_tar_meta(tar, "a layer");
     let described = tar.entry();
     let mut whiteouts = Vec::new();
     let mut entries_before = Vec::new();
-    let mut path_bytes = 0;
     let mut entries = Entries::default();
     let mut globals = BTreeSet::new();
     let mut leading = BTreeSet::new();
@@ -388,7 +418,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, &described.borrow(), "a layer")? {
             for name in global_header_names(&mut e, "a layer")? {
-                charge_path(&name, &mut path_bytes)?;
+                charge_path(&name, &mut charged)?;
                 let first = entries.len() == 0 && whiteouts.is_empty();
                 let names = if first { &mut leading } else { &mut globals };
                 // Podman, and Docker without the containerd image store, refuse a layer with two of one
@@ -400,7 +430,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         }
         refuse_zero_byte(&e, "a layer")?;
         let path = e.path()?.into_owned();
-        charge_path(&path, &mut path_bytes)?;
+        charge_path(&path, &mut charged)?;
         if is_sparse(&mut e)? {
             bail!(
                 "refusing sparse entry {} in a layer",

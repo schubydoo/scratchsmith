@@ -1906,6 +1906,49 @@ fn the_paths_of_a_layer_are_bounded_in_all() {
     );
 }
 
+// TASK-930: a layer of 16 GiB has room for 33 million short names, which took gigabytes in the scan.
+#[test]
+fn the_records_of_a_layer_are_bounded_in_all() {
+    use tar::EntryType::{Regular, XGlobalHeader};
+    let block = |name: &str| raw_entry(Regular, name, 0, &[]);
+    let (header, body) = pax(&[("path", "h")]);
+    let global = raw_entry(XGlobalHeader, "g", header.size().unwrap(), &body);
+    // The blocks of each are at least its records: a global header with a `path` has two names.
+    for (what, one, records) in [
+        ("entry", block("a"), 1),
+        ("whiteout", block(".wh.a"), 1),
+        ("global header", global, 2),
+        (
+            "bare global header",
+            raw_entry(XGlobalHeader, "g", 0, &[]),
+            1,
+        ),
+    ] {
+        assert!(one.len() >= 512 * records, "{what}");
+        // Repeats count too.
+        let layer = ended(one.repeat(3));
+        let all = 3 * records as u64;
+        assert!(
+            scan_within(Cursor::new(&layer), Charged::up_to(all)).is_ok(),
+            "{what}"
+        );
+        let Err(err) = scan_within(Cursor::new(&layer), Charged::up_to(all - 1)) else {
+            panic!("{what}: a layer past the limit passed the scan");
+        };
+        let want = format!(
+            "refusing a layer with more than {} entries, whiteouts and names of PAX global headers",
+            all - 1
+        );
+        assert_eq!(err.to_string(), want, "{what}");
+    }
+}
+
+// TASK-930: 2.10.0 took a layer of up to 2050 MiB, so no such layer may reach the limit.
+#[test]
+fn a_layer_that_an_older_version_took_has_room_for_its_records() {
+    assert_eq!(MAX_LAYER_RECORDS, (2050 << 20) / 512);
+}
+
 // The check of the paths reads what lies below each one, and shares what it read with the next.
 #[test]
 fn a_lower_link_is_found_beneath_each_of_several_paths() {
