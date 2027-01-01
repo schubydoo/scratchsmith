@@ -2,6 +2,6 @@
 default: security
 ---
 
-#### `unpack` refuses a whiteout of a path where a link of the same layer leads a directory
+#### `unpack` refuses a layer that deletes or replaces a lower directory and then makes it again
 
-If a layer deletes a lower directory with files, and a symlink of the same layer leads a directory entry to that path, overlay storage shows the lower files and other container runtimes delete them. `unpack` now, as a security exception, exits `1` and names the entry. Through 2.9.5, it exited `0` without those files. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-whiteout-or-entry-that-runtimes-place-differently).
+If a layer deletes a lower directory with files, or replaces it with a file or link, and a later entry makes it a directory again, overlay storage can show the lower files and other container runtimes leave them out. `unpack` now, as a security exception, exits `1` and names the entry. Through 2.9.5, it exited `0` without those files, for some of these layers with a warning. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-whiteout-or-entry-that-runtimes-place-differently).

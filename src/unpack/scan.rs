@@ -253,9 +253,10 @@ impl Entries {
         })
     }
 
-    // Whether one of them lies beneath a file or link of the layer, so can land at another path.
-    pub(super) fn go_through_link(&self) -> bool {
-        self.through_link.is_some()
+    // Whether one of them can land where another one of the layer did: a path repeats, or lies beneath a
+    // file or link of the layer.
+    pub(super) fn can_meet(&self) -> bool {
+        self.repeated.is_some() || self.through_link.is_some()
     }
 
     // The number of paths.
@@ -738,7 +739,7 @@ fn global_names_two_ways<'a>(
 //   overlay runtime keeps.
 // - A marker and an entry for the same path, or beneath it (TASK-330): one runtime deletes the
 //   lower files and another merges them back. A directory that gets there through a link of the layer is
-//   refused later, by `Deleted` (TASK-1185).
+//   refused later, by `Dropped` (TASK-1185).
 // - A marker beneath a symlink or file that this layer adds (TASK-347): unpack applied the
 //   marker before the layer's own entries existed.
 // - A marker or entry beneath a symlink that an earlier layer made (TASK-315), unless this layer
@@ -818,8 +819,8 @@ pub(super) fn read_paths_two_ways<'a>(
     marker_dirs.retain(|_| made_for.next().is_none_or(|at| !deleted[at]));
     differs = differs.or(left_behind);
     let sure_to_make = entries_two_ways(&scan.entries, &mut lower)?;
-    let honored = markers.iter().zip(honored);
-    let honored = honored.filter_map(|(path, honor)| honor.then_some(path.as_path()));
+    let honored = markers.iter().zip(&scan.entries_before).zip(honored);
+    let honored = honored.filter_map(|((path, before), honor)| honor.then_some((&**path, *before)));
     Ok(LayerPlan {
         headers: made,
         sure_to_make,
@@ -838,8 +839,9 @@ pub(super) struct LayerPlan<'a> {
     pub(super) headers: Vec<HeaderDir<'a>>,
     // The count of `entries_two_ways`.
     pub(super) sure_to_make: u64,
-    // The markers that can delete something, in the order of the tar.
-    pub(super) honored: Vec<&'a Path>,
+    // The markers that can delete something, in the order of the tar, each with how many entries come
+    // before it.
+    pub(super) honored: Vec<(&'a Path, u32)>,
     // Without those that another marker deletes.
     pub(super) marker_dirs: Vec<MarkerDir<'a>>,
     // How many directories only markers make, each counted once, also one that another marker deletes.

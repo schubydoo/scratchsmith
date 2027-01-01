@@ -3521,17 +3521,21 @@ fn a_layer_that_holds_a_path_twice_gets_a_warning() {
     assert_escaped(&anyhow::anyhow!(evil.warnings.concat()));
 }
 
-// An entry of a layer for the tests below: a directory ends in `/`, and a link has a target.
+// An entry of a layer for the tests below: a directory ends in `/`, and a link has a target, with a `=`
+// before that of a hard link.
 type Shape = (&'static str, &'static str);
 
 fn shapes(entries: &[Shape]) -> Vec<u8> {
-    use tar::EntryType::{Directory, Regular, Symlink};
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
     let entries: Vec<_> = entries
         .iter()
         .map(|&(name, target)| match target {
             "" if name.ends_with('/') => (name, Directory, 0o755, ""),
             "" => (name, Regular, 0o644, ""),
-            _ => (name, Symlink, 0o777, target),
+            _ => match target.strip_prefix('=') {
+                Some(target) => (name, Link, 0o644, target),
+                None => (name, Symlink, 0o777, target),
+            },
         })
         .collect();
     tar_entries(&entries)
@@ -3555,139 +3559,195 @@ const LOWER: [Shape; 5] = [
     ("k/y", ""),
 ];
 
+// Each of the layers over `lower` that is not refused for `entry`, which makes `made`, whose lower files
+// `lost` tells of.
+fn not_refused<'a>(
+    lower: &[Shape],
+    cases: &[(&'a [Shape], [&str; 2])],
+    lost: &str,
+) -> Vec<(&'a [Shape], Result<Vec<String>>)> {
+    let refused = |layer, [entry, made]: [&str; 2]| {
+        let want = format!(
+            "refusing entry \"{entry}\" in a layer: it makes the directory \"{made}\", whose lower files \
+             {lost}, and runtimes disagree on whether they stay"
+        );
+        let outcome = over(lower, &shapes(layer)).0;
+        let right = matches!(&outcome, Err(err) if format!("{err:#}") == want);
+        (!right).then_some((layer, outcome))
+    };
+    cases
+        .iter()
+        .filter_map(|&(layer, names)| refused(layer, names))
+        .collect()
+}
+
 // TASK-1185: overlay storage brings the lower files back here, seen with Docker 29 and podman 5 and 6.
 #[test]
 fn a_directory_that_a_link_leads_to_a_deleted_path_refuses_the_layer() {
     let plain = ("a/.wh.i", "");
     let opaque = ("a/i/.wh..wh..opq", "");
     let (to_a, also) = (("z", "a"), ("y", "a"));
-    let cases: [(&[Shape], [&str; 2]); 9] = [
-        (&[to_a, plain, ("z/i/", "")], ["z/i/", "/a/i"]),
-        (&[plain, to_a, ("z/i/", "")], ["z/i/", "/a/i"]),
-        (&[("z", "/a"), plain, ("z/i/", "")], ["z/i/", "/a/i"]),
-        (&[also, ("z", "y"), plain, ("z/i/", "")], ["z/i/", "/a/i"]),
+    let (remade, file) = (("z/i/", ""), ("z/i", ""));
+    let cases: [(&[Shape], [&str; 2]); 16] = [
+        (&[to_a, plain, remade], ["z/i/", "/a/i"]),
+        (&[plain, to_a, remade], ["z/i/", "/a/i"]),
+        (&[("z", "/a"), plain, remade], ["z/i/", "/a/i"]),
+        (&[also, ("z", "y"), plain, remade], ["z/i/", "/a/i"]),
+        (&[also, ("z", "=y"), plain, remade], ["z/i/", "/a/i"]),
         (
             &[("a/", ""), ("a/z", "."), plain, ("a/z/z/i/", "")],
             ["a/z/z/i/", "/a/i"],
         ),
         // A file or link there first.
-        (
-            &[to_a, also, plain, ("z/i", ""), ("y/i/", "")],
-            ["y/i/", "/a/i"],
-        ),
+        (&[to_a, also, plain, file, ("y/i/", "")], ["y/i/", "/a/i"]),
         (
             &[to_a, also, plain, ("z/i", "/k"), ("y/i/", "")],
             ["y/i/", "/a/i"],
         ),
         // An opaque whiteout goes with its directory.
+        (&[to_a, also, opaque, file, ("y/i/", "")], ["y/i/", "/a/i"]),
+        (&[to_a, opaque, file, ("a/i/", "")], ["a/i/", "/a/i"]),
+        // So does one of a file in it, unless it comes after the directory is back.
         (
-            &[to_a, also, opaque, ("z/i", ""), ("y/i/", "")],
+            &[to_a, also, ("a/i/.wh.x", ""), file, ("y/i/", "")],
             ["y/i/", "/a/i"],
         ),
-        (&[to_a, opaque, ("z/i", ""), ("a/i/", "")], ["a/i/", "/a/i"]),
+        // Those that only got a warning (TASK-1188).
+        (&[to_a, ("z/q", ""), plain, remade], ["z/i/", "/a/i"]),
+        (&[to_a, also, file, opaque, ("y/i/", "")], ["y/i/", "/a/i"]),
+        (&[to_a, file, plain, remade], ["z/i/", "/a/i"]),
+        (&[to_a, plain, opaque, remade], ["z/i/", "/a/i"]),
+        (&[to_a, plain, ("a/i/.wh.q", ""), remade], ["z/i/", "/a/i"]),
     ];
-    let mut wrong = Vec::new();
-    for (layer, [entry, made]) in cases {
-        let want = format!(
-            "refusing entry \"{entry}\" in a layer: it makes the directory \"{made}\", whose lower files a \
-             whiteout of the same layer deletes, and runtimes disagree on whether they stay"
-        );
-        match over(&LOWER, &shapes(layer)).0 {
-            Err(err) if format!("{err:#}") == want => {}
-            other => wrong.push((layer, other)),
-        }
-    }
-    // A hard link to the link.
-    let layer = tar_entries(&[
-        ("y", tar::EntryType::Symlink, 0o777, "a"),
-        ("z", tar::EntryType::Link, 0o777, "y"),
-        ("a/.wh.i", tar::EntryType::Regular, 0o644, ""),
-        ("z/i/", tar::EntryType::Directory, 0o755, ""),
-    ]);
-    let outcome = over(&LOWER, &layer).0;
-    if !matches!(&outcome, Err(err) if format!("{err:#}").contains("the directory \"/a/i\"")) {
-        wrong.push((&[], outcome));
-    }
+    let wrong = not_refused(&LOWER, &cases, "a whiteout of the same layer deletes");
     assert!(wrong.is_empty(), "{wrong:#?}");
     // A link of a lower layer is refused before the layer changes anything.
     let lower = [&LOWER[..], &[to_a]].concat();
-    let (outcome, tmp) = over(&lower, &shapes(&[plain, ("z/i/", "")]));
+    let (outcome, tmp) = over(&lower, &shapes(&[plain, remade]));
     let err = format!("{:#}", outcome.unwrap_err());
     assert!(err.contains("symlink from a lower layer"), "{err}");
     assert!(tmp.path().join("a/i/x").exists());
 }
 
-// Decision-298 refuses none of these. Those with the warning keep it (decision-297).
+// TASK-1188: the same with an entry in place of the whiteout.
 #[test]
-fn an_entry_through_a_link_that_brings_back_no_lower_file_unpacks() {
+fn a_replaced_lower_directory_that_is_a_directory_again_refuses_the_layer() {
+    let (to_a, also, here) = (("z", "a"), ("y", "a"), ("y", "."));
+    let (file, dir, remade) = (("a/i", ""), ("a/i/", ""), ("z/i/", ""));
+    let by_name: [(&[Shape], [&str; 2]); 8] = [
+        (&[to_a, file, remade], ["z/i/", "/a/i"]),
+        (&[file, dir], ["a/i/", "/a/i"]),
+        (&[("a/i", "/k"), dir], ["a/i/", "/a/i"]),
+        (&[("k/n", ""), ("a/i", "=k/n"), dir], ["a/i/", "/a/i"]),
+        (&[dir, ("a/i/n", ""), file, dir], ["a/i/", "/a/i"]),
+        // The layer writes the one lower file again.
+        (&[("a/i/x", ""), file, dir], ["a/i/", "/a/i"]),
+        (&[to_a, file, remade, ("a/i/x", "")], ["z/i/", "/a/i"]),
+        // One that is a file again at the end, and one that is not.
+        (
+            &[("j", ""), ("j/", ""), ("j", ""), file, dir],
+            ["a/i/", "/a/i"],
+        ),
+    ];
+    let lost = |by: &str| format!("the entry \"{by}\" of the same layer replaces");
+    let mut wrong = not_refused(&LOWER, &by_name, &lost("a/i"));
+    let through_link: [(&[Shape], [&str; 2]); 3] = [
+        (&[to_a, ("z/i", ""), dir], ["a/i/", "/a/i"]),
+        (&[to_a, also, ("z/i", ""), ("y/i/", "")], ["y/i/", "/a/i"]),
+        (&[to_a, ("z/i", ""), remade], ["z/i/", "/a/i"]),
+    ];
+    wrong.extend(not_refused(&LOWER, &through_link, &lost("z/i")));
+    // The directory above.
+    let above: [(&[Shape], [&str; 2]); 2] = [
+        (&[here, ("a", ""), ("y/a/", "")], ["y/a/", "/a"]),
+        (&[("a", ""), ("a/", "")], ["a/", "/a"]),
+    ];
+    wrong.extend(not_refused(&LOWER, &above, &lost("a")));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A lower file whose place the directory of a whiteout takes counts as one in the directory.
+    let lower: [Shape; 2] = [("a/i/f", ""), ("k/y", "")];
+    let layer: &[Shape] = &[to_a, ("a/i/f/.wh.q", ""), ("z/i", ""), dir];
+    let wrong = not_refused(&lower, &[(layer, ["a/i/", "/a/i"])], &lost("z/i"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Decision-298 and decision-299 refuse none of these. Those with a warning keep it (decision-297).
+#[test]
+fn a_layer_that_brings_back_no_lower_file_unpacks() {
     let plain = ("a/.wh.i", "");
     let opaque = ("a/i/.wh..wh..opq", "");
     let (to_a, also, remade) = (("z", "a"), ("y", "a"), ("z/i/", ""));
-    let cases: [(&[Shape], &[&str], bool); 21] = [
-        (&[to_a, plain, ("z/k/", "")], &["a/k"], false),
-        (&[to_a, plain, ("z/i", "")], &["a/i"], false),
-        (&[to_a, plain, ("z/i", "/k")], &["a/i"], false),
-        (&[to_a, plain, ("z/i/n", "")], &["a/i/n"], false),
-        (&[to_a, plain, ("z/i/n", ""), remade], &["a/i/n"], false),
-        (&[to_a, also, plain, remade, ("y/i", "")], &["a/i"], false),
+    let (file, dir) = (("a/i", ""), ("a/i/", ""));
+    // How many warnings tell of other files, and how many of a path that repeats.
+    let (none, other, twice, both) = ([0, 0], [1, 0], [0, 1], [1, 1]);
+    let cases: [(&[Shape], &[&str], [usize; 2]); 24] = [
+        (&[to_a, plain, ("z/k/", "")], &["a/k"], none),
+        (&[to_a, plain, ("z/i", "")], &["a/i"], none),
+        (&[to_a, plain, ("z/i", "/k")], &["a/i"], none),
+        (&[to_a, plain, ("z/i/n", "")], &["a/i/n"], none),
+        (&[to_a, plain, ("z/i/n", ""), remade], &["a/i/n"], none),
+        (&[to_a, also, plain, remade, ("y/i", "")], &["a/i"], none),
         (
             &[("z", "."), ("y", "a"), plain, ("y/i/", ""), ("z/a", "")],
             &["a"],
-            false,
+            none,
         ),
-        // This replaces the directory above, also without a whiteout.
-        (
-            &[("z", "."), ("y", "."), plain, ("z/a", ""), ("y/a/", "")],
-            &["a"],
-            false,
-        ),
+        // No directory after the file, one beside it, or a file again at the end.
+        (&[to_a, ("z/i", "")], &["a/i"], none),
+        (&[to_a, file, ("z/k/", "")], &["a/i", "a/k"], none),
+        (&[to_a, also, file, remade, ("y/i", "")], &["a/i"], none),
+        (&[file, dir, file], &["a/i"], twice),
         // The directory of an opaque whiteout stays.
-        (&[to_a, ("a/i/", ""), opaque, remade], &["a/i"], false),
-        (&[to_a, opaque, remade], &["a/i"], false),
+        (&[to_a, dir, opaque, remade], &["a/i"], none),
+        (&[to_a, opaque, remade], &["a/i"], none),
         // The directory above is cleared too, and stays.
         (
             &[
                 to_a,
                 also,
-                ("a/i/", ""),
+                dir,
                 opaque,
                 ("a/.wh..wh..opq", ""),
                 ("z/i", ""),
                 ("y/i/", ""),
             ],
             &["a/i"],
-            false,
+            none,
         ),
         // Two whiteouts for one path, which overlay storage cannot make.
-        (&[to_a, opaque, plain, remade], &["a/i"], false),
-        (&[to_a, ("a/i/.wh.q", ""), plain, remade], &["a/i"], false),
+        (&[to_a, opaque, plain, remade], &["a/i"], none),
+        (&[to_a, ("a/i/.wh.q", ""), plain, remade], &["a/i"], none),
         // The whiteout comes after the directory.
-        (&[to_a, remade, plain], &["a/i"], true),
-        (&[to_a, remade, opaque], &["a/i"], true),
-        (&[to_a, plain, remade, opaque], &["a/i"], true),
+        (&[to_a, remade, plain], &["a/i"], other),
+        (&[to_a, remade, opaque], &["a/i"], other),
+        (&[to_a, plain, remade, opaque], &["a/i"], other),
+        (&[to_a, opaque, remade, plain], &["a/i"], other),
         (
             &[to_a, plain, remade, ("a/.wh..wh..opq", "")],
             &["a/i"],
-            true,
+            other,
         ),
-        // A whiteout after another entry beneath a link, or in a directory that the layer deletes.
-        (&[to_a, ("z/q", ""), plain, remade], &["a/i", "a/q"], true),
+        (&[to_a, ("z/i", ""), remade, plain], &["a/i"], both),
         (
-            &[to_a, also, ("z/i", ""), opaque, ("y/i/", "")],
+            &[to_a, also, ("z/i", ""), ("y/i/", ""), opaque],
             &["a/i"],
-            true,
+            other,
         ),
-        (&[to_a, plain, opaque, remade], &["a/i"], true),
-        (&[to_a, plain, ("a/i/.wh.q", ""), remade], &["a/i"], true),
+        (
+            &[to_a, also, ("z/i", ""), ("y/i/", ""), ("a/i/.wh.x", "")],
+            &["a/i"],
+            other,
+        ),
     ];
     let mut wrong = Vec::new();
     for (layer, there, warned) in cases {
         let (outcome, tmp) = over(&LOWER, &shapes(layer));
         let warnings = outcome.as_deref().unwrap_or_default();
-        let of_it = |w: &String| w.contains("can show other files than the unpacked tree holds");
+        let with = |text: &str| warnings.iter().filter(|w| w.contains(text)).count();
         let right = outcome.is_ok()
-            && warnings.len() == usize::from(warned)
-            && warnings.iter().all(of_it)
+            && warnings.len() == warned[0] + warned[1]
+            && with("can show other files than the unpacked tree holds") == warned[0]
+            && with("more than once") == warned[1]
             && there
                 .iter()
                 .all(|path| tmp.path().join(path).symlink_metadata().is_ok())
@@ -3698,15 +3758,27 @@ fn an_entry_through_a_link_that_brings_back_no_lower_file_unpacks() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     // No file of a lower layer lies there: it is absent, an empty directory, a file or a link.
-    let layer = shapes(&[to_a, plain, remade]);
+    let layers = [
+        shapes(&[to_a, plain, remade]),
+        shapes(&[to_a, file, remade]),
+        // The layer's own files do not count, whatever makes their directories.
+        shapes(&[to_a, dir, ("a/i/n", ""), ("a/i/d/e/f", ""), file, remade]),
+        shapes(&[to_a, ("z/i/d/e/f", ""), ("z/i/d/g", ""), file, remade]),
+        shapes(&[to_a, ("a/i/d/.wh.q", ""), ("z/i", ""), remade]),
+    ];
     let unpacks = |at: &[Shape]| {
         let lower = [&[("a/", ""), ("k/y", "")][..], at].concat();
-        let (outcome, tmp) = over(&lower, &layer);
-        let kept = tmp.path().join("a/i").is_dir() && tmp.path().join("k/y").exists();
-        kept && outcome.is_ok_and(|warnings| warnings.is_empty())
+        layers.each_ref().map(|layer| {
+            let (outcome, tmp) = over(&lower, layer);
+            let kept = tmp.path().join("a/i").is_dir() && tmp.path().join("k/y").exists();
+            kept && outcome.is_ok()
+        })
     };
     let lower: [&[Shape]; 4] = [&[], &[("a/i/", "")], &[("a/i", "")], &[("a/i", "/k")]];
-    assert_eq!(lower.map(unpacks), [true; 4]);
+    let [absent, empty, file, link] = lower.map(unpacks);
+    assert_eq!([absent, empty], [[true; 5]; 2]);
+    // The last two lie beneath that file or link, which refuses them.
+    assert_eq!([&file[..3], &link[..3]], [[true; 3]; 2]);
 }
 
 #[test]
