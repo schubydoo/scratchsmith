@@ -433,6 +433,7 @@ pub struct HttpsFront {
 
 /// Serve https on `127.0.0.2` for each of the servers `to`, with one certificate in `dir`. scratchsmith
 /// takes only `localhost`, `127.0.0.1` and `::1` for a local registry, so it speaks https here.
+/// The certificate also names `api.github.com`, for a test proxy that leads there.
 /// `None` without an `openssl` that makes the certificate. The servers run until the process ends.
 pub fn https_front<const N: usize>(
     dir: &std::path::Path,
@@ -442,7 +443,7 @@ pub fn https_front<const N: usize>(
     // Not a CA: a server's own certificate must not be one.
     let config =
         "[req]\nprompt=no\ndistinguished_name=name\nx509_extensions=ext\n[name]\nCN=front\n\
-                  [ext]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.2\n";
+                  [ext]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.2,DNS:api.github.com\n";
     std::fs::write(dir.join("front.cnf"), config).unwrap();
     let made = std::process::Command::new("openssl")
         .args([

@@ -90,5 +90,5 @@ also does the static build, with cgo off.
 | **`--sign` works only with a push**, because cosign signs an image in a registry. The same holds for the signed SBOM of `--sbom --sign`. | [Push the image](usage.md#sign-the-pushed-image) with `--push` or the `push` key. |
 | **`pack go` builds Go only**, with the host's Go and for the host's architecture. It takes exact versions only. | For another language, build the program and pack the file. For arm64, run `pack go` on an arm64 host. |
 | **`pack go --cgo` does not go with `--sysroot`** (exit `2`), and cannot build for musl on a host other than x86_64 or arm64 (exit `1`). | See [Build with cgo](pack-go.md#build-with-cgo). |
-| **`pack go` does not run with `--watch`, or with `[hooks]` that list a command** (exit `2`). | Pass `--no-hooks`, or build the program yourself. |
+| **`pack go` does not run with `--watch`, or with a `pre-pack` hook** (exit `2`). `post-pack` hooks run. | Use a configuration file without `pre-pack`, or build the program yourself. |
 | **The `:toolbox` image has no Go**, so `pack go` does not work in it. | Build the program on the host and pack its path. |

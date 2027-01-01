@@ -38,7 +38,7 @@ Optional work runs at two points:
   [`--sign`](usage.md#sign-the-pushed-image) for a push.
 
 Your own [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) can run before Resolve, and
-after all of this.
+after all of this. With a program that Fetch supplied, they can run only after the delivery.
 
 ### Fetch
 
