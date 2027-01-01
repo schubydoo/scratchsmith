@@ -1803,6 +1803,51 @@ fn unpack_shows_file_capabilities_and_exits_0() {
 }
 
 #[test]
+fn the_documented_test_fails_for_a_whiteout_that_runtimes_read_in_different_ways() {
+    // TASK-1186. Runs the jq test of docs/inspect.md.
+    if Command::new("jq").arg("--version").output().is_err() {
+        return skip_required("no jq");
+    }
+    let docs = include_str!("../docs/inspect.md");
+    let (before, after) = docs.split_once(".whiteouts_ambiguous").unwrap();
+    assert!(before.ends_with("`jq -e '"));
+    let filter = format!(".whiteouts_ambiguous{}", after.split_once('\'').unwrap().0);
+    let passes = |report: &std::path::Path| {
+        let args = ["-e", &filter, report.to_str().unwrap()];
+        let out = Command::new("jq").args(args).output().unwrap();
+        out.status.success()
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, files, ambiguous) in [
+        ("plain", ["d/.wh.q", "d/f"], false),
+        ("odd", [".wh.d", "d/n/.wh.q"], true),
+    ] {
+        let archive = tmp.path().join(format!("{name}.tar"));
+        std::fs::write(&archive, archive_of_owned(&files.map(|f| (f, 0o644, 0, 0)))).unwrap();
+        let out = run(&[
+            "unpack",
+            "--format",
+            "json",
+            archive.to_str().unwrap(),
+            tmp.path().join(name).to_str().unwrap(),
+        ]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        assert_eq!(stderr.contains("the whiteout "), ambiguous, "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["whiteouts_ambiguous"], ambiguous);
+        let path = tmp.path().join(format!("{name}.json"));
+        std::fs::write(&path, &out.stdout).unwrap();
+        assert_eq!(passes(&path), !ambiguous, "{name}: {filter}");
+    }
+    // A report of 2.10.0 or older lacks the field.
+    let old = tmp.path().join("old.json");
+    std::fs::write(&old, "{}").unwrap();
+    assert!(!passes(&old), "{filter}");
+}
+
+#[test]
 fn the_documented_comparison_shows_each_setuid_change() {
     // TASK-392. Runs the commands of docs/inspect.md and compares the output with its example.
     if Command::new("jq").arg("--version").output().is_err() {

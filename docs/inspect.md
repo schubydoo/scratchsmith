@@ -379,7 +379,8 @@ error for each one in the final image, with its path and type. It also warns abo
 - A whiteout that some container runtimes read in another way, so that a container can show other files. We
   know of no tool that writes one. Unless it
   [refuses the layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), `unpack` mostly
-  does what overlay storage does, and prints one line for the image, for:
+  does what overlay storage does, and prints one line for the image, with the first case. The field
+  `whiteouts_ambiguous` of `--format json` is then `true`. These are the cases:
     - an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
       before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that. The entry stays.
     - a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.
@@ -422,6 +423,16 @@ error for each one in the final image, with its path and type. It also warns abo
   image, or a lower layer has it, `unpack` exits `1`.
 - [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
   that of an OCI artifact such as a Helm chart.
+
+To require an image without a whiteout that container runtimes read in different ways, run
+`jq -e '.whiteouts_ambiguous == false'` on the report. This also fails for a report of 2.10.0 or older,
+which lacks the field. The field is about that one warning only:
+
+- `true` does not prove that a container shows other files. Often all runtimes show the same ones.
+- `true` stays if a later layer deletes the files.
+- `false` says nothing about the other warnings, such as those about a path that repeats, AUFS files, a PAX
+  global header, `user.fuseoverlayfs.origin`, or whiteouts in too many absent directories.
+- A later release can recognize more or fewer cases, so the value for an image can change.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
@@ -628,6 +639,7 @@ bits, owners and file capabilities. To pack against the root of a distro image, 
 | `privileged_paths` | The same paths, but no symlinks, because the bits have no effect on a symlink. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry, or when container runtimes can give the file those bits with different owners. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 | `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective`, and `root_id`, which is `null` before version 3 of the attribute. An unnamed capability shows its number, such as `"cap_41"` |
 | `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false`, with a warning, if a value cannot be decoded, [the limit](#the-limits-of-unpack) left a file out, or container runtimes can disagree about a file |
+| `whiteouts_ambiguous` | `true` if `unpack` warns about [a whiteout that some container runtimes read in another way](#unpack-an-image), else `false`. The warning on standard error names the first case. `false` says nothing about the other warnings |
 
 </details>
 

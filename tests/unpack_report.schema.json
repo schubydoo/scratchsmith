@@ -110,6 +110,9 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "whiteouts_ambiguous": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -120,7 +123,8 @@
     "layers",
     "privileged_paths",
     "source",
-    "stripped_setid"
+    "stripped_setid",
+    "whiteouts_ambiguous"
   ],
   "type": "object"
 }

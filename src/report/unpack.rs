@@ -181,6 +181,9 @@ pub struct UnpackReport {
     /// limit, if the final image has a value that it cannot decode, or if container runtimes can
     /// disagree about a file. A warning gives the cause.
     pub file_capabilities_complete: bool,
+    /// Whether container runtimes can read a whiteout of the image in another way than `unpack`, which
+    /// then warns with the first case. The other warnings have no part in it.
+    pub whiteouts_ambiguous: bool,
     /// Lines for stderr, such as an index with more than one manifest. Not in the JSON.
     #[serde(skip)]
     pub warnings: Vec<String>,

@@ -2498,6 +2498,47 @@ fn an_origin_counts_for_every_hard_link_of_its_file() {
 }
 
 // Origins past the limit of the record get one line that names none, unless one in it acts.
+// TASK-1186. The five shapes of docs/inspect.md, then layers without the warning. An origin gets one that
+// starts the same way.
+#[test]
+fn the_report_tells_of_a_whiteout_that_runtimes_read_in_different_ways() {
+    let one = one_file;
+    let low = || vec![dir("d/"), one("d/f"), one("low")];
+    let opaque = || one("d/.wh..wh..opq");
+    let deleted = || vec![one(".wh.d"), one("d/n/.wh.q")];
+    let mut wrong = Vec::new();
+    for (upper, ambiguous) in [
+        (vec![vec![one("d/i/f"), opaque()]], true),
+        (
+            vec![vec![symlink("z", "d"), one("z/f"), one("d/.wh.f")]],
+            true,
+        ),
+        (vec![vec![one("d/n/.wh.q"), opaque()]], true),
+        (vec![vec![one("low/.wh..wh..opq")]], true),
+        (vec![deleted()], true),
+        // A later layer does not take it back.
+        (vec![deleted(), vec![one("x")]], true),
+        (vec![deleted(), vec![one(".wh.d")]], true),
+        (vec![vec![one("x")]], false),
+        (vec![vec![opaque(), one("d/i/f"), one(".wh.low")]], false),
+        (vec![with_origin("low", one("d/f"))], false),
+        // A path that repeats.
+        (vec![vec![one("x"), one("x")]], false),
+    ] {
+        let report = report_of([vec![low()], upper].concat());
+        let about = "can show other files than the unpacked tree holds: the ";
+        let whiteout = |text: &str| text.starts_with("whiteout ") || text.starts_with("opaque ");
+        let warned = report
+            .warnings
+            .iter()
+            .any(|w| w.split_once(about).is_some_and(|(_, text)| whiteout(text)));
+        if (warned, report.whiteouts_ambiguous) != (ambiguous, ambiguous) {
+            wrong.push((ambiguous, report));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn more_origins_than_the_record_holds_get_one_line() {
     let long = format!("gone/{}", "o/".repeat(1900));
