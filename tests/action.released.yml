@@ -171,7 +171,7 @@ inputs:
     required: false
     default: ""
   workdir:
-    description: Image WORKDIR.
+    description: Image WORKDIR, as an absolute path. A relative one is deprecated, and 3.0 refuses it.
     required: false
     default: ""
   label:
@@ -217,7 +217,7 @@ inputs:
     required: false
     default: ""
   args:
-    description: Extra raw `pack` flags, split on whitespace (no quoting) and appended (escape hatch for anything not mapped above). A `--config` file passed here runs its `[hooks]` commands on the runner.
+    description: Extra raw `pack` flags, split on whitespace (no quoting) and appended (escape hatch for anything not mapped above). A file name pattern (`*`, `?` or `[...]`) that expands to file names is deprecated, and 3.0 passes it as written. A `--config` file passed here runs its `[hooks]` commands on the runner.
     required: false
     default: ""
   push:
@@ -459,11 +459,18 @@ runs:
         while IFS= read -r r; do
           [ -n "$r" ] && args+=("--require" "$r")
         done <<< "$IN_REQUIRE"
-        # Verbatim escape-hatch flags (word-split intentionally). Split once, so the check
-        # below sees the same tokens as the CLI.
+        # Verbatim escape-hatch flags (word-split intentionally). `extra` is split once, so the
+        # `push` check below sees the same tokens as the CLI.
         extra=()
         # shellcheck disable=SC2206
         [ -n "$IN_ARGS" ] && extra=($IN_ARGS)
+        # 3.0 splits without file name expansion (TASK-1129), so warn if that gives other arguments.
+        # `set -f` stays inside $( ). Print no name: it can hold a workflow command.
+        # shellcheck disable=SC2206
+        plain="$(set -f; words=($IN_ARGS); printf '%q ' ${words[@]+"${words[@]}"})"
+        if [ "$plain" != "$(printf '%q ' ${extra[@]+"${extra[@]}"})" ]; then
+          echo "::warning::a file name pattern (*, ? or [...]) in the 'args' input expanded to file names on the runner. This is deprecated, and 3.0 will pass the pattern as written. Write the file names themselves." >&2 || true
+        fi
         # `push` reads docker's store under a fixed tag. An image loaded into another engine
         # leaves docker's older image of that tag to be pushed. The flag beats a config
         # file's `runtime`. v1.0.x has no --runtime and loads only into docker.
