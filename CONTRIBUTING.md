@@ -439,7 +439,8 @@ reviewed major change. Each check has gaps, and the maintainer reviews those by 
   `tests/<name>_report.schema.json`. After a reviewed change, regenerate the schema goldens
   with `BLESS=1 cargo test --lib schema_golden`. In the schema, a package's `type` and
   `verify`'s `attestation` are plain strings, and `source.verified` is a list of strings. So a
-  change of their values does not change the golden. Review such a change by hand.
+  change of their values does not change the golden. No check sees a change of what the docs say a field holds,
+  or a new case in which a nullable field is `null`. Review such changes by hand.
 - **Hook environment**: `hook_variable_names_are_stable` pins the two names, and
   `hooks_run_around_the_pack_and_keep_stdout_the_report` in `tests/hooks.rs` checks what each
   holds.

@@ -39,7 +39,7 @@ report. With exit `1`, it depends on the command:
 
 This section describes what the commands do now.
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) says what stays
-the same between releases. Four of its rules matter for a script:
+the same between releases. Five of its rules matter for a script:
 
 - A minor or patch release can make a run fail that exited `0` before. It does so to
   [fix a wrong exit `0`](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
@@ -49,6 +49,8 @@ the same between releases. Four of its rules matter for a script:
   release. A bug fix can correct what the image holds or what `pack` finds in it, and then a gate on it,
   such as `--max-size` or `--scan-fail-on`, can give another result.
   [Upgrade within 2.x](deprecations.md#upgrade-within-2x) lists the likely cases.
+- A field of a report keeps its name, its type and the meaning that these pages give it. A field that is never
+  `null` does not become `null`. A bug fix can correct a value that does not match these pages.
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
