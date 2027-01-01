@@ -175,8 +175,12 @@ fn resolve_tini(
     if let Some(why) = warnings.chain(gaps.iter().map(|gap| &**gap)).next() {
         bail!("{why}");
     }
-    // Those of a tini that does not fit the program would blame the libraries that do.
-    if info.fits(&main) {
+    // `warn_of_misfit` names a tini that does not fit, and these would blame the libraries that do.
+    if resolver::init_misfit(info, &packed.path, &packed.info).is_none() {
+        // Only the ARM float type differs, and the program is static.
+        if !info.fits(&main) {
+            walk.name_3_0_only_for_misfits_of(&main);
+        }
         walk.print_arch_warnings();
     }
     Ok((tini, walk))

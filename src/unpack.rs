@@ -182,17 +182,7 @@ fn apply_image(
             });
         }
     }
-    let file_capabilities = applied.capabilities.into_iter();
-    let file_capabilities = file_capabilities.filter_map(|(path, capability)| match capability {
-        Capability::Sets(sets) => Some(FileCapabilities {
-            path,
-            permitted: sets.permitted,
-            inheritable: sets.inheritable,
-            effective: sets.effective,
-            root_id: sets.root_id,
-        }),
-        Capability::Unreadable => None,
-    });
+    let file_capabilities = applied.capabilities.into_iter().filter_map(capabilities_of);
     let report = UnpackReport {
         source: archive.display().to_string(),
         dir: dest.display().to_string(),
@@ -202,9 +192,24 @@ fn apply_image(
         privileged_paths,
         file_capabilities: file_capabilities.collect(),
         file_capabilities_complete,
+        whiteouts_ambiguous: applied.differs.is_some(),
         warnings: selected.warnings,
     };
     Ok((report, dest_canon, applied.dir_modes))
+}
+
+// The report's entry for a file with capabilities, if `unpack` could decode them.
+fn capabilities_of((path, capability): (PathBuf, Capability)) -> Option<FileCapabilities> {
+    match capability {
+        Capability::Sets(sets) => Some(FileCapabilities {
+            path,
+            permitted: sets.permitted,
+            inheritable: sets.inheritable,
+            effective: sets.effective,
+            root_id: sets.root_id,
+        }),
+        Capability::Unreadable => None,
+    }
 }
 
 // The diff IDs in the config of the image that `manifest` describes, one for each of its `layers`:
