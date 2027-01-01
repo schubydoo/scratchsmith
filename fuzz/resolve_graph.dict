@@ -53,6 +53,8 @@
 # path file names, and the newline that path entries also split on.
 "/lib/ld-musl-x86_64.so.1"
 "libc.musl-x86_64.so.1"
+"/lib/ld-musl-aarch64.so.1"
+"libc.musl-aarch64.so.1"
 "libc.so"
 "libm.so"
 "/lib"

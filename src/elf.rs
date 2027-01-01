@@ -189,6 +189,20 @@ impl<'a> Elf<'a> {
     /// one could. A loader finds each table by its address, and takes the entries up to the first
     /// `DT_NULL` and a name up to its NUL. Neither `p_filesz` nor `DT_STRSZ` ends them.
     pub(crate) fn tables_differ(&self, bytes: &[u8]) -> Option<String> {
+        self.tables_differ_for(bytes, self.header.e_machine == header::EM_X86_64)
+    }
+
+    /// As `tables_differ`, for what only musl does on arm64. A glibc pack or `lint` took such a
+    /// file before musl packed there, so only the musl walk refuses it.
+    pub(crate) fn musl_differs(&self, bytes: &[u8]) -> Option<String> {
+        let is_arm64 = self.header.e_machine == header::EM_AARCH64;
+        is_arm64
+            .then(|| self.tables_differ_for(bytes, true))
+            .flatten()
+    }
+
+    // With `musl`, also by the rules of its loader that glibc and the kernel do not share.
+    fn tables_differ_for(&self, bytes: &[u8], musl: bool) -> Option<String> {
         // musl steps through the program headers of a library by this size. The kernel and glibc
         // refuse any other than the standard one. An object file has no program header, and 0 here.
         let step = usize::from(self.header.e_phentsize);
@@ -208,7 +222,9 @@ impl<'a> Elf<'a> {
         let is_dynamic = |ph: &&ProgramHeader| ph.p_type == program_header::PT_DYNAMIC;
         let table = self.program_headers.iter().find(is_dynamic)?;
         let (address, size) = (table.p_vaddr, table.p_filesz);
-        if size == 0 && !self.is_zeroed(address) || size != 0 && self.reads_on(bytes, table) {
+        if size == 0 && !self.is_zeroed(address, musl)
+            || size != 0 && self.reads_on(bytes, table, musl)
+        {
             return Some(
                 "a loader can read more dynamic entries than the size of its PT_DYNAMIC program \
                  header covers"
@@ -240,7 +256,7 @@ impl<'a> Elf<'a> {
         }
         let mut names = dynamic.entries().filter(is_name);
         let cut = names.any(|entry| !self.dynstrtab.ends_at_nul(at(entry.d_val)));
-        (cut && self.has_places(bytes, || dynamic.entries()))
+        (cut && self.has_places(bytes, || dynamic.entries(), musl))
             .then(|| "a name of its dynamic entries does not end in its string table".into())
     }
 
@@ -287,13 +303,13 @@ impl<'a> Elf<'a> {
     /// Whether a loader finds a zero, so no entry, at the address of a `PT_DYNAMIC` with no size: a
     /// segment with no bytes in the file holds it, as in a separate debug file, and no later one is
     /// on its page. musl zeroes only a segment that is writable.
-    fn is_zeroed(&self, address: u64) -> bool {
+    fn is_zeroed(&self, address: u64, musl: bool) -> bool {
         let loads = self.loads();
         let zeroes = |ph: &ProgramHeader| {
             ph.p_filesz == 0
                 && ph.p_vaddr <= address
                 && address.saturating_add(8) <= end(ph, ph.p_memsz)
-                && (ph.is_write() || self.header.e_machine != header::EM_X86_64)
+                && (ph.is_write() || !musl)
         };
         let Some(holder) = loads.iter().rposition(|ph| zeroes(ph)) else {
             return loads.is_empty();
@@ -310,7 +326,7 @@ impl<'a> Elf<'a> {
     /// Whether a loader reads on past a dynamic table that holds no `DT_NULL`, to entries that it
     /// can use. This reader follows it only to the end of the segment's bytes in the file. An entry
     /// that they cut, or a run that they do not end, is refused, unless only zeros can follow.
-    fn reads_on(&self, bytes: &[u8], table: &ProgramHeader) -> bool {
+    fn reads_on(&self, bytes: &[u8], table: &ProgramHeader, musl: bool) -> bool {
         let Some(dynamic) = &self.dynamic else {
             return false;
         };
@@ -354,7 +370,9 @@ impl<'a> Elf<'a> {
                 && loads.iter().filter(|ph| is_there(ph)).count() == 1
         };
         to > rest.len() && !self.page_sizes().iter().all(is_zero)
-            || count > read && run().any(|entry| counts(&entry)) && self.has_places(bytes, run)
+            || count > read
+                && run().any(|entry| counts(&entry))
+                && self.has_places(bytes, run, musl)
             || self.is_elsewhere(table.p_vaddr, table.p_offset, to.min(rest.len()) as u64)
     }
 
@@ -362,7 +380,7 @@ impl<'a> Elf<'a> {
     /// on with them. In a separate debug file, the table can be any bytes, which seldom do. With no
     /// `DT_STRTAB`, glibc stops, and musl reads the names from address 0. Then they also have to be
     /// text.
-    fn has_places<I>(&self, bytes: &[u8], entries: impl Fn() -> I) -> bool
+    fn has_places<I>(&self, bytes: &[u8], entries: impl Fn() -> I, musl: bool) -> bool
     where
         I: Iterator<Item = Dyn>,
     {
@@ -396,7 +414,7 @@ impl<'a> Elf<'a> {
             text.is_some_and(|text| !text.is_empty() && !text.contains(char::is_control))
         };
         let mut names = names.take(16).peekable();
-        self.header.e_machine == header::EM_X86_64 && names.peek().is_some() && names.all(is_text)
+        musl && names.peek().is_some() && names.all(is_text)
     }
 
     /// Whether `address` can hold other bytes than the `size` bytes at `offset`. More than one
@@ -437,8 +455,8 @@ impl<'a> Elf<'a> {
         let same = |ph: &ProgramHeader| moved_by(ph) == moved_by(loads[holder]);
         let lowest = loads.iter().min_by_key(|ph| ph.p_vaddr);
         // A file loads only where its segments fit the pages, but musl does not check that. What
-        // only musl does counts for 4 KiB pages: `pack` takes musl on x86_64 only, and a genuine
-        // arm64 file can look like that on a larger page.
+        // only musl does counts for 4 KiB pages: a genuine arm64 file can look like that on a
+        // larger page, where musl would misread it.
         self.page_sizes().iter().any(|page| {
             let shares_a_page = |ph: &ProgramHeader| {
                 let last = mapped_to(ph).saturating_add(page - 1);
@@ -1152,10 +1170,7 @@ fn runs_differ(elf: &Elf, bytes: &[u8]) -> Option<String> {
                 .filter(|_| address < run.end);
             let ours = ours.map_or(0, |byte| *byte);
             for loader in Loader::ALL {
-                if loader == Loader::Musl && elf.header.e_machine != header::EM_X86_64 {
-                    continue;
-                }
-                for page in elf.page_sizes() {
+                for page in loader.page_sizes(elf) {
                     let theirs = loader.byte(&loads, bytes, *page, address);
                     if theirs.is_some_and(|theirs| theirs != ours) {
                         return Some(format!("{loader:?}, {page:#x}, {address:#x}: {run:x?}"));
@@ -1185,11 +1200,11 @@ fn loaders_differ(elf: &Elf, bytes: &[u8]) -> Option<String> {
     let ours: Vec<Dyn> = elf.dynamic.iter().flat_map(Dynamic::entries).collect();
     let loads = elf.loads();
     for loader in Loader::ALL {
-        // `pack` takes musl on x86_64 only.
-        if loader == Loader::Musl && elf.header.e_machine != header::EM_X86_64 {
+        // The musl walk refuses it.
+        if loader == Loader::Musl && elf.musl_differs(bytes).is_some() {
             continue;
         }
-        for page in elf.page_sizes() {
+        for page in loader.page_sizes(elf) {
             let byte = |address| loader.byte(&loads, bytes, *page, address);
             let Some((headers, moved)) = loader.headers(elf, ctx, byte) else {
                 continue;
@@ -1253,6 +1268,15 @@ impl Loader {
         Loader::Glibc,
         Loader::Musl,
     ];
+
+    // `pack` takes musl on these two machines only, and `can_change` says why with 4 KiB pages.
+    fn page_sizes(self, elf: &Elf) -> &'static [u64] {
+        match (self, elf.header.e_machine) {
+            (Loader::Musl, header::EM_X86_64 | header::EM_AARCH64) => &[0x1000],
+            (Loader::Musl, _) => &[],
+            _ => elf.page_sizes(),
+        }
+    }
 
     // The program headers that the loader reads, and how far it takes the program to be from where the
     // kernel mapped it. For a library, it reads them from the file.
@@ -2061,6 +2085,44 @@ mod tests {
         assert_eq!(verdict(&[HEAD, NAMES, DATA, TABLE], &entries), None);
         let entries = [[1, 0x4444_0000], [0, 0]];
         assert_eq!(verdict(&[HEAD, NAMES, DATA, TABLE], &entries), None);
+    }
+
+    // What only musl reads in another way. A glibc pack of such an arm64 file goes on as before.
+    #[test]
+    fn what_only_musl_reads_is_told_for_both_of_its_machines() {
+        let whole = file(&[HEAD, NAMES, DATA, TABLE], &[(0x4100, &ENTRIES)]);
+        // A name without DT_STRTAB, which musl reads from the start of the file.
+        let junk = [[0x7123_4567, 3], [1, 0x300], [0, 0]];
+        let short = (2, 6, [0x4100, 0x4100, 16, 16]);
+        let nameless = file(&[HEAD, NAMES, DATA, short], &[(0x4100, &junk)]);
+        // An empty table in a segment that is not writable, which musl does not zero.
+        let bare = (1, 4, [0x4000, 0x4000, 0, 0x900]);
+        let empty = (2, 4, [0x4100, 0x4100, 0, 0]);
+        let unzeroed = file(&[HEAD, NAMES, bare, empty], &[(0x4100, &ENTRIES)]);
+        for (what, bytes, odd) in [
+            ("whole", whole, false),
+            ("nameless", nameless, true),
+            ("unzeroed", unzeroed, true),
+        ] {
+            for (machine, by_all, by_musl) in [
+                (header::EM_X86_64, odd, false),
+                (header::EM_AARCH64, false, odd),
+                (header::EM_RISCV, false, false),
+            ] {
+                let mut bytes = bytes.clone();
+                bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+                assert_loaders_read_the_same(&bytes);
+                let elf = Elf::parse(&bytes).unwrap();
+                let told = elf.tables_differ(&bytes).is_some();
+                assert_eq!(told, by_all, "{what} {machine}");
+                let told = elf.musl_differs(&bytes).is_some();
+                assert_eq!(told, by_musl, "{what} {machine}");
+                if told {
+                    let info = crate::resolver::parse_elf_info(&bytes).unwrap();
+                    assert!(info.musl_fault.is_some(), "{what}");
+                }
+            }
+        }
     }
 
     #[test]

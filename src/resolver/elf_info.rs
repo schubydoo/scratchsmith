@@ -69,6 +69,9 @@ pub struct ElfInfo {
     pub plain_loader: bool,
     /// What is wrong with the bytes of `PT_INTERP`, also if `interpreter` is `None` for it.
     pub loader_fault: Option<LoaderFault>,
+    /// Why musl's loader could read an arm64 file in another way than this reader. Such a file for
+    /// x86_64 does not parse. Only the musl walk reads this, and refuses the file.
+    pub musl_fault: Option<String>,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
@@ -420,7 +423,7 @@ pub(super) fn over_copy_limit(path: &Path, err: anyhow::Error) -> anyhow::Error 
 
 /// An ELF that the kernel or a loader can read in another way than scratchsmith does.
 #[derive(Debug)]
-pub(crate) struct TwoReadings(String);
+pub(crate) struct TwoReadings(pub(super) String);
 
 impl std::fmt::Display for TwoReadings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -504,6 +507,7 @@ pub(super) fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
         no_open: flags_1 & DF_1_NOOPEN != 0,
         plain_loader: elf.plain_loader,
         loader_fault: elf.loader_fault,
+        musl_fault: elf.musl_differs(bytes),
         libc: libc_kind(&elf),
     };
     let other_loads = other_loads_of(&elf);

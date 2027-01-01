@@ -3525,6 +3525,7 @@ mod tests {
                     no_open: false,
                     plain_loader: true,
                     loader_fault: None,
+                    musl_fault: None,
                     libc: None,
                 }))
             }
@@ -3600,6 +3601,7 @@ mod tests {
             no_open: false,
             plain_loader: true,
             loader_fault: None,
+            musl_fault: None,
             libc,
         };
         let versions = resolver::SymbolVersions {
@@ -3667,6 +3669,7 @@ mod tests {
             no_open: false,
             plain_loader: true,
             loader_fault: None,
+            musl_fault: None,
             libc: None,
         };
         // Their walk pins what it read, as a real walk does, so the record survives only when
@@ -3723,6 +3726,7 @@ mod tests {
             no_open: false,
             plain_loader: true,
             loader_fault: None,
+            musl_fault: None,
             libc: None,
         };
         theirs.objects.insert(

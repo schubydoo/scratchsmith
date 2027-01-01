@@ -1740,7 +1740,7 @@ fn the_first_file_of_a_name_is_used_even_of_another_class() {
 }
 
 #[test]
-fn only_x86_64_musl_is_resolved() {
+fn only_x86_64_and_aarch64_musl_are_resolved() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &canonical(tmp.path());
     let exe = root.join("app/exe");
@@ -1750,10 +1750,14 @@ fn only_x86_64_musl_is_resolved() {
         resolve_err(&exe, root, &[], &MapSource { infos })
     };
     let shown = canonical(&exe).display().to_string();
-    assert_eq!(
-        err(elf(&[], &[], &[], Some("/lib/ld-musl-aarch64.so.1"))),
-        format!("{shown} uses musl on aarch64. scratchsmith packs x86_64 musl binaries only.")
-    );
+    let only = "scratchsmith packs x86_64 and aarch64 musl binaries only.";
+    for arch in ["riscv64", "aarch64_be", "armhf", "x86_64x"] {
+        let loader = format!("/lib/ld-musl-{arch}.so.1");
+        assert_eq!(
+            err(elf(&[], &[], &[], Some(&loader))),
+            format!("{shown} uses musl on {arch}. {only}")
+        );
+    }
     assert_eq!(
         err(elf(&[], &[], &[], Some("/lib/libc.musl-x86_64.so.1"))),
         format!(
@@ -1762,14 +1766,112 @@ fn only_x86_64_musl_is_resolved() {
              cannot be named."
         )
     );
-    let mut arm = elf(&[], &[], &[], Some(LOADER));
-    arm.machine = goblin::elf::header::EM_AARCH64;
-    assert_eq!(
-        err(arm),
-        format!(
-            "{shown} uses musl on 64-bit AARCH64. scratchsmith packs x86_64 musl binaries only."
-        )
+    // The machine, the class or the byte order does not fit the loader's name.
+    let arm = |loader| ElfInfo {
+        interpreter: Some(String::from(loader)),
+        ..elf_aarch64()
+    };
+    let mut riscv = arm(ARM_LOADER);
+    riscv.machine = goblin::elf::header::EM_RISCV;
+    let mut narrow = arm(ARM_LOADER);
+    narrow.is_64 = false;
+    let mut big = arm(ARM_LOADER);
+    big.big_endian = true;
+    for (info, on) in [
+        (riscv, "64-bit RISCV"),
+        (narrow, "32-bit AARCH64"),
+        (big, "big-endian 64-bit AARCH64"),
+    ] {
+        assert_eq!(err(info), format!("{shown} uses musl on {on}. {only}"));
+    }
+    for (info, label, loader, arch) in [
+        (arm(LOADER), "AARCH64", LOADER, "x86_64"),
+        (
+            elf(&[], &[], &[], Some(ARM_LOADER)),
+            "X86_64",
+            ARM_LOADER,
+            "aarch64",
+        ),
+    ] {
+        assert_eq!(
+            err(info),
+            format!(
+                "{shown} is a 64-bit {label} binary, but its loader {loader} is the one of musl \
+                 for {arch}. Link it for one architecture."
+            )
+        );
+    }
+}
+
+const ARM_LOADER: &str = "/lib/ld-musl-aarch64.so.1";
+
+// An arm64 program in a root with its loader, and a library in a directory that only the path file
+// of arm64 names.
+fn arm_setup(root: &Path) -> (PathBuf, PathBuf, ElfInfo) {
+    let exe = root.join("app/exe");
+    let lib = root.join("opt/sys/libx.so.1");
+    for path in [&exe, &lib, &root.join(ARM_LOADER.trim_start_matches('/'))] {
+        touch(path);
+    }
+    fs::create_dir_all(root.join("etc")).unwrap();
+    fs::write(root.join("etc/ld-musl-aarch64.path"), "/lib\n/opt/sys\n").unwrap();
+    // The file of the other architecture is not read.
+    fs::write(root.join("etc/ld-musl-x86_64.path"), "/nowhere\n").unwrap();
+    let info = ElfInfo {
+        interpreter: Some(ARM_LOADER.into()),
+        needed: vec!["libx.so.1".into(), "libc.musl-aarch64.so.1".into()],
+        ..elf_aarch64()
+    };
+    (exe, lib, info)
+}
+
+#[test]
+fn an_arm64_program_searches_by_the_path_file_of_its_loader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let (exe, lib, info) = arm_setup(root);
+    let run = |library: ElfInfo| {
+        let infos = HashMap::from([(exe.clone(), info.clone()), (lib.clone(), library)]);
+        resolve(&exe, root, infos)
+    };
+    let res = run(elf_aarch64());
+    assert_eq!(res.missing, Vec::<String>::new());
+    assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
+    assert_eq!(res.libs.len(), 1, "{:?}", res.libs);
+    assert_eq!(res.libs[0].path, lib);
+    // libc is the loader.
+    let loader = root.join(ARM_LOADER.trim_start_matches('/'));
+    assert_eq!(res.edges[1].to, Some(loader));
+    let musl = res.musl.unwrap();
+    assert_eq!(musl.path_file, Path::new("/etc/ld-musl-aarch64.path"));
+    assert_eq!(musl.system_dirs, [Path::new("/opt/sys")]);
+    // musl takes the first file, also one for x86_64.
+    let warnings = run(elf(&[], &[], &[], None)).arch_warnings;
+    assert!(
+        warnings[0].contains("is a 64-bit X86_64 library"),
+        "{warnings:?}"
     );
+}
+
+#[test]
+fn an_arm64_file_that_musl_reads_in_another_way_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let (exe, lib, info) = arm_setup(root);
+    let faulty = |mut info: ElfInfo| {
+        info.musl_fault = Some("the reason".into());
+        info
+    };
+    for (program, library, at) in [
+        (faulty(info.clone()), elf_aarch64(), &exe),
+        (info, faulty(elf_aarch64()), &lib),
+    ] {
+        let infos = HashMap::from([(exe.clone(), program), (lib.clone(), library)]);
+        let said = resolve_err(&exe, root, &[], &with_leaves(root, infos));
+        let want = format!("the loader can read {} in another way", at.display());
+        assert!(said.contains(&want), "{said}");
+        assert!(said.ends_with("the reason"), "{said}");
+    }
 }
 
 #[test]
