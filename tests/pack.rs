@@ -2710,7 +2710,7 @@ esac"#;
         let (ok, unproven) = (code == 0 && says.is_none(), code == 0 && says.is_some());
         assert_eq!(stdout.contains("smoke-run ok"), ok, "{case}: {stdout}");
         assert_eq!(
-            stdout.contains("no proof that"),
+            stdout.contains("may not have started or probably crashed"),
             unproven,
             "{case}: {stdout}"
         );

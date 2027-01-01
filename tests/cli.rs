@@ -7391,7 +7391,10 @@ fn a_smoke_run_that_probably_crashed_warns_and_passes() {
             assert_eq!(stderr, "", "{case}");
             continue;
         };
-        assert!(stdout.contains("no proof that"), "{case}");
+        assert!(
+            stdout.contains("may not have started or probably crashed"),
+            "{case}"
+        );
         let warning = format!(
             "warning: the smoke-run exited {code}, which usually means that the program crashed \
              ({signal})."

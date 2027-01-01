@@ -155,7 +155,7 @@ impl SmokeOutcome {
         })
     }
 
-    /// Nothing shows that the program started, in a run that passes with a warning about it.
+    /// The run passes with a warning: the program may not have started, or it probably crashed.
     #[must_use]
     pub fn start_unproven(&self) -> bool {
         self.runtime_failed()

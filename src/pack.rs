@@ -2189,6 +2189,7 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
     } else if let (Some(code), Some(signal)) = (outcome.code, outcome.crash_signal()) {
+        // It says more than an unclear answer of the engine, so it comes first.
         warnings.push(format!(
             "the smoke-run exited {code}, which usually means that the program crashed ({signal}). \
              It may not work in the image. Its messages:{}",

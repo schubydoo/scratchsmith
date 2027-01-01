@@ -625,7 +625,7 @@ These tools quote their messages in the error when they fail:
 - `go env` and `go version -m` for `pack go`, and `go install -n`, the download before a build with
   `--cgo-confine`
 
-A failed `--smoke` run quotes the container's messages the same way. The quote follows these
+A `--smoke` run that fails or warns quotes the container's messages the same way. The quote follows these
 rules:
 
 - It holds the last 20 lines of the messages. For syft and grype, these are the
