@@ -481,6 +481,9 @@ It also refuses an entry that a container runtime reads another way:
 - in a layer, a PAX value with a newline that changes which name, link target, size or sparse record
   `unpack` reads
 - an empty GNU long name or link
+- an entry with an empty name, unless it is a directory. Such a directory is the root of the image, as in
+  the AWS Lambda base images
+- in a layer, a directory with an empty name beside `./` or a second directory with an empty name
 - in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way
 - in a layer, a PAX global header that is malformed, is over 1 MiB, or has
@@ -582,8 +585,11 @@ need `chmod -R u+w` before `rm -rf`.
 
 A directory that a layer uses but does not list, such as the parent of a file or of a whiteout, gets the mode
 `0755` whatever your umask is, as in Docker and podman. The target directory, and a directory that is
-already there, keep their mode. `unpack` warns if a container runtime can show another mode for a directory of a
-lower layer.
+already there, keep their mode. An entry for the root of the image, such as `./`, does not change the mode
+of the target directory. Docker 29 ignores the mode of that entry too, but some runtimes use it for `/`,
+such as podman 6.
+
+`unpack` warns if a container runtime can show another mode for a directory of a lower layer.
 
 A file, FIFO or device whose tar entry has a blank mode gets the mode `0000`, as in Docker and podman.
 If you are not root, run `chmod -R u+r` on the tree before a `diff` or a scan of it. `unpack` refuses a

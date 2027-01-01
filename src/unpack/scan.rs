@@ -374,9 +374,10 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut globals = BTreeSet::new();
     let mut leading = BTreeSet::new();
     let mut refused_type = None;
+    let mut root = None;
     for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
-        if read_two_ways(&mut e, "a layer")? {
+        if read_two_ways(&mut e, &described.borrow(), "a layer")? {
             for name in global_header_names(&mut e, "a layer")? {
                 charge_path(&name, &mut path_bytes)?;
                 let first = entries.len() == 0 && whiteouts.is_empty();
@@ -402,6 +403,9 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             entries_before.push(u32::try_from(entries.len())?);
         } else {
             let rel = entry_rel(&path)?;
+            if rel.as_os_str().is_empty() {
+                refuse_second_root(&path, &mut root)?;
+            }
             // TASK-863: overlay storage takes this device for the deletion of the file below it.
             if e.header().entry_type().is_character_special()
                 && device_number(e.header()) == Some((0, 0))
@@ -467,6 +471,28 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         leading,
         refused_type,
     })
+}
+
+// Refuse a layer with two entries for the image root, `./` or no name, if at least one has no name
+// (TASK-1184). Podman, and Docker with the classic image store, cannot load it. Two named `./`
+// only get the warning of `repeated_line`, as they always unpacked. `/` is another path there. `last` is
+// the path of the entry for the root before this one.
+fn refuse_second_root(path: &Path, last: &mut Option<PathBuf>) -> Result<()> {
+    if path.has_root() {
+        return Ok(());
+    }
+    let is_unnamed = |path: &Path| path.as_os_str().is_empty();
+    if last
+        .as_deref()
+        .is_some_and(|last| is_unnamed(last) || is_unnamed(path))
+    {
+        bail!(
+            "refusing a layer with two entries for the image root, of which one has an empty name: \
+             some container runtimes cannot load it"
+        );
+    }
+    *last = Some(path.to_path_buf());
+    Ok(())
 }
 
 fn refused_type_warning(path: &Path, kind: tar::EntryType) -> String {

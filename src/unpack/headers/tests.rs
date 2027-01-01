@@ -96,6 +96,136 @@ fn an_empty_gnu_long_name_or_link_refuses_the_layer() {
     assert!(err.contains("is empty, where container runtimes"), "{err}");
 }
 
+// An entry of `kind` whose name in the ustar header is empty.
+fn unnamed(kind: tar::EntryType) -> (tar::Header, Vec<u8>) {
+    let mut h = tar::Header::new_ustar();
+    h.set_entry_type(kind);
+    h.set_size(0);
+    h.set_mode(0o700);
+    (h, Vec::new())
+}
+
+// TASK-1184: the layers of the AWS Lambda base images start with such an entry. Docker 29 and podman 5
+// and 6 load each of these.
+#[test]
+fn a_directory_entry_with_an_empty_name_is_the_image_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = || unnamed(tar::EntryType::Directory);
+    let mut gnu = tar::Header::new_gnu();
+    gnu.set_entry_type(tar::EntryType::Directory);
+    gnu.set_size(0);
+    gnu.set_mode(0o700);
+    for (case, mut entries, count) in [
+        ("first", vec![root(), file("d/f", b"x")], 3),
+        ("last", vec![file("d/f", b"x"), root()], 3),
+        ("gnu", vec![(gnu, Vec::new()), file("d/f", b"x")], 3),
+        (
+            "after a PAX time",
+            vec![pax(&[("mtime", "1.5")]), root(), file("d/f", b"x")],
+            3,
+        ),
+        // `/` is another path to the runtimes that refuse a path twice.
+        (
+            "beside a rooted one",
+            vec![root(), raw_dir(b"/"), file("d/f", b"x")],
+            4,
+        ),
+    ] {
+        entries.push(raw_name(b".wh.low", b""));
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(tmp.path().join("low"), b"l").unwrap();
+        std::fs::write(tmp.path().join("keep"), b"k").unwrap();
+        let mut applied = Applied::default();
+        let layer = raw_layer(entries);
+        let n = apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
+        assert_eq!(n, count, "{case}");
+        let mut names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["after", "d", "keep"], "{case}");
+        // As for `./`, the target keeps its mode.
+        let mode = std::fs::metadata(tmp.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o755, "{case}");
+        assert_eq!(applied.warnings(tmp.path()).unwrap().count(), 0, "{case}");
+    }
+}
+
+fn raw_dir(name: &[u8]) -> (tar::Header, Vec<u8>) {
+    let (mut h, body) = raw_name(name, b"");
+    h.set_entry_type(tar::EntryType::Directory);
+    (h, body)
+}
+
+// TASK-1184: podman 5.8 and 6 refuse these, and Docker 29 skips them.
+#[test]
+fn an_empty_name_on_another_entry_than_a_directory_refuses_the_layer() {
+    for kind in [
+        tar::EntryType::Regular,
+        tar::EntryType::new(0),
+        tar::EntryType::Symlink,
+        tar::EntryType::Link,
+        tar::EntryType::Fifo,
+        tar::EntryType::Char,
+    ] {
+        let (mut h, body) = unnamed(kind);
+        h.set_link_name("after").unwrap();
+        let err = refused(&raw_layer(vec![(h, body)]));
+        assert!(
+            err.contains("its name is empty, but it is not a directory"),
+            "{kind:?}: {err}"
+        );
+    }
+}
+
+// TASK-1184: Go reads the PAX `path` or the header's name where tar reads no name.
+#[test]
+fn a_directory_with_an_empty_long_name_or_path_refuses_the_layer() {
+    let long = || {
+        let (mut h, body) = raw_name(b"././@LongLink", b"\0");
+        h.set_entry_type(tar::EntryType::GNULongName);
+        (h, body)
+    };
+    let root = || unnamed(tar::EntryType::Directory);
+    for (case, entries, want) in [
+        ("long name", vec![long(), root()], "read the tar header's"),
+        (
+            "long name and path",
+            vec![long(), pax(&[("path", "evil")]), root()],
+            "read the tar header's",
+        ),
+        (
+            "long name of a named one",
+            vec![long(), raw_dir(b"d")],
+            "read the tar header's",
+        ),
+        (
+            "path",
+            vec![pax(&[("path", "")]), root()],
+            "an empty `path`",
+        ),
+    ] {
+        let err = refused(&raw_layer(entries));
+        assert!(err.contains(want), "{case}: {err}");
+    }
+}
+
+// TASK-1184: podman, and Docker with the classic image store, cannot load a layer with one path twice.
+#[test]
+fn an_unnamed_root_entry_beside_another_one_refuses_the_layer() {
+    let root = || unnamed(tar::EntryType::Directory);
+    for entries in [
+        vec![root(), root()],
+        vec![root(), raw_dir(b"./")],
+        vec![raw_dir(b"./"), file("f", b"x"), root()],
+    ] {
+        let err = refused(&raw_layer(entries));
+        assert!(err.contains("two entries for the image root"), "{err}");
+    }
+}
+
 #[test]
 fn a_name_prefix_that_runtimes_read_another_way_refuses_the_layer() {
     // TASK-318 (F9). A star header: Go reads a 131-byte prefix, tar 155 bytes.
