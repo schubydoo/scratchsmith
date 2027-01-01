@@ -201,8 +201,8 @@ A change that breaks one of these is wrong, even with every test green:
 - **Do not break the contract silently.** The CLI flags and positionals, `scratchsmith.toml`
   keys, `--format json` fields, the `[hooks]` environment variables, the GitHub Action's inputs
   and outputs, and exit codes are SemVer-stable within a major version. Change them
-  additively in a minor. A removal, rename, or default change is a **major** change, and it
-  first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
+  additively in a minor. A removal, rename, or default change is a **major** change, as is a report field that
+  changes its type or meaning or becomes `null`. It first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
   exceptions need no cycle. See
   [The two exceptions to the deprecation cycle](#the-two-exceptions-to-the-deprecation-cycle).
 
@@ -443,7 +443,9 @@ reviewed major change. Each check has gaps, and the maintainer reviews those by 
   `tests/<name>_report.schema.json`. After a reviewed change, regenerate the schema goldens
   with `BLESS=1 cargo test --lib schema_golden`. In the schema, a package's `type` and
   `verify`'s `attestation` are plain strings, and `source.verified` is a list of strings. So a
-  change of their values does not change the golden. Review such a change by hand.
+  change of their values does not change the golden. The golden also does not see a field that holds something
+  else than the docs say, or a new case in which a nullable field is `null`. Other tests pin only some of these
+  cases. Review such changes by hand.
 - **Hook environment**: `hook_variable_names_are_stable` pins the two names, and
   `hooks_run_around_the_pack_and_keep_stdout_the_report` in `tests/hooks.rs` checks what each
   holds. For a program from a source, the `a_post_pack_hook_gets_*` tests in `tests/pack_go.rs` and
