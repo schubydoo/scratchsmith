@@ -3091,10 +3091,14 @@ fn generate_ld_cache_for(
         let warnings = hwcaps_warning(&by_cpu.alone).into_iter().collect();
         (ordered, warnings)
     } else {
-        let (listed, left_out) = listable(dirs);
-        let mut warnings = left_out_warnings(&left_out, conf);
+        let (listed, mut left_out) = listable(dirs);
         let by_cpu = hwcaps_order(resolution, listed.into_iter().collect(), |n| !needed(n));
-        let listed = by_cpu.dirs;
+        // A directory that holds `glibc-hwcaps` is new in the list, and its name can hold a line break.
+        let (listed, unlisted) = listable(by_cpu.dirs);
+        left_out.extend(unlisted);
+        left_out.sort();
+        left_out.dedup();
+        let mut warnings = left_out_warnings(&left_out, conf);
         let wishes = wishes.chain(by_cpu.wishes.iter().map(|(name, dir)| (&name[..], &**dir)));
         warnings.extend(hwcaps_warning(&by_cpu.alone));
         refuse_climbing_sonames(dest)?;

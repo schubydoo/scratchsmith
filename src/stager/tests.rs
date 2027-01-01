@@ -3734,6 +3734,56 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
     assert!(!warning.contains('\n'), "{warning}");
 }
 
+// TASK-1198. The directory that holds `glibc-hwcaps` is in no path of a library if the copy is a link
+// there, and its name must pass the same check.
+#[test]
+fn a_hwcaps_holder_with_a_line_break_adds_no_line_to_ld_so_conf() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let host = crate::resolver::host_machine();
+    let holder = "/x\ninclude /evil";
+    let (copy, own) = (
+        format!("{holder}/glibc-hwcaps/x/libf.so"),
+        format!("{holder}/libh.so"),
+    );
+    for machine in [host, foreign_machine()] {
+        let bytes =
+            |name: &str| crate::ldcache::tests::tiny_dso_bytes(machine, Some(name.as_bytes()));
+        let source = make_file(&base.join(format!("{machine}.so")), &bytes("ld.so"));
+        // Also with a library in that directory, which gives no second warning.
+        for libs in [
+            &["/aa/libf.so", "/b/libf.so"][..],
+            &["/aa/libf.so", "/b/libf.so", &own],
+        ] {
+            let dest = base.join("dest");
+            let _ = fs::remove_dir_all(&dest);
+            let lib = |path: &&str| {
+                let name = path.rsplit('/').next().unwrap();
+                make_file(&under(&dest, Path::new(path)), &bytes(name));
+                ResolvedLib {
+                    soname: (*path).into(),
+                    path: path.into(),
+                }
+            };
+            let res = Resolution {
+                libs: libs.iter().map(lib).collect(),
+                edges: vec![edge(Path::new("/app"), &copy, Path::new(libs[0]))],
+                ..with_interp("/lib/ld.so", &source)
+            };
+            let warnings = generate_ld_cache(&dest, &res).unwrap();
+            let conf = fs::read_to_string(dest.join("etc/ld.so.conf")).unwrap();
+            assert_eq!(conf, "/b\n/lib\n/aa\n", "{machine}");
+            // The cache for another architecture takes a directory of any name.
+            let left_out = warnings.iter().filter(|w| w.contains("leaves it out"));
+            assert_eq!(
+                left_out.count(),
+                usize::from(machine == host),
+                "{warnings:?}"
+            );
+        }
+    }
+}
+
 // Two copies of a soname. The needed name comes from the cache, so the directory of the resolved copy
 // goes first there, for the host's loader and for one of another architecture. A copy that a search
 // entry finds in the image asks for nothing, unless the entry leads there over a link that the image
