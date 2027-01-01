@@ -116,6 +116,7 @@ has all of them.
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.
   [`pack go --platform`](pack-go.md#build-for-another-platform) builds for arm64 on amd64, or the other way round.
+  `pack github` can check [GitHub's attestation of the file](pack-go.md#check-githubs-attestation-of-the-file).
 - **2.10:** `unpack` reads the AWS Lambda base images. With a newer cosign, `pack github` takes
   [more signer patterns](pack-go.md#check-who-signed-the-file). The rest are [warnings](#deprecated-input-shapes)
   and fixes.

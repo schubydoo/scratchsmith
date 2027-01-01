@@ -989,7 +989,7 @@ fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
     assert!(
         stdout.lines().any(|line| line
             == "  ok    cosign     v2.4.1  (--sign (sign the pushed image or index, attest any \
-                SBOM), verify and pack github --asset-bundle)"),
+                SBOM), verify and pack github --asset-bundle or --asset-attestation)"),
         "an answering tool's row is unchanged: {stdout}"
     );
     // The limit killed grype's whole process group, its background child too.

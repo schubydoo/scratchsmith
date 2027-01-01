@@ -205,6 +205,13 @@ printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","verificati
 printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","verificationMaterial":{},"dsseEnvelope":{"payload":"AA==","payloadType":"application/vnd.in-toto+json","signatures":[{"sig":"AA=="}]}}' > "$bundle_seed/attestation.json"
 printf '{"base64Signature":"AA==","cert":"AA==","rekorBundle":{}}' > "$bundle_seed/older.json"
 
+# Seeds for github_attestations: a byte that picks the form, then the API's list, the JSON of a bundle, and
+# the statement in one.
+attestations_seed="$(mktemp -d)"
+printf '\000{"attestations":[{"bundle_url":"https://a.blob.core.windows.net/b/1.json.sn?sig=c","bundle":null}]}' > "$attestations_seed/list.bin"
+printf '\002{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","verificationMaterial":{"tlogEntries":[{}]},"dsseEnvelope":{"payload":"%s","payloadType":"application/vnd.in-toto+json","signatures":[{"sig":"AA=="}]}}' "$(printf '{"predicateType":"https://slsa.dev/provenance/v1"}' | base64 -w0)" > "$attestations_seed/bundle.bin"
+printf '\003{"_type":"https://in-toto.io/Statement/v1","predicateType":"https://slsa.dev/provenance/v1"}' > "$attestations_seed/statement.bin"
+
 # Text seeds for registry_text: NULs split the text before a URL, the URL and the text after it. A
 # JSON answer, and reqwest's error with a port and a user.
 text_seed="$(mktemp -d)"
@@ -238,6 +245,7 @@ seed_dir_for() {
   github_spec) printf '%s' "$github_spec_seed" ;;
   github_release) printf '%s' "$release_seed" ;;
   github_bundle) printf '%s' "$bundle_seed" ;;
+  github_attestations) printf '%s' "$attestations_seed" ;;
   registry_text) printf '%s' "$text_seed" ;;
   trace_log) printf '%s' "$trace_seed" ;;
   grype_config) printf '%s' "$config_seed" ;;
@@ -252,4 +260,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$bundle_seed" "$text_seed" "$trace_seed" "$config_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$bundle_seed" "$attestations_seed" "$text_seed" "$trace_seed" "$config_seed"

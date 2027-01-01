@@ -182,6 +182,9 @@ pub struct Fetch {
     /// The release file that holds the signature (`--asset-bundle`). `github` only.
     #[serde(rename = "asset-bundle")]
     pub asset_bundle: Option<String>,
+    /// Check GitHub's attestation of the release file instead (`--asset-attestation`). `github` only.
+    #[serde(default, rename = "asset-attestation")]
+    pub asset_attestation: bool,
 }
 
 /// The `[hooks]` table: the user's own commands, each an argv run with no shell.
@@ -879,6 +882,7 @@ mod tests {
             "[fetch]\necosystem = \"cargo\"\nsource = \"x\"",
             "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = \"yes\"",
             "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nsha256 = 1",
+            "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nasset-attestation = \"yes\"",
             "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nasset-bundle = true",
         ] {
             assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");

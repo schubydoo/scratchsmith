@@ -6,7 +6,7 @@ const HASH: &str = "e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a3
 
 // Fuzz the checks of what the user names for `pack github`, on the command line or in the
 // `[fetch]` table of a config file: the source spec, the release file, the program in it, the hash,
-// the pattern for its signer with the bundle, and what the installed cosign prints as its version.
+// the pattern for its signer with the bundle (none: GitHub's attestation), and what the installed cosign prints as its version.
 // NULs split the input into these seven. An accepted
 // spec becomes the address that the GitHub token is sent to, the image labels and lines of the
 // report, so its parts must stay where they belong.
@@ -29,7 +29,10 @@ fuzz_target!(|data: &[u8]| {
         sha256: Some(sha256.to_string()),
         certificate_identity_regexp: pattern.map(Into::into),
         certificate_oidc_issuer: pattern.map(|_| "https://issuer.example".into()),
-        bundle: pattern.map(|_| bundle.to_string()),
+        bundle: pattern
+            .filter(|_| !bundle.is_empty())
+            .map(|_| bundle.to_string()),
+        attestation: pattern.is_some() && bundle.is_empty(),
         ..Options::default()
     };
     // The longer messages, which name the keys of `[fetch]` too.
@@ -47,7 +50,9 @@ fuzz_target!(|data: &[u8]| {
             assert!(hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
             if let Some(pattern) = pattern {
                 assert!(pattern.starts_with('^'), "{pattern:?}");
-                assert_plain_name(bundle);
+                if !bundle.is_empty() {
+                    assert_plain_name(bundle);
+                }
             }
             let archive = [".tar.gz", ".tgz"].iter().any(|end| asset.ends_with(end));
             match member {
