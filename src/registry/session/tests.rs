@@ -4,6 +4,9 @@ use crate::registry::{
     blob_check_failure, blob_decision, build_index, digest_ref_from, fetch_child,
     parse_child_manifest,
 };
+use reqwest::ResponseBuilderExt;
+use std::future::Future;
+use std::pin::Pin;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -51,7 +54,7 @@ fn transport_with(
         access,
         endpoint: endpoint.to_string(),
         renewal: Renewal::default(),
-        silence: Some(Silence::new(limit)),
+        silence: Some(Silence::new(limit, silence::END)),
     })
 }
 
@@ -2620,6 +2623,187 @@ fn an_upload_that_stops_again_gives_a_warning_after_the_limit_and_not_later() {
     let said = upload_slowly(vec![SECOND * 11 / 5, SECOND * 8 / 5], SECOND);
     let said = said.expect("two stops");
     assert!(said.contains("taken no data for 1 seconds"), "{said}");
+}
+
+// The body of an answer: one byte after each pause.
+struct Paused(
+    std::vec::IntoIter<Duration>,
+    Option<Pin<Box<tokio::time::Sleep>>>,
+);
+
+impl http_body::Body for Paused {
+    type Data = &'static [u8];
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context,
+    ) -> std::task::Poll<Option<std::io::Result<http_body::Frame<Self::Data>>>> {
+        if self.1.is_none() {
+            self.1 = self.0.next().map(|p| Box::pin(tokio::time::sleep(p)));
+        }
+        let Some(sleep) = &mut self.1 else {
+            return std::task::Poll::Ready(None);
+        };
+        std::task::ready!(sleep.as_mut().poll(cx));
+        self.1 = None;
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(b"x"))))
+    }
+}
+
+async fn next_part<B: http_body::Body + Unpin>(body: &mut B) -> Option<B::Data>
+where
+    B::Error: std::fmt::Debug,
+{
+    let frame = std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await;
+    frame.map(|frame| frame.unwrap().into_data().ok().unwrap())
+}
+
+// One request through `silence`, with no socket. The system takes a step of the upload after each pause
+// of `upload`. The head of the answer comes after the first pause of `answer`, and a part of its body
+// after each other one. The sending is its own task, so it wakes the wait only with the head.
+async fn paused_request(silence: Arc<Silence>, upload: Vec<Duration>, answer: Vec<Duration>) {
+    const STEP: usize = 64 * 1024;
+    let url: reqwest::Url = "https://r.test/v2/".parse().unwrap();
+    let mut request = reqwest::Request::new(reqwest::Method::PUT, url.clone());
+    *request.body_mut() = Some(vec![b'x'; STEP * upload.len()].into());
+    let parts = answer.len() - 1;
+    let send = |mut request: reqwest::Request| async move {
+        let sending = tokio::spawn(async move {
+            let mut body = request.body_mut().take().unwrap();
+            for pause in upload {
+                tokio::time::sleep(pause).await;
+                assert_eq!(next_part(&mut body).await.unwrap().len(), STEP);
+            }
+            let mut answer = answer.into_iter();
+            tokio::time::sleep(answer.next().unwrap()).await;
+            answer
+        });
+        let body = reqwest::Body::wrap(Paused(sending.await.unwrap(), None));
+        let answer = http::Response::builder().url(url).body(body).unwrap();
+        Ok(reqwest::Response::from(answer))
+    };
+    let answer = silence::watch(request, &silence, send).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let mut body = silence::body(answer, Some(&silence)).into_body();
+    for _ in 0..parts {
+        assert_eq!(next_part(&mut body).await.unwrap().len(), 1);
+    }
+    assert!(next_part(&mut body).await.is_none());
+}
+
+// Send `at_once` requests with these pauses, in seconds. Returns each warning with its second. The clock of
+// tokio is paused and jumps to the next timer, so the pauses take no time, and the load of the host does
+// not count.
+fn paused_lines(
+    (limit, end): (Duration, Duration),
+    at_once: usize,
+    upload: &[u64],
+    answer: &[u64],
+) -> Vec<(u64, String)> {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_time().start_paused(true).build().unwrap();
+    runtime.block_on(async {
+        let silence = Silence::new(limit, end);
+        let start = tokio::time::Instant::now();
+        // Its own task, so that it does not wake a wait.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (from, to) = (silence.clone(), seen.clone());
+        tokio::spawn(async move {
+            let mut last = None;
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let now = from.said.lock().unwrap().clone();
+                if let Some((text, at)) = now.filter(|now| last.as_ref() != Some(now)) {
+                    let second = (at - start).as_secs();
+                    to.lock().unwrap().push((second, text.clone()));
+                    last = Some((text, at));
+                }
+            }
+        });
+        let secs = |pauses: &[u64]| pauses.iter().copied().map(Duration::from_secs).collect();
+        let requests: Vec<_> = (0..at_once)
+            .map(|_| paused_request(silence.clone(), secs(upload), secs(answer)))
+            .map(tokio::spawn)
+            .collect();
+        for request in requests {
+            request.await.unwrap();
+        }
+        tokio::time::sleep(SECOND).await;
+        let seen = seen.lock().unwrap().clone();
+        seen
+    })
+}
+
+// TASK-1126 (decision-292), with the real limits. A silent upload, a silent answer and an answer that
+// stops in its body each get the line of 3.0 once, at 30 minutes, and succeed. Data starts the time
+// again: a second stop gets the line again, and a request that moves in time never does.
+#[test]
+fn a_request_with_no_data_until_the_limit_of_3_0_is_told_once_and_goes_on() {
+    const NAME: &str = "registry::session::tests::\
+        a_request_with_no_data_until_the_limit_of_3_0_is_told_once_and_goes_on";
+    const VAR: &str = "SCRATCHSMITH_TEST_STALLED_REGISTRY";
+    let (silent, short) = (33 * 60, 30 * 60 - 1);
+    let cases = [
+        (1, vec![], vec![silent]),
+        (1, vec![0, silent], vec![0]),
+        (1, vec![0], vec![0, silent]),
+        (1, vec![silent, silent], vec![silent, silent]),
+        (1, vec![short, short], vec![short, short]),
+        (1, vec![59; 60], vec![59; 60]),
+        // Several requests to one registry, as in `index`.
+        (3, vec![silent], vec![silent]),
+    ];
+    // Each line with its second.
+    let want = |upload: &[u64], answer: &[u64]| {
+        let (mut lines, mut start) = (Vec::new(), 0);
+        for pause in upload.iter().chain(answer) {
+            for quiet in [1, 2, 4, 8, 16, 30, 32].map(|m| m * 60) {
+                let text = if quiet == 1800 {
+                    "warning: scratchsmith has seen no data move to or from https://r.test for 1800 \
+                     seconds, and goes on waiting. Waiting longer than this for a request is \
+                     deprecated, and 3.0 will end such a request with exit code 1. Check the \
+                     registry and the network"
+                        .to_string()
+                } else {
+                    format!(
+                        "warning: https://r.test has sent and taken no data for {quiet} seconds; \
+                         scratchsmith goes on waiting"
+                    )
+                };
+                if quiet <= *pause {
+                    lines.push((start + quiet, text));
+                }
+            }
+            start += pause;
+        }
+        lines
+    };
+    if std::env::var_os(VAR).is_none() {
+        let out = crate::test_support::rerun(NAME, [(VAR, "1")]);
+        let out = out.unwrap_or_else(|out| panic!("{out:?}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let got: Vec<_> = stderr.lines().filter(|l| l.contains("r.test")).collect();
+        let all = cases.iter().flat_map(|(_, up, down)| want(up, down));
+        assert_eq!(got, all.map(|(_, text)| text).collect::<Vec<_>>());
+        return;
+    }
+    for (at_once, upload, answer) in cases {
+        let limits = (Duration::from_mins(1), silence::END);
+        let said = paused_lines(limits, at_once, &upload, &answer);
+        assert_eq!(said, want(&upload, &answer), "{upload:?} {answer:?}");
+    }
+}
+
+// The first limit does not divide the second one here.
+#[test]
+fn the_line_of_3_0_comes_at_its_limit_and_not_at_the_next_look() {
+    let said = paused_lines((SECOND * 7, SECOND * 10), 1, &[], &[13]);
+    let at: Vec<_> = said
+        .iter()
+        .map(|(at, l)| (*at, l.contains("3.0")))
+        .collect();
+    assert_eq!(at, [(7, false), (10, true)]);
 }
 
 // What oci-client reads of an answer with no end to a GET of `at`: its status, and the size of each

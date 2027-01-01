@@ -139,6 +139,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A digest in the `--push` reference](#push-digest) (or the `push` key), such as `ghcr.io/owner/app@sha256:…` | 2.1.0 | Refused | A tag, such as `ghcr.io/owner/app:1.0`, or the repository alone with `--push-untagged` |
 | [A `diff` argument that is not a directory](#diff-file-argument), such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
+| [A registry request that moves no data for 30 minutes](#stalled-registry-request), in `--push`, `index` or `verify` | 2.10.0 | The request ends, and the command exits `1`. 2.x goes on waiting | A registry, proxy or network that answers in time. The earlier warnings alone, such as after 60 seconds, need no change |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0, 2.7.6 (with `--no-build`) | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A relative `--workdir`](#relative-workdir) or `workdir` key, such as `--workdir data` | 2.10.0 | Refused | An absolute path, such as `/data` |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
@@ -212,6 +213,25 @@ tag source, that is whatever image the tag named at that moment, so `index --sig
 image that someone with push access to the tag may have swapped in after you pushed it. A source by
 digest names the image itself. The warning names the digest each tag resolved to, so you can
 compare it with the one your `pack --push` reported.
+
+</details>
+
+<details markdown="1" id="stalled-registry-request">
+<summary markdown="block">
+
+### A registry request that moves no data for 30 minutes: the command waits without end
+
+</summary>
+
+A registry or a proxy can keep a connection open and never answer. Then `--push`, `index` or `verify`
+can hang until someone stops it, and in CI that can be the time limit of the job. With a stored login, the
+command fails after 60 seconds if the registry does not answer the first request, so it hangs only if the
+registry goes silent later.
+
+The 30 minutes count for one request, not for the whole push. They start again when the system takes more
+of the upload, or when a part of the answer comes. scratchsmith does not see what the system still has to
+send. 2.x prints the warning at 30 minutes and goes on waiting.
+[Registry connections](reference.md#registry-connections) has the earlier warnings and the other time limits.
 
 </details>
 

@@ -1,7 +1,7 @@
-//! The warning about a registry that goes quiet while a command waits for it. The wait goes on, and it
-//! has no end: only a person can tell a dead registry from a slow one. A read timeout cannot tell a
-//! slow upload from a silent registry, because reqwest counts the time of the whole upload. So the
-//! upload is handed over in small steps, and each step counts as progress.
+//! The warning about a registry that goes quiet while a command waits for it. Nothing here ends the
+//! wait: 3.0 will, at `END`. A read timeout cannot tell a slow upload from a silent registry, because
+//! reqwest counts the time of the whole upload. So the upload is handed over in small steps, and each
+//! step counts as progress.
 
 use http_body::{Body, Frame, SizeHint};
 use oci_client::transport;
@@ -18,6 +18,10 @@ use tokio::time::{Instant, Sleep};
 /// so what is still in the socket buffer moves unseen. Shorter in the tests, which wait for it.
 pub(super) const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
+/// How long nothing may move before 3.0 ends the request (decision-292). 2.x only announces it. What
+/// is still in the send buffer of the system moves unseen here too (TASK-1127).
+pub(super) const END: Duration = Duration::from_mins(30);
+
 // The most of an upload that is handed over at once.
 const STEP: usize = 64 * 1024;
 
@@ -26,24 +30,34 @@ type Bytes = <reqwest::Body as Body>::Data;
 /// Warns about the requests of one session.
 pub(super) struct Silence {
     limit: Duration,
+    end: Duration,
     // The last warning. Several requests can wait for one registry, as in `index`.
     pub(super) said: Mutex<Option<(String, Instant)>>,
 }
 
 impl Silence {
-    pub(super) fn new(limit: Duration) -> Arc<Self> {
+    pub(super) fn new(limit: Duration, end: Duration) -> Arc<Self> {
         Arc::new(Self {
             limit,
+            end,
             said: Mutex::default(),
         })
     }
 
-    fn say(&self, host: &str, quiet: Duration) {
-        let text = format!(
-            "warning: {host} has sent and taken no data for {} seconds; scratchsmith goes on \
-             waiting",
-            quiet.as_secs()
-        );
+    fn say(&self, host: &str, quiet: Duration, ends: bool) {
+        let quiet = quiet.as_secs();
+        let text = if ends {
+            format!(
+                "warning: scratchsmith has seen no data move to or from {host} for {quiet} seconds, \
+                 and goes on waiting. Waiting longer than this for a request is deprecated, and 3.0 \
+                 will end such a request with exit code 1. Check the registry and the network"
+            )
+        } else {
+            format!(
+                "warning: {host} has sent and taken no data for {quiet} seconds; scratchsmith goes on \
+                 waiting"
+            )
+        };
         let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
         let again = |(last, at): &(String, Instant)| *last == text && at.elapsed() < self.limit;
         if !said.as_ref().is_some_and(again) {
@@ -54,12 +68,15 @@ impl Silence {
 }
 
 // One wait. It warns after `limit`, then each time that the silence is twice as long as at the last
-// warning, so a job that hangs for hours gets a few lines and not hundreds.
+// warning, so a job that hangs for hours gets a few lines and not hundreds. Once in each silence, at
+// `end`, it names 3.0.
 struct Wait {
     silence: Arc<Silence>,
     host: String,
     since: Instant,
     next: Duration,
+    // None once it is said.
+    end: Option<Duration>,
     sleep: Pin<Box<Sleep>>,
 }
 
@@ -71,6 +88,7 @@ impl Wait {
             host,
             since,
             next: silence.limit,
+            end: Some(silence.end),
             sleep: Box::pin(tokio::time::sleep_until(since + silence.limit)),
         }
     }
@@ -81,15 +99,20 @@ impl Wait {
         let limit = self.silence.limit;
         if moved > self.since {
             (self.since, self.next) = (moved, limit);
+            self.end = Some(self.silence.end);
             self.sleep.as_mut().reset(moved + limit);
         }
         while self.sleep.as_mut().poll(cx).is_ready() {
             let now = Instant::now();
             if self.since + self.next <= now {
-                self.silence.say(&self.host, self.next);
+                self.silence.say(&self.host, self.next, false);
                 self.next *= 2;
             }
-            let look = (self.since + self.next).min(now + limit);
+            if let Some(end) = self.end.take_if(|end| self.since + *end <= now) {
+                self.silence.say(&self.host, end, true);
+            }
+            let next = self.end.map_or(self.next, |end| end.min(self.next));
+            let look = (self.since + next).min(now + limit);
             self.sleep.as_mut().reset(look);
         }
     }
@@ -102,12 +125,21 @@ fn host(url: &reqwest::Url) -> String {
 /// `client.execute`, with the warning until the head of the answer is there.
 pub(super) async fn execute(
     client: &reqwest::Client,
-    mut request: reqwest::Request,
+    request: reqwest::Request,
     silence: Option<&Arc<Silence>>,
 ) -> reqwest::Result<reqwest::Response> {
-    let Some(silence) = silence else {
-        return client.execute(request).await;
-    };
+    match silence {
+        None => client.execute(request).await,
+        Some(silence) => watch(request, silence, |request| client.execute(request)).await,
+    }
+}
+
+/// `send`, with the warning until it is done. The tests give a `send` with no socket.
+pub(super) async fn watch<F: Future<Output = reqwest::Result<reqwest::Response>>>(
+    mut request: reqwest::Request,
+    silence: &Arc<Silence>,
+    send: impl FnOnce(reqwest::Request) -> F,
+) -> reqwest::Result<reqwest::Response> {
     let mut wait = Wait::new(silence, host(request.url()));
     let moved = Arc::new(Mutex::new(wait.since));
     if let Some(inner) = request.body_mut().take() {
@@ -117,7 +149,7 @@ pub(super) async fn execute(
             moved: moved.clone(),
         }));
     }
-    let mut answer = pin!(client.execute(request));
+    let mut answer = pin!(send(request));
     std::future::poll_fn(|cx| {
         let polled = answer.as_mut().poll(cx);
         if polled.is_pending() {
