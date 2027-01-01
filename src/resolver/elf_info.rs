@@ -5,7 +5,7 @@
 
 use super::{is_host, read_bounded_open, Object, DEVICE_READ_CAP};
 use crate::display::{escape_for_display, printable};
-use crate::elf::Elf;
+use crate::elf::{Elf, LoaderFault};
 use anyhow::{bail, Context, Result};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -67,6 +67,8 @@ pub struct ElfInfo {
     /// Whether `interpreter` is an absolute path to a file that the kernel takes as it is. Copy it
     /// only together with that path (`take_loader`).
     pub plain_loader: bool,
+    /// What is wrong with the bytes of `PT_INTERP`, also if `interpreter` is `None` for it.
+    pub loader_fault: Option<LoaderFault>,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
@@ -160,6 +162,7 @@ impl ElfInfo {
         self.interpreter.clone_from(&other.interpreter);
         self.loader_name.clone_from(&other.loader_name);
         self.plain_loader = other.plain_loader;
+        self.loader_fault = other.loader_fault;
     }
 
     pub(super) fn has_arch_of(&self, program: &ElfInfo) -> bool {
@@ -500,6 +503,7 @@ pub(super) fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
         pie: flags_1 & DF_1_PIE != 0,
         no_open: flags_1 & DF_1_NOOPEN != 0,
         plain_loader: elf.plain_loader,
+        loader_fault: elf.loader_fault,
         libc: libc_kind(&elf),
     };
     let other_loads = other_loads_of(&elf);

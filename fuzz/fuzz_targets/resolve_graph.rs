@@ -123,6 +123,7 @@ impl Facts {
             pie: false,
             no_open: false,
             plain_loader: true,
+            loader_fault: None,
             libc: self
                 .libc
                 .map(|glibc| if glibc { Libc::Glibc } else { Libc::Musl }),
@@ -535,6 +536,7 @@ fn check(scn: Scenario) -> Vec<String> {
             pie: false,
             no_open: false,
             plain_loader: true,
+            loader_fault: None,
             libc: None,
         };
         infos.insert(

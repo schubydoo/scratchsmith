@@ -129,6 +129,9 @@ pub(super) fn add_binary_libs(
             let misfit = resolver::added_misfit(&shown, info, binary, main);
             theirs.arch_warnings.extend(misfit);
         }
+        theirs.drop_loader_faults();
+        let fault = resolver::added_loader_fault(&shown, info, sysroot.root());
+        theirs.arch_warnings.extend(fault);
         let real = &start.path;
         let keeps_place = add.dst.parent() == resolution.image_path(real).parent();
         for edge in &mut theirs.edges {

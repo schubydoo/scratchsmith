@@ -53,6 +53,7 @@ use self::root::{
     walk_links, Way, DEVICE_READ_CAP,
 };
 use crate::display::{escape_for_display, printable, quoted};
+use crate::elf::LoaderFault;
 use crate::ldcache::cached_name;
 use anyhow::{bail, Context, Result};
 use std::borrow::Cow;
@@ -329,7 +330,8 @@ pub struct Resolution {
     /// (`GapKind::ThroughFile`) that leads to a library, and one line for all copies that ld.so skips but
     /// the walk keeps, or for the old value of `$LIB`, because a library is missing or refused with those
     /// that ld.so takes (`Rules::Of293`, `Rules::Of292`). With a `--sysroot` root, also each needed name
-    /// or loader path that ends in `/` or `/.` after a file. A library of another byte order or ARM float
+    /// that ends in `/` or `/.` after a file. Also a loader path that the kernel cannot, or may not, start
+    /// the program through (`note_loader_path`). A library of another byte order or ARM float
     /// type gets a line as one of another machine does.
     pub arch_warnings: Vec<Line>,
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
@@ -809,10 +811,31 @@ impl Resolution {
         }
     }
 
-    /// `arch_warnings` without those of `OTHER_ABI`, which 2.9.5 did not have. So they must not change what
+    /// `arch_warnings` without those that 2.9.5 did not have (`SINCE_295`). So they must not change what
     /// ships before 3.0.
     pub(crate) fn warnings_of_295(&self) -> impl Iterator<Item = &Line> {
-        self.arch_warnings.iter().filter(|w| w.about != OTHER_ABI)
+        let warnings = self.arch_warnings.iter();
+        warnings.filter(|w| !SINCE_295.contains(&w.about))
+    }
+
+    /// Drop the lines that 3.0 refuses the loader path of a program for: a tini or an added file has its own.
+    /// Returns whether 2.9.5 had one.
+    pub(crate) fn drop_loader_faults(&mut self) -> bool {
+        let had = self.arch_warnings.iter().any(|w| w.about == LOADER_SLASH);
+        self.arch_warnings
+            .retain(|w| ![LOADER_SLASH, NOT_TAKEN].contains(&w.about));
+        had
+    }
+
+    /// Word the line of `doubtful_loader` for a tini, if there is one.
+    pub(crate) fn name_init_loader(&mut self) {
+        let Some(loader) = &self.interpreter else {
+            return;
+        };
+        let doubt = |w: &&mut Line| w.about == NO_LOADER;
+        for line in self.arch_warnings.iter_mut().filter(doubt) {
+            *line = doubtful_loader("--init: /tini", loader, OTHER_TINI);
+        }
     }
 
     /// Drop the lines of `OTHER_ABI`.
@@ -2877,7 +2900,7 @@ fn walk_from(
     let cached = |walk: &Resolution, name: &str| {
         !root_info.is_musl() && is_bare(name) && caches(walk, name, &root_info, source)
     };
-    walk_in_order(root_path, has_includes, cached, |order| {
+    let mut resolution = walk_in_order(root_path, has_includes, cached, |order| {
         let build_includes = includes.from_build.clone();
         // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
         // musl walk and none of the glibc one.
@@ -2907,7 +2930,9 @@ fn walk_from(
         };
         let walked = walk_glibc(root, how, sysroot, &build_includes, &start, source);
         walked.map(|(resolution, _)| resolution)
-    })
+    })?;
+    note_loader_path(&mut resolution, root_path, &root_info, source);
+    Ok(resolution)
 }
 
 /// The ELF machine (`e_machine`) this build of scratchsmith runs on.
@@ -4071,28 +4096,115 @@ fn arch_label(is_64: bool, machine: u16) -> String {
     )
 }
 
-// Add a warning for each name in `resolution` that ends in `/` or `/.` after a file. No loader opens such a
-// path, nor does the kernel, but the walks find the file in a `--sysroot` root. On the host they do not.
-// 3.0 refuses a needed name. The loader path is a plain warning.
+// How a path ends that the kernel opens only if it is a folder.
+fn slash_end(path: &str) -> Option<&'static str> {
+    ["/", "/."].into_iter().find(|end| path.ends_with(end))
+}
+
+// What is wrong with the loader path of a file, to go after what names the file. The file can still work in
+// an image that starts the loader itself, so this says only what the kernel does.
+fn loader_path_fault(info: &ElfInfo, root: &Root) -> Option<String> {
+    Some(match info.loader_fault {
+        Some(LoaderFault::NoNul) => {
+            "has a loader path (PT_INTERP) with no NUL at its end, so the kernel refuses to start it"
+                .into()
+        }
+        Some(LoaderFault::NotUtf8) => {
+            "has a relative loader path (PT_INTERP) with bytes that are not UTF-8. Scratchsmith does \
+             not read it, and the kernel cannot start the file if the image lacks that loader"
+                .into()
+        }
+        // On the host, the walk finds no such file.
+        None => {
+            let interp = info.interpreter.as_deref().filter(|_| !root.is_host())?;
+            let end = slash_end(interp)?;
+            format!(
+                "has the loader path `{}`, which ends in `{end}`, so the kernel cannot open it and \
+                 cannot start the file",
+                escape_for_display(interp)
+            )
+        }
+    })
+}
+
+/// The warning for an added file `shown` with a loader path that the kernel cannot use.
+pub(crate) fn added_loader_fault(shown: &str, added: &ElfInfo, root: &Root) -> Option<Line> {
+    let why = loader_path_fault(added, root)?;
+    let warning = format!("--add-binary {shown} {why}. {LINK_LOADER}");
+    Some(Line::new(NOT_TAKEN, warning))
+}
+
+/// The warning for a `/tini` of `--init` with a loader path that the kernel cannot use.
+pub(crate) fn init_loader_fault(tini: &ElfInfo, root: &Root) -> Option<Line> {
+    let why = loader_path_fault(tini, root)?;
+    let warning = format!(
+        "--init: /tini {why}. This is deprecated, and 3.0 will refuse the file. {OTHER_TINI}"
+    );
+    Some(Line::new(NOT_TAKEN, warning))
+}
+
+// Add a warning if the kernel cannot start `binary` through its loader path, or may not. 3.0 refuses each
+// but the last.
+fn note_loader_path(
+    resolution: &mut Resolution,
+    binary: &Path,
+    info: &ElfInfo,
+    source: &dyn LinkInfoSource,
+) {
+    let loader = resolution.interpreter.as_ref();
+    // A missing loader fails the pack.
+    if info.interpreter.is_some() && loader.is_none() {
+        return;
+    }
+    let shown = printable(binary);
+    if let Some(why) = loader_path_fault(info, &resolution.sysroot) {
+        // 2.9.5 warned of the end of a path with no NUL too, because `interpreter` is without its last byte.
+        let interp = info.interpreter.as_deref();
+        let interp = interp.filter(|_| !resolution.sysroot.is_host());
+        let about = if interp.and_then(slash_end).is_some() {
+            LOADER_SLASH
+        } else {
+            NOT_TAKEN
+        };
+        let warning = format!(
+            "{shown} {why}. This is deprecated, and 3.0 will refuse such a program. {LINK_LOADER}"
+        );
+        let warning = Line::new(about, warning);
+        resolution.deprecated.push(warning.clone());
+        resolution.arch_warnings.push(warning);
+        return;
+    }
+    let Some(loader) = loader else {
+        return;
+    };
+    // `find_loader` read it, and `OnceSource` has kept that.
+    let read = source.read_regular_in(resolution.sysroot.path(), &loader.source);
+    if read.is_ok_and(|read| read.is_some_and(|read| read.interpreter.is_some())) {
+        let warning = doubtful_loader(&shown, loader, LINK_LOADER);
+        resolution.arch_warnings.push(warning);
+    }
+}
+
+// A linker gives some custom loaders a PT_INTERP, which the kernel ignores, so these can work.
+fn doubtful_loader(shown: &str, loader: &ResolvedInterp, advice: &str) -> Line {
+    let warning = format!(
+        "{shown} may not start: its loader path `{}` leads to a file that names a loader itself, as a \
+         program does, so that is probably no loader. {advice}",
+        escape_for_display(&loader.image_path.to_string_lossy())
+    );
+    Line::new(NO_LOADER, warning)
+}
+
+// Add a warning for each needed name in `resolution` that ends in `/` or `/.` after a file. No loader opens
+// such a path, but the walks find the file in a `--sysroot` root. On the host they do not. 3.0 refuses it.
 fn note_slashes(resolution: &mut Resolution) {
     if resolution.sysroot.is_host() {
         return;
     }
-    let end = |name: &str| ["/", "/."].into_iter().find(|end| name.ends_with(end));
-    let interp = resolution.interpreter.as_ref();
-    let interp = interp.map(|interp| interp.image_path.to_string_lossy());
-    if let Some((interp, end)) = interp.and_then(|interp| Some((interp.clone(), end(&interp)?))) {
-        let warning = format!(
-            "the loader path `{}` ends in `{end}` after a file, so the kernel cannot open it and the \
-             program cannot start. Link the program with a loader path without that end",
-            escape_for_display(&interp)
-        );
-        let warning = Line::new("a loader path that no loader opens", warning);
-        resolution.arch_warnings.push(warning);
-    }
     let mut warnings = Vec::new();
     for edge in &resolution.edges {
-        let Some(end) = end(&edge.soname).filter(|_| edge.declared && edge.to.is_some()) else {
+        let Some(end) = slash_end(&edge.soname).filter(|_| edge.declared && edge.to.is_some())
+        else {
             continue;
         };
         let warning = format!(
@@ -4424,6 +4536,14 @@ const REFUSED_LIBRARY: &str = "This is deprecated, and 3.0 will refuse the libra
 // Of a warning with that text.
 const OTHER_ARCH: &str = "a library of another architecture, which 3.0 will refuse,";
 const OTHER_ABI: &str = "a library of another byte order or ARM float type, which 3.0 will refuse,";
+const LOADER_SLASH: &str = "a loader path that ends in a slash, which 3.0 will refuse,";
+const NOT_TAKEN: &str = "a loader path that the kernel does not take";
+const NO_LOADER: &str = "a loader path that probably leads to no loader";
+// Those that 2.9.5 did not have.
+const SINCE_295: [&str; 3] = [OTHER_ABI, NOT_TAKEN, NO_LOADER];
+
+const LINK_LOADER: &str = "Link it with the absolute path of its loader";
+const OTHER_TINI: &str = "Install another tini, or drop --init";
 
 /// Append `item` to `v` unless already present.
 pub(crate) fn push_unique<T: PartialEq>(v: &mut Vec<T>, item: T) {

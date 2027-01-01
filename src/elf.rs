@@ -18,6 +18,15 @@ use goblin::error::{Error, Result};
 use std::cell::OnceCell;
 use std::ffi::CStr;
 
+/// Why the kernel starts no program through a `PT_INTERP` entry, or this reader reads none in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoaderFault {
+    /// Its last byte is not NUL, so the kernel refuses the file.
+    NoNul,
+    /// It is relative and not UTF-8, so `interpreter` leaves it out.
+    NotUtf8,
+}
+
 /// An ELF file. The parts have the names of goblin's `Elf`, except `sections`.
 pub struct Elf<'a> {
     pub header: Header,
@@ -32,6 +41,7 @@ pub struct Elf<'a> {
     pub interpreter: Option<&'a str>,
     /// Whether `plain_path` gave `interpreter`.
     pub(crate) plain_loader: bool,
+    pub(crate) loader_fault: Option<LoaderFault>,
     pub verdef: Option<VerdefSection<'a>>,
     pub verneed: Option<VerneedSection<'a>>,
     pub is_64: bool,
@@ -66,9 +76,8 @@ impl<'a> Elf<'a> {
         let entry = program_headers
             .iter()
             .rfind(|ph| ph.p_type == program_header::PT_INTERP && ph.p_filesz != 0);
-        let plain = entry
-            .and_then(|ph| part(bytes, ph.p_offset, ph.p_filesz))
-            .and_then(plain_path);
+        let raw = entry.and_then(|ph| part(bytes, ph.p_offset, ph.p_filesz));
+        let plain = raw.and_then(plain_path);
         let interpreter = plain
             .or_else(|| entry.and_then(|ph| part(bytes, ph.p_offset, ph.p_filesz - 1)))
             .and_then(|name| std::str::from_utf8(name).ok());
@@ -132,6 +141,7 @@ impl<'a> Elf<'a> {
             soname,
             interpreter,
             plain_loader: plain.is_some(),
+            loader_fault: raw.and_then(loader_fault),
             verdef,
             verneed,
             is_64,
@@ -627,6 +637,15 @@ fn plain_path(entry: &[u8]) -> Option<&[u8]> {
     let path = entry.split(|byte| *byte == 0).next()?;
     let is_file = path.starts_with(b"/") && !path.ends_with(b"/") && !path.ends_with(b"/.");
     is_file.then_some(path)
+}
+
+fn loader_fault(entry: &[u8]) -> Option<LoaderFault> {
+    let Some(path) = entry.strip_suffix(b"\0") else {
+        return Some(LoaderFault::NoNul);
+    };
+    // `unreadable_interpreter` has the absolute ones.
+    let unread = !path.starts_with(b"/") && std::str::from_utf8(path).is_err();
+    unread.then_some(LoaderFault::NotUtf8)
 }
 
 // Whether each `PT_INTERP` entry names the same bytes. A file can hold thousands of long paths that
@@ -1675,6 +1694,7 @@ mod tests {
             (b"\0\0\0", Some("\0\0")),
             (b"ld.so\0\0", Some("ld.so\0")),
             (b"ld.so\0\xff\0", None),
+            (b"ld\xff.so\0", None),
         ] {
             let size = raw.len() as u64;
             let interp = (3, 4, [0x5000, 0x5000, size, size]);
@@ -1688,6 +1708,12 @@ mod tests {
             let refused = elf.unreadable_interpreter(&bytes).is_some();
             let absolute = raw.starts_with(b"/");
             assert_eq!(refused, absolute && want.is_none(), "{shown:?} {size}");
+            let fault = match (raw.last(), want) {
+                (Some(0), None) if !absolute => Some(LoaderFault::NotUtf8),
+                (Some(0), _) => None,
+                _ => Some(LoaderFault::NoNul),
+            };
+            assert_eq!(elf.loader_fault, fault, "{shown:?} {size}");
         }
         // The last byte is past the end of the file.
         let interp = (3, 4, [0x7ffa, 0x5000, 7, 7]);

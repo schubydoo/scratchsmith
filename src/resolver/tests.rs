@@ -800,6 +800,7 @@ pub(crate) fn elf(
         pie: false,
         no_open: false,
         plain_loader: true,
+        loader_fault: None,
         libc: None,
     }
 }
@@ -7340,21 +7341,14 @@ fn a_name_that_ends_in_a_slash_warns_in_a_root() {
             panic!("{interp} {name}: {res:?}");
         };
         let effect = if loader_warns {
-            "the loader path `/lib/ld.so/` ends in `/` after a file, so the kernel cannot open it and \
-             the program cannot start"
+            "/app/exe has the loader path `/lib/ld.so/`, which ends in `/`, so the kernel cannot open it \
+             and cannot start the file. This is deprecated, and 3.0 will refuse such a program. Link it with"
         } else {
             "after a file, so the loader cannot open the library. This is deprecated, and 3.0 will \
              refuse such a name. Link it with"
         };
         assert!(warning.contains(effect), "{warning}");
-        // The loader path is no deprecation (TASK-1094).
-        let deprecated: &[Line] = if loader_warns {
-            &[]
-        } else {
-            &res.arch_warnings
-        };
-        assert_eq!(res.deprecated, deprecated);
-        assert_eq!(warning.contains("3.0"), !loader_warns, "{warning}");
+        assert_eq!(res.deprecated, res.arch_warnings);
     }
     for interp in ["/lib/ld.so", musl] {
         let res = warnings_for_slashes(interp, &["/opt/libx.so"]);
