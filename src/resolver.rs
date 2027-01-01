@@ -1020,7 +1020,8 @@ pub struct Line {
     // The end of "3 more warnings about". It is never from a file.
     about: &'static str,
     text: String,
-    // The real path of the library that does not fit the program, for `OTHER_ABI` and `OTHER_ARCH`.
+    // The real path of the library that does not fit the file that the walk starts at. Only the
+    // `arch_warnings` of the two walks set it.
     misfit: Option<PathBuf>,
 }
 
@@ -4559,6 +4560,7 @@ const REFUSED_LIBRARY: &str = "This is deprecated, and 3.0 will refuse the libra
 // Of a warning with that text.
 const OTHER_ARCH: &str = "a library of another architecture, which 3.0 will refuse,";
 const OTHER_ABI: &str = "a library of another byte order or ARM float type, which 3.0 will refuse,";
+// Set after `warnings_of_295` has run.
 const OTHER_FLOAT: &str = "a library of another ARM float type than tini";
 const LOADER_SLASH: &str = "a loader path that ends in a slash, which 3.0 will refuse,";
 const NOT_TAKEN: &str = "a loader path that the kernel does not take";
