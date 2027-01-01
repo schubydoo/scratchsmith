@@ -394,8 +394,8 @@ scratchsmith pack \
   [unresolved dependencies](usage.md#unresolved-dependencies).
 - Write absolute paths. A relative path does not start at your current directory, and a value with no `/` is a
   library name. See [the rules](#include-paths).
-- If you name a copy from a `glibc-hwcaps` directory, name the baseline copy too. If the image has no
-  baseline copy, `pack` warns, because the program can crash on an older CPU. See [the loader cache](architecture.md#stage).
+- If you name a copy from a `glibc-hwcaps` directory, name the baseline copy too. `pack` warns about each
+  library name that leads an older CPU to no baseline copy. See [the loader cache](architecture.md#stage).
 - If the program opens the library by a relative path, also set `--workdir` to the directory where that
   path starts.
 - If the library must have another path in the image, use

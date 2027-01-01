@@ -230,7 +230,7 @@ fn an_arm64_loader_takes_the_baseline_and_not_a_hwcaps_copy() {
         let warned = report
             .warnings
             .iter()
-            .any(|w| w.contains("no baseline copy"));
+            .any(|w| w.contains(r#" for "libv.so""#));
         assert_eq!(warned, want == 3, "{:?}", report.warnings);
         let out = Command::new("qemu-aarch64")
             .arg("-L")

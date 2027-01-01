@@ -3314,7 +3314,7 @@ fn the_loader_takes_the_baseline_and_not_a_hwcaps_copy_of_another_level() {
         let warned = report
             .warnings
             .iter()
-            .any(|w| w.contains("no baseline copy"));
+            .any(|w| w.contains(r#" for "libv.so""#));
         std::fs::create_dir_all(rootfs.join("proc")).unwrap();
         let ran = in_rootfs(&rootfs, &app).output().unwrap();
         let conf = std::fs::read_to_string(rootfs.join("etc/ld.so.conf")).unwrap();

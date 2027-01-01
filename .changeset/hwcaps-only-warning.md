@@ -2,6 +2,6 @@
 default: minor
 ---
 
-#### `pack` warns about a library with a `glibc-hwcaps` copy and no baseline
+#### `pack` warns about a library name that leads to a `glibc-hwcaps` copy
 
-If the image's loader cache has a library only as a copy from a `glibc-hwcaps` directory, `pack` now warns and names the file. On a CPU without the level of that directory, a program that opens the library can crash or not find it. Add the baseline copy with `--include`, or ignore the warning if each of your CPUs has that level. `pack` also warns if the cache has both copies and still leads such a CPU to the one from `glibc-hwcaps`. The exit code does not change.
+If the image's loader cache leads a CPU without the level to a copy from a `glibc-hwcaps` directory, or to no library, `pack` now warns with the library name and the path of the copy. A program that opens that name there can crash, or not find the library. Add a baseline copy with that name by `--include`, or leave the copy out. The exit code does not change.
