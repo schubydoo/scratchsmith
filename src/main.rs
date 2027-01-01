@@ -18,7 +18,9 @@ fn main() -> ExitCode {
     // In GitHub Actions, every line of output passes the workflow-command filter. It finishes
     // after the error below is printed, so that message is filtered too.
     let routed = scratchsmith::actions::route_if_actions();
-    let code = match scratchsmith::cli::run_parsed(cli) {
+    let result = scratchsmith::cli::run_parsed(cli);
+    scratchsmith::proc::leave_exit_to_signal();
+    let code = match result {
         Ok(()) => 0,
         Err(err) => {
             scratchsmith::stderr::line(format_args!("error: {err:#}"));
