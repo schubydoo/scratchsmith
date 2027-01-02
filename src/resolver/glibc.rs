@@ -24,7 +24,7 @@ use super::{
     refuse_unless_regular, search_entries, surely_lacks, walk_real, DepEdge, ElfInfo, Entries,
     Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line, LinkInfoSource, Order,
     Origin, Resolution, ResolvedLib, RpathLink, RpathView, SearchDir, SearchPath, Sysroot,
-    WalkItem, Way, Which, GLIBC_HWCAPS, PATH_MAX, REFUSED_LIBRARY,
+    WalkItem, Way, Which, GLIBC_HWCAPS, OUTSIDE_ROOT, PATH_MAX, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use crate::ldcache::cached_name;
@@ -1683,7 +1683,7 @@ impl<'a> GlibcWalk<'a> {
             refused
                 .next()
                 .map(|refused| refused.hint(self.root_path, None))
-                .map(|hint| Line::new("a file outside the --sysroot root", hint)),
+                .map(|hint| Line::new(OUTSIDE_ROOT, hint)),
         );
         hints.extend(cpu_copy_hints(
             soname,
@@ -1956,8 +1956,7 @@ impl<'a> GlibcWalk<'a> {
         let mut arch_warnings = self.arch_warnings();
         let deprecated = arch_warnings.clone();
         let passed = self.passed_warnings();
-        arch_warnings
-            .extend(passed.map(|text| Line::new("a file outside the --sysroot root", text)));
+        arch_warnings.extend(passed.map(|text| Line::new(OUTSIDE_ROOT, text)));
         let kept = self.kept_warning();
         arch_warnings.extend(kept.map(|text| Line::new("copies that the loader skips", text)));
         let mut resolution = self.resolution;

@@ -473,6 +473,16 @@ impl PluginTree {
         self.pack_with(added, &[])
     }
 
+    // The exit code if the kernel then refuses the program in the smoke run.
+    fn refused(&self, added: &[&str]) -> Option<i32> {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args(["pack", &self.at("app")]);
+        for name in added {
+            pack.args(["--add-binary", &self.at(name)]);
+        }
+        common::pack_refused(&mut pack, self.dir.path()).0
+    }
+
     fn pack_with(&self, added: &[&str], policy: &[&str]) -> (bool, bool, String) {
         let rootfs = self.at("rootfs");
         let _ = std::fs::remove_dir_all(&rootfs);
@@ -561,6 +571,8 @@ fn an_added_library_that_no_program_can_open_packs_with_a_warning() {
         tree.at("plugin.so")
     );
     assert!(stderr.starts_with(&start), "{stderr}");
+    assert_eq!(tree.refused(&["plugin.so"]), Some(0));
+    assert_eq!(tree.refused(&[]), Some(1));
 }
 
 // As above, with a private copy that the image cannot take: one that reads as musl's libc, and one
@@ -1054,6 +1066,8 @@ fn an_added_library_packs_after_another_one_only_if_a_program_can_open_both() {
         assert!(said.contains(&only), "{said}");
     };
     check(&[&first, &user], Some(&first), &[&first, &user]);
+    // That says nothing of a file that does not start.
+    assert_eq!(tree.refused(&["one.so", "user.so"]), Some(1));
     // A static program with a DT_SONAME, and a library that must not be opened.
     let no_open = "-Wl,-z,nodlopen";
     let program = ["-pie", "-fPIE", "-nostdlib", "-Wl,--no-dynamic-linker"];

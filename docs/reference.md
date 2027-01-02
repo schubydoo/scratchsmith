@@ -472,8 +472,14 @@ exit `1`:
 - podman with crun, and an `--entrypoint` that is a bare name or a relative path
 - `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
 
-If the pack warned that a file will not start, or about a loader path, such a run still exits `0` in 2.x. It also
-does if the engine does not say that the container started.
+Such a run still exits `0` in 2.x in these cases, each with a warning:
+
+- The pack already warned that a file of the image does not start, or may not. That includes a warning about a
+  loader path, another architecture, or a library that the loader does not find or open.
+- The engine gives no clear answer whether the container started.
+- The run exits `125`, and the engine does not say that the container started.
+
+With any other exit code, a container that never started exits `1`.
 This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>

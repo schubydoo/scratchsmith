@@ -818,10 +818,30 @@ impl Resolution {
         warnings.filter(|w| !SINCE_295.contains(&w.about))
     }
 
-    /// Whether one of `arch_warnings` says that the kernel does not start a program, or may not.
+    /// Whether this walk warns that a file of the image does not start, or may not. A warning about any
+    /// file counts, not only about the packed program: also one about an added file, and one about a library
+    /// that the loader does not find, open or take. So each kind in `arch_warnings` counts, a new one too,
+    /// unless it says nothing of a failure.
     pub(crate) fn doubts_a_start(&self) -> bool {
-        let about = [LOADER_SLASH, NOT_TAKEN, NO_LOADER, OTHER_ABI];
-        self.arch_warnings.iter().any(|w| about.contains(&w.about))
+        let no_failure = [OUTSIDE_ROOT, NEEDS_FIRST];
+        let mut lines = self.arch_warnings.iter();
+        lines.any(|w| !no_failure.contains(&w.about))
+            || (self.relative_loader.is_some() && self.interpreter.is_some())
+            || self.other_loads_stop_a_start()
+    }
+
+    // Whether `other_load_warnings` says that a program does not start, or that a library does not load.
+    fn other_loads_stop_a_start(&self) -> bool {
+        let held = HeldNames::new(self);
+        let stops = |(from, object): (&PathBuf, &Object)| {
+            let loads = &object.other_loads;
+            loads.entries.iter().any(|(kind, name)| match *kind {
+                "DT_FILTER" => loads.program || !held.hold(from, &object.info, name),
+                "DT_AUXILIARY" => loads.program,
+                _ => false,
+            })
+        };
+        self.musl.is_none() && self.objects.iter().any(stops)
     }
 
     /// Drop the lines that 3.0 refuses the loader path of a program for: a tini or an added file has its own.
@@ -4571,6 +4591,8 @@ const OTHER_FLOAT: &str = "a library of another ARM float type than tini";
 const LOADER_SLASH: &str = "a loader path that ends in a slash, which 3.0 will refuse,";
 const NOT_TAKEN: &str = "a loader path that the kernel does not take";
 const NO_LOADER: &str = "a loader path that probably leads to no loader";
+const OUTSIDE_ROOT: &str = "a file outside the --sysroot root";
+pub(crate) const NEEDS_FIRST: &str = "an added file that needs another one first";
 // Those that 2.9.5 did not have.
 const SINCE_295: [&str; 3] = [OTHER_ABI, NOT_TAKEN, NO_LOADER];
 

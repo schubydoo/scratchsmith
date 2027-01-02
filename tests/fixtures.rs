@@ -1414,6 +1414,99 @@ fn a_needed_origin_path_opens_in_the_image() {
     assert!(!graph.contains("warning"), "{graph}");
 }
 
+// TASK-1207 (decision-316). If the pack warned that a file does not start, or may not, a smoke run whose
+// program the kernel refused still passes, until 3.0.
+#[test]
+fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_a_start() {
+    let Some((_, loader)) = common::glibc_fixture().filter(|_| cc_available()) else {
+        return skip_required("no C compiler on a glibc host");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    for sub in [
+        "lib",
+        "$PLATFORM",
+        "plain",
+        "named",
+        "token",
+        "other",
+        "relative",
+    ] {
+        std::fs::create_dir(dir.join(sub)).unwrap();
+    }
+    let at = |name: &str| dir.join(name).display().to_string();
+    std::fs::write(at("f.c"), "int f(void){return 0;}").unwrap();
+    std::fs::write(at("uses.c"), "int f(void);int main(void){return f();}").unwrap();
+    std::fs::write(at("main.c"), "int main(void){return 0;}").unwrap();
+    let cc = |args: &[&str]| {
+        let out = Command::new("cc").args(args).current_dir(&dir).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    // The pack reads the library from the directory of its program.
+    for (app, lib) in [("named", "lib/libf.so"), ("token", "$PLATFORM/libf.so")] {
+        cc(&["-shared", "-fPIC", "-o", lib, "f.c"]);
+        let copy = dir.join(app).join(lib);
+        std::fs::create_dir(copy.parent().unwrap()).unwrap();
+        std::fs::copy(dir.join(lib), copy).unwrap();
+    }
+    cc(&["-o", "plain/app", "main.c"]);
+    cc(&["-o", "named/app", "uses.c", "lib/libf.so"]);
+    cc(&["-o", "token/app", "uses.c", "$PLATFORM/libf.so"]);
+    write_program(&dir.join("lib/ld.so"), std::fs::read(loader).unwrap());
+    cc(&[
+        "-o",
+        "relative/app",
+        "main.c",
+        "-Wl,--dynamic-linker=lib/ld.so",
+    ]);
+    let mut other = common::tiny_static_elf();
+    other[18..20].copy_from_slice(&318u16.to_le_bytes());
+    std::fs::write(at("other/app"), other).unwrap();
+    let copies = ["x86_64", "aarch64"]
+        .map(|cpu| format!("{}:/{cpu}/libf.so", at("token/$PLATFORM/libf.so")));
+    let copies = ["--add-file", &copies[0], "--add-file", &copies[1]];
+
+    let mut cases = vec![
+        ("plain", &[][..], None),
+        ("plain", &["--workdir", "/data"], None),
+        (
+            "plain",
+            &["--workdir", "data"],
+            Some("a relative --workdir"),
+        ),
+        (
+            "other",
+            &[],
+            Some("It starts only on a CPU that can run the program"),
+        ),
+        (
+            "relative",
+            &[],
+            Some("is relative, so it was read from the current directory"),
+        ),
+        (
+            "named",
+            &[],
+            Some("a path that the loader opens from the working directory"),
+        ),
+    ];
+    if cfg!(target_arch = "x86_64") {
+        cases.push(("token", &copies, Some("so it will not start there")));
+    }
+    for (app, args, warning) in cases {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.arg("pack").args(args).arg(at(&format!("{app}/app")));
+        let (code, said) = common::pack_refused(pack.current_dir(&dir), &dir);
+        assert_eq!(code, Some(i32::from(warning.is_none())), "{app}: {said}");
+        assert!(warning.is_none_or(|w| said.contains(w)), "{app}: {said}");
+    }
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    pack.args(["pack", "--format", "json", &at("other/app")]);
+    let (_, said) = common::pack_refused(&mut pack, &dir);
+    assert!(said.contains("\"smoke_ok\": true"), "{said}");
+}
+
 // A `PATH` with a container engine, made in `dir`, that starts anything.
 fn path_with_an_engine_that_starts_anything(dir: &Path) -> String {
     let bin = dir.join("bin");

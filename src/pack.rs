@@ -1340,6 +1340,8 @@ struct Finished {
     owners: Option<Owners>,
     /// What `--init` added for a dynamic tini, for the size report.
     init_libs: Vec<SizeEntry>,
+    /// Whether a warning says that tini may not start.
+    init_doubted: bool,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
 }
@@ -1395,7 +1397,8 @@ fn finish_staging(
     // With what tini loads, everything a package can own is in the tree, so this is where the owners
     // are asked for: the files the flags above copied in, on top of the binary and its libraries.
     let mut bundled = owned_files(dest, opts, &extras, &added, bundled);
-    let init_libs = add_init_libs(dest, opts, &added.packed, &extras, &mut bundled, warnings)?;
+    let (init_libs, init_doubted) =
+        add_init_libs(dest, opts, &added.packed, &extras, &mut bundled, warnings)?;
     // Copied, so close them: the SBOM, the scan and the delivery can take minutes.
     drop(added);
     #[cfg(test)]
@@ -1485,6 +1488,7 @@ fn finish_staging(
     Ok(Finished {
         extras,
         init_libs,
+        init_doubted,
         owners: found,
         // The report's field is text, so only it is lossy. The tools got the path itself.
         sbom: sbom.map(|p| p.display().to_string()),
@@ -2014,6 +2018,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     let Finished {
         extras,
         init_libs,
+        init_doubted,
         owners,
         sbom,
         scan,
@@ -2030,14 +2035,14 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         added,
     )?;
     size.add(init_libs);
+    // Each warning from here to `start_doubted` says that a file does not start, or may not.
+    let before = warnings.len();
     if let Some(machine) = tree.machine {
         warnings.extend(image::architecture_warning(binary, machine));
     }
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
-    let relative_loader = loader_warning(interpreter.as_deref(), &dest, workdir);
-    start_doubted |= relative_loader.is_some();
-    warnings.extend(relative_loader);
+    warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));
     let unopened = token_warnings(&token_needs, &dest, workdir);
     for (warning, everywhere) in unopened {
         // The smoke-run's CPU may be one on which the file starts.
@@ -2050,6 +2055,8 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         library_warnings(loads.as_ref(), &dest, workdir, opts, &extras.lost_libs);
     warnings.extend(unfound);
     will_not_start.extend(no_start);
+    start_doubted |=
+        init_doubted || warnings.len() > before || workdir.and_then(workdir_deprecation).is_some();
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
@@ -2150,7 +2157,9 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
-        start_unproven = outcome.start_unproven();
+        // A refused program that gets here had a warning.
+        start_unproven = outcome.start_unproven()
+            || outcome.start_refused(&entrypoint, s.behind_init.as_deref());
     }
     let tag = s.tag.clone();
     let delivered = Delivered::EngineLoad {
@@ -2190,8 +2199,9 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    // TASK-1207 (decision-316): 2.11.0 passed such a run. If the pack warned of the start of a file, the
-    // run still passes, until 3.0.
+    // TASK-1207 (decision-316): 2.11.0 passed such a run. If the pack warned that a file of the image does
+    // not start, or may not, the run still passes, until 3.0. That is any file, also a library that the
+    // loader does not find or open (`Resolution::doubts_a_start`).
     let refused = outcome.start_refused(entrypoint, behind_init);
     let newly_failed = refused && !start_doubted && will_not_start.is_empty();
     if outcome.loader_failed() || outcome.exec_refused(entrypoint) || newly_failed {
@@ -2214,7 +2224,14 @@ fn smoke_verdict(
         );
     }
     let mut warnings = Vec::new();
-    if outcome.runtime_failed() {
+    if refused {
+        warnings.push(format!(
+            "the kernel refused the program, so it did not start. The smoke-run passes only because the \
+             pack already warned of a file that may not start. That is deprecated, and 3.0 will fail the \
+             pack. Its messages:{}",
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    } else if outcome.runtime_failed() {
         warnings.push(format!(
             "the smoke-run exited 125, and {} does not say that the container started, so the \
              program probably did not run. --smoke passing such a run is deprecated, and 3.0 \
@@ -2893,12 +2910,20 @@ mod tests {
         let err = verdict(&run, &[], false).unwrap_err();
         assert!(err.contains("could not start the binary"), "{err}");
         assert!(err.contains(says), "{err}");
-        assert_eq!(verdict(&run, &[], true), Ok(Vec::new()));
+        let refused = |lines: &[String]| {
+            let says_so =
+                lines[0].starts_with("the kernel refused the program, so it did not start.");
+            assert!(says_so && lines[0].contains(says), "{lines:?}");
+        };
+        let lines = verdict(&run, &[], true).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        refused(&lines);
         let gap = "/opt/tool needs GLIBC_2.38, so it will not start".to_string();
         let lines = verdict(&run, std::slice::from_ref(&gap), false).unwrap();
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        refused(&lines);
         assert!(
-            lines[0].contains("This will not start: /opt/tool"),
+            lines[1].contains("This will not start: /opt/tool"),
             "{lines:?}"
         );
         // At the time limit there is no exit code.

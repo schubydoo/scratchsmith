@@ -4838,6 +4838,19 @@ impl TiniRoot {
         }
     }
 
+    // With these bytes in place of its loader path.
+    fn tini_with_loader(&self, raw: &[u8]) {
+        let filler = format!("/{}", "x".repeat(raw.len() - 2));
+        let link = format!("-Wl,--dynamic-linker={filler}");
+        self.tini("cc", &["-Wl,--enable-new-dtags,-rpath,/opt/own", &link]);
+        let tini = self.at("usr/bin/tini");
+        let mut bytes = std::fs::read(&tini).unwrap();
+        let filler = [filler.as_bytes(), b"\0"].concat();
+        let at = bytes.windows(filler.len()).position(|part| part == filler);
+        bytes[at.unwrap()..][..raw.len()].copy_from_slice(raw);
+        std::fs::write(&tini, bytes).unwrap();
+    }
+
     fn pack(&self, prog: &str, args: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .current_dir(&self.base)
@@ -5606,15 +5619,7 @@ fn init_announces_a_tini_with_a_loader_path_that_the_kernel_cannot_use() {
         // It names a loader itself. That is a plain warning.
         ("no-loader", b"/app/dynamic\0".to_vec(), "", true),
     ] {
-        let filler = format!("/{}", "x".repeat(raw.len() - 2));
-        let link = format!("-Wl,--dynamic-linker={filler}");
-        root.tini("cc", &["-Wl,--enable-new-dtags,-rpath,/opt/own", &link]);
-        let tini = root.at("usr/bin/tini");
-        let mut bytes = std::fs::read(&tini).unwrap();
-        let filler = [filler.as_bytes(), b"\0"].concat();
-        let at = bytes.windows(filler.len()).position(|part| part == filler);
-        bytes[at.unwrap()..][..raw.len()].copy_from_slice(&raw);
-        std::fs::write(&tini, bytes).unwrap();
+        root.tini_with_loader(&raw);
 
         let want = format!(
             "warning: --init: /tini {why}. This is deprecated, and 3.0 will refuse the file. Install \
@@ -5643,6 +5648,35 @@ fn init_announces_a_tini_with_a_loader_path_that_the_kernel_cannot_use() {
             assert!(warning.ends_with(says), "{warning}");
         }
     }
+}
+
+// TASK-1207 (decision-316). A warning about tini counts for the smoke run too.
+#[test]
+fn a_refused_program_passes_after_a_warning_about_tini() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let refused = || {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args(["pack", "--init", "--sysroot", &root.at("")]);
+        common::pack_refused(pack.arg(root.at("app/prog")), &root.base)
+    };
+    let loader = root.libs[0].as_bytes();
+    for (raw, warning) in [
+        ([loader, b"\0"].concat(), None),
+        ([loader, b"x"].concat(), Some("/tini has a loader path")),
+        (b"/app/dynamic\0".to_vec(), Some("/tini may not start")),
+    ] {
+        root.tini_with_loader(&raw);
+        let (code, said) = refused();
+        assert_eq!(code, Some(i32::from(warning.is_none())), "{said}");
+        assert!(warning.is_none_or(|w| said.contains(w)), "{said}");
+    }
+    root.tini("cc", &["-Wl,-rpath,/opt/own"]);
+    std::fs::remove_file(root.at("opt/own/libown.so.1")).unwrap();
+    let (code, said) = refused();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("`pack` did not add them"), "{said}");
 }
 
 // TASK-1175. The program brings the library of tini too, and `pack` writes /etc/passwd over it.

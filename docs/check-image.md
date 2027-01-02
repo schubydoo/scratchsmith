@@ -690,7 +690,8 @@ These results fail the pack, because the binary did not start:
   A `weak version` in that message does not stop the program, so it does not count.
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint, or the kernel refused it or the program behind `--init`
-  (`exec format error`)
+  (`exec format error`). If the pack already warned that a file may not start, two of these cases only warn
+  until 3.0, as described below.
 - the engine says that the container never started. If the run exits with code 125, this only warns
   until 3.0, as described below.
 - the run exits with code 126 or 127, which shells use for a command that did not run
@@ -730,7 +731,7 @@ standard error gives the command to run. After a signal, there is no such warnin
 another architecture runs under an emulator, unless the host's CPU runs the program itself, as with
 `386` on amd64. [Pack for another architecture](platforms.md#pack-for-another-architecture) explains it.
 
-Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
+Three smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
 
 - The run exits with code 125, and the engine does not say that the container started. docker and
   podman use that code for most failures of their own. The warning quotes the engine's messages. A
@@ -738,7 +739,12 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
   start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
   name with a `$` token. Since 2.8.0, a warning that a program cannot start because the image's loader
-  does not find a library counts too. The program can start, but that object will not.
+  does not find a library counts too. The program can start, but that object will not, unless the kernel
+  refused the program too.
+- The kernel refused the program in one of the
+  [two cases that fail since 2.12.0](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and the
+  pack already warned that a file of the image does not start, or may not. The warning quotes the refusal, and
+  the text report does not say `smoke-run ok`.
 
 ## Check the hardening of a binary
 
