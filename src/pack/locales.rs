@@ -50,7 +50,8 @@ fn is_c_utf8(name: &str) -> bool {
 
 // The directories that glibc tries for the locale `name`, in its order. It drops the modifier, the
 // territory and the codeset, and it shortens the codeset but never expands it: for `C.UTF-8` it also takes
-// `C.utf8`, but for `C.utf8` not `C.UTF-8`.
+// `C.utf8`, but for `C.utf8` not `C.UTF-8`. Left out: it puts `iso` before a codeset of digits only, whose
+// character map then does not match.
 fn names_read(name: &str) -> Vec<String> {
     let (base, modifier) = name.split_at(name.find('@').unwrap_or(name.len()));
     let (place, codeset) = base.split_at(base.find('.').unwrap_or(base.len()));
@@ -88,7 +89,8 @@ fn loads(name: &str, locales: &[String], charmap: &dyn Fn(&str) -> Option<String
     let Some((_, asked)) = base.split_once('.').filter(|_| !found.contains('.')) else {
         return true;
     };
-    // The image has no list of other names, and glibc itself knows only `UTF8`.
+    // The image has no list of other names. glibc has a few built in, and only `UTF8` counts here, so the
+    // warning stays for a rare one, such as `US-ASCII`.
     let is_utf8 = |name: &str| ["utf-8", "utf8"].contains(&&*name.to_ascii_lowercase());
     charmap(found)
         .is_some_and(|has| has.eq_ignore_ascii_case(asked) || is_utf8(&has) && is_utf8(asked))
