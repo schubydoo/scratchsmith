@@ -111,47 +111,50 @@ impl SmokeOutcome {
     /// so only the runtime's own line counts, and only after a non-zero exit code.
     #[must_use]
     pub fn exec_refused(&self, entrypoint: &str) -> bool {
-        self.code.is_some_and(|code| code != 0) && self.says_exec_refused(entrypoint)
+        self.code.is_some_and(|code| code != 0)
+            && self
+                .stderr
+                .lines()
+                .any(|line| exec_format_line(line.trim_end(), entrypoint))
     }
 
-    /// As `exec_refused`, for a run stopped at the time limit: on a busy host, the engine's CLI can
-    /// still run long after the kernel refused the program. Only if the engine does not say that the
-    /// container started: `start_refused` has the other runs.
+    /// The kernel refused the program, but the run was stopped at the time limit, and the engine does
+    /// not say that the container started: on a busy host, the engine's CLI can still run long after
+    /// the refusal. `start_refused` has the other runs.
     #[must_use]
-    pub fn refused_at_limit(&self, entrypoint: &str) -> bool {
+    pub fn refused_at_limit(&self, entrypoint: &str, behind_init: Option<&str>) -> bool {
+        // Mostly there is no exit code then, and this only words a warning.
+        let tini_code = self.code_at_limit.is_none_or(|code| code == 1);
         self.timed_out
             && self.engine_says_started != Some(Started::Yes)
-            && self.says_exec_refused(entrypoint)
+            && self.says_refused(entrypoint, behind_init.filter(|_| tini_code))
     }
 
-    // The engine says that the container had ended at the time limit, with a non-zero exit code.
-    fn ended_refused(&self, entrypoint: &str) -> bool {
-        self.timed_out
-            && self.engine_says_started == Some(Started::Yes)
-            && self.code_at_limit.is_some_and(|code| code != 0)
-            && self.says_exec_refused(entrypoint)
-    }
-
-    fn says_exec_refused(&self, entrypoint: &str) -> bool {
-        self.stderr
-            .lines()
-            .any(|line| exec_format_line(line.trim_end(), entrypoint))
-    }
-
-    /// As `exec_refused`, for what 2.11.0 missed: a container that had ended at the time limit
-    /// (TASK-1206), and two lines (TASK-1207), crun's for a bare or relative `entrypoint`, and the
-    /// one of the tini of `--init`, which starts `behind_init`. A run
-    /// that has a warning passed with it in 2.x, so it does not count before 3.0.
+    /// The kernel refused the program, by the line of the runtime or by that of the tini of `--init`,
+    /// which starts `behind_init`. 2.11.0 missed some: crun's line for a bare or relative
+    /// `entrypoint` and tini's (TASK-1207), and each one from a container that had ended when the
+    /// run was stopped at the time limit (TASK-1206). A run that has a warning passed with it in
+    /// 2.x, so it does not count before 3.0.
     #[must_use]
     pub fn start_refused(&self, entrypoint: &str, behind_init: Option<&str>) -> bool {
-        let behind_init = behind_init.filter(|_| self.code == Some(1));
-        let missed_line = !self.start_unproven()
-            && self.code.is_some_and(|code| code != 0)
-            && self.stderr.lines().any(|line| {
-                crun_found_line(line, entrypoint)
-                    || behind_init.is_some_and(|program| tini_line(line.trim_end(), program))
-            });
-        missed_line || self.ended_refused(entrypoint)
+        let (code, started) = if self.timed_out {
+            let started = self.engine_says_started == Some(Started::Yes);
+            (self.code_at_limit, started)
+        } else {
+            (self.code, !self.start_unproven())
+        };
+        started
+            && code.is_some_and(|code| code != 0)
+            && self.says_refused(entrypoint, behind_init.filter(|_| code == Some(1)))
+    }
+
+    // Any line that says so, for the program of `start_refused`.
+    fn says_refused(&self, entrypoint: &str, behind_init: Option<&str>) -> bool {
+        self.stderr.lines().any(|line| {
+            exec_format_line(line.trim_end(), entrypoint)
+                || crun_found_line(line, entrypoint)
+                || behind_init.is_some_and(|program| tini_line(line.trim_end(), program))
+        })
     }
 
     /// True when the dynamic loader failed to start the binary — a missing library,
@@ -205,7 +208,8 @@ impl SmokeOutcome {
         })
     }
 
-    /// For a run that passes: it has a warning that the program may not have started or probably crashed.
+    /// For a run that passes: it has a warning that the program did not start, may not
+    /// have started or probably crashed.
     #[must_use]
     pub fn start_unproven(&self) -> bool {
         self.runtime_failed()
@@ -964,7 +968,6 @@ mod tests {
             ("/usr/bin/helper", "app"),
             ("/usr/bin/my-app", "app"),
             ("/usr/sbin/app", "bin/app"),
-            ("app", "app"),
         ] {
             assert!(!refused(Some(1), &crun(path), entrypoint, None), "{path}");
         }
@@ -996,27 +999,38 @@ mod tests {
     #[test]
     fn a_refusal_at_the_time_limit_counts_unless_the_container_runs() {
         // TASK-1206. Docker gives a start time for a refused program too.
-        let line = "exec /app: exec format error\n";
-        for (says, code, unproven, proven) in [
-            (Started::Unclear, None, true, false),
-            (Started::Never, None, true, false),
-            (Started::Yes, Some(255), false, true),
-            (Started::Yes, Some(0), false, false),
-            (Started::Yes, None, false, false),
+        let crun = "exec container process `/usr/bin/app`: Exec format error";
+        let tini = "[FATAL tini (7)] exec app failed: Exec format error";
+        for (line, entrypoint, init) in [
+            ("exec /app: exec format error\n", "/app", None),
+            (crun, "app", None),
+            (tini, "/tini", Some("app")),
         ] {
-            let mut slow = outcome(None, line);
-            slow.engine_says_started = Some(says);
-            slow.code_at_limit = code;
-            assert!(!slow.refused_at_limit("/app"), "no time limit: {says:?}");
-            slow.timed_out = true;
-            assert_eq!(slow.refused_at_limit("/app"), unproven, "{says:?} {code:?}");
-            assert_eq!(
-                slow.start_refused("/app", None),
-                proven,
-                "{says:?} {code:?}"
-            );
-            assert!(!slow.refused_at_limit("/other"), "{says:?} {code:?}");
-            assert!(!slow.start_refused("/other", None), "{says:?} {code:?}");
+            for (says, code, unproven, proven) in [
+                (Started::Unclear, None, true, false),
+                (Started::Never, None, true, false),
+                // Tini exits 1 then.
+                (Started::Unclear, Some(255), init.is_none(), false),
+                (Started::Yes, Some(1), false, true),
+                (Started::Yes, Some(255), false, init.is_none()),
+                (Started::Yes, Some(0), false, false),
+                (Started::Yes, None, false, false),
+            ] {
+                let case = format!("{line} {says:?} {code:?}");
+                let mut slow = outcome(None, line);
+                slow.engine_says_started = Some(says);
+                slow.code_at_limit = code;
+                assert!(!slow.refused_at_limit(entrypoint, init), "in time: {case}");
+                slow.timed_out = true;
+                let found = slow.refused_at_limit(entrypoint, init);
+                assert_eq!(found, unproven, "{case}");
+                let found = slow.start_refused(entrypoint, init);
+                assert_eq!(found, proven, "{case}");
+                // Another program, and a tini that `--init` did not add.
+                let other = init.map_or("/other", |_| entrypoint);
+                assert!(!slow.refused_at_limit(other, None), "{case}");
+                assert!(!slow.start_refused(other, None), "{case}");
+            }
         }
     }
 

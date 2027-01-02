@@ -2290,7 +2290,7 @@ fn smoke_verdict(
         );
     }
     let mut warnings = Vec::new();
-    let refused_at_limit = outcome.refused_at_limit(entrypoint);
+    let refused_at_limit = outcome.refused_at_limit(entrypoint, behind_init);
     if refused || refused_at_limit {
         let why = emulated.map_or_else(|| messages.clone(), no_emulator);
         warnings.push(if refused {
@@ -2970,7 +2970,8 @@ mod tests {
         } else {
             assert!(small.unwrap_err().contains("cannot run a linux/386 image"));
         }
-        // At the time limit, nothing fails, and only a running container gives no warning.
+        // At the time limit, a run with no message of a refusal passes, and only a running container gives no
+        // warning.
         for (says, warning) in [
             (smoke::Started::Yes, None),
             (smoke::Started::Never, Some("at the time limit")),
@@ -3039,7 +3040,7 @@ mod tests {
         assert!(err.contains(says), "{err}");
         let refused = |lines: &[String]| {
             let says_so =
-                lines[0].starts_with("the kernel refused the program, so it did not start.");
+                lines[0].starts_with("the kernel refused the program, so it did not start");
             assert!(says_so && lines[0].contains(says), "{lines:?}");
         };
         let lines = verdict(&run, &[], true).unwrap();
@@ -3053,10 +3054,17 @@ mod tests {
             lines[1].contains("This will not start: /opt/tool"),
             "{lines:?}"
         );
-        // At the time limit there is no exit code.
+        // TASK-1206: at the time limit too, if the container had ended with tini's exit code.
         (run.code, run.timed_out) = (None, true);
         run.engine_says_started = Some(smoke::Started::Yes);
         assert_eq!(verdict(&run, &[], false), Ok(Vec::new()));
+        run.code_at_limit = Some(1);
+        let err = verdict(&run, &[], false).unwrap_err();
+        assert!(err.contains("could not start the binary"), "{err}");
+        refused(&verdict(&run, &[], true).unwrap());
+        // With no clear answer, only a warning.
+        (run.code_at_limit, run.engine_says_started) = (None, Some(smoke::Started::Unclear));
+        refused(&verdict(&run, &[], false).unwrap());
     }
 
     // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.
