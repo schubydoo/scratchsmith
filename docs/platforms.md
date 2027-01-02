@@ -331,6 +331,9 @@ The image is marked with the architecture of the program, on any host:
 | 64-bit s390x | `s390x` |
 | Any other | The architecture of the host, with a warning |
 
+A big-endian aarch64 program also gets the mark `arm64`, and so does a 32-bit one (ILP32). A normal arm64 host
+cannot run either, so `pack` warns (from 2.12).
+
 Up to 2.10.0, a program for any architecture but x86_64 and aarch64 got the mark of the host, without a warning. So a
 `386` program that you packed on an amd64 host now gives an image for `linux/386`, with a new digest. An
 amd64 host still runs it, without an emulator. But `docker run --platform linux/amd64` refuses it: name

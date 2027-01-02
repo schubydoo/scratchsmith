@@ -544,7 +544,7 @@ fn find_tini_in(
     };
     let foreign = from.foreign().and_then(|machine| {
         let theirs = crate::resolver::read_elf_info(&tini).ok()?.machine;
-        (theirs != machine).then(|| {
+        (!tini_starts_beside(theirs, machine)).then(|| {
             format!(
                 "--init: {} is built for {}, and the image is {}, so /tini will not start. Pack \
                  with --sysroot and a root that has tini",
@@ -556,6 +556,13 @@ fn find_tini_in(
     });
     let note = host.into_iter().chain(foreign).reduce(|a, b| a + "; " + &b);
     Ok((tini, note, dynamic))
+}
+
+// Whether `/tini` starts in an image for `program` on a host like this one. An amd64 kernel runs a 386
+// program and an amd64 tini. Only some arm64 CPUs run a 32-bit ARM program, so that pair still warns.
+fn tini_starts_beside(tini: u16, program: u16) -> bool {
+    use goblin::elf::header::{EM_386, EM_X86_64};
+    tini == program || (tini, program) == (EM_X86_64, EM_386)
 }
 
 // Pick a tini to stage: the first static one, else the first one found, with a warning.
