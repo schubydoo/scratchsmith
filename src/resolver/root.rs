@@ -861,8 +861,9 @@ thread_local!(static LINKS: RefCell<Option<Remembered>> = const { RefCell::new(N
 /// While it lives, each walk of links in the root on this thread uses what the ones before it met. It lives
 /// no longer than one search for libraries. The root can change meanwhile, so `Links::is_same` reads each
 /// link again that a walk meets. But a walk that goes on at the remembered end of a link meets none of the
-/// links behind it, so it does not see a change of those while the old end is there. `try_walk_links`, and
-/// so `canonical_in`, still checks with `is_real` that the end is in the root.
+/// links behind it, so it does not see a change of those while the old end is there. For a path
+/// in the root, `try_walk_links` still checks with `is_real` that the end is in the root. A path outside it
+/// gets no such check, and the open in the root confines what it leads to.
 // The marker is as in `HeldRoot`.
 pub(super) struct RememberedLinks(Option<Remembered>, std::marker::PhantomData<*const ()>);
 
@@ -887,7 +888,8 @@ impl Drop for RememberedLinks {
 pub(super) struct Way {
     // Whether a `..` followed a file.
     pub(super) through_file: bool,
-    // Why the kernel does not go on where this walk does: a `/` followed a file, or `Links::refuses`.
+    // Why the kernel does not go on where this walk does: a `/` followed a file, or `Links::refuses` (not
+    // for a host walk in a glibc build).
     refused: Option<Errno>,
     // How many links count as met before the walk.
     links: usize,
@@ -1113,7 +1115,7 @@ impl Walk<'_> {
         self.at = at;
         let why = match self.links.0[at].kind {
             Kind::File if slash_follows(&self.todo) => Some(Errno::NOTDIR),
-            // The `realpath` of glibc passes such a folder, and `canonical_outside` gives what that gives.
+            // The `realpath` of glibc passes a folder that this user has no right to search, and `canonical_outside` gives what that gives.
             Kind::Dir(_) if is_host(root) && cfg!(not(target_env = "musl")) => None,
             Kind::Dir(_) if self.way.refused.is_none() && up_follows(&self.todo) => {
                 self.links.refuses(at, &root.join(&self.done))

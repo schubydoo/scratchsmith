@@ -3106,24 +3106,27 @@ fn remembered_links_change_no_walk() {
             let outside = |i| base.join(format!("out/a/../../root/b/{i}/c/f"));
             paths.extend([38, 44, 39, 40, 41].map(outside));
             set_modes(&|mode| mode);
-            let walk = |path: &PathBuf| {
-                // If files are renamed meanwhile, the kernel can count the links of one open twice. So its
-                // ELOOP can be wrong, also for 40 links or fewer.
-                let is_loop =
-                    |e: &std::io::Error| e.raw_os_error() == Some(Errno::LOOP.raw_os_error());
-                let mut opens = (0..10).map(|_| open_in(&root, path, true));
-                let opened = opens.find(|opened| !opened.as_ref().is_err_and(is_loop));
-                let opened = opened.unwrap_or_else(|| Err(Errno::LOOP.into()));
-                let opened = opened.and_then(|file| file.metadata());
-                let opened = opened.map(|meta| (meta.dev(), meta.ino()));
-                (
-                    canonical_in(&root, path),
-                    goes_through_file(&root, path),
-                    exists_in(&root, path),
-                    opened.map_err(|e| e.raw_os_error()),
-                )
+            let walk = |path: &PathBuf, remembered: bool| {
+                let real = canonical_in(&root, path);
+                let open = || {
+                    let opened = open_in(&root, path, true).and_then(|file| file.metadata());
+                    let opened = opened.map(|meta| (meta.dev(), meta.ino()));
+                    opened.map_err(|e| e.raw_os_error())
+                };
+                // The kernel's ELOOP can be wrong, see `retried`. One from a remembered link must not be.
+                let right = |opened: &Result<_, _>| {
+                    let wrong = real.is_some() && *opened == Err(Some(Errno::LOOP.raw_os_error()));
+                    if wrong && !remembered {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    !wrong || remembered
+                };
+                // The host opens a path outside the root, with no remembered link.
+                let opened = path.starts_with(&root).then(|| retried(open, right));
+                let through_file = goes_through_file(&root, path);
+                (real, through_file, exists_in(&root, path), opened)
             };
-            let fresh: Vec<_> = paths.iter().map(walk).collect();
+            let fresh: Vec<_> = paths.iter().map(|path| walk(path, false)).collect();
             for (path, fresh) in paths.iter().zip(&fresh) {
                 let (real, through_file) = plain_walk(&root, path);
                 assert_eq!(fresh.1, through_file, "{how} {}", path.display());
@@ -3134,13 +3137,14 @@ fn remembered_links_change_no_walk() {
             let _links = remember_links(&root);
             for _ in 0..2 {
                 for (path, fresh) in paths.iter().zip(&fresh) {
-                    assert_eq!(walk(path), *fresh, "{how} {}", path.display());
+                    assert_eq!(walk(path, true), *fresh, "{how} {}", path.display());
                 }
             }
             // So that `tmp` can go.
             set_modes(&|_| 0o755);
             for (real, through_file, _, opened) in fresh {
-                let is = [real.is_some(), real.is_none(), through_file, opened.is_ok()];
+                let opened = opened.is_some_and(|opened| opened.is_ok());
+                let is = [real.is_some(), real.is_none(), through_file, opened];
                 (0..4).for_each(|i| found[i] += usize::from(is[i]));
             }
         }
