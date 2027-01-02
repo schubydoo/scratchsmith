@@ -947,6 +947,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-in-a-folder-of-ldsoconf-the-image-gets-another-file-than-the-roots-loader-takes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library in a folder of ld.so.conf: the image gets another file than the root's loader takes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-library-of-another-architecture-the-program-can-fail-to-start-or-crash" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1670,6 +1681,17 @@
     <span class="md-ellipsis">
       
         A library that only an --include library finds: the program cannot start
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-in-a-folder-of-ldsoconf-the-image-gets-another-file-than-the-roots-loader-takes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library in a folder of ld.so.conf: the image gets another file than the root's loader takes
       
     </span>
   </a>
@@ -2530,6 +2552,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>What the warning says: a short absolute directory in place of <code>$ORIGIN</code>, or a shorter path</td>
 </tr>
 <tr>
+<td><a href="#library-of-ld-so-conf">A library that the loader takes from a folder of <code>ld.so.conf</code></a>, with <code>--sysroot</code>, when Scratchsmith finds another file of that name first, such as in a default directory</td>
+<td>2.12.0</td>
+<td>The image gets the file that the loader takes</td>
+<td><code>--sysroot-image</code>, which follows the loader now, or only one of the two files in the root</td>
+</tr>
+<tr>
 <td><a href="#library-of-another-architecture">A library of another architecture</a> than the program</td>
 <td>2.8.0</td>
 <td>Refused by <code>pack</code> and <code>graph</code></td>
@@ -2866,6 +2894,17 @@ Nor does a failed update of grype's database if grype can go on with the one tha
 <p>A program loads all that it needs before it opens an <code>--include</code> library, so it cannot use the search path
 of that library. <a href="../configure-image/#library-only-an-include-finds">An example</a> is with <code>--include</code>. 3.0
 still packs a program that starts, as when the image's <code>/etc/ld.so.cache</code> leads to the library.</p>
+</details>
+<details id="library-of-ld-so-conf">
+<summary>
+<h3 id="a-library-in-a-folder-of-ldsoconf-the-image-gets-another-file-than-the-roots-loader-takes">A library in a folder of <code>ld.so.conf</code>: the image gets another file than the root's loader takes<a class="headerlink" href="#a-library-in-a-folder-of-ldsoconf-the-image-gets-another-file-than-the-roots-loader-takes" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The loader looks in the folders that <code>/etc/ld.so.conf</code> names, such as <code>/usr/local/lib</code>, before its default
+directories. Up to 2.11, <code>pack</code> did not read that file. If 2.11 found every library, the image stays the same
+in 2.x, so the program in the image can get another file than in the root. That can be one of another
+architecture, of a default directory, or of
+<a href="../architecture/#entries-that-only-scratchsmith-searches">an entry that only Scratchsmith searches</a>. The
+warning names both folders. <a href="../platforms/#the-folders-of-ld-so-conf">The rule</a> is with <code>--sysroot</code>.</p>
 </details>
 <details id="library-of-another-architecture">
 <summary>

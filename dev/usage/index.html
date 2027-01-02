@@ -1959,7 +1959,8 @@ help here. It is for a library that the program opens later. If the missing name
 <ul>
 <li><strong>A package has the library.</strong> Install that package on the host. The library must be in a default
   directory: <code>/lib</code>, <code>/usr/lib</code>, <code>/lib64</code>, <code>/usr/lib64</code>, or the multiarch directory below <code>/lib</code> or
-  <code>/usr/lib</code>, such as <code>/usr/lib/x86_64-linux-gnu</code>. For a glibc program, <code>/usr/local/lib</code> does not count.
+  <code>/usr/lib</code>, such as <code>/usr/lib/x86_64-linux-gnu</code>. For a glibc program, <code>/usr/local/lib</code> does not count,
+  except with <a href="../platforms/#the-folders-of-ld-so-conf">a root that names it</a>.
   For a musl program, the defaults are <code>/lib</code>, <code>/usr/local/lib</code> and <code>/usr/lib</code>.</li>
 <li>
 <p><strong>The program has its own library directory, and a start script sets <code>LD_LIBRARY_PATH</code>.</strong> Write that

@@ -1389,6 +1389,8 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
   copy is found. Only the first 16 such files get a line.</li>
 <li>For a glibc program with <code>--sysroot</code>: a search path entry
   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">through a file</a> that a library is found by.</li>
+<li>For a glibc program with <code>--sysroot</code>, from 2.12: a library that the root's loader takes from
+  <a href="../platforms/#the-folders-of-ld-so-conf">a folder of <code>ld.so.conf</code></a>, while <code>graph</code> takes another file.</li>
 <li>For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
   type, all in one line that names at most 16 of them and what is missing or refused. This comes only if a library
   of the program is missing or refused with the copies that the loader takes. A line of the same kind says that
@@ -1408,11 +1410,13 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 standard error too.</p>
 <p>Some lines are only on standard error, and in no field: the <code>note:</code> lines that are only about a
 missing library, the warning that a relative loader path was read from the current directory, the warning
-about a path that cannot be read, and the warnings about libraries that a file names in a <code>DT_AUDIT</code>,
+about a path that cannot be read, the warnings about a part of a root's <code>ld.so.conf</code> that Scratchsmith
+cannot read or that is past a limit, and the warnings about libraries that a file names in a <code>DT_AUDIT</code>,
 <code>DT_DEPAUDIT</code>, <code>DT_FILTER</code> or <code>DT_AUXILIARY</code> entry.</p>
 <p>Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
 more line says how many are left out. Many lines about one thing hide no line about another. The fields
-<code>warnings</code> and <code>notes</code> still hold all of their own lines.</p>
+<code>warnings</code> and <code>notes</code> still hold all of their own lines, but for those about the folders of a root's
+<code>ld.so.conf</code>. These stop at the same limit, and the last one says how many are left out.</p>
 <p>Each node has these fields:</p>
 <table>
 <thead>
@@ -1452,6 +1456,8 @@ or after the subcommand:</p>
 <code>verbose:</code>. Each line says one of these:</p>
 <ul>
 <li>the loader that the program names, and the default directories that it searches</li>
+<li>for a glibc program with a root: the folders that its <code>ld.so.conf</code> names, if there are any, at most
+  the first 64</li>
 <li>the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes. For a musl program outside the <code>--sysroot</code> root, also the paths under the
   root that the search tries last for its <code>$ORIGIN</code> entries, or those beside the program if the search
@@ -1461,6 +1467,8 @@ or after the subcommand:</p>
 <li>with <code>--sysroot</code>: that a file outside the root is not taken</li>
 <li>that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the <code>--include</code> libraries together with the program</li>
+<li>for a glibc program with <code>--sysroot</code>: that a library is missing, so that the search starts again, and last
+  in the folders of <code>ld.so.conf</code></li>
 <li>for a glibc program: that a library is missing or refused, so that the search starts again with
   <a href="../architecture/#resolve">the copies that an older release took</a></li>
 <li>for a musl program outside the <code>--sysroot</code> root: that a library is missing or refused, so that the search

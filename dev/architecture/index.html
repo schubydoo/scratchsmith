@@ -1372,8 +1372,11 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
   default directories. In a Debian or Ubuntu root, those are the multiarch directories, then <code>lib</code>,
   then <code>lib64</code>. In any other root, <code>lib64</code> comes first and the multiarch directories last. An object
   can hold more than one RPATH list or RUNPATH list. Then the last list counts first, and <a href="#entries-that-only-scratchsmith-searches">the others
-  come after the default directories</a>. The closed sections
-  below have the special cases.</li>
+  come after the default directories</a>. With a root, the folders
+  of its <code>ld.so.conf</code> count too: with <code>--sysroot</code>
+  <a href="../platforms/#the-folders-of-ld-so-conf">last, and only if a library is missing without them</a>, and
+  <a href="../platforms/#a-root-from-a-distro-image">before the default directories with <code>--sysroot-image</code></a>. The
+  closed sections below have the special cases.</li>
 <li><strong>RUNPATH hides RPATH.</strong> An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.</li>
@@ -1443,10 +1446,10 @@ not. The report then names the missing libraries.</p>
 <li>An empty entry in a list means the directory the program starts in. A build cannot know that
   directory, so Scratchsmith does not search it.</li>
 <li>If the split entries miss, a string that holds <code>:</code> is also tried whole as one directory, before
-  the default directories (for an earlier list, after them). The loader finds a <code>DT_NEEDED</code> library
-  (one that an ELF lists as needed) there only through the <code>ld.so.cache</code> of the image. So
-  Scratchsmith takes only a library that <code>ldconfig</code> caches under the needed name, with one exception
-  <a href="#skipped-by-ldconfig">below</a>. An <code>--include</code> file there stages with no such check.</li>
+  the default directories (after them for an earlier list, and with <code>--sysroot-image</code>). The loader finds
+  a <code>DT_NEEDED</code> library (one that an ELF lists as needed) there only through the <code>ld.so.cache</code> of the
+  image. So Scratchsmith takes only a library that <code>ldconfig</code> caches under the needed name, with one
+  exception <a href="#skipped-by-ldconfig">below</a>. An <code>--include</code> file there stages with no such check.</li>
 </ul>
 <p><code>ldconfig</code> looks at each file and link whose name starts with <code>lib</code> or <code>ld-</code> and holds <code>.so</code>, or starts
 with <code>ld.so.</code> or <code>ld64.so.</code>. It skips a name that holds <code>;</code> or ends as a temporary file of prelink, rpm or
@@ -1475,8 +1478,8 @@ taken, as before 2.7.7, and <code>pack</code> warns that the loader does not fin
   <code>ld.so</code> keeps the name literal.</li>
 <li>An entry with <code>$LIB</code>, read again with <a href="#the-value-of-lib">the old value</a>.</li>
 <li>An entry of an earlier list, in an object with more than one RPATH list or RUNPATH list. <code>ld.so</code> uses
-  only the last list. Scratchsmith searches the earlier ones only for a library that nothing else finds, the
-  default directories included.</li>
+  only the last list. Scratchsmith searches the earlier ones only for a library that the last list and the
+  default directories lack.</li>
 <li>Under <code>--sysroot DIR</code>, an entry such as <code>/x/$ORIGIN/lib</code>, read again with the <code>DIR</code> prefix. An
   added program <a href="../configure-image/#add-a-program-with-its-libraries">at the path with the prefix</a> gets only
   this reading, which is that of <code>ld.so</code> there.</li>
@@ -1484,8 +1487,11 @@ taken, as before 2.7.7, and <code>pack</code> warns that the loader does not fin
   Scratchsmith reads it as the folder of that file, only if the program's libraries cannot all be found
   without it.</li>
 <li>An entry that is expanded twice, so that a <code>$LIB</code>, <code>$PLATFORM</code> or <code>$ORIGIN</code> in the name of the object's
-  own directory counts too. <code>ld.so</code> expands an entry once. Scratchsmith searches this reading last.</li>
+  own directory counts too. <code>ld.so</code> expands an entry once. Scratchsmith searches this reading after the
+  default directories.</li>
 </ul>
+<p>With <code>--sysroot-image</code>, all of them come after the default directories. With <code>--sysroot</code>, the
+<a href="../platforms/#the-folders-of-ld-so-conf">folders of <code>ld.so.conf</code></a> come after all of them.</p>
 <p>The image can load a library found only through such an entry from its <code>ld.so.cache</code>, by the
 <a href="#empty-entries-and-a-directory-whose-name-holds-a-colon"><code>ldconfig</code> rules above</a>. <code>pack</code> and <code>graph</code>
 print one note on stderr for the entry. For the one with the <code>..</code>, both print a warning, <code>graph</code> in its

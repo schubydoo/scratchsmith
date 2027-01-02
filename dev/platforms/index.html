@@ -1334,6 +1334,17 @@ is not a directory, the command exits <code>2</code>.</p>
   in the image: <code>--add-file DIR/etc/app.conf:/etc/app.conf</code>.
   <a href="#how-scratchsmith-reads-paths-under-the-root">How scratchsmith reads paths under the root</a> has
   the rule for each kind of path.</li>
+<li><a id="the-folders-of-ld-so-conf"></a><strong>The folders of <code>ld.so.conf</code>.</strong> From 2.12, a glibc program also gets a
+  library from a folder that <code>/etc/ld.so.conf</code> under <code>DIR</code> names, such as <code>/usr/local/lib</code>. Scratchsmith
+  reads the file as <code>ldconfig</code> does, with its <code>include</code> lines, and takes only a library that <code>ldconfig</code>
+  would cache under the needed name. It looks there last, and only if a library is missing without these
+  folders. If 2.11 found every library, the image stays the same. The root's loader looks there before its
+  default directories. If it takes another file, <code>pack</code> and <code>graph</code> warn, because
+  <a href="../deprecations/#library-of-ld-so-conf">3.0 follows the loader</a>. With <code>--sysroot</code>, a dynamic tini of
+  <code>--init</code> gets no library from there. A file or folder that cannot be read, or is past a limit, such as
+  1,000 files, 1,000 folders, or a total length of paths and links, gives a warning, and the pack goes on
+  without it. So does a library there of more than 1 GiB, or one past 4 GiB in all of those that the image
+  does not get. The host's own file is never read.</li>
 <li><strong>A library that the loader misses.</strong> A program can name a library or its directory by a path with
   the <code>DIR</code> prefix, which the image does not have. If the image's loader then finds no copy of the
   library, <code>pack</code> warns and names the <code>--add-file</code> to add. If the loader finds the copy of another
@@ -1555,8 +1566,12 @@ distro's loader, libraries, NSS modules and package database. From 2.12, name it
 </code></pre></div>
 <p>Scratchsmith needs no container engine for that. Each run pulls the image, unpacks it into a private
 directory under <code>$TMPDIR</code> and removes it at the end. The rules of <a href="#pack-against-a-sysroot"><code>--sysroot</code></a>
-hold here too.</p>
+hold here too, but for the order of the search.</p>
 <ul>
+<li><strong>The order of the search.</strong> It is that of the image's loader from the start: the folders of
+  <a href="#the-folders-of-ld-so-conf"><code>ld.so.conf</code></a> come before the default directories, and
+  <a href="../architecture/#entries-that-only-scratchsmith-searches">the entries that only Scratchsmith searches</a>
+  after them.</li>
 <li><strong>The digest.</strong> Without one, the command exits <code>2</code>, because a tag moves. A tag beside it, as in
   <code>debian:bookworm@sha256:&lt;digest&gt;</code>, is not looked up. To get the digest, run
   <code>docker buildx imagetools inspect debian:bookworm</code>.</li>
