@@ -49,8 +49,62 @@ pub(super) struct Loads {
     // file on the host, through a link or as a hard link. A hard link has the real path of the
     // library too, as `--add-binary` must name that one for the place.
     twins: Vec<Vec<(PathBuf, Option<PathBuf>)>>,
+    // See `include_links`.
+    include_links: BTreeSet<IncludeLink>,
     // See `Resolution::start_refused`.
     start_refused: bool,
+}
+
+// On the source, the link `at` leads to the library `lib` by its soname. `staged` is the place of the
+// library. Both are paths in the image.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct IncludeLink {
+    lib: PathBuf,
+    staged: PathBuf,
+    at: PathBuf,
+}
+
+// How a loader knows a file, so a hard link is the same file too.
+fn file_id(real: &Path) -> Option<(u64, u64)> {
+    let meta = real.symlink_metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+// The soname links to each library that only an `--include` names, and not by its soname: beside the
+// library, and beside the path that the user gave. `Search::other_library` covers a name that a file
+// needs or the user gave. If the link of the source leads to another version, ldconfig or the user chose
+// that one, and the image is no different.
+fn include_links(
+    program: &Path,
+    resolution: &resolver::Resolution,
+    root: &Path,
+) -> BTreeSet<IncludeLink> {
+    let soname = |lib: &Path| {
+        let name = resolution.objects.get(lib)?.info.soname.as_deref();
+        name.filter(|name| !name.is_empty() && resolver::is_bare(name))
+    };
+    let searched = resolution.edges.iter().filter(|e| {
+        let name = e.to.as_deref().and_then(soname);
+        e.declared || name == Some(&e.soname)
+    });
+    let searched: HashSet<_> = searched.filter_map(|e| e.to.as_deref()).collect();
+    let is_include = |e: &DepEdge| !e.declared && e.from == program;
+    let given = resolution.opened_paths();
+    let given = given.filter_map(|(e, at, lib)| is_include(e).then_some((at, lib)));
+    let includes = resolution.edges.iter().filter(|e| is_include(e));
+    let beside = includes.filter_map(|e| Some((e.to.clone()?, e.to.as_deref()?)));
+    let paths = given.chain(beside);
+    let links = paths.filter(|(_, lib)| !searched.contains(lib));
+    let links = links.filter_map(|(path, lib)| {
+        let at = path.with_file_name(soname(lib)?);
+        let leads = file_id(&resolver::canonical_in(root, &at)?)?;
+        (at != lib && file_id(lib) == Some(leads)).then(|| IncludeLink {
+            lib: lib.to_path_buf(),
+            staged: resolution.image_path(lib),
+            at: resolution.image_path(&at),
+        })
+    });
+    links.collect()
 }
 
 // See `Loads::whole_dirs`. `lib` is the value of `$LIB`, and `libraries` has the `DST` of each added
@@ -229,7 +283,9 @@ impl Image<'_> {
 }
 
 impl Loads {
-    /// `None` for a musl program of the host with no such twin, as `warnings` then has none.
+    /// `None` for a musl program of the host with no such twin, as `warnings` then has none. Nor does
+    /// its image give a soname link to another file: musl has no `ldconfig`, and each file of the host
+    /// keeps its own path.
     pub(super) fn new(
         program: &StartFile,
         (added, openers): (&[StartFile], Vec<OpenedBy>),
@@ -244,14 +300,9 @@ impl Loads {
             .map(|(add, read)| (read.path.clone(), add.dst.clone()))
             .collect();
         let root = sysroot.root().path();
-        // The loader knows a file by these, so a hard link is the same file too.
-        let id = |real: &Path| {
-            let meta = real.symlink_metadata().ok()?;
-            Some((meta.dev(), meta.ino()))
-        };
         let twins = added.iter().map(|(real, dst)| {
-            let file = id(real);
-            let is_file = |path: &Path| path == real || (file.is_some() && id(path) == file);
+            let file = file_id(real);
+            let is_file = |path: &Path| path == real || (file.is_some() && file_id(path) == file);
             let leads = resolver::canonical_in(root, &stager::under(root, dst));
             let libs = resolution.libs.iter().map(|lib| &lib.path);
             let twins = libs.filter(|lib| is_file(lib));
@@ -318,14 +369,16 @@ impl Loads {
             is_host,
             is_musl,
             twins,
+            include_links: include_links(&program.path, resolution, root),
             start_refused: resolution.start_refused,
         })
     }
 
     /// A warning for each library that the loader does not find in the staged image, with the
     /// `--add-file` that puts it where the loader looks, for each one in whose place it opens another
-    /// library of the image, and for each added one that a program can load twice because its `DST` leads
-    /// to the library on the host, by a link or a hard link. For a musl program of the host, only the last
+    /// library of the image, for each `--include` one whose soname link leads to another file there, and
+    /// for each added one that a program can load twice because its `DST` leads to the library on the
+    /// host, by a link or a hard link. For a musl program of the host, only the last
     /// kind.
     ///
     /// Then those that say that a program cannot start, but for a need that another line tells 3.0
@@ -365,6 +418,9 @@ impl Loads {
         let includes = edges.filter(|(edge, _)| !edge.declared);
         for include in includes.clone() {
             search.include(packed, include, &main, &rpath);
+        }
+        for link in &self.include_links {
+            search.include_link(link);
         }
         let includes = includes.filter_map(|(e, at)| Some((e.to.clone()?, at.clone())));
         // No program finds all that such a library needs, or the image has other copies.
@@ -1025,6 +1081,41 @@ impl<'a> Search<'a> {
         let hit = self.open(tried(), &names, true, main, true);
         let warning = hit.and_then(|hit| self.other_library(edge, staged, &hit, tried(), main));
         self.warn_of_other(warning, main);
+    }
+
+    // Warn if the image has another file at a link to an `--include` library. A library of the root can
+    // have that path, or `ldcache::link_sonames` led it to a newer version, as ldconfig does. Silent if the
+    // user put a file there, or if another warning says that the library is not in the image.
+    fn include_link(&mut self, IncludeLink { lib, staged, at }: &IncludeLink) {
+        let dest = self.image.dest;
+        let Some(at) = self.image.plain(at) else {
+            return;
+        };
+        let (Some(file), Some(own)) = (
+            stager::opened_file(dest, &at),
+            stager::opened_file(dest, staged),
+        ) else {
+            return;
+        };
+        let got = self.staged.get(&file);
+        let is_same = || got.is_some_and(|got| file_id(got) == file_id(lib));
+        if file == own || is_same() || self.staged.get(&own) != Some(lib) || self.is_added(&at) {
+            return;
+        }
+        let got = got.map_or_else(
+            || printable(&Path::new("/").join(file.strip_prefix(dest).unwrap_or(&file))),
+            |got| printable(got),
+        );
+        let name = at.file_name().unwrap_or_default().to_string_lossy();
+        let here = resolver::path_in_image(lib).map_or(" on this machine", |_| "");
+        self.warn(Some(format!(
+            "in the image, {} is {got}, not {}, to which the link of that name leads{here}. A program \
+             that opens `{}` there with dlopen gets the other one. To load the first one, open {}",
+            printable(&at),
+            printable(lib),
+            escape_for_display(&name),
+            printable(staged)
+        )));
     }
 
     // What `other_library` returns, for `process`.

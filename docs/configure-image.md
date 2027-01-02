@@ -416,6 +416,9 @@ scratchsmith pack \
       soname, the name that the library records for itself, or by its file name if it records none.
     - Another name, such as `myplugin.so`: the program finds it only in a directory that the loader
       searches. That is a search path of the program, or a default directory such as `/usr/lib`.
+- The image can give a soname to another file than the host does. In a glibc image, it leads to the newest
+  version in the directory, as after `ldconfig`. With `--sysroot`, a library of the root can have the path
+  of that name. `pack` warns if the soname link of an `--include` library led to that library on the host.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
 

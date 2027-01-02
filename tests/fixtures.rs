@@ -5476,7 +5476,10 @@ fn library_warnings_of(
     let said = [&out.stdout[..], &out.stderr].concat();
     let said = String::from_utf8_lossy(&said);
     assert_eq!(out.status.code(), Some(0), "{said}");
-    let about = |line: &&str| line.contains(" loads ") || line.contains(" needs `");
+    let about = |line: &&str| {
+        let about = [" loads ", " needs `", " with dlopen gets "];
+        about.iter().any(|text| line.contains(text))
+    };
     let warnings = said.lines().filter(about);
     let warnings = warnings.map(|line| line.trim().replace("warning: ", ""));
     std::fs::create_dir_all(rootfs.join("proc")).unwrap();
@@ -5643,6 +5646,129 @@ fn a_program_that_gets_its_own_or_an_added_library_is_not_named() {
          list {d}/far in the RPATH of {d}/bin/copy, or in its RUNPATH if it has one."
     );
     check(&["whole", "copy"], &[], &[10, 10], &[copy]);
+}
+
+// TASK-1220. `ldconfig` leads a soname link to the newest version in its directory. The program opens the
+// name with dlopen, so no other warning tells that it gets another library than on the host.
+#[test]
+#[allow(clippy::too_many_lines)] // One table, and the cases with another warning or none.
+fn a_soname_link_to_another_file_than_the_included_library_is_named() {
+    if !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    versions_of_a_library(
+        &dir,
+        &[
+            ("old/libv.so.1.0", "libv.so.1", '0'),
+            ("old/libv.so.1.2", "libv.so.1", '2'),
+            ("new/libv.so.1.0", "libv.so.1", '0'),
+            ("new/libv.so.1.2", "libv.so.1", '2'),
+            ("same/libv.so.1.0", "libv.so.1", '0'),
+            ("none/libv.so.1.0", "libv.so.1", '0'),
+            ("none/libv.so.1.2", "libv.so.1", '2'),
+            ("far/libv.so.1.0", "libv.so.1", '0'),
+            ("near/libv.so.1.2", "libv.so.1", '2'),
+            ("plug/v.so.1.0", "libv.so.1", '0'),
+        ],
+        &[
+            ("old/libv.so.1", "libv.so.1.0"),
+            ("new/libv.so.1", "libv.so.1.2"),
+            ("same/libv.so.1", "libv.so.1.0"),
+            ("near/libv.so.1", "../far/libv.so.1.0"),
+            ("plug/libv.so.1", "v.so.1.0"),
+        ],
+        &[("user", "old")],
+    );
+    std::fs::hard_link(dir.join("same/libv.so.1.0"), dir.join("same/libv.so.1.2")).unwrap();
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let source = "#include <dlfcn.h>\nint main(void){void*z=dlopen(\"libv.so.1\",RTLD_NOW);\
+                  return z?((int(*)(void))dlsym(z,\"ver\"))():3;}";
+    std::fs::write(p("open.c"), source).unwrap();
+    for at in ["old", "new", "same", "none", "near", "plug"] {
+        let (out, rpath) = (p(&format!("bin/{at}")), format!("-Wl,-rpath,{}", p(at)));
+        cc(&["-o", &out, &p("open.c"), "-ldl", &rpath]);
+    }
+    let named = |link: &str, got: &str, lib: &str| {
+        let [link, got, lib] = [link, got, lib].map(p);
+        format!(
+            "in the image, {link} is {got}, not {lib}, to which the link of that name leads on this \
+             machine. A program that opens `libv.so.1` there with dlopen gets the other one. To load \
+             the first one, open {lib}"
+        )
+    };
+    let old = named("old/libv.so.1", "old/libv.so.1.2", "old/libv.so.1.0");
+    let near = named("near/libv.so.1", "near/libv.so.1.2", "far/libv.so.1.0");
+    // The program, what it returns on the host and in the image, the libraries, and the warning.
+    for (program, host, image, includes, want) in [
+        (
+            "old",
+            10,
+            12,
+            ["old/libv.so.1.0", "old/libv.so.1.2"],
+            Some(&old),
+        ),
+        (
+            "old",
+            10,
+            12,
+            ["old/libv.so.1", "old/libv.so.1.2"],
+            Some(&old),
+        ),
+        (
+            "near",
+            10,
+            12,
+            ["near/libv.so.1", "near/libv.so.1.2"],
+            Some(&near),
+        ),
+        ("old", 10, 10, ["old/libv.so.1.0", "new/libv.so.1.0"], None),
+        // The host gives the name to the newer one too, to the same file, or to none.
+        ("new", 12, 12, ["new/libv.so.1.0", "new/libv.so.1.2"], None),
+        (
+            "same",
+            10,
+            10,
+            ["same/libv.so.1.0", "same/libv.so.1.2"],
+            None,
+        ),
+        (
+            "none",
+            3,
+            12,
+            ["none/libv.so.1.0", "none/libv.so.1.2"],
+            None,
+        ),
+    ] {
+        let on_host = Command::new(p(&format!("bin/{program}"))).status().unwrap();
+        assert_eq!(on_host.code(), Some(host), "{program}");
+        let [a, b] = includes.map(p);
+        let args = ["--include", &a, "--include", &b];
+        let (codes, warnings) = library_warnings_of(&dir, &[program], &args);
+        let want: Vec<_> = want.into_iter().cloned().collect();
+        assert_eq!(warnings, want, "{program} {includes:?}");
+        assert_eq!(codes, [Some(image)], "{program} {includes:?}");
+    }
+    let [a, b] = ["old/libv.so.1.0", "old/libv.so.1.2"].map(p);
+    let both = ["--include", &a, "--include", &b];
+    // The older warning tells it, for a program that needs the library or an `--include` of the name.
+    let older = |program: &str, args: &[&str], code: i32| {
+        let (codes, warnings) = library_warnings_of(&dir, &[program], args);
+        let want = other_library(&dir, program, "old/libv.so.1", "old/libv.so.1.0");
+        assert_eq!(
+            (codes, warnings),
+            (vec![Some(code)], vec![want]),
+            "{program} {args:?}"
+        );
+    };
+    older("user", &both, 12);
+    older("old", &["--include", "libv.so.1", "--include", &b], 12);
+    // The image has no link to a file of such a name, so the user can put another file there.
+    let pair = format!("{}:{}", p("old/libv.so.1.2"), p("plug/libv.so.1"));
+    let args = ["--include", &p("plug/v.so.1.0"), "--add-file", &pair];
+    let (codes, warnings) = library_warnings_of(&dir, &["plug"], &args);
+    assert_eq!((codes, warnings), (vec![Some(12)], vec![]));
 }
 
 // TASK-972. A library that a program opens can also get another library there.
