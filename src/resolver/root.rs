@@ -531,6 +531,13 @@ pub(crate) fn tell_unread(path: &Path, error: &std::io::Error) {
     );
 }
 
+/// Drop the path of `note_unread` if it is `path`: the caller takes that file after all.
+pub(crate) fn forget_unread(path: &Path) {
+    UNREAD.with_borrow_mut(|unread| {
+        unread.take_if(|unread| unread.path == path);
+    });
+}
+
 // The code of an error that does not say that the path is missing (see `tell_unread`).
 fn hiding_errno(error: &std::io::Error) -> Option<rustix::io::Errno> {
     use rustix::io::Errno;

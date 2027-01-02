@@ -5,8 +5,8 @@
 use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{
-    meta_of, note_unread, tell_unread, DepEdge, Pin, Resolution, ResolvedLib, StartFile, Unread,
-    MUSL_DEFAULT_DIRS,
+    forget_unread, meta_of, note_unread, tell_unread, DepEdge, Pin, Resolution, ResolvedLib,
+    StartFile, Unread, MUSL_DEFAULT_DIRS,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -660,6 +660,8 @@ fn pick_tini(
     let Some(path) = dynamic else {
         bail!("no tini binary found")
     };
+    // Else a note says that it cannot be read, so that it is staged.
+    forget_unread(&path);
     let warning = format!(
         "--init: {} is not a static binary, so it starts only if the image holds its loader \
          and libraries; install tini-static for an init that needs nothing from the image",
