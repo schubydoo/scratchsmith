@@ -670,15 +670,20 @@ fn workdir_warnings<'a>(
     })
 }
 
-// As `Loads::warnings`.
+// As `Loads::warnings`. `lost` is `RuntimeResult::lost_libs`.
 fn library_warnings(
     loads: Option<&Loads>,
     dest: &Path,
     workdir: Option<&str>,
     opts: &PackOptions,
+    lost: &HashSet<PathBuf>,
 ) -> (Vec<String>, Vec<String>) {
-    let env = &opts.image.env;
-    let image = Image { dest, workdir, env };
+    let image = Image {
+        dest,
+        workdir,
+        env: &opts.image.env,
+        lost,
+    };
     loads.map_or_else(Default::default, |loads| loads.warnings(&image))
 }
 
@@ -1872,8 +1877,8 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         mut clock,
         ..
     } = build_rootfs(binary, dest, opts, false)?;
-    // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
+        extras,
         init_libs,
         owners,
         sbom,
@@ -1891,7 +1896,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     size.add(init_libs);
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
-    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts).0);
+    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts, &extras.lost_libs).0);
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
@@ -2031,7 +2036,8 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
-    let (unfound, no_start) = library_warnings(loads.as_ref(), &dest, workdir, opts);
+    let (unfound, no_start) =
+        library_warnings(loads.as_ref(), &dest, workdir, opts, &extras.lost_libs);
     warnings.extend(unfound);
     will_not_start.extend(no_start);
 
