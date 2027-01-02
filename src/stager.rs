@@ -2609,8 +2609,8 @@ pub(crate) fn stage_without_program(
     let loader = stage_loader_and_libs(resolution, dest, &mut Starts::default())?;
     let mut warnings = Vec::new();
     if resolution.musl.is_some() {
+        // Not `MuslLate`, which yields to what the image has.
         warnings = configure_loader(dest, resolution)?;
-        warnings.extend(MuslLate::of(resolution).stage(dest));
     } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
         // `resolution` has no loader if the image has it, so that cannot name the machine.
         let foreign = (machine != crate::resolver::host_machine()).then_some(machine);
@@ -3123,7 +3123,8 @@ impl MuslLate {
         }
     }
 
-    pub(crate) fn stage(self, dest: &Path) -> Vec<String> {
+    /// `made` gets what this makes. Returns the warnings.
+    pub(crate) fn stage(self, dest: &Path, made: &mut Made) -> Vec<String> {
         let lacks = |at: &Path, error: &anyhow::Error| {
             let error = format!("{error:#}");
             format!(
@@ -3135,13 +3136,26 @@ impl MuslLate {
         };
         let mut warnings = Vec::new();
         for (at, to) in self.links {
-            if let Err(error) = link_found_path(dest, &at, &to) {
+            if is_staged(dest, &at) || !is_staged(dest, &to) {
+                continue;
+            }
+            let linked = make_way(dest, &at, made).and_then(|link| {
+                if link_found_path(dest, &at, &to)? {
+                    made.note(link);
+                }
+                Ok(())
+            });
+            if let Err(error) = linked {
                 warnings.push(lacks(&at, &error));
             }
         }
         for (file, dirs) in self.lists {
             if !is_staged(dest, &file) {
-                let written = write_musl_path_file(dest, &file, dirs);
+                let written = make_way(dest, &file, made).and_then(|at| {
+                    let warnings = write_musl_path_file(dest, &file, dirs)?;
+                    made.note(at);
+                    Ok(warnings)
+                });
                 warnings.extend(written.unwrap_or_else(|error| vec![lacks(&file, &error)]));
             }
         }

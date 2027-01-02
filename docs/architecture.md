@@ -405,10 +405,10 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    the `--sysroot` root, split on `:` and on newlines. The prefix is that same name (rule 2) less
    its last two parts. Under a `--sysroot` root, the file has
    [a limit of 1 MiB](security-changes.md#sysroot-musl-path-file-past-its-limit). With no such file, it
-   is `/lib:/usr/local/lib:/usr/lib`. When the system path finds a library outside those defaults, or
-   searches the defaults in another order, the image gets its own path file. That file lists the directories
-   with a library and the defaults, in the order of the source. If an added program gives
-   the loader another name, its path file is another one.
+   is `/lib:/usr/local/lib:/usr/lib`. The image gets its own path file if the system path finds a
+   library outside those defaults, or in a default directory that it searches before one that is
+   earlier in that list. The file lists the directories with a library and the defaults, in the order
+   of the source. If an added program gives the loader another name, its path file is another one.
 7. **"Already loaded" goes by file name.** musl never reads `DT_SONAME`. A name matches an
    object found under the same file name, or the same file by device and inode.
 8. **A glibc libc is not loaded.** musl takes a library that defines `__libc_start_main` and

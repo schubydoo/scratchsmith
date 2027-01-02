@@ -2483,8 +2483,33 @@ fn the_musl_loader_refusal_escapes_the_interpreter() {
     assert!(err.contains("which does not have the form"), "{err}");
 }
 
-// TASK-1239. Each message of this file, with an ESC in each name that it shows. `count` is the number of
-// those, so a message that stops showing a name fails too.
+// TASK-1239. The message on a program outside the root, whose first library misses one.
+#[test]
+fn the_warning_on_the_order_outside_the_root_escapes_each_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path()).join("o\x1b");
+    let (root, exe) = outside(base);
+    let first = base.join("host/lib/libone.so");
+    touch(&first);
+    touch(&root.join("usr/lib/libone.so"));
+    let infos = HashMap::from([
+        (exe, bin(&["libone.so"], &[], &["$ORIGIN/lib"])),
+        (first, elf(&["lib\x1b.so"], &[], &[], None)),
+    ]);
+    let warned = resolve_outside(base, infos).arch_warnings;
+    let [line] = &warned[..] else {
+        panic!("{warned:?}");
+    };
+    assert!(!line.chars().any(breaks_a_line), "{line:?}");
+    assert!(
+        line.contains("in the order in which musl's loader searches"),
+        "{line}"
+    );
+    assert_eq!(line.matches("\\u{1b}").count(), 2, "{line}");
+}
+
+// TASK-1239. Each other message of this file, with an ESC in each name that it shows. `count` is the
+// number of those, so a message that stops showing a name fails too.
 #[test]
 fn every_musl_message_escapes_each_name() {
     let tmp = tempfile::tempdir().unwrap();

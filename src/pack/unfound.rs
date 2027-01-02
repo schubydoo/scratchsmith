@@ -351,8 +351,7 @@ impl Loads {
     /// A warning for each library that the loader does not find in the staged image, with the
     /// `--add-file` that puts it where the loader looks, for each one in whose place it opens another
     /// library of the image, and for each added one that a program can load twice because its `DST` leads
-    /// to the library on the host, by a link or a hard link. For a musl program of the host, only the last
-    /// kind.
+    /// to the library on the host, by a link or a hard link. With `only_twins`, only the last kind.
     ///
     /// Then those that say that a program cannot start, but for a need that another line tells 3.0
     /// refuses.

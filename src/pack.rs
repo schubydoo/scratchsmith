@@ -1466,7 +1466,7 @@ fn finish_staging(
     };
     let (extras, said) = stage_requested_files(dest, opts, &mut added, from)?;
     warnings.extend(said);
-    warnings.extend(std::mem::take(&mut added.musl).stage(dest));
+    warnings.extend(std::mem::take(&mut added.musl).stage(dest, &mut stager::Made::default()));
     // Each refusal of the command line comes before this, and syft and grype have not run yet.
     if let Some(why) = &opts.project_error {
         bail!("{why}");

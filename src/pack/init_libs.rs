@@ -135,6 +135,9 @@ fn add(
         let interp = interp.map(|loader| loader.image_path.as_path());
         stager::stage_absent(work.path(), dest, interp, &config, &mut tried.made)?;
     }
+    // Of the whole walk, because the image can have the loader that a link leads to.
+    let late = stager::MuslLate::of(&walk).stage(dest, &mut tried.made);
+    tried.warnings.extend(late);
     check_starts(dest, opts, &tini, &walk, lost)?;
     crate::verbose::line(|| {
         let added = sources(&absent).map(|(_, at)| at.display().to_string());

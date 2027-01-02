@@ -1527,7 +1527,7 @@ fn what_a_musl_image_gets_since_2_12_yields_to_what_is_there() {
     search.source_dirs = vec![(search.path_file.clone(), source)];
     let loader = res.interpreter.as_ref().unwrap().source.clone();
     search.late_links = vec![(PathBuf::from("/opt/libcopy.so"), loader)];
-    let order = |dest: &Path| MuslLate::of(&res).stage(dest);
+    let order = |dest: &Path| MuslLate::of(&res).stage(dest, &mut Made::default());
     let at = "etc/ld-musl-x86_64.path";
 
     let (dest, copy) = (tmp.path().join("new"), "opt/libcopy.so");
@@ -1538,11 +1538,6 @@ fn what_a_musl_image_gets_since_2_12_yields_to_what_is_there() {
     let listed = fs::read_to_string(dest.join(at)).unwrap();
     assert_eq!(listed, "/usr/lib\n/lib\n/usr/local/lib\n");
     assert_eq!(fs::read(dest.join(copy)).unwrap(), b"MUSL");
-
-    // As when only tini brings the file.
-    let (dest, image) = (tmp.path().join("tini"), tmp.path().join("image"));
-    stage_without_program(&res, 62, &dest, &image, None).unwrap();
-    assert_eq!(fs::read_to_string(dest.join(at)).unwrap(), listed);
 
     let dest = tmp.path().join("users");
     make_file(&dest.join("lib/ld-musl-x86_64.so.1"), b"MUSL");
@@ -1572,7 +1567,7 @@ fn what_a_musl_image_gets_since_2_12_yields_to_what_is_there() {
 
 // musl opens a library by the path its search found. A path away from the staged file is
 // linked to it inside the image, the directory made as needed. A path whose file was never
-// staged (a musl libc copy) gets no link.
+// staged gets no link.
 #[test]
 fn a_musl_found_path_links_to_the_staged_file() {
     let tmp = tempfile::tempdir().unwrap();

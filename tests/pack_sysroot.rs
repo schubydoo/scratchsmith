@@ -3170,7 +3170,98 @@ fn a_sysroot_pack_warns_of_a_program_that_gets_the_copy_of_another_one() {
     }
 }
 
-// A root with a musl program at `/app/prog`, for the two tests below.
+// TASK-1172. As above for musl, which has no cache: the directory that the root's path names is not in the
+// image, so the loader searches on and can get the library of another program.
+#[test]
+fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let r = root.display().to_string();
+    let nine = base.join("f.c");
+    std::fs::write(&nine, "int f(void){return 9;}").unwrap();
+    let link = |prog: &str, lib: &str, search: &str| {
+        let search = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        let (prog, lib) = (format!("{r}{prog}"), format!("{r}{lib}"));
+        let (prog, lib) = (Path::new(&prog), Path::new(&lib));
+        link_by(|args| musl_gcc(args), prog, lib, "libf.so", &[&search]);
+        let loader = scratchsmith::resolver::read_elf_info(prog).unwrap();
+        mirror(Path::new(&loader.interpreter.unwrap()), &root);
+    };
+    // The library of `/opt/a/prog` gives 7, and the other one 9.
+    let (a, prefixed) = ("/opt/a/libf.so", format!("{r}/opt/a"));
+    let pair = format!("{prefixed}:/opt/b");
+    for (search, other, other_search, wrong) in [
+        (prefixed.as_str(), "/usr/local/lib/libf.so", "/none", true),
+        (&pair, "/opt/b/libf.so", "/opt/b", true),
+        // The same directories, but only the image has this link, which `pack` made.
+        ("/opt/c:/opt/a", "/opt/c/libf.so", "/none", true),
+        // What the warning says to do, and a path that the image has.
+        ("/opt/a", "/usr/local/lib/libf.so", "/none", false),
+        ("$ORIGIN", "/opt/b/libf.so", "/opt/b", false),
+    ] {
+        let _ = std::fs::remove_dir_all(&root);
+        link("/opt/a/prog", a, search);
+        link("/opt/b/prog", other, other_search);
+        let so = ["-shared", "-fPIC", "-Wl,-soname,libf.so", "-o"].map(Path::new);
+        musl_gcc(&[&so[..], &[Path::new(&format!("{r}{other}")), &nine]].concat());
+        if other == "/opt/c/libf.so" {
+            std::fs::rename(root.join("opt/c/libf.so"), root.join("opt/c/libf.so.1.2")).unwrap();
+            std::fs::create_dir_all(root.join("usr/local/lib")).unwrap();
+            let link = root.join("usr/local/lib/libf.so");
+            std::os::unix::fs::symlink("/opt/c/libf.so.1.2", link).unwrap();
+        }
+        let warning = format!(
+            "in the image, /opt/a/prog loads {other} for `libf.so`, not {a}, which `pack` found for it, \
+             because the directories that musl's loader searches in the image, or the links in them, are \
+             not the same as on this machine. To change that, list /opt/a first in the RPATH of {r}/opt/a/prog, or in its RUNPATH if it has \
+             one."
+        );
+        // The packed program, and the added one.
+        for (packed, added) in [
+            ("/opt/a/prog", "/opt/b/prog"),
+            ("/opt/b/prog", "/opt/a/prog"),
+        ] {
+            let out = base.join("out");
+            let _ = std::fs::remove_dir_all(&out);
+            let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "--packages", "none", "--format", "json"])
+                .args([
+                    "--sysroot",
+                    &r,
+                    "--add-binary",
+                    &format!("{r}{added}:{added}"),
+                ])
+                .args(["-o", out.to_str().unwrap(), &format!("{r}{packed}")])
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(0), "{}", text(&run));
+            let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            let want = if wrong {
+                vec![warning.as_str()]
+            } else {
+                vec![]
+            };
+            assert_eq!(report["warnings"], serde_json::json!(want), "{search}");
+            std::fs::create_dir_all(out.join("proc")).unwrap();
+            for (at, own) in [
+                ("/opt/a/prog", if wrong { 9 } else { 7 }),
+                ("/opt/b/prog", 9),
+            ] {
+                let ran = in_rootfs(&out, Path::new(at)).output().unwrap();
+                assert_eq!(ran.status.code(), Some(own), "{search}: {at}");
+            }
+        }
+    }
+}
+
+// A root with a musl program at `/app/prog`, for the three tests below.
 struct MuslRoot {
     _tmp: tempfile::TempDir,
     base: PathBuf,
@@ -3236,8 +3327,8 @@ impl MuslRoot {
         musl_gcc(&[&args, libs].concat());
     }
 
-    // What the program exits with in the root and in the image. The pack warns only if they differ.
-    fn runs(&self, args: &[String]) -> [Option<i32>; 2] {
+    // The image, and what the report warns of.
+    fn pack(&self, args: &[String]) -> (PathBuf, serde_json::Value) {
         let out = self.base.join("out");
         let _ = std::fs::remove_dir_all(&out);
         let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -3250,12 +3341,18 @@ impl MuslRoot {
         assert_eq!(run.status.code(), Some(0), "{}", text(&run));
         let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
         std::fs::create_dir_all(out.join("proc")).unwrap();
+        (out, report["warnings"].clone())
+    }
+
+    // What the program exits with in the root and in the image. The pack warns only if they differ.
+    fn runs(&self, args: &[String]) -> [Option<i32>; 2] {
+        let (out, warnings) = self.pack(args);
         let ran = [&self.root, &out].map(|root| {
             let ran = in_rootfs(root, Path::new("/app/prog")).output().unwrap();
             ran.status.code()
         });
-        let warnings = report["warnings"].as_array().unwrap();
-        assert_eq!(warnings.is_empty(), ran[0] == ran[1], "{report:#}");
+        let is_quiet = warnings == serde_json::json!([]);
+        assert_eq!(is_quiet, ran[0] == ran[1], "{warnings:#}");
         ran
     }
 }
@@ -3347,94 +3444,61 @@ fn a_musl_program_that_needs_a_copy_of_the_libc_starts() {
     }
 }
 
-// TASK-1172. As above for musl, which has no cache: the directory that the root's path names is not in the
-// image, so the loader searches on and can get the library of another program.
+// TASK-1225. The same for a tini of `--init`, beside a program with no loader and one that brings it.
 #[test]
-fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
-    if !tool_available("musl-gcc") {
-        return skip_required("no musl-gcc");
-    }
-    if !chroot_available() {
-        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let root = base.join("root");
-    let r = root.display().to_string();
-    let nine = base.join("f.c");
-    std::fs::write(&nine, "int f(void){return 9;}").unwrap();
-    let link = |prog: &str, lib: &str, search: &str| {
-        let search = format!("-Wl,--enable-new-dtags,-rpath,{search}");
-        let (prog, lib) = (format!("{r}{prog}"), format!("{r}{lib}"));
-        let (prog, lib) = (Path::new(&prog), Path::new(&lib));
-        link_by(|args| musl_gcc(args), prog, lib, "libf.so", &[&search]);
-        let loader = scratchsmith::resolver::read_elf_info(prog).unwrap();
-        mirror(Path::new(&loader.interpreter.unwrap()), &root);
+fn a_musl_tini_that_needs_a_copy_of_the_libc_starts() {
+    let Some(root) = MuslRoot::new() else {
+        return;
     };
-    // The library of `/opt/a/prog` gives 7, and the other one 9.
-    let (a, prefixed) = ("/opt/a/libf.so", format!("{r}/opt/a"));
-    let pair = format!("{prefixed}:/opt/b");
-    for (search, other, other_search, wrong) in [
-        (prefixed.as_str(), "/usr/local/lib/libf.so", "/none", true),
-        (&pair, "/opt/b/libf.so", "/opt/b", true),
-        // The same directories, but only the image has this link, which `pack` made.
-        ("/opt/c:/opt/a", "/opt/c/libf.so", "/none", true),
-        // What the warning says to do, and a path that the image has.
-        ("/opt/a", "/usr/local/lib/libf.so", "/none", false),
-        ("$ORIGIN", "/opt/b/libf.so", "/opt/b", false),
-    ] {
-        let _ = std::fs::remove_dir_all(&root);
-        link("/opt/a/prog", a, search);
-        link("/opt/b/prog", other, other_search);
-        let so = ["-shared", "-fPIC", "-Wl,-soname,libf.so", "-o"].map(Path::new);
-        musl_gcc(&[&so[..], &[Path::new(&format!("{r}{other}")), &nine]].concat());
-        if other == "/opt/c/libf.so" {
-            std::fs::rename(root.join("opt/c/libf.so"), root.join("opt/c/libf.so.1.2")).unwrap();
-            std::fs::create_dir_all(root.join("usr/local/lib")).unwrap();
-            let link = root.join("usr/local/lib/libf.so");
-            std::os::unix::fs::symlink("/opt/c/libf.so.1.2", link).unwrap();
+    let copy = root.library("/opt/b/libcopy.so", "libcopy.so", "f", 0);
+    let rpath = "-Wl,--enable-new-dtags,-rpath,/opt/b";
+    root.program("int main(void){return 9;}", &[&copy, rpath]);
+    std::fs::create_dir(root.at("usr/bin")).unwrap();
+    std::fs::rename(root.at("app/prog"), root.at("usr/bin/tini")).unwrap();
+    std::fs::copy(root.at(&root.loader), &copy).unwrap();
+    for linked in ["-static", "-dynamic", "-rdynamic"] {
+        root.program("int main(void){return 7;}", &[linked]);
+        if linked == "-rdynamic" {
+            // The loader of the root has another path than PT_INTERP.
+            std::fs::rename(root.at("lib"), root.at("usr/real")).unwrap();
+            std::os::unix::fs::symlink("usr/real", root.at("lib")).unwrap();
         }
-        let warning = format!(
-            "in the image, /opt/a/prog loads {other} for `libf.so`, not {a}, which `pack` found for it, \
-             because the directories that musl's loader searches in the image, or the links in them, are \
-             not the same as on this machine. To change that, list /opt/a first in the RPATH of {r}/opt/a/prog, or in its RUNPATH if it has \
-             one."
-        );
-        // The packed program, and the added one.
-        for (packed, added) in [
-            ("/opt/a/prog", "/opt/b/prog"),
-            ("/opt/b/prog", "/opt/a/prog"),
-        ] {
-            let out = base.join("out");
-            let _ = std::fs::remove_dir_all(&out);
-            let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-                .args(["pack", "-n", "--packages", "none", "--format", "json"])
-                .args([
-                    "--sysroot",
-                    &r,
-                    "--add-binary",
-                    &format!("{r}{added}:{added}"),
-                ])
-                .args(["-o", out.to_str().unwrap(), &format!("{r}{packed}")])
-                .output()
-                .unwrap();
-            assert_eq!(run.status.code(), Some(0), "{}", text(&run));
-            let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
-            let want = if wrong {
-                vec![warning.as_str()]
-            } else {
-                vec![]
-            };
-            assert_eq!(report["warnings"], serde_json::json!(want), "{search}");
-            std::fs::create_dir_all(out.join("proc")).unwrap();
-            for (at, own) in [
-                ("/opt/a/prog", if wrong { 9 } else { 7 }),
-                ("/opt/b/prog", 9),
-            ] {
-                let ran = in_rootfs(&out, Path::new(at)).output().unwrap();
-                assert_eq!(ran.status.code(), Some(own), "{search}: {at}");
-            }
+        for flag in [None, Some("--add-file"), Some("--add-binary")] {
+            let theirs = flag.map(|flag| [flag.to_string(), format!("{copy}:/opt/b/libcopy.so")]);
+            let args = theirs.into_iter().flatten().chain(["--init".into()]);
+            let (out, warnings) = root.pack(&args.collect::<Vec<_>>());
+            let said = warnings.to_string();
+            assert!(
+                !said.contains("tini") && !said.contains("libcopy"),
+                "{said}"
+            );
+            let ran = in_rootfs(&out, Path::new("/tini")).output().unwrap();
+            assert_eq!(ran.status.code(), Some(9), "{linked} {flag:?}");
+            // The file of the user stays.
+            let there = out.join("opt/b/libcopy.so").symlink_metadata().unwrap();
+            assert_eq!(there.is_symlink(), flag.is_none(), "{linked} {flag:?}");
         }
+    }
+
+    // With the path file of the user, tini misses `libf.so`. So the image gets nothing for it.
+    let list = root.loader.replace("/lib/", "/etc/");
+    let list = list.replace(".so.1", ".path");
+    std::fs::write(root.at(&list), "/opt/a").unwrap();
+    let lib = root.library("/opt/a/libf.so", "libf.so", "f", 9);
+    root.library("/opt/b/libcopy.so", "libcopy.so", "g", 0);
+    let main = "int f(void);int main(void){return f();}";
+    root.program(main, &[&copy, &lib, rpath]);
+    std::fs::rename(root.at("app/prog"), root.at("usr/bin/tini")).unwrap();
+    std::fs::copy(root.at(&root.loader), &copy).unwrap();
+    root.program("int main(void){return 7;}", &["-static"]);
+    let theirs = format!("{}:{list}", root.source("list", "/lib"));
+    let (out, warnings) = root.pack(&["--init".into(), "--add-file".into(), theirs]);
+    assert!(
+        warnings.to_string().contains("did not add them"),
+        "{warnings}"
+    );
+    for at in ["opt", "lib"] {
+        assert!(!out.join(at).exists(), "{at}");
     }
 }
 
