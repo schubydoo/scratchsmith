@@ -69,7 +69,7 @@ fn maybe_sbom(
     let program = tree.entrypoint.file_name().unwrap_or_default();
     let program = program.to_string_lossy();
     let subject = source.map_or(Subject::Program(&program), |s| {
-        Subject::Source(&s.report.name, &s.report.version)
+        Subject::Source(&s.report.name, Some(&s.report.version))
     });
     let loss = match goes {
         Goes::To(output) => output.sbom(rootfs, view, req, subject)?,

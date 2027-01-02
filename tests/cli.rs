@@ -4535,8 +4535,6 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     let tools = fake_tools(tmp.path(), &[("syft", syft)]);
     let extra = ["--sbom", "--packages", "none"];
     let (_, said, asked) = pack_with_fakes(tmp.path(), &tools, "out", &extra);
-    let real = std::fs::canonicalize(small_fixture().unwrap()).unwrap();
-    let program = real.file_name().unwrap().to_str().unwrap();
     // The flag would win over the name that a user set for syft.
     assert!(!asked.contains("--source-name"), "{asked}{said}");
     let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
@@ -4552,17 +4550,50 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     let reader = std::thread::spawn(move || std::fs::read_to_string(pipe).unwrap());
     pack_with_fakes(tmp.path(), &tools, "piped", &extra);
     assert_eq!(reader.join().unwrap(), "/usr/bin/id\n");
+}
 
-    // An SBOM of another form that still names the folder is no error.
-    let syft = r#"name=$(basename "$(dirname "${1#dir:}")")
-echo "{\"spdxVersion\":\"x\",\"name\":\"${1#dir:}\",\"documentNamespace\":\"$name\"}" > "${3#*=}""#;
+// The namespace of this stand-in names the private folder, in a form that no syft has today: with `$FLAG`
+// set, only without the flag for the name.
+#[test]
+fn a_rootfs_pack_fails_on_an_sbom_that_names_the_private_folder() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = r#"echo run >> "$ASKED"
+folder=$(basename "$(dirname "${1#dir:}")")
+case "$FLAG $*" in "set "*--source-name*) folder=none;; esac
+echo "{\"spdxVersion\":\"x\",\"documentNamespace\":\"$folder\"}" > "${3#*=}""#;
     let tools = fake_tools(tmp.path(), &[("syft", syft)]);
-    pack_with_fakes(tmp.path(), &tools, "other", &extra);
-    let sbom = std::fs::read_to_string(tmp.path().join("other.sbom.json")).unwrap();
-    assert!(
-        sbom.contains(&format!(r#""name":"{program}","documentNamespace":".tmp"#)),
-        "{sbom}"
-    );
+    for (flag, deliver, code, runs, named) in [
+        // The SBOM of an image was never checked.
+        ("", &["--oci-archive=image.tar"][..], 0, 1, true),
+        ("set", &["--no-build", "-o", "flagged"], 0, 2, false),
+        ("", &["--no-build", "-o", "named"], 1, 2, true),
+    ] {
+        let asked = tmp.path().join("asked");
+        let _ = std::fs::remove_file(&asked);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--sbom", "--sbom-file"])
+            .arg("s.json")
+            .args(deliver)
+            .arg(bin)
+            .current_dir(tmp.path())
+            .env("PATH", &tools)
+            .env("ASKED", &asked)
+            .env("FLAG", flag)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{deliver:?}: {said}");
+        let says = "error: the SBOM names the private directory of this pack";
+        assert_eq!(said.contains(says), code == 1, "{deliver:?}: {said}");
+        let asked = std::fs::read_to_string(&asked).unwrap();
+        assert_eq!(asked.lines().count(), runs, "{deliver:?}");
+        let sbom = std::fs::read_to_string(tmp.path().join("s.json")).unwrap();
+        assert_eq!(sbom.contains(".tmp"), named, "{deliver:?}: {sbom}");
+    }
 }
 
 // As through 2.11.0, an image pack does not need to read the file that syft wrote at a path of the user.
@@ -4658,6 +4689,14 @@ fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
                             .output()
                             .unwrap();
                         let said = String::from_utf8_lossy(&out.stderr);
+                        // With that setting, syft names the files from there, so with the private
+                        // folder. `--no-build` refuses that, as 2.11.0 did.
+                        let from_base = var == "SYFT_SOURCE_BASE_PATH";
+                        if from_base && deliver == "--no-build" && format == "spdx-json" {
+                            assert_eq!(out.status.code(), Some(1), "{case}: {said}");
+                            assert!(said.contains("names the private directory"), "{said}");
+                            continue;
+                        }
                         assert_eq!(out.status.code(), Some(0), "{case}: {said}");
                         let text = std::fs::read_to_string(work.join("s.json")).unwrap();
                         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -4687,8 +4726,7 @@ fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
                             let named = all.iter().filter(|r| r["relatedSpdxElement"] == *id);
                             assert_eq!(named.count(), 1, "{case}");
                         }
-                        // With that setting, syft writes the files of SPDX from there.
-                        if var != "SYFT_SOURCE_BASE_PATH" {
+                        if !from_base {
                             assert!(!text.contains(".tmp"), "{case}: {text}");
                         }
                     }

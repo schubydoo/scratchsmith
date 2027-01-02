@@ -615,13 +615,16 @@ impl<'a> Output<'a> {
         } else {
             req.path.clone()
         };
-        let (loss, sbom) = view::generate_sbom(rootfs, view, req.format, &file, subject, false)?;
-        let sbom = sbom?;
-        // A program packed by path: what `name_program` does not know in the SBOM of another syft stays
-        // there, and that is no error, as in 2.11.0 for an image.
-        if matches!(subject, Subject::Source(..)) {
-            without_private_name(&sbom, rootfs)?;
+        let run = |subject| view::generate_sbom(rootfs, view, req.format, &file, subject, false);
+        let (mut loss, sbom) = run(subject)?;
+        let mut sbom = sbom?;
+        if let (Subject::Program(name), Err(_)) = (subject, without_private_name(&sbom, rootfs)) {
+            // Another syft can write the path in a form that `name_program` does not know. With the flag,
+            // as in 2.11.0, the subject has no path.
+            let (again, named) = run(Subject::Source(name, None))?;
+            (loss, sbom) = (again, named?);
         }
+        without_private_name(&sbom, rootfs)?;
         let Some(image) = image_path else {
             if private {
                 self.pending.replace(Some(Pending {
@@ -651,7 +654,7 @@ impl<'a> Output<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Subject<'a> {
     /// The name and version of the program's source, which syft gets as flags.
-    Source(&'a str, &'a str),
+    Source(&'a str, Option<&'a str>),
     /// The file name of a program packed by path. A flag would win over a name that the user set for
     /// syft, so `name_program` puts it in the SBOM.
     Program(&'a str),
@@ -660,7 +663,7 @@ pub(super) enum Subject<'a> {
 impl<'a> Subject<'a> {
     pub(super) fn flags(self) -> Option<(&'a str, Option<&'a str>)> {
         match self {
-            Self::Source(name, version) => Some((name, Some(version))),
+            Self::Source(name, version) => Some((name, version)),
             Self::Program(_) => None,
         }
     }
