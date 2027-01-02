@@ -1095,7 +1095,7 @@ impl<'a> Search<'a> {
                 printable(dir)
             );
             (printable(&beside), why)
-        } else if is_musl && !moved && leads.is_some() && leads == there {
+        } else if is_musl && !moved && !lost && leads.is_some() && leads == there {
             let why = format!(
                 "because the directories that musl's loader searches in the image, or the links in them, \
                  are not the same as on this machine. To change that, list {} first in the RPATH of \

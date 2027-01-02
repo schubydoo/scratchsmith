@@ -3874,6 +3874,58 @@ fn a_library_that_a_generated_file_replaced_is_not_said_to_be_in_the_image() {
     }
 }
 
+// As above for a musl program, whose loader has no cache.
+#[test]
+fn a_musl_library_that_a_generated_file_replaced_is_not_said_to_be_in_the_image() {
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let r = root.display().to_string();
+    let link = |prog: &str, lib: &str, dirs: &str| {
+        let search = format!("-Wl,--enable-new-dtags,-rpath,{dirs}");
+        let (prog, lib) = (root.join(prog), root.join(lib));
+        link_by(|args| musl_gcc(args), &prog, &lib, "libf.so", &[&search]);
+    };
+    link("opt/second", "opt/m/libf.so", "/opt/m");
+    link("opt/prog", "etc/passwd", &format!("{r}/opt/l:/opt/m"));
+    let loader = scratchsmith::resolver::read_elf_info(&root.join("opt/prog")).unwrap();
+    mirror(Path::new(&loader.interpreter.unwrap()), &root);
+    std::fs::create_dir(root.join("opt/l")).unwrap();
+    std::os::unix::fs::symlink("../../etc/passwd", root.join("opt/l/libf.so")).unwrap();
+    let out = base.join("out");
+    let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--format", "json", "-n", "--packages", "none", "-o"])
+        .args([&out, Path::new("--sysroot"), &root])
+        .args(["--add-binary", &format!("{r}/opt/second:/opt/second")])
+        .arg(root.join("opt/prog"))
+        .output()
+        .unwrap();
+    assert_eq!(packed.status.code(), Some(0), "{}", text(&packed));
+    let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+    let want = [
+        format!(
+            "the image does not have {r}/etc/passwd: the generated /etc/passwd has the same path there, \
+             /etc/passwd, and replaced it. A program that needs the first one gets the other one"
+        ),
+        format!(
+            "in the image, /opt/prog loads /opt/m/libf.so for `libf.so`, not {r}/etc/passwd on this \
+             machine, which `pack` found for it, because another file replaced that one in the image. To \
+             change that, put a copy of that file, named `libf.so`, in another directory, and list that \
+             directory first in the RPATH of {r}/opt/prog, or in its RUNPATH if it has one."
+        ),
+    ];
+    assert_eq!(report["warnings"], serde_json::json!(want));
+    std::fs::create_dir_all(out.join("proc")).unwrap();
+    let ran = in_rootfs(&out, Path::new("/opt/prog")).output().unwrap();
+    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran));
+}
+
 // As above, for what a library needs: one that the program loads at its start, and one that a
 // program can open later (`--include`, `--add-binary`).
 #[test]
