@@ -1906,7 +1906,7 @@ attestation:</p>
   <code>Docker-Content-Digest</code> header of its answer, <code>--sign</code> refuses to sign. Without <code>--sign</code>, a
   different digest does not fail the push. The report gets a warning that names both digests.</li>
 <li>A digest of another algorithm there, such as a <code>sha512:</code> one, counts as not reported.</li>
-<li>If signing fails after the push, the error says that the image was pushed but is not signed.</li>
+<li>If signing fails after the push, the error says that the image was pushed and that this pack did not sign it.</li>
 <li>cosign attests a private copy of the SBOM that <code>pack</code> made, so a later change to the file at the
   SBOM path does not change the attestation. The copy is in a
   <a href="../reference/#temporary-directories">private folder</a> in <code>$TMPDIR</code>, which cosign must be able to read.</li>

@@ -1310,7 +1310,8 @@
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>/opt/app/plugins/liba.so<span class="w"> </span>./app<span class="w">   </span><span class="c1"># add a dlopen'd library, like pack</span>
 </code></pre></div>
 <p>The tree's first line is <code>binary:</code>, the binary's file name and, in parentheses, its real path, for
-example <code>binary: app (/work/app)</code>. The tree shows each library in full the first time. A later
+example <code>binary: app (/work/app)</code>. With <a href="../platforms/#a-root-from-a-distro-image"><code>--sysroot-image</code></a>, a library of
+the image has its path in the image there. The tree shows each library in full the first time. A later
 repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A tree has 64 levels at
 most. A library at the last one that needs others is marked <code>(continued below)</code>, and a line
 <code>continued:</code> with its name and path starts a new tree for what it needs. A dependency that
@@ -1493,8 +1494,8 @@ or after the subcommand:</p>
   with another value</li>
 </ul>
 <p>Standard output and every other line stay as they are without the flag, so <code>--format json</code> still
-prints only JSON. The wording of the <code>verbose:</code> lines is for reading, not parsing, and can change
-in any release.</p>
+prints only JSON. With <code>--sysroot-image</code>, a path in the image is written as <code>IMAGE:/path</code>. The wording of
+the <code>verbose:</code> lines is for reading, not parsing, and can change in any release.</p>
 <h2 id="diff-two-builds">Diff two builds<a class="headerlink" href="#diff-two-builds" title="Permanent link">&para;</a></h2>
 <p>To catch image drift, stage a program before and after you build it again, and compare the rootfs
 directories. Pack the same path both times. The program keeps its path in the image, so two builds with

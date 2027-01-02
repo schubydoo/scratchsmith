@@ -1771,7 +1771,7 @@ report. With exit <code>1</code>, it depends on the command:</p>
 <li>Without <code>--exit-code</code>, <code>diff</code> exits <code>0</code> when the directories differ. With it, <code>diff</code> also exits <code>0</code>
   if only FIFOs, sockets or devices differ, <a href="../deprecations/#diff-special-files">until 3.0</a>.</li>
 <li><code>pack --sign</code> and <code>index --sign</code> can fail after the push. The image or index is then in the registry,
-  and no report is printed. The error says that it is not signed, or which attestation failed, that of
+  and no report is printed. The error says that this run did not sign it, or which attestation failed, that of
   the SBOM or of the <a href="../provenance/">provenance record</a>.</li>
 <li>Each command also exits <code>1</code> if it cannot write its report to standard output. The report is then lost
   or cut off. See <a href="#when-output-cannot-be-written">When output cannot be written</a>.</li>
