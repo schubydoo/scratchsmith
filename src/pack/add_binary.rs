@@ -57,9 +57,10 @@ pub(super) fn add_binary_libs(
     program: &StartFile,
     resolution: &mut resolver::Resolution,
     opts: &PackOptions,
+    sysroot: &Sysroot,
 ) -> Result<AddedLibs> {
     let main = &program.object.info;
-    let (added, sysroot) = (&opts.add_binaries, &opts.sysroot());
+    let added = &opts.add_binaries;
     let root = sysroot.root().path();
     // All are read before the first walk, because a library loads as a program among them opens it.
     let files = read_added(binary, main, added, sysroot)?;
@@ -1806,7 +1807,13 @@ pub(super) mod tests {
         };
         let mut resolution = resolver::Resolution::default();
         let result = swapped_after_locate(root.join("app"), base.join("host"), || {
-            add_binary_libs(Path::new("/app"), &main, &mut resolution, &opts)
+            add_binary_libs(
+                Path::new("/app"),
+                &main,
+                &mut resolution,
+                &opts,
+                &opts.sysroot(),
+            )
         });
         let err = result.unwrap_err();
         assert_not_found(&err);

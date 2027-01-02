@@ -12,6 +12,7 @@
 
 mod elf_info;
 mod glibc;
+mod ld_conf;
 mod musl;
 mod root;
 
@@ -21,6 +22,7 @@ pub use self::elf_info::{
     OTHER_LOADS_MAX,
 };
 pub(crate) use self::elf_info::{passed_over, read_elf, release_after, TwoReadings};
+pub use self::ld_conf::{parse_ld_conf, LdConfLine};
 pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,
@@ -48,6 +50,7 @@ use self::elf_info::{Copied, COPIED_NAMES_MAX, NAME_MAX};
 use self::glibc::{cache_miss, walk_glibc, GlibcObject, LoadedAtStart, Outside, OwnName};
 #[cfg(test)]
 use self::glibc::{find_cached, NotTaken, PASSED_SHOWN};
+use self::ld_conf::{join_levels, level_for_display, Copies, LdConf, Levels};
 use self::musl::{resolve_musl, MuslStart};
 #[cfg(test)]
 use self::root::{both_ways, read_bounded, OPENAT2_ERRNO};
@@ -158,9 +161,14 @@ pub(crate) fn is_host(root: &Path) -> bool {
 /// A pinned root filesystem to resolve against, plus the loader's default search
 /// dirs under it. Pinning the root (rather than trusting the host) is what makes
 /// resolution reproducible; the host environment is never consulted.
+#[derive(Clone)]
 pub struct Sysroot {
     root: Root,
     default_dirs: Vec<PathBuf>,
+    // Read when a glibc walk first asks for it.
+    ld_conf: OnceCell<std::rc::Rc<LdConf>>,
+    // Whether a glibc walk in a `--sysroot` directory looks in its folders (`complete`).
+    in_ld_conf: bool,
 }
 
 impl Sysroot {
@@ -201,7 +209,50 @@ impl Sysroot {
             [&lib64[..], &lib, &multiarch].concat()
         };
         let default_dirs = rel.iter().map(|d| root.path().join(d)).collect();
-        Sysroot { root, default_dirs }
+        Sysroot {
+            root,
+            default_dirs,
+            ld_conf: OnceCell::new(),
+            in_ld_conf: false,
+        }
+    }
+
+    /// What `find` finds in this root. In a `--sysroot` directory, if its walk by glibc's rules misses a
+    /// library, what it finds with the folders of `ld.so.conf` after all others. So until 3.0, they change
+    /// nothing that 2.11.0 packed.
+    pub(crate) fn complete<T>(
+        &self,
+        find: impl Fn(&Self) -> Result<T>,
+        walk: impl Fn(&T) -> &Resolution,
+    ) -> Result<T> {
+        let found = find(self)?;
+        let first = walk(&found);
+        let looks =
+            !first.missing.is_empty() && first.musl.is_none() && self.root.image().is_none();
+        if !looks || self.ld_conf().folders().is_empty() {
+            return Ok(found);
+        }
+        crate::verbose::line(|| {
+            "a library is missing, so search again, and last in the folders of /etc/ld.so.conf"
+                .into()
+        });
+        let again = Self {
+            in_ld_conf: true,
+            ..self.clone()
+        };
+        Ok(find(&again).unwrap_or_else(|e| {
+            // Else the command says only that the library is missing.
+            crate::stderr::once(format_args!(
+                "note: the search for a missing library in the folders of /etc/ld.so.conf failed: {}",
+                crate::display::escape_if_line_breaking(&format!("{e:#}"))
+            ));
+            found
+        }))
+    }
+
+    fn ld_conf(&self) -> &LdConf {
+        self.ld_conf
+            .get_or_init(|| LdConf::read(self.root.path()).into())
     }
 
     /// The loader's default search dirs, as the image names them.
@@ -354,9 +405,11 @@ pub struct Resolution {
     /// that ld.so takes (`Rules::Of293`, `Rules::Of292`). With a `--sysroot` root, also each needed name
     /// that ends in `/` or `/.` after a file. Also a loader path that the kernel cannot, or may not, start
     /// the program through (`note_loader_path`). A library of another byte order or ARM float
-    /// type gets a line as one of another machine does.
+    /// type gets a line as one of another machine does. With a `--sysroot` root, also each library that
+    /// the root's loader takes from a folder of `ld.so.conf`, if the walk takes another file.
     pub arch_warnings: Vec<Line>,
-    /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
+    /// Those of `arch_warnings` that 3.0 makes an error, or, for a folder of `ld.so.conf`, for which it
+    /// takes the file of the loader. Only `graph` reads them, to print them on
     /// standard error too.
     pub deprecated: Vec<Line>,
     /// Whether one of `deprecated` is of `walk_in_order`: 3.0 refuses the pack if the program cannot
@@ -1058,6 +1111,8 @@ pub struct Line {
     // The real path of the library that does not fit the file that the walk starts at. Only the
     // `arch_warnings` of the two walks set it.
     misfit: Option<PathBuf>,
+    // For a line of `Lines` that only says so: how many others it stands for.
+    left_out: usize,
 }
 
 impl Line {
@@ -1066,8 +1121,67 @@ impl Line {
             about,
             text,
             misfit: None,
+            left_out: 0,
         }
     }
+}
+
+// Lines whose number and length come from a root, each once. Up to `PRINTED_MAX`. The others are only
+// counted, so they cost no memory.
+#[derive(Default)]
+struct Lines {
+    kept: Vec<String>,
+    bytes: usize,
+    left_out: usize,
+    seen: Seen,
+}
+
+impl Lines {
+    // Add the line that `key` stands for.
+    fn add(&mut self, key: impl std::hash::Hash, line: impl FnOnce() -> String) {
+        if !self.seen.is_new(key) {
+            return;
+        }
+        if self.bytes >= PRINTED_MAX {
+            self.left_out += 1;
+            return;
+        }
+        let line = line();
+        self.bytes += line.len();
+        self.kept.push(line);
+    }
+
+    // All of them, `what` such as "notes about".
+    fn end(self, about: &'static str, what: &str) -> Vec<Line> {
+        let mut lines: Vec<_> = self
+            .kept
+            .into_iter()
+            .map(|line| Line::new(about, line))
+            .collect();
+        if self.left_out > 0 {
+            lines.push(Line {
+                left_out: self.left_out,
+                ..Line::new(about, left_out(self.left_out, what, about))
+            });
+        }
+        lines
+    }
+}
+
+// The hash of each thing that was met, which takes the same memory for a text of any length.
+#[derive(Default)]
+struct Seen(HashSet<u64>, RandomState);
+
+impl Seen {
+    fn is_new(&mut self, key: impl std::hash::Hash) -> bool {
+        self.0.insert(self.1.hash_one(key))
+    }
+}
+
+fn left_out(more: usize, what: &str, about: &str) -> String {
+    format!(
+        "{more} more {what} {about} are left out, because there are too many or they are too long"
+    )
 }
 
 impl std::ops::Deref for Line {
@@ -1097,7 +1211,7 @@ impl<T: AsRef<str>> PartialEq<T> for Line {
 }
 
 // The most text about one thing that goes to stderr, but for the end of the last line. A crafted tree can
-// make any number of long lines. A normal tree gets nowhere near it.
+// make any number of long lines. A normal tree gets nowhere near it. `Lines` keeps no more for the report.
 const PRINTED_MAX: usize = 256 << 10;
 
 // The bytes shown about each thing, and how many lines are left out.
@@ -1124,12 +1238,7 @@ impl Limits {
 
     fn left_out(self, what: &str) -> impl Iterator<Item = String> + '_ {
         let lines = self.0.into_iter().filter(|(_, (_, more))| *more > 0);
-        lines.map(move |(about, (_, more))| {
-            format!(
-                "{more} more {what} {about} are left out, because there are too many or they are too \
-                 long"
-            )
-        })
+        lines.map(move |(about, (_, more))| left_out(more, what, &about))
     }
 }
 
@@ -1138,7 +1247,9 @@ fn capped<'l>(lines: &'l [Line], what: &str) -> Vec<Cow<'l, str>> {
     let mut limits = Limits::default();
     let mut shown = Vec::new();
     for line in lines {
-        if limits.has_room(line.about) {
+        if line.left_out > 0 {
+            limits.0.entry(line.about.to_owned()).or_default().1 += line.left_out;
+        } else if limits.has_room(line.about) {
             limits.took(line.about, line.len());
             shown.push(Cow::Borrowed(&*line.text));
         }
@@ -1491,7 +1602,16 @@ pub fn resolve_with(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let once = OnceSource::new(source);
-    let mut resolution = walk(binary, sysroot, includes, &once)?;
+    let root = sysroot.root.path();
+    // One read for both searches: a FIFO gives its bytes once.
+    let (path, program) = read_program(binary, root, &once)?;
+    let find = |sysroot: &Sysroot| {
+        let includes = Includes::new(includes, None, root);
+        let info = program.info.clone();
+        walk_from(&path, info, (false, false), sysroot, includes, &once)
+    };
+    let mut resolution = sysroot.complete(find, |found| found)?;
+    resolution.objects.insert(path, program);
     once.keep_objects(&mut resolution);
     Ok(resolution)
 }
@@ -1502,13 +1622,24 @@ pub(crate) fn resolve_start(
     sysroot: &Sysroot,
     includes: &[String],
 ) -> Result<Resolution> {
-    walk_start(start, sysroot, includes, false)
+    resolve_started(start, &started(start), sysroot, includes)
+}
+
+/// [`resolve_start`] with the reads of [`started`], which a second call shares: a FIFO that an `--include`
+/// names gives its bytes once.
+pub(crate) fn resolve_started(
+    start: &StartFile,
+    once: &OnceSource,
+    sysroot: &Sysroot,
+    includes: &[String],
+) -> Result<Resolution> {
+    walk_start(start, once, sysroot, includes, false)
 }
 
 /// [`resolve_start`] for a library, as if a program with no RPATH opens it that has loaded nothing. It
 /// prints no `--verbose` line.
 pub(crate) fn resolve_library_alone(library: &StartFile, sysroot: &Sysroot) -> Result<Resolution> {
-    walk_start(library, sysroot, &[], true)
+    walk_start(library, &started(library), sysroot, &[], true)
 }
 
 /// What a glibc program has loaded at its start, and the RPATH that it hands to each library it
@@ -1586,26 +1717,27 @@ pub(crate) fn needs_host_dir_there(start: &StartFile, sysroot: &Sysroot) -> bool
     // The walk of the libraries does not need the loader, whose read prints a line.
     there.object.info.interpreter = None;
     // A failure of that walk would fail the pack there.
-    walk_start(&there, sysroot, &[], true).map_or(true, |walked| walked.needs_host_dir)
+    walk_start(&there, &started(&there), sysroot, &[], true)
+        .map_or(true, |walked| walked.needs_host_dir)
 }
 
 fn walk_start(
     start: &StartFile,
+    once: &OnceSource,
     sysroot: &Sysroot,
     includes: &[String],
     quiet: bool,
 ) -> Result<Resolution> {
-    let once = started(start);
     let info = start.object.info.clone();
     let how = (start.keeps_host_dir, quiet);
     let includes = Includes::new(includes, Some(start), sysroot.root.path());
-    let resolution = walk_from(&start.path, info, how, sysroot, includes, &once)?;
-    Ok(with_start(resolution, start, &once))
+    let resolution = walk_from(&start.path, info, how, sysroot, includes, once)?;
+    Ok(with_start(resolution, start, once))
 }
 
-// The reads of a walk from `start`, which holds the read of it: an `--include` or a library can name
-// this file too.
-fn started(start: &StartFile) -> OnceSource<'static> {
+/// The reads of a walk from `start`, which holds the read of it: an `--include` or a library can name
+/// this file too.
+pub(crate) fn started(start: &StartFile) -> OnceSource<'static> {
     let once = OnceSource::new(&GoblinSource);
     let read = ObjectRead {
         info: Some(start.object.info.clone()),
@@ -1641,8 +1773,10 @@ fn with_start(mut resolution: Resolution, start: &StartFile, once: &OnceSource) 
 // of another arch it skipped for another copy, of a glibc-hwcaps copy that is not the picked file,
 // and of a whole-string-dir copy ldconfig would not cache, so each pin closes then. Any other pin of a
 // file the walk did not take, such as the libc.so.6 read for `$LIB` when no object loads it,
-// closes when the walk ends.
-struct OnceSource<'a> {
+// closes with this source. That of the program lives through both searches of `Sysroot::complete`,
+// and in `pack` also through the walks of the `--add-binary` files. Until then the pin takes a slot
+// under `MAX_PINS`.
+pub(crate) struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
     // Each read by real path, with whether it was regular-only. Shared, so a hit clones no read.
     reads: std::cell::RefCell<HashMap<PathBuf, (bool, std::rc::Rc<ObjectRead>)>>,
@@ -2828,15 +2962,15 @@ fn load_interpreter(
     Ok(Some((loader, info)))
 }
 
-fn walk(
+// The real path of the program `binary`, and what was read of it.
+fn read_program(
     binary: &Path,
-    sysroot: &Sysroot,
-    includes: &[String],
+    root: &Path,
     source: &dyn LinkInfoSource,
-) -> Result<Resolution> {
-    let root_path = locate(sysroot.root.path(), binary)?;
-    let (root_info, other_loads) = source
-        .read_program_in(sysroot.root.path(), &root_path)
+) -> Result<(PathBuf, Object)> {
+    let root_path = locate(root, binary)?;
+    let (info, other_loads) = source
+        .read_program_in(root, &root_path)
         .map_err(|e| {
             if !e.is::<UnparsableElf>() {
                 return e;
@@ -2846,20 +2980,11 @@ fn walk(
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
     let object = Object {
-        info: root_info.clone(),
+        info,
         versions: SymbolVersions::default(),
         other_loads,
     };
-    let mut resolution = walk_from(
-        &root_path,
-        root_info,
-        (false, false),
-        sysroot,
-        Includes::new(includes, None, sysroot.root.path()),
-        source,
-    )?;
-    resolution.objects.insert(root_path, object);
-    Ok(resolution)
+    Ok((root_path, object))
 }
 
 // The `--include` names for a walk.
@@ -2942,7 +3067,7 @@ fn build_include_hint(name: &str, root: &Path) -> Line {
     Line::new("a relative --include path", hint)
 }
 
-// `walk` from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`,
+// The walk from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`,
 // and a `quiet` walk prints no `--verbose` line.
 fn walk_from(
     root_path: &Path,
@@ -3313,7 +3438,7 @@ fn cpu_copy_hints(soname: &str, object: &GlibcObject, by: Expand, outside: &Outs
 // directory, or its ld.so.cache, if ldconfig caches it under the needed name.
 fn cpu_copy_note(
     soname: &str,
-    found: &Path,
+    Hit { real, found }: &Hit,
     object: &GlibcObject,
     (by, outside): (Expand, &Outside),
     default_dirs: &[PathBuf],
@@ -3322,7 +3447,6 @@ fn cpu_copy_note(
     if !is_bare(soname) || !object.names_cpu() {
         return None;
     }
-    let real = canonical_in(by.root, found)?;
     let searched = |which| {
         let dirs = object.dirs(which).filter(|dir| dir.gap.is_none());
         dirs.map(|dir| (dir.cpu_entry(by), dir.path, dir.list))
@@ -3345,7 +3469,7 @@ fn cpu_copy_note(
             // Only a hit through a `$PLATFORM` entry differs by CPU. Any other hit is the same
             // file on every CPU, and a gap there has its own note.
             let entry = entry?;
-            (canonical_in(by.root, &copy).as_ref() != Some(&real)).then_some((entry, name, copy))
+            (canonical_in(by.root, &copy).as_ref() != Some(real)).then_some((entry, name, copy))
         })
         .collect();
     if copies.is_empty() {
@@ -3388,6 +3512,7 @@ fn cpu_copy_note(
 // copy only: a level copy would tie the image to the build host's CPU (decision-036). So a level
 // copy only earns a note or a hint.
 const GLIBC_HWCAPS: &str = "glibc-hwcaps";
+const HWCAPS_COPY: &str = "a glibc-hwcaps copy";
 
 // What a glibc-hwcaps scan reads with: the binary, to match a copy's arch, and the sysroot root,
 // inside which every link is walked (`canonical_in`), so a link out of it lists no host directory.
@@ -3395,6 +3520,8 @@ struct HwcapsAt<'a> {
     source: &'a dyn LinkInfoSource,
     root_info: &'a ElfInfo,
     root: &'a Path,
+    // What is known of the folders of `ld.so.conf`, if the walk looks there.
+    conf: Option<(&'a LdConf, std::rc::Rc<Copies>)>,
 }
 
 // The level copies of bare `soname` under `dir`, by level name, that fit the binary. Each is the
@@ -3430,58 +3557,92 @@ fn hwcaps_copies(
 
 // The level names of `copies`, for a message: `x86-64-v3` and `x86-64-v4`.
 fn hwcaps_levels(copies: &[(PathBuf, PathBuf)]) -> String {
-    let names: Vec<String> = copies
+    let names = copies
         .iter()
-        .filter_map(|(copy, _)| copy.parent()?.file_name())
-        .map(|name| format!("`{}`", escape_for_display(&name.to_string_lossy())))
-        .collect();
-    match names.split_last() {
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-        None => String::new(),
+        .filter_map(|(copy, _)| copy.parent()?.file_name());
+    join_levels(&names.map(level_for_display).collect::<Vec<_>>())
+}
+
+// The level copies of a name in one directory that are another file than the walk takes.
+enum OtherCopies<'c> {
+    // Those of a folder of `ld.so.conf`, which `LdConf` keeps. Any number of objects can need the name.
+    OfConf(&'c Levels),
+    Read(Vec<(PathBuf, PathBuf)>),
+}
+
+impl OtherCopies<'_> {
+    fn levels(&self, picked: Option<&Path>) -> String {
+        match self {
+            Self::OfConf(levels) => levels.shown(picked),
+            Self::Read(copies) => hwcaps_levels(copies),
+        }
     }
+}
+
+fn other_copies<'c>(
+    dir: &Path,
+    soname: &str,
+    at: &'c HwcapsAt,
+    picked: Option<&Path>,
+) -> Option<OtherCopies<'c>> {
+    if let Some((conf, copies)) = &at.conf {
+        if let Some(place) = conf.place(dir) {
+            let levels = copies.hwcaps.get(&place)?;
+            return levels
+                .has_other(picked)
+                .then_some(OtherCopies::OfConf(levels));
+        }
+    }
+    let mut copies = hwcaps_copies(dir, soname, at, picked);
+    copies.retain(|(_, real)| Some(real.as_path()) != picked);
+    (!copies.is_empty()).then_some(OtherCopies::Read(copies))
 }
 
 // A note when bare `soname` ships from `found` while the host's ld.so, on a CPU that supports a
 // glibc-hwcaps level, loads a level copy instead. That copy sits under the first directory ld.so
-// searches that holds one, up to and including the shipped copy's own directory.
-fn hwcaps_note(
+// searches that holds one, up to and including the shipped copy's own directory. This finds it.
+fn hwcaps_loads<'c>(
     soname: &str,
     Hit { real, found }: &Hit,
     searched: impl Iterator<Item = PathBuf>,
-    at: &HwcapsAt,
-) -> Option<String> {
+    at: &'c HwcapsAt,
+) -> Option<(PathBuf, OtherCopies<'c>)> {
     if !is_bare(soname) {
         return None;
     }
     let shipped_dir = found.parent().unwrap_or(Path::new("/"));
-    let (dir, copies) = searched
+    searched
         .take_while(|dir| dir != shipped_dir)
         .chain(std::iter::once(shipped_dir.to_path_buf()))
         .find_map(|dir| {
-            let copies: Vec<(PathBuf, PathBuf)> = hwcaps_copies(&dir, soname, at, Some(real))
-                .into_iter()
-                .filter(|(_, copy_real)| copy_real != real)
-                .collect();
-            (!copies.is_empty()).then_some((dir, copies))
-        })?;
+            let copies = other_copies(&dir, soname, at, Some(real))?;
+            Some((dir, copies))
+        })
+}
+
+// The note for what `hwcaps_loads` found.
+fn hwcaps_note(
+    soname: &str,
+    Hit { real, found }: &Hit,
+    (dir, copies): &(PathBuf, OtherCopies),
+) -> String {
     let [found, levels] = printable_all([found, &dir.join(GLIBC_HWCAPS)]);
-    Some(format!(
+    format!(
         "`{}` ships from {found}, its baseline build. On a CPU that supports {}, the host's ld.so \
          loads the copy under {levels} instead. Scratchsmith takes the baseline build here, which runs on \
          every CPU of its arch, without the speedup of that copy",
         escape_for_display(soname),
-        hwcaps_levels(&copies),
-    ))
+        copies.levels(Some(real)),
+    )
 }
 
-// One hint for each directory that holds a missing bare `soname` only as glibc-hwcaps copies.
+// One hint for each directory that holds a missing bare `soname` only as glibc-hwcaps copies. Those for a
+// folder of `ld.so.conf` go to `of_conf`.
 fn hwcaps_hints(
     soname: &str,
     searched: impl Iterator<Item = PathBuf>,
-    source: &dyn LinkInfoSource,
-    root_info: &ElfInfo,
-    root: &Path,
+    at: &HwcapsAt,
+    of_conf: &mut Lines,
 ) -> Vec<Line> {
     if !is_bare(soname) {
         return Vec::new();
@@ -3489,24 +3650,23 @@ fn hwcaps_hints(
     let s = escape_for_display(soname);
     let mut hints = Vec::new();
     for dir in searched {
-        let at = HwcapsAt {
-            source,
-            root_info,
-            root,
-        };
-        let copies = hwcaps_copies(&dir, soname, &at, None);
-        if copies.is_empty() {
+        let Some(copies) = other_copies(&dir, soname, at, None) else {
             continue;
+        };
+        let hint = || {
+            let [levels, to] = printable_all([&dir.join(GLIBC_HWCAPS), &dir]);
+            let hint = format!(
+                "`{s}` is in {levels} only as a copy built for {}, which ld.so loads only on a CPU \
+                 that supports it. Scratchsmith stages only a baseline build, so the image runs \
+                 on every CPU of its arch. Put a baseline build of `{s}` in {to}.",
+                copies.levels(None),
+            );
+            advice_on(&dir, hint)
+        };
+        match copies {
+            OtherCopies::OfConf(_) => of_conf.add((soname, &dir), hint),
+            OtherCopies::Read(_) => push_unique(&mut hints, Line::new(HWCAPS_COPY, hint())),
         }
-        let [levels, to] = printable_all([&dir.join(GLIBC_HWCAPS), &dir]);
-        let hint = format!(
-            "`{s}` is in {levels} only as a copy built for {}, which ld.so loads only on a CPU \
-             that supports it. Scratchsmith stages only a baseline build, so the image runs \
-             on every CPU of its arch. Put a baseline build of `{s}` in {to}.",
-            hwcaps_levels(&copies),
-        );
-        let hint = Line::new("a glibc-hwcaps copy", advice_on(&dir, hint));
-        push_unique(&mut hints, hint);
     }
     hints
 }
@@ -4606,8 +4766,9 @@ const OTHER_FLOAT: &str = "a library of another ARM float type than tini";
 const LOADER_SLASH: &str = "a loader path that ends in a slash, which 3.0 will refuse,";
 const NOT_TAKEN: &str = "a loader path that the kernel does not take";
 const NO_LOADER: &str = "a loader path that probably leads to no loader";
+const LD_CONF: &str = "a library that the loader takes from a folder of ld.so.conf";
 // Those that 2.9.5 did not have.
-const SINCE_295: [&str; 3] = [OTHER_ABI, NOT_TAKEN, NO_LOADER];
+const SINCE_295: [&str; 4] = [OTHER_ABI, NOT_TAKEN, NO_LOADER, LD_CONF];
 
 const LINK_LOADER: &str = "Link it with the absolute path of its loader";
 const OTHER_TINI: &str = "Install another tini, or drop --init";

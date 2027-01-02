@@ -24,8 +24,8 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::resolver::{
-    canonical_in, parse_musl_path_file, resolve_musl_library_with, resolve_with, ElfInfo, Libc,
-    LinkInfoSource, Resolution, Sysroot, UnparsableElf,
+    canonical_in, parse_ld_conf, parse_musl_path_file, resolve_musl_library_with, resolve_with,
+    ElfInfo, LdConfLine, Libc, LinkInfoSource, Resolution, Sysroot, UnparsableElf,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -242,7 +242,17 @@ enum More {
     // The program lies beside the root, as `graph --sysroot` takes one, and so do the libraries of the
     // folders in `/app`. One whose bit is set lies in the root instead, at that same path.
     Beside(u32),
+    // The text of the root's `ld.so.conf`, and of a file that it can include: each byte is one of
+    // `CONF_WORDS`, or from 192 on itself.
+    LdConf(Vec<u8>),
 }
+
+#[rustfmt::skip]
+const CONF_WORDS: [&str; 30] = [
+    "\n", "include ", "/opt/sys", "/usr/lib", "/app/libs", "/etc/", "ld.so.conf.d/", "a.conf", "ld.so.conf",
+    "*", "?", "[", "]", "[:", "!", "^", "a", "-", "z", "\\", "/", ".", "..", "#", " ", "\t", "\r", "\0",
+    "hwcap ", "=libc6",
+];
 
 // In the warning on a search of 2.9.4 beside a program outside the root.
 const OLD_ORDER: &str = "directories of a file outside the --sysroot root last";
@@ -486,6 +496,26 @@ fn check_own_name(resolution: &Resolution, own: Option<&OsStr>, arch: &str) {
     }
 }
 
+fn check_ld_conf_parser(bytes: &[u8]) {
+    for line in parse_ld_conf(bytes) {
+        let names = match line {
+            LdConfLine::Folder(folder) => vec![folder],
+            LdConfLine::Include(patterns) => patterns,
+        };
+        for name in names {
+            let ends = |b: &u8| matches!(b, b'\n' | b'#' | 0);
+            assert!(!name.is_empty() && !name.iter().any(ends), "{name:?}");
+        }
+    }
+}
+
+fn write_ld_conf(root: &Path, bytes: &[u8]) {
+    check_ld_conf_parser(bytes);
+    for at in ["etc/ld.so.conf", "etc/ld.so.conf.d/a.conf"] {
+        let _ = write(&root.join(at), bytes);
+    }
+}
+
 // The warnings of the walk, or none if it fails.
 #[allow(clippy::too_many_lines)] // one straight run: build the root, resolve, check
 fn check(scn: Scenario) -> Vec<String> {
@@ -497,7 +527,7 @@ fn check(scn: Scenario) -> Vec<String> {
     let more = || scn.more.iter().take(8);
     let beside = more().find_map(|more| match more {
         More::Beside(stay) => Some(*stay),
-        More::MuslFault(_) => None,
+        _ => None,
     });
     let (root, tree) = match beside {
         Some(_) => (tmp.path().join("root"), tmp.path().join("beside")),
@@ -653,7 +683,6 @@ fn check(scn: Scenario) -> Vec<String> {
         }
     }
 
-    let sysroot = Sysroot::new(root);
     let mut includes: Vec<String> = scn.includes.into_iter().take(8).collect();
     for name in scn.origin_names.iter().take(8) {
         let library = match placed.len() {
@@ -715,6 +744,30 @@ fn check(scn: Scenario) -> Vec<String> {
         }
     }
     let mut source = MapSource { infos, unreadable };
+    let conf = more().find_map(|more| match more {
+        More::LdConf(words) => Some(words),
+        _ => None,
+    });
+    if let Some(words) = conf {
+        check_ld_conf_parser(words);
+        let mut bytes = Vec::new();
+        for byte in words.iter().take(1024) {
+            match byte {
+                192.. => bytes.push(*byte),
+                _ => bytes.extend(CONF_WORDS[usize::from(*byte) % CONF_WORDS.len()].bytes()),
+            }
+        }
+        let before = resolve_with(&exe, &Sysroot::new(root), &includes, &source);
+        write_ld_conf(root, &bytes);
+        let after = resolve_with(&exe, &Sysroot::new(root), &includes, &source);
+        // Until 3.0, the file counts only for a walk that misses a library.
+        if scn.musl || before.as_ref().map_or(true, |walk| walk.missing.is_empty()) {
+            assert_eq!(found(&before), found(&after), "a pick of ld.so.conf");
+        } else {
+            assert!(after.is_ok(), "ld.so.conf fails a walk: {after:?}");
+        }
+    }
+    let sysroot = Sysroot::new(root);
     // The walk of the program, and with `musl` that of an added library.
     let walk = |source: &MapSource| {
         let library = placed.get(usize::from(scn.added) % placed.len().max(1));
@@ -1047,8 +1100,96 @@ fn check_musl_fault() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
 
+// The loader takes the copy of the folder that `ld.so.conf` names.
+fn check_ld_conf() {
+    let lib = |dir| Lib {
+        name: "liba.so".into(),
+        dir,
+        facts: Facts {
+            is_64: true,
+            machine: 62,
+            ..Facts::default()
+        },
+        unreadable: false,
+        non_elf: false,
+        no_facts: false,
+    };
+    let warnings = check(Scenario {
+        root: Facts {
+            needed: vec!["liba.so".into()],
+            is_64: true,
+            machine: 62,
+            ..Facts::default()
+        },
+        libs: vec![lib(LibDir::UsrLib), lib(LibDir::OptSys)],
+        // `include ld.so.conf.d/[a]*`, and `/opt/sys` on the next line.
+        more: vec![More::LdConf(vec![1, 6, 11, 16, 12, 9, 0, 2])],
+        ..Scenario::default()
+    });
+    let [warning] = &warnings[..] else {
+        panic!("not one warning about ld.so.conf: {warnings:?}");
+    };
+    assert!(warning.contains("liba.so from /opt/sys"), "{warning}");
+}
+
+// The program finds both libraries, although `libm.so` is of another CPU, and `libv.so` one that ldconfig
+// caches only by its link, in a folder whose name holds a ':'. The folder of `ld.so.conf` has better ones.
+fn check_ld_conf_keeps_picks() {
+    let lib = |name: &str, dir, machine, soname: Option<&str>| Lib {
+        name: name.into(),
+        dir,
+        facts: Facts {
+            soname: soname.map(String::from),
+            is_64: true,
+            machine,
+            ..Facts::default()
+        },
+        unreadable: false,
+        non_elf: false,
+        no_facts: false,
+    };
+    for included in [false, true] {
+        let (needed, includes) = if included {
+            (vec!["libv.so"], vec!["libm.so".into()])
+        } else {
+            (vec!["libv.so", "libm.so"], vec![])
+        };
+        let warnings = check(Scenario {
+            root: Facts {
+                needed: needed.into_iter().map(String::from).collect(),
+                runpath_lists: vec![vec![Entry::Dir(LibDir::AppColon)]],
+                is_64: true,
+                machine: 62,
+                ..Facts::default()
+            },
+            libs: vec![
+                lib("libv.so.1", LibDir::AppColon, 62, Some("libv.so.1")),
+                lib("libv.so", LibDir::OptSys, 62, None),
+                lib("libm.so", LibDir::OptSys, 62, None),
+                lib("libm.so", LibDir::UsrLib, 183, None),
+            ],
+            links: vec![Link {
+                dir: LibDir::AppColon,
+                name: "libv.so".into(),
+                value: "libv.so.1".into(),
+            }],
+            includes,
+            // `/opt/sys`
+            more: vec![More::LdConf(vec![2])],
+            ..Scenario::default()
+        });
+        for name in ["libv.so", "libm.so"] {
+            let want = format!("{name} from /opt/sys");
+            let told = warnings.iter().any(|warning| warning.contains(&want));
+            assert!(told, "{want}: {warnings:?}");
+        }
+    }
+}
+
 // Random input rarely gets to these warnings, so check that a plain case does.
 fn before_the_first_run() {
+    check_ld_conf();
+    check_ld_conf_keeps_picks();
     check_beside();
     check_musl_fault();
     // `$ORIGIN/libs/`, which only glibc's loader expands, and the library's own path.

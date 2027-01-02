@@ -66,6 +66,10 @@
 "/opt/sys"
 "\x0a"
 "/opt/sys\x0a/lib"
+# What a line of the root's ld.so.conf can hold.
+"include "
+"hwcap "
+"[!"
 # Link values inside the sysroot that `canonical_in` must keep inside it: an absolute target,
 # a climb past the root, and a link back to itself.
 "/"

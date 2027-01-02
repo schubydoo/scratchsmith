@@ -64,6 +64,17 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   in the image: `--add-file DIR/etc/app.conf:/etc/app.conf`.
   [How scratchsmith reads paths under the root](#how-scratchsmith-reads-paths-under-the-root) has
   the rule for each kind of path.
+- <a id="the-folders-of-ld-so-conf"></a>**The folders of `ld.so.conf`.** From 2.12, a glibc program also gets a
+  library from a folder that `/etc/ld.so.conf` under `DIR` names, such as `/usr/local/lib`. Scratchsmith
+  reads the file as `ldconfig` does, with its `include` lines, and takes only a library that `ldconfig`
+  would cache under the needed name. It looks there last, and only if a library is missing without these
+  folders. If 2.11 found every library, the image stays the same. The root's loader looks there before its
+  default directories. If it takes another file, `pack` and `graph` warn, because
+  [3.0 follows the loader](deprecations.md#library-of-ld-so-conf). With `--sysroot`, a dynamic tini of
+  `--init` gets no library from there. A file or folder that cannot be read, or is past a limit, such as
+  1,000 files, 1,000 folders, or a total length of paths and links, gives a warning, and the pack goes on
+  without it. So does a library there of more than 1 GiB, or one past 4 GiB in all of those that the image
+  does not get. The host's own file is never read.
 - **A library that the loader misses.** A program can name a library or its directory by a path with
   the `DIR` prefix, which the image does not have. If the image's loader then finds no copy of the
   library, `pack` warns and names the `--add-file` to add. If the loader finds the copy of another
@@ -274,8 +285,12 @@ scratchsmith graph --sysroot-image docker.io/library/debian@sha256:<digest> ./ap
 
 Scratchsmith needs no container engine for that. Each run pulls the image, unpacks it into a private
 directory under `$TMPDIR` and removes it at the end. The rules of [`--sysroot`](#pack-against-a-sysroot)
-hold here too.
+hold here too, but for the order of the search.
 
+- **The order of the search.** It is that of the image's loader from the start: the folders of
+  [`ld.so.conf`](#the-folders-of-ld-so-conf) come before the default directories, and
+  [the entries that only Scratchsmith searches](architecture.md#entries-that-only-scratchsmith-searches)
+  after them.
 - **The digest.** Without one, the command exits `2`, because a tag moves. A tag beside it, as in
   `debian:bookworm@sha256:<digest>`, is not looked up. To get the digest, run
   `docker buildx imagetools inspect debian:bookworm`.

@@ -14,8 +14,10 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod common;
+use common::differential::{chroot_available, in_rootfs};
 use common::{
-    fake_tools, glibc_fixture, mock_server, musl_gcc, sha256_hex, skip_required, tool_available,
+    cc, cc_available, fake_tools, glibc_fixture, mock_server, musl_gcc, sha256_hex, skip_required,
+    tool_available,
 };
 
 const HOST: &str = if cfg!(target_arch = "x86_64") {
@@ -49,13 +51,15 @@ impl Distro {
             skip_required("no dynamic glibc /usr/bin/id to pack");
             return None;
         };
-        Some(Self::of(bin.to_owned(), &[], change, private))
+        Some(Self::of(bin.to_owned(), &[], &[], change, private))
     }
 
-    // `files` are added to the image: what each holds, and its path there.
+    // `files` are added to the image: what each holds, and its path there. `args` are more options of
+    // the pack that makes the image.
     fn of(
         bin: String,
         files: &[(&str, &str)],
+        args: &[String],
         change: fn(ResponseTemplate) -> ResponseTemplate,
         private: bool,
     ) -> Self {
@@ -72,6 +76,7 @@ impl Distro {
         let mut pack: Vec<std::ffi::OsString> =
             vec!["pack".into(), "--packages=none".into(), bin.clone().into()];
         pack.extend(["--oci-archive".into(), archive.clone().into()]);
+        pack.extend(args.iter().map(Into::into));
         for (n, (text, at)) in files.iter().enumerate() {
             let file = tmp.path().join(format!("added-{n}"));
             std::fs::write(&file, text).unwrap();
@@ -254,7 +259,7 @@ fn a_message_about_the_root_names_the_image() {
         ("no database", "/lib/apk/db/installed"),
         ("\x7fELF", "/bad.so"),
     ];
-    let distro = Distro::of(bin.to_owned(), &files, |answer| answer, false);
+    let distro = Distro::of(bin.to_owned(), &files, &[], |answer| answer, false);
     let image = distro.image(&distro.manifest);
     let out = distro.at("out");
     let image_root = ["--format=json", "--sysroot-image", &image];
@@ -630,7 +635,7 @@ fn a_musl_program_reads_the_image() {
     std::fs::write(&source, "int main(void) { return 0; }\n").unwrap();
     musl_gcc(&[&source, Path::new("-o"), &program]);
     let program = program.to_str().unwrap().to_owned();
-    let distro = Distro::of(program, &[], |answer| answer, false);
+    let distro = Distro::of(program, &[], &[], |answer| answer, false);
     let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
     let args = ["pack", "-n", "--nss=files", "-o", &out, "--sysroot-image"];
     let run = distro.run(&[&args[..], &[&image, &distro.bin]].concat());
@@ -639,4 +644,93 @@ fn a_musl_program_reads_the_image() {
     assert_eq!(distro.requests(), 0);
 
     packs_as_against_its_root(&distro, "musl");
+}
+
+// TASK-1111. Of two copies, the image gets the one that its own loader takes.
+#[test]
+fn a_library_comes_from_the_folder_that_ld_so_conf_names_first() {
+    let Some(base) = Distro::new() else { return };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+    let (local, system, program) = (at("local.so"), at("system.so"), at("prog"));
+    for (lib, value) in [(&local, 7), (&system, 3)] {
+        std::fs::write(at("v.c"), format!("int f(void){{return {value};}}")).unwrap();
+        cc(&[
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname,libv.so.1",
+            "-o",
+            lib,
+            &at("v.c"),
+        ]);
+    }
+    std::fs::write(at("main.c"), "int f(void);int main(void){return f();}").unwrap();
+    cc(&["-o", &program, &at("main.c"), &local]);
+    // The image has an `ld.so.conf` for the folder in which this pack finds the library.
+    std::fs::create_dir_all(base.root.join("usr/local/lib")).unwrap();
+    std::fs::copy(&local, base.root.join("usr/local/lib/libv.so.1")).unwrap();
+    std::fs::write(base.root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    let add = [
+        format!("--sysroot={}", base.root.display()),
+        format!("--add-file={system}:/usr/lib/libv.so.1"),
+    ];
+    let distro = Distro::of(program.clone(), &[], &add, |answer| answer, false);
+    let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
+    let pack = ["pack", "-n", "--format=json", "--packages=none", "-o", &out];
+    for (flag, root, want) in [
+        ("--sysroot-image", &*image, 7),
+        ("--sysroot", distro.root.to_str().unwrap(), 3),
+    ] {
+        let _ = std::fs::remove_dir_all(&out);
+        let run = distro.run(&[&pack[..], &[flag, root, &program]].concat());
+        report(&run);
+        let warns = stderr(&run).contains("3.0 will follow the loader");
+        assert_eq!(warns, want == 3, "{}", stderr(&run));
+        std::fs::create_dir_all(Path::new(&out).join("proc")).unwrap();
+        let ran = in_rootfs(Path::new(&out), Path::new(&program))
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(want), "{flag}: {ran:?}");
+    }
+
+    // `--verbose` says what comes before the default directories, and what after them.
+    cc(&[
+        "-o",
+        &program,
+        &at("main.c"),
+        &local,
+        "-Wl,--enable-new-dtags,-rpath,/opt:rel",
+    ]);
+    std::fs::remove_file(distro.root.join("usr/lib/libv.so.1")).unwrap();
+    let root = distro.root.to_str().unwrap();
+    let searches = |args: &[&str]| {
+        let run = distro.run(&[&["graph", "--verbose"][..], args, &[&program]].concat());
+        report_lines(&run, &format!("verbose: {program} searches "))
+    };
+    let rel = at("rel");
+    let own = format!("{image}:/opt before the dirs of /etc/ld.so.conf and the default dirs");
+    let then = format!("then {rel}, then the whole-string dirs {image}:/opt:rel");
+    assert_eq!(
+        searches(&["--sysroot-image", &image]),
+        [format!("{own}, {then}")]
+    );
+    let own = format!("{root}/opt, {rel}, then the whole-string dirs {root}/opt:rel");
+    // A library is missing in the first search.
+    let first = format!("{own} before the default dirs");
+    let second = format!("{first}, then the dirs of /etc/ld.so.conf");
+    assert_eq!(searches(&["--sysroot", root]), [first, second]);
+}
+
+// What follows `start` in the lines on standard error that begin with it.
+fn report_lines(run: &Output, start: &str) -> Vec<String> {
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(run));
+    let said = stderr(run);
+    let lines = said.lines().filter_map(|line| line.strip_prefix(start));
+    lines.map(str::to_owned).collect()
 }

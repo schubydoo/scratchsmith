@@ -69,8 +69,11 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   default directories. In a Debian or Ubuntu root, those are the multiarch directories, then `lib`,
   then `lib64`. In any other root, `lib64` comes first and the multiarch directories last. An object
   can hold more than one RPATH list or RUNPATH list. Then the last list counts first, and [the others
-  come after the default directories](#entries-that-only-scratchsmith-searches). The closed sections
-  below have the special cases.
+  come after the default directories](#entries-that-only-scratchsmith-searches). With a root, the folders
+  of its `ld.so.conf` count too: with `--sysroot`
+  [last, and only if a library is missing without them](platforms.md#the-folders-of-ld-so-conf), and
+  [before the default directories with `--sysroot-image`](platforms.md#a-root-from-a-distro-image). The
+  closed sections below have the special cases.
 - **RUNPATH hides RPATH.** An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.
@@ -144,10 +147,10 @@ Each RPATH or RUNPATH string is a `:` list, and its entries are searched in orde
 - An empty entry in a list means the directory the program starts in. A build cannot know that
   directory, so Scratchsmith does not search it.
 - If the split entries miss, a string that holds `:` is also tried whole as one directory, before
-  the default directories (for an earlier list, after them). The loader finds a `DT_NEEDED` library
-  (one that an ELF lists as needed) there only through the `ld.so.cache` of the image. So
-  Scratchsmith takes only a library that `ldconfig` caches under the needed name, with one exception
-  [below](#skipped-by-ldconfig). An `--include` file there stages with no such check.
+  the default directories (after them for an earlier list, and with `--sysroot-image`). The loader finds
+  a `DT_NEEDED` library (one that an ELF lists as needed) there only through the `ld.so.cache` of the
+  image. So Scratchsmith takes only a library that `ldconfig` caches under the needed name, with one
+  exception [below](#skipped-by-ldconfig). An `--include` file there stages with no such check.
 
 `ldconfig` looks at each file and link whose name starts with `lib` or `ld-` and holds `.so`, or starts
 with `ld.so.` or `ld64.so.`. It skips a name that holds `;` or ends as a temporary file of prelink, rpm or
@@ -182,8 +185,8 @@ Scratchsmith also searches these entries, though `ld.so` does not:
   `ld.so` keeps the name literal.
 - An entry with `$LIB`, read again with [the old value](#the-value-of-lib).
 - An entry of an earlier list, in an object with more than one RPATH list or RUNPATH list. `ld.so` uses
-  only the last list. Scratchsmith searches the earlier ones only for a library that nothing else finds, the
-  default directories included.
+  only the last list. Scratchsmith searches the earlier ones only for a library that the last list and the
+  default directories lack.
 - Under `--sysroot DIR`, an entry such as `/x/$ORIGIN/lib`, read again with the `DIR` prefix. An
   added program [at the path with the prefix](configure-image.md#add-a-program-with-its-libraries) gets only
   this reading, which is that of `ld.so` there.
@@ -191,7 +194,11 @@ Scratchsmith also searches these entries, though `ld.so` does not:
   Scratchsmith reads it as the folder of that file, only if the program's libraries cannot all be found
   without it.
 - An entry that is expanded twice, so that a `$LIB`, `$PLATFORM` or `$ORIGIN` in the name of the object's
-  own directory counts too. `ld.so` expands an entry once. Scratchsmith searches this reading last.
+  own directory counts too. `ld.so` expands an entry once. Scratchsmith searches this reading after the
+  default directories.
+
+With `--sysroot-image`, all of them come after the default directories. With `--sysroot`, the
+[folders of `ld.so.conf`](platforms.md#the-folders-of-ld-so-conf) come after all of them.
 
 The image can load a library found only through such an entry from its `ld.so.cache`, by the
 [`ldconfig` rules above](#empty-entries-and-a-directory-whose-name-holds-a-colon). `pack` and `graph`

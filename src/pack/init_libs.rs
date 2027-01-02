@@ -12,9 +12,10 @@ use super::{
     token_warnings, workdir_warnings, LibPolicy, Loads, PackOptions,
 };
 use crate::display::{escape_if_line_breaking, printable};
-use crate::resolver::{self, ElfInfo, Resolution, ResolvedLib, StartFile};
+use crate::resolver::{self, ElfInfo, Resolution, ResolvedLib, StartFile, Sysroot};
 use crate::stager::{self, SizeEntry};
 use anyhow::{bail, Context, Result};
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -118,9 +119,13 @@ fn add(
     lost: &HashSet<PathBuf>,
     tried: &mut Tried,
 ) -> Result<(Resolution, Vec<String>, Vec<SizeEntry>)> {
-    let (tini, walk) = resolve_tini(dest, opts, packed)?;
+    let (tini, walk, missed) = resolve_tini(dest, opts, packed)?;
     let (absent, other) = absent_from(dest, &walk, bundled)?;
     tried.has_all = absent.interpreter.is_none() && absent.libs.is_empty();
+    // 2.11.0 added nothing then, and the image stays the same.
+    if let Some(missed) = missed.filter(|_| !tried.has_all) {
+        bail!("{missed} not found");
+    }
     if let Some((name, at)) = other {
         let (name, at) = (printable(Path::new(&name)), printable(&at));
         bail!("the image has another file or folder named {name}, at {at}");
@@ -156,12 +161,13 @@ fn add(
     Ok((absent, names, sizes))
 }
 
-// The staged tini and what it loads. Read from the image, so it is the file that ships.
+// The staged tini and what it loads. Read from the image, so it is the file that ships. Then the
+// libraries that only the folders of ld.so.conf have.
 fn resolve_tini(
     dest: &Path,
     opts: &PackOptions,
     packed: &Packed,
-) -> Result<(StartFile, Resolution)> {
+) -> Result<(StartFile, Resolution, Option<String>)> {
     let sysroot = opts.sysroot();
     let staged = stager::staged_path(dest, Path::new(TINI), false)?;
     let (mut tini, _) = resolver::read_start(Path::new("/"), &staged, Path::new(TINI))?;
@@ -176,9 +182,16 @@ fn resolve_tini(
     if !names_loader || added_binary_fits(Path::new(TINI), &main, info, TINI).is_err() {
         bail!("it is not built for the loader, libc and machine of the packed program");
     }
-    let mut walk = resolver::resolve_start(&tini, &sysroot, &[])?;
-    if !walk.missing.is_empty() {
-        bail!("{} not found", walk.missing_for_display());
+    let missed = OnceCell::new();
+    let find = |sysroot: &Sysroot| {
+        let walk = resolver::resolve_start(&tini, sysroot, &[])?;
+        missed.get_or_init(|| (!walk.missing.is_empty()).then(|| walk.missing_for_display()));
+        Ok(walk)
+    };
+    let mut walk = sysroot.complete(find, |walk| walk)?;
+    let missed = missed.into_inner().flatten();
+    if let Some(missed) = missed.as_ref().filter(|_| !walk.missing.is_empty()) {
+        bail!("{missed} not found");
     }
     if walk.drop_loader_faults() {
         bail!("the kernel cannot open its loader path");
@@ -197,7 +210,7 @@ fn resolve_tini(
         }
         walk.print_arch_warnings();
     }
-    Ok((tini, walk))
+    Ok((tini, walk, missed))
 }
 
 // The part of `walk` that the image lacks. Then the name and the path of something else in the image with
@@ -387,7 +400,7 @@ mod tests {
             assert!(stager::opens_file(&dest, &lib), "{origin}");
             // It still tells of a library that the loader does not find.
             tried.made.undo().unwrap();
-            let (tini, walk) = resolve_tini(&dest, &opts, &packed).unwrap();
+            let (tini, walk, _) = resolve_tini(&dest, &opts, &packed).unwrap();
             let why = check_starts(&dest, &opts, &tini, &walk, &lost).unwrap_err();
             let why = why.to_string();
             assert!(why.contains("libown.so.1"), "{why}");

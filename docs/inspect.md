@@ -66,6 +66,8 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
   copy is found. Only the first 16 such files get a line.
 - For a glibc program with `--sysroot`: a search path entry
   [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by.
+- For a glibc program with `--sysroot`, from 2.12: a library that the root's loader takes from
+  [a folder of `ld.so.conf`](platforms.md#the-folders-of-ld-so-conf), while `graph` takes another file.
 - For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
   type, all in one line that names at most 16 of them and what is missing or refused. This comes only if a library
   of the program is missing or refused with the copies that the loader takes. A line of the same kind says that
@@ -86,12 +88,14 @@ standard error too.
 
 Some lines are only on standard error, and in no field: the `note:` lines that are only about a
 missing library, the warning that a relative loader path was read from the current directory, the warning
-about a path that cannot be read, and the warnings about libraries that a file names in a `DT_AUDIT`,
+about a path that cannot be read, the warnings about a part of a root's `ld.so.conf` that Scratchsmith
+cannot read or that is past a limit, and the warnings about libraries that a file names in a `DT_AUDIT`,
 `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
 
 Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
 more line says how many are left out. Many lines about one thing hide no line about another. The fields
-`warnings` and `notes` still hold all of their own lines.
+`warnings` and `notes` still hold all of their own lines, but for those about the folders of a root's
+`ld.so.conf`. These stop at the same limit, and the last one says how many are left out.
 
 Each node has these fields:
 
@@ -120,6 +124,8 @@ The command then prints one line on standard error for each decision, each start
 `verbose: `. Each line says one of these:
 
 - the loader that the program names, and the default directories that it searches
+- for a glibc program with a root: the folders that its `ld.so.conf` names, if there are any, at most
+  the first 64
 - the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes. For a musl program outside the `--sysroot` root, also the paths under the
   root that the search tries last for its `$ORIGIN` entries, or those beside the program if the search
@@ -129,6 +135,8 @@ The command then prints one line on standard error for each decision, each start
 - with `--sysroot`: that a file outside the root is not taken
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the `--include` libraries together with the program
+- for a glibc program with `--sysroot`: that a library is missing, so that the search starts again, and last
+  in the folders of `ld.so.conf`
 - for a glibc program: that a library is missing or refused, so that the search starts again with
   [the copies that an older release took](architecture.md#resolve)
 - for a musl program outside the `--sysroot` root: that a library is missing or refused, so that the search

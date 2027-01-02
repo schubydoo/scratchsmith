@@ -17,9 +17,9 @@ mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     big_endian, cc, cc_available, dso_bytes, fake_rpm, fake_tools, fake_tools_dir, glibc_fixture,
-    landlock_available, musl_gcc, refuse_system_call, skip_optional, skip_required, small_fixture,
-    small_program, static_cc_available, strip_available, tool_available, with_small_tmpdir,
-    FAKE_SYFT,
+    landlock_available, musl_gcc, refuse_system_call, settles, skip_optional, skip_required,
+    small_fixture, small_program, static_cc_available, strip_available, tool_available,
+    with_small_tmpdir, FAKE_SYFT,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -4951,6 +4951,356 @@ fn the_images_loader_takes_the_copy_for_its_cpu_from_the_cache_of_a_sysroot_pack
     }
 }
 
+// TASK-1111. The pack of 2.11.0 failed without the copy in the system folder, and took it with one.
+#[test]
+fn a_sysroot_pack_takes_a_library_from_a_folder_of_ld_so_conf() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let system = libc_dir(&mirror_libraries(Path::new(bin), &root));
+    let prog = root.join("opt/prog");
+    link_with(
+        &prog,
+        &root.join("usr/local/lib/libv.so.1"),
+        "libv.so.1",
+        "-Wl,--as-needed",
+    );
+    std::fs::create_dir_all(root.join("etc/ld.so.conf.d")).unwrap();
+    std::fs::write(root.join("etc/ld.so.conf"), "include ld.so.conf.d/*.conf\n").unwrap();
+    std::fs::write(root.join("etc/ld.so.conf.d/a.conf"), "/usr/local/lib\n").unwrap();
+    let run = |command: &str, more: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args([command, "--format=json", "--sysroot"])
+            .args([&root, &prog])
+            .args(more)
+            .output()
+            .unwrap()
+    };
+    let rootfs = base.join("rootfs");
+    let pack = |want: i32| {
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let out = run(
+            "pack",
+            &["-n", "--packages=none", "-o", rootfs.to_str().unwrap()],
+        );
+        assert!(out.status.success(), "{}", text(&out));
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let ran = in_rootfs(&rootfs, Path::new("/opt/prog")).output().unwrap();
+        assert_eq!(ran.status.code(), Some(want), "{ran:?}");
+        out
+    };
+    let told = |out: &std::process::Output| {
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let reported = report["warnings"].as_array().unwrap().iter();
+        let reported = reported.filter_map(|line| line.as_str().map(str::to_owned));
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let said = said
+            .lines()
+            .filter_map(|line| line.strip_prefix("warning: "));
+        let [reported, said] = [reported.collect(), said.map(str::to_owned).collect()];
+        let about = |lines: Vec<String>| {
+            let lines = lines.into_iter().filter(|line| line.contains("ld.so.conf"));
+            lines.collect::<Vec<_>>()
+        };
+        [about(reported), about(said)]
+    };
+    assert_eq!(told(&pack(7)), [vec![], Vec::<String>::new()]);
+    let decoy = system.strip_prefix("/").unwrap().join("libv.so.1");
+    build(
+        &root.join(decoy),
+        "libv.so.1",
+        "int f(void){return 3;}",
+        &[],
+    );
+    let want = format!(
+        "the loader of the root takes libv.so.1 from /usr/local/lib (named in /etc/ld.so.conf), and \
+         the image gets the one in {}. 3.0 will follow the loader",
+        system.display()
+    );
+    assert_eq!(told(&pack(3)), [vec![], vec![want.clone()]]);
+    let graph = run("graph", &[]);
+    assert!(graph.status.success(), "{}", text(&graph));
+    assert_eq!(told(&graph), [vec![want.clone()], vec![want]]);
+}
+
+// A library that needs `needed`, for this machine, or for another one with `other`.
+fn small_library(other: bool, needed: &[&str], runpath: &str) -> Vec<u8> {
+    let (mut names, mut dynamic) = (vec![0], Vec::new());
+    let runpath = (!runpath.is_empty()).then_some((29, runpath));
+    for (tag, name) in needed.iter().map(|name| (1, *name)).chain(runpath) {
+        dynamic.push((tag, names.len() as u64));
+        names.extend(name.bytes().chain([0]));
+    }
+    let machine = host_machine();
+    let machine = if !other {
+        machine
+    } else if machine == 62 {
+        183
+    } else {
+        62
+    };
+    dso_bytes(machine, dynamic, names)
+}
+
+// A program in a root whose ld.so.conf names /usr/local/lib.
+struct ConfCase {
+    needed: &'static [&'static str],
+    // Each library, by its path in the root.
+    files: Vec<(&'static str, Vec<u8>)>,
+    added: Option<&'static str>,
+    ships: &'static [&'static str],
+    // The names that the loader of the root takes from there, and the image does not.
+    warns: &'static [&'static str],
+}
+
+const CONF_M1: &str = "usr/local/lib/libm1.so";
+
+fn conf_cases_with_an_added_library() -> Vec<ConfCase> {
+    let good = |needed: &[&str], runpath: &str| small_library(false, needed, runpath);
+    let other = |needed: &[&str], runpath: &str| small_library(true, needed, runpath);
+    // Only the library of the other machine leads the added one to this `libq.so`.
+    let needs_q = |more: Option<&'static str>, warns| {
+        let mut files = vec![
+            ("usr/lib/libm1.so", other(&["libq.so"], "/opt/priv")),
+            ("opt/priv/libq.so", good(&[], "")),
+            (CONF_M1, good(&[], "")),
+            ("opt/plug/libz.so", good(&["libq.so"], "")),
+        ];
+        files.extend(more.map(|at| (at, good(&[], ""))));
+        ConfCase {
+            needed: &["libm1.so"],
+            files,
+            added: Some("opt/plug/libz.so"),
+            ships: &["usr/lib/libm1.so", "opt/priv/libq.so"],
+            warns,
+        }
+    };
+    let needs_w = ConfCase {
+        needed: &["libm1.so"],
+        files: vec![
+            ("usr/lib/libm1.so", other(&[], "")),
+            (CONF_M1, good(&["libw.so"], "")),
+            ("usr/local/lib/libw.so", good(&[], "")),
+            ("opt/other/libw.so", good(&[], "")),
+            ("opt/plug/libplug.so", good(&["libw.so"], "/opt/other")),
+        ],
+        added: Some("opt/plug/libplug.so"),
+        ships: &["usr/lib/libm1.so", "opt/other/libw.so"],
+        warns: &["libm1.so"],
+    };
+    vec![
+        needs_q(None, &["libm1.so"]),
+        needs_q(Some("usr/lib/libq.so"), &["libm1.so"]),
+        needs_q(Some("usr/local/lib/libq.so"), &["libm1.so", "libq.so"]),
+        needs_w,
+    ]
+}
+
+fn conf_cases_without_one() -> [ConfCase; 2] {
+    let good = |needed: &[&str]| small_library(false, needed, "");
+    let whole = ConfCase {
+        needed: &["libm1.so", "libu.so"],
+        files: vec![
+            ("usr/lib/libm1.so", small_library(true, &["libv.so"], "")),
+            ("usr/lib/libu.so", good(&["libv.so"])),
+            ("usr/lib/libv.so", good(&[])),
+            ("usr/local/lib/libv.so", good(&[])),
+            (CONF_M1, good(&[])),
+        ],
+        added: None,
+        ships: &["usr/lib/libm1.so", "usr/lib/libu.so", "usr/lib/libv.so"],
+        warns: &["libm1.so", "libv.so"],
+    };
+    // Without that folder, a library is missing.
+    let lacks = ConfCase {
+        needed: &["libm1.so", "libu.so"],
+        files: vec![
+            (CONF_M1, good(&["libv.so"])),
+            ("usr/local/lib/libv.so", good(&[])),
+            ("usr/lib/libu.so", good(&["libv.so"])),
+        ],
+        added: None,
+        ships: &[CONF_M1, "usr/local/lib/libv.so", "usr/lib/libu.so"],
+        warns: &[],
+    };
+    [whole, lacks]
+}
+
+// If 2.11.0 found each library, the image stays the same, also with one of another machine. Only the
+// warnings about the loader of the root are new. In the case `lacks`, 2.11.0 did not find each one.
+#[test]
+fn a_sysroot_pack_uses_ld_so_conf_only_if_a_library_is_missing() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    let mut cases = conf_cases_with_an_added_library();
+    cases.extend(conf_cases_without_one());
+    for (i, case) in cases.into_iter().enumerate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        mirror_libraries(Path::new(bin), &root);
+        let put = |at: &str, bytes: &[u8]| {
+            std::fs::create_dir_all(root.join(at).parent().unwrap()).unwrap();
+            std::fs::write(root.join(at), bytes).unwrap();
+        };
+        put("etc/ld.so.conf", b"/usr/local/lib\n");
+        for (at, bytes) in &case.files {
+            put(at, bytes);
+        }
+        put("app/p", &small_library(false, case.needed, ""));
+        let (rootfs, prog) = (base.join("rootfs"), root.join("app/p"));
+        let run = |args: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(args)
+                .arg("--sysroot")
+                .args([&root, &prog])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{i} {args:?}: {}", text(&out));
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            let start = "warning: the loader of the root takes ";
+            let names = said.lines().filter_map(|line| line.strip_prefix(start));
+            let names = names.filter_map(|line| line.split(' ').next());
+            names.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let out = rootfs.to_str().unwrap();
+        let mut pack = vec!["pack", "-n", "--packages=none", "--nss=none", "-o", out];
+        let add = case
+            .added
+            .map(|at| format!("{}:/{at}", root.join(at).display()));
+        pack.extend(add.iter().flat_map(|add| ["--add-binary", add]));
+        assert_eq!(run(&pack), case.warns, "{i}");
+        for (at, _) in &case.files {
+            let is_there = case.ships.contains(at) || case.added == Some(at);
+            assert_eq!(rootfs.join(at).exists(), is_there, "{i}: {at}");
+        }
+        if case.added.is_none() {
+            assert_eq!(run(&["graph"]), case.warns, "{i}");
+        }
+    }
+}
+
+// The second search must not read the FIFO of an --include again: its writer is gone.
+#[test]
+fn a_second_search_for_ld_so_conf_reads_an_included_fifo_once() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    for dir in ["etc", "app", "usr/local/lib"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    std::fs::write(root.join(CONF_M1), small_library(false, &[], "")).unwrap();
+    let prog = root.join("app/p");
+    std::fs::write(&prog, small_library(false, &["libm1.so"], "")).unwrap();
+    let fifo = root.join("app/f.so");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let plugin = small_library(false, &[], "");
+    let at = fifo.clone();
+    std::thread::spawn(move || std::fs::write(at, plugin));
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "--packages=none", "--nss=none", "-o"])
+        .arg(base.join("rootfs"))
+        .args(["--include", "/app/f.so", "--verbose", "--sysroot"])
+        .args([&root, &prog])
+        .stderr(std::fs::File::create(base.join("said")).unwrap())
+        .spawn()
+        .unwrap();
+    let ended = settles(
+        || pack.try_wait().unwrap().is_some(),
+        std::time::Duration::from_secs(60),
+    );
+    let _ = pack.kill();
+    pack.wait().unwrap();
+    let said = std::fs::read_to_string(base.join("said")).unwrap();
+    assert!(
+        said.contains("so search again, and last in the folders"),
+        "{said}"
+    );
+    assert!(ended, "the second read blocks: {said}");
+}
+
+// A library from there can need a file that the walk refuses. Then the result without it stays.
+#[test]
+fn a_second_search_for_ld_so_conf_that_fails_changes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    for dir in ["etc", "app", "usr/local/lib/dir.so"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    let bad = small_library(false, &["/usr/local/lib/dir.so"], "");
+    std::fs::write(root.join(CONF_M1), bad).unwrap();
+    std::fs::write(root.join("app/p"), small_library(false, &["libm1.so"], "")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["graph", "--sysroot"])
+        .args([&root, &root.join("app/p")])
+        .output()
+        .unwrap();
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    let why = "note: the search for a missing library in the folders of /etc/ld.so.conf failed: ";
+    let line = said.lines().find(|line| line.contains(why));
+    assert!(line.is_some_and(|l| l.contains("dir.so")), "{said}");
+    assert!(said.contains("libm1.so (missing)"), "{said}");
+}
+
+// The FIFO that is the program of `graph` is read once too.
+#[test]
+fn a_second_search_for_ld_so_conf_reads_a_fifo_program_once() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    for dir in ["etc", "app", "usr/local/lib"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    std::fs::write(root.join(CONF_M1), small_library(false, &[], "")).unwrap();
+    let fifo = root.join("app/p");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let program = small_library(false, &["libm1.so"], "");
+    let at = fifo.clone();
+    std::thread::spawn(move || std::fs::write(at, program));
+    let mut graph = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["graph", "--sysroot"])
+        .args([&root, &fifo])
+        .stdout(std::fs::File::create(base.join("tree")).unwrap())
+        .spawn()
+        .unwrap();
+    let ended = settles(
+        || graph.try_wait().unwrap().is_some(),
+        std::time::Duration::from_secs(60),
+    );
+    let _ = graph.kill();
+    let status = graph.wait().unwrap();
+    assert!(ended, "the second read blocks");
+    let tree = std::fs::read_to_string(base.join("tree")).unwrap();
+    assert!(status.success() && tree.contains(CONF_M1), "{tree}");
+}
+
 // The programs of the next test, each of which exits with 7.
 fn build_prefix_programs(root: &str) {
     let at = |path: &str| Path::new(&root).join(path);
@@ -6069,6 +6419,36 @@ fn init_adds_a_glibc_loader_from_a_folder_named_for_musl() {
     std::fs::create_dir(staged.join("proc")).unwrap();
     let mut run = in_rootfs(&staged, Path::new("/tini"));
     let run = run.args(["--", "/app/prog"]).output().unwrap();
+    assert_eq!(run.status.code(), Some(7), "{}", text(&run));
+}
+
+// TASK-1111. With a library that only ld.so.conf leads to, tini starts if the program brought it. If
+// not, the image stays as 2.11.0 made it.
+#[test]
+fn a_tini_uses_a_library_of_ld_so_conf_that_the_program_brought() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    for dir in ["etc", "usr/local/lib"] {
+        std::fs::create_dir_all(root.at(dir)).unwrap();
+    }
+    std::fs::write(root.at("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    root.tini("cc", &[]);
+    let code = "int own(void);int main(void){return own()+7;}";
+    let (main, own) = (root.source("needs.c", code), root.at("opt/own/libown.so"));
+    cc(&["-o", &root.at("app/needs"), &main, &own]);
+    let to = root.at("usr/local/lib/libown.so");
+    std::fs::rename(root.at("opt/own/libown.so.1"), to).unwrap();
+    root.adds_nothing("has", "app/needs", &[], "");
+    root.adds_nothing("lacks", "app/dynamic", &[], "\"libown.so\" not found");
+    root.adds_nothing("static", "app/prog", &[], "\"libown.so\" not found");
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let image = root.base.join("has");
+    std::fs::create_dir(image.join("proc")).unwrap();
+    let mut run = in_rootfs(&image, Path::new("/tini"));
+    let run = run.args(["--", "/app/needs"]).output().unwrap();
     assert_eq!(run.status.code(), Some(7), "{}", text(&run));
 }
 
