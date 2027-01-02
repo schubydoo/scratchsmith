@@ -433,8 +433,8 @@ image.
 - **Before:** through 2.9.2, `graph` read the root's `/etc/ld-musl-<arch>.path` whole, whatever its size,
   so a very large file could use a lot of memory.
 - **Now:** for a musl program, `graph` exits `1` and names the file if it holds more than 1 MiB before its
-  first NUL byte, where musl stops reading. The host's own file has no limit. `pack` takes no dynamic
-  musl program with `--sysroot`.
+  first NUL byte, where musl stops reading. The host's own file has no limit. `pack --sysroot`, which takes
+  dynamic musl programs from 2.12, does the same.
 - **Also hits:** a valid file with more than 1 MiB of directories, which musl's loader reads. No normal
   root has one.
 - **What to do:** remove the directories that the program does not need, or repeats, from the file.
@@ -1135,9 +1135,11 @@ A realm is the token server that a registry names for logins.
     - a tar name or header over 1 MiB, in the archive or in a layer
 - **Also hits:** a valid image with a larger layer, and a larger archive from a pipe. No working image
   needs a name or header over 1 MiB.
-- **What to do:** write an archive over 16 GiB to a file, whose only total limit is its own size. There
-  is no way around the limit for one blob, and gzip does not help. Unpack an archive that you do not trust
-  on a file system of its own or under a quota: since 2.11.0, it can take
+- **What to do:** since 2.12.0, set a higher [`--max-size`](inspect.md#unpack-an-image) for an archive
+  that you trust. It raises the limits for a blob, a layer, all layers together and a pipe. Or write an
+  archive over 16 GiB to a file, whose only total limit is its own size. There is no way around the
+  limit for a name or header. Unpack an archive that you do not trust on a file system of its own or
+  under a quota: since 2.11.0, it can take
   [about 32 GiB](inspect.md#temporary-files-and-the-disk-space-that-unpack-needs) for a short time, or
   48 GiB from a pipe. That is about 14 GiB more than up to 2.10.0, and many small files take even more.
 
@@ -1464,8 +1466,9 @@ has the full list. A whiteout is a layer entry that deletes a file from the laye
 - **Now:** `unpack` exits `1` for layers of more than 16 GiB in all once decompressed. A layer listed
   twice counts twice, and the layers before the limit are already applied. Since 2.6.0, it also refuses a
   manifest of more than 500 layers, before it writes anything.
-- **Also hits:** a valid image of more than 16 GiB. `unpack` has no way around the limit. No runtime runs
-  an image of more than 500 layers.
+- **Also hits:** a valid image of more than 16 GiB. No runtime runs an image of more than 500 layers.
+- **What to do:** since 2.12.0, set a higher [`--max-size`](inspect.md#unpack-an-image) for an image that
+  you trust. There is no way around the limit of 500 layers.
 
 </details>
 

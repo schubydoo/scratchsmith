@@ -444,8 +444,8 @@ If you did not build the program:
        into a default directory there, such as `/usr/lib`. On Debian or Ubuntu, read the note on the multiarch
        directory in the bullet above.
 
-- **You have a root directory with the library.** Pack a glibc program against it, with
-  [`--sysroot`](platforms.md#pack-against-a-sysroot).
+- **You have a root directory with the library.** Pack the program against it, with
+  [`--sysroot`](platforms.md#pack-against-a-sysroot) (for a musl program, from 2.12).
 
 To see where `pack` looked, run `graph` with the same `--include` and `--sysroot` as the pack. It
 marks each library that it did not find `(missing)`:
