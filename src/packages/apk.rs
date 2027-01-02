@@ -15,6 +15,8 @@ const INSTALLED: &str = "lib/apk/db/installed";
 const MAX_BYTES: u64 = 64 << 20;
 // A line of the record goes to the scanners too. The longest real ones list what a package provides.
 const MAX_LINE: usize = 1 << 20;
+// A real file has one owner, or a few if one package took it from another.
+const MAX_OWNERS: usize = 64;
 
 /// Whether `root` has an apk database, or anything else at its path.
 pub(crate) fn has_database(root: &Path) -> bool {
@@ -84,6 +86,28 @@ pub fn parse_installed<'a>(
         bail!("it ends in the middle of a line");
     };
     let mut found = Vec::new();
+    let mut known = HashSet::new();
+    let mut owners: HashMap<&[u8], usize> = HashMap::new();
+    let mut add = |block: Block<'a, '_>, end| -> Result<()> {
+        let line = block.line;
+        let package = close(db, block, end)?;
+        if !known.insert(package.name) {
+            bail!("the package at line {line} has the name of an earlier one");
+        }
+        for file in &package.files {
+            let count = owners.entry(*file).or_default();
+            *count += 1;
+            if *count > MAX_OWNERS {
+                bail!(
+                    "the package at line {line} is one of more than {MAX_OWNERS} that own the same file"
+                );
+            }
+        }
+        if !package.files.is_empty() || named.contains(&package.name) {
+            found.push(package);
+        }
+        Ok(())
+    };
     let mut open: Option<Block> = None;
     let mut at = 0;
     for (n, line) in text.split(|b| *b == b'\n').enumerate() {
@@ -91,7 +115,7 @@ pub fn parse_installed<'a>(
         at += line.len() + 1;
         if line.is_empty() {
             if let Some(block) = open.take() {
-                found.extend(close(db, block, start, named)?);
+                add(block, start)?;
             }
             continue;
         }
@@ -140,18 +164,13 @@ pub fn parse_installed<'a>(
             Some(word.with_context(|| format!("line {n} has a value that apk does not write"))?);
     }
     if let Some(block) = open {
-        found.extend(close(db, block, db.len(), named)?);
+        add(block, db.len())?;
     }
     Ok(found)
 }
 
-// The package of `block`, which ends at `end`, if it was asked for.
-fn close<'a>(
-    db: &'a [u8],
-    block: Block<'a, '_>,
-    end: usize,
-    named: &[&str],
-) -> Result<Option<Installed<'a>>> {
+// The package of `block`, which ends at `end`.
+fn close<'a>(db: &'a [u8], block: Block<'a, '_>, end: usize) -> Result<Installed<'a>> {
     let given = |field: Option<&'a str>| field.filter(|value| !value.is_empty());
     let (Some(name), Some(version)) = (given(block.name), given(block.version)) else {
         bail!(
@@ -159,15 +178,14 @@ fn close<'a>(
             block.line
         );
     };
-    let asked = !block.files.is_empty() || named.contains(&name);
-    Ok(asked.then(|| Installed {
+    Ok(Installed {
         name,
         version,
         arch: block.arch.unwrap_or_default(),
         origin: given(block.origin),
         record: &db[block.start..block.head.unwrap_or(end)],
         files: block.files.into_iter().collect(),
-    }))
+    })
 }
 
 fn read(root: &Path, shown: &Path) -> Result<Vec<u8>> {
@@ -370,6 +388,23 @@ mod tests {
         assert_eq!(parse(&db, &asked, &[]).unwrap(), []);
     }
 
+    #[test]
+    fn one_file_has_a_bounded_number_of_owners() {
+        let owners = |n: usize| -> String {
+            let package = |i| format!("P:p{i}\nV:1\nF:lib\nR:a\n\n");
+            (0..n).map(package).collect()
+        };
+        let found = parse(&owners(MAX_OWNERS), &["/lib/a"], &[]).map(|found| found.len());
+        assert_eq!(found.unwrap(), MAX_OWNERS);
+        let too_many = owners(MAX_OWNERS + 1);
+        assert_eq!(parse(&too_many, &["/lib/b"], &[]).unwrap(), []);
+        let err = parse(&too_many, &["/lib/a"], &[]).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "the package at line 321 is one of more than 64 that own the same file"
+        );
+    }
+
     // A cut or damaged database must never read as "no package owns it".
     #[test]
     fn a_damaged_database_is_an_error_that_names_the_line() {
@@ -400,6 +435,10 @@ mod tests {
             (
                 "P:\nV:1\n\n",
                 "the package at line 1 has no name or no version",
+            ),
+            (
+                "P:a\nV:1\n\nP:b\nV:1\n\nP:a\nV:2\n\n",
+                "the package at line 7 has the name of an earlier one",
             ),
             (&long, "line 3 is longer than 1 MiB"),
         ] {

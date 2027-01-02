@@ -2274,9 +2274,9 @@ fn a_cli_deny_require_or_packages_list_replaces_the_config_files() {
         assert!(!ok, "the CLI {name} list must replace the file's");
         assert!(stderr.contains("library policy failed"), "{name}: {stderr}");
     }
-    // `packages`: a lookup that ran gives a `packages` list in the JSON report or, on a host
-    // with no dpkg or rpm, a report warning that starts with `--packages`. `none` runs no
-    // lookup, so the report has neither.
+    // `packages`: a lookup that ran gives a list in the JSON report, in `packages` or on an apk host in
+    // `apk_packages`. On a host with no package database, it gives a report warning that starts with
+    // `--packages`. `none` runs no lookup, so the report has none of them.
     let (report, none) = ("packages = [\"report\"]\n", "packages = [\"none\"]\n");
     for (case, config, extra, want) in [
         ("cli-none", report, &["--packages", "none"][..], false),
@@ -2287,15 +2287,16 @@ fn a_cli_deny_require_or_packages_list_replaces_the_config_files() {
         let (ok, stdout, stderr) = pack(case, config, extra);
         assert!(ok, "{case}: {stderr}");
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        let (packages, warnings) = (&report["packages"], &report["warnings"]);
+        let lists = [&report["packages"], &report["apk_packages"]];
+        let warnings = &report["warnings"];
         let warned = warnings.as_array().is_some_and(|w| {
             w.iter()
                 .any(|w| w.as_str().is_some_and(|s| s.starts_with("--packages")))
         });
         assert_eq!(
-            packages.is_array() || warned,
+            lists.iter().any(|list| list.is_array()) || warned,
             want,
-            "{case}: packages {packages}, warnings {warnings}"
+            "{case}: lists {lists:?}, warnings {warnings}"
         );
     }
 }
@@ -8939,9 +8940,8 @@ fn check_apk_packages(
     };
     let warnings = |report: &serde_json::Value| {
         let all = report["warnings"].as_array().unwrap().iter();
-        // A dpkg build host has that database too, and this `PATH` has no tool for it.
         all.map(|w| w.as_str().unwrap().to_string())
-            .filter(|w| w.contains("apk") && !w.contains("database beside the apk one"))
+            .filter(|w| w.contains("apk"))
             .collect::<Vec<_>>()
     };
     let (dir, name) = in_db.rsplit_once('/').unwrap();
@@ -9080,7 +9080,122 @@ fn the_apk_packages_of_a_root_are_named() {
     check_apk_packages(shown, &installed, pack, &args, "/program");
 }
 
-// The host's own `/lib`, with an apk database laid over it in a mount namespace.
+// A dpkg or rpm database that is not read beside an apk one. The default and `report` go on with apk's
+// packages, and an explicit `sbom` or `image` exits 1, as 2.11.0 did.
+#[allow(clippy::too_many_lines)] // One table for the causes.
+#[test]
+fn a_database_that_is_not_read_beside_an_apk_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let tools = fake_tools_dir(&base, &[("grype", GRYPE_ON_APK)]);
+    let host = base.join("host");
+    std::fs::create_dir(&host).unwrap();
+    std::fs::write(host.join("status"), "x").unwrap();
+    for (case, warning, error) in [
+        (
+            "dpkg",
+            "--sysroot ROOT has a dpkg database beside the apk one, but no `dpkg-query` here reads \
+             it, so the report, the SBOM and the scan can miss its packages. With dpkg-query, \
+             scratchsmith reads the dpkg database in place of the apk one",
+            "--sysroot ROOT has a dpkg database beside the apk one, but no `dpkg-query` here reads \
+             it. Install dpkg-query on this host, or remove OUTPUT from --packages to pack without it",
+        ),
+        (
+            "rpm",
+            "--sysroot ROOT has a rpm database beside the apk one, but no `rpm` here reads it, so \
+             the report, the SBOM and the scan can miss its packages. With rpm, scratchsmith reads \
+             the rpm database in place of the apk one",
+            "--sysroot ROOT has a rpm database beside the apk one, but no `rpm` here reads it. \
+             Install rpm on this host, or remove OUTPUT from --packages to pack without it",
+        ),
+        (
+            "link",
+            "ROOT/var/lib/dpkg leads through a link to HOST, which is on this host and \
+             not in the root, so the report, the SBOM and the scan can miss packages. Put the real \
+             file or directory in its place, or pack with --packages none",
+            "ROOT/var/lib/dpkg leads through a link to HOST, which is on this host and \
+             not in the root. Put the real file or directory in its place, or remove OUTPUT from \
+             --packages to pack without it",
+        ),
+        // No package is in it.
+        ("empty", "", ""),
+    ] {
+        let root = base.join(case);
+        for dir in ["lib/apk/db", "etc", "var/lib"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("etc/os-release"), "ID=alpine\n").unwrap();
+        let db = "P:tool\nV:1\nF:\nR:program\n\n";
+        std::fs::write(root.join("lib/apk/db/installed"), db).unwrap();
+        let program = root.join("program");
+        std::fs::write(&program, tiny_static_elf()).unwrap();
+        let (dpkg, rpm) = (root.join("var/lib/dpkg"), root.join("var/lib/rpm"));
+        if case == "link" {
+            std::os::unix::fs::symlink(&host, &dpkg).unwrap();
+        } else {
+            let dir = if case == "dpkg" { &dpkg } else { &rpm };
+            std::fs::create_dir(dir).unwrap();
+        }
+        match case {
+            "dpkg" => std::fs::write(dpkg.join("status"), "x").unwrap(),
+            "rpm" => std::fs::write(rpm.join("rpmdb.sqlite"), "x").unwrap(),
+            _ => {}
+        }
+        let filled = |text: &str| {
+            text.replace("ROOT", root.to_str().unwrap())
+                .replace("HOST", host.to_str().unwrap())
+        };
+        let run = |flags: &[&str]| {
+            let out = tempfile::tempdir_in(&base).unwrap();
+            let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "--no-build", "--format", "json", "--sysroot"])
+                .args([&root, std::path::Path::new("-o"), &out.path().join("out")])
+                .args(flags)
+                .arg(&program)
+                .current_dir(out.path())
+                .env("HOME", out.path())
+                .env("PATH", &tools)
+                .output()
+                .unwrap();
+            let report: serde_json::Value =
+                serde_json::from_slice(&packed.stdout).unwrap_or_default();
+            let stderr = String::from_utf8_lossy(&packed.stderr).into_owned();
+            (packed.status.code(), report, stderr)
+        };
+        for flags in [
+            &["--scan-fail-on", "critical"][..],
+            &["--packages", "report"],
+        ] {
+            let (code, report, stderr) = run(flags);
+            assert_eq!(code, Some(0), "{case} {flags:?}: {stderr}");
+            assert_eq!(report["apk_packages"][0]["name"], "tool", "{case}");
+            let said: Vec<&str> = report["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|w| w.as_str().filter(|w| w.starts_with("--packages")))
+                .collect();
+            let want = format!("--packages: {}", filled(warning));
+            let want = (!warning.is_empty()).then_some(&*want);
+            assert_eq!(said, want.into_iter().collect::<Vec<_>>(), "{case}");
+            assert!(!stderr.contains("3.0"), "{case}: {stderr}");
+        }
+        for output in ["sbom", "image"] {
+            let (code, _, stderr) = run(&["--scan", "--packages", output]);
+            if error.is_empty() {
+                assert_eq!(code, Some(0), "{case} {output}: {stderr}");
+                continue;
+            }
+            assert_eq!(code, Some(1), "{case} {output}: {stderr}");
+            let error = filled(error).replace("OUTPUT", output);
+            let want = format!("error: --packages {output}: {error}\n");
+            assert!(stderr.ends_with(&want), "{case}: {stderr}");
+        }
+    }
+}
+
+// The host's own `/lib`, with an apk database laid over it in a mount namespace. What the host has of
+// another package manager is hidden there.
 #[test]
 fn the_apk_packages_of_a_host_are_named() {
     let mut can = Command::new("unshare");
@@ -9101,7 +9216,11 @@ fn the_apk_packages_of_a_host_are_named() {
     let tools = fake_tools_dir(&base, &[("grype", GRYPE_ON_APK)]);
     let lib = std::fs::canonicalize("/lib").unwrap();
     let script = format!(
-        "mount -t overlay overlay -o 'lowerdir={}:{lib}' '{lib}' && PATH='{}' && exec \"$0\" \"$@\"",
+        "mount -t overlay overlay -o 'lowerdir={}:{lib}' '{lib}' || exit
+         for db in /var/lib/dpkg /var/lib/rpm /usr/lib/sysimage/rpm; do
+           [ ! -d $db ] || mount -t tmpfs none $db || exit
+         done
+         PATH='{}' && exec \"$0\" \"$@\"",
         over.display(),
         tools.display(),
         lib = lib.display(),

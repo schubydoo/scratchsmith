@@ -55,8 +55,8 @@ the same between releases. Five of its rules matter for a script:
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
-  (`verify`), `source.ecosystem`, `source.verified` and `type` in `apk_packages` (`pack`), and `field` in `escaped_paths` and `kind` in
-  `special_files` (`diff`).
+  (`verify`), `source.ecosystem`, `source.verified` and `type` in `apk_packages` (`pack`), and `field` in
+  `escaped_paths` and `kind` in `special_files` (`diff`).
 - A new value of a flag, such as a new `--fail-on` gate, can appear in the report, as in `violations`, but only
   if you use that value.
 
@@ -106,9 +106,8 @@ the same between releases. Five of its rules matter for a script:
 - `packages`: the packages that own the bundled files. It is an empty list if no package owns one, and null if it
   is not reported, for example on a host with no dpkg or rpm database. See
   [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).
-- `apk_packages` (from 2.12): [the same list](check-image.md#apk-packages) on a host or `--sysroot` root with an apk
-  database, such as Alpine, where `packages` is null. Null on any other host. Its `type` is `"apk"`, and
-  that field is **[open to new values](#for-scripts)**.
+- `apk_packages` (from 2.12): [the same list](check-image.md#apk-packages) for an apk database, such as Alpine's.
+  `packages` is null there. Otherwise null. Its `type` is `"apk"`, **[open to new values](#for-scripts)**.
 - `source` (from 2.5): with `pack go`, `pack github` or `[fetch]`, an object that says where the program came
   from. Otherwise null. [Its fields](#source-fields) are below.
 - `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
@@ -516,7 +515,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | `--upx` | upx |
 | `--init` | [tini](configure-image.md#add-an-init) |
 | `--locale` | `localedef` and the glibc locale sources, only if the host has no [directory for the locale](configure-image.md#stage-a-locale) |
-| `--packages` | `dpkg-query` or `rpm`. On an rpm host, [the package records](check-image.md#the-package-records-for-the-sbom-and-the-image) also need `rpmdb`. An apk host needs none of them |
+| `--packages` | `dpkg-query` or `rpm`. On an rpm host, [the package records](check-image.md#the-package-records-for-the-sbom-and-the-image) also need `rpmdb`. An apk host needs no tool |
 | `--packages-confine` | Also Linux 6.7 or later with Landlock on. Without it, `on` fails, and `auto` warns and goes on |
 | `pack go` | Go |
 | `pack go --cgo` | Also a C compiler: `gcc`, or the one that `CC` names |

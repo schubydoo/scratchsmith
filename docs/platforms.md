@@ -40,8 +40,8 @@ What changes for a dynamic musl binary:
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
   no `--cacert` flag.
-- **`--packages`.** An Alpine host or root keeps an apk database, which `--packages` reads from 2.12. The JSON
-  report lists its packages in [`apk_packages`](check-image.md#apk-packages), and `packages` is null.
+- **`--packages`.** From 2.12, it reads Alpine's apk database. The JSON report lists the packages in
+  [`apk_packages`](check-image.md#apk-packages), and `packages` is null.
 
 ## Pack against a sysroot
 
@@ -177,8 +177,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 - A dpkg or rpm database is read with this host's `dpkg-query` or `rpm`. If that tool is missing, the
   message names the one to install.
-- An apk database, at `/lib/apk/db/installed` under `DIR`, is read by scratchsmith itself, in place and up to
-  64 MiB. It needs no tool and no copy, so the rules below about these are not for it.
+- An apk database, `/lib/apk/db/installed` under `DIR`, is read in place, up to 64 MiB. The rules below about
+  the tool and the copy are not for it.
 - An rpm database is read from the path that this host's `rpm` uses (in your home on Ubuntu), or
   else from `/var/lib/rpm` or `/usr/lib/sysimage/rpm` under `DIR`.
 - A root with no database names no packages. An explicit `report` warns, and an explicit
@@ -208,8 +208,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       such a link counts as no database, and so does a dpkg `status` or a main rpm file that gets to such
       a target only through another link in `DIR`, to which an absolute link leads. The warning or error
       names the link, unless the root has another database whose tool this host does not
-      have. If the pack reads another database, it warns only about a link of the dpkg one, and with an apk
-      database also about one of the rpm one. It also warns if
+      have. If the pack reads an rpm database, it warns only about a link of the dpkg one. If it reads an apk
+      database, an explicit `sbom` or `image` fails for a link of either. It also warns if
       another part of the dpkg database is behind such a chain. If only relative links lead to that other
       link, such as `status` to `../st` and that one to `/opt/st`, the database is refused.
       A link to a file in `DIR` is fine, also an absolute one since 2.8.0. If the database directory, or a

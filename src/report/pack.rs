@@ -88,8 +88,8 @@ pub struct PackReport {
     pub timings: Timings,
     /// The distribution packages that own the bundled files (`--packages report`, on by
     /// default). `None` is "not reported": the output is off, the host has no dpkg or rpm
-    /// database (see `apk_packages`), or the lookup failed. An empty list is an answer: the package manager was
-    /// asked and owns none of them. Not shown in the text report.
+    /// database (see `apk_packages`), or the lookup failed. An empty list is an answer: the
+    /// package manager was asked and owns none of them. Not shown in the text report.
     pub packages: Option<Vec<crate::packages::Package>>,
     /// The same for a host or `--sysroot` root with an apk database, where `packages` is `None`.
     /// `None` on any other host.

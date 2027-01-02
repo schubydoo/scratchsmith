@@ -34,7 +34,7 @@ pub(crate) mod tool;
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive] // may gain outputs in a minor; not a stable exhaustive library API
 pub enum PackagesOutput {
-    /// A `packages` field in the `--format json` report.
+    /// A `packages` field in the `--format json` report, or `apk_packages` for an apk database.
     Report,
     /// Name the packages in the SBOM (`--sbom`) and show them to the scan (`--scan`).
     Sbom,
@@ -415,11 +415,6 @@ pub(crate) fn link_to_host(db: Option<&Database>, root: &Path) -> Option<(PathBu
         let host = crate::resolver::only_on_host(root, &path)?;
         Some((path, host))
     })
-}
-
-/// The dpkg or rpm database under `root`, beside the apk one that is read, that this host has no tool for.
-pub(crate) fn beside_apk(root: &Path) -> Option<(&'static str, &'static str)> {
-    unread_database_in(root).filter(|_| holds_database(root))
 }
 
 /// Whether `root` holds a dpkg or rpm database, and not only the directory of one.

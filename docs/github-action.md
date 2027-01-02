@@ -309,8 +309,8 @@ v2.6.5. With a `version` older than v2.6.0, nothing is rewritten.
 [Workflow commands in GitHub Actions](ci.md#in-ci) has the rules, and what a hook can still do.
 
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
-`report` output holds a `packages` list and a `timings` object. To turn the lookup off, set
-the `packages` input to `none`.
+`report` output holds a `packages` list (or `apk_packages`) and a `timings` object. To turn the lookup
+off, set the `packages` input to `none`.
 
 | Input | Default | Description |
 |---|---|---|
