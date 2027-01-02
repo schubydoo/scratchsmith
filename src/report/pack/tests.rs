@@ -142,6 +142,7 @@ fn json_report_schema_is_stable() {
     assert_eq!(
         sorted_keys(&json),
         [
+            "apk_packages",
             "archive",
             "entrypoint",
             "interpreter",

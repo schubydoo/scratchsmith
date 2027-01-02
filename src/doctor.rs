@@ -123,7 +123,7 @@ const TOOLS: &[Tool] = &[
         name: "dpkg-query",
         version_args: &["--version"],
         purpose: "--packages (name the package that owns each bundled library)",
-        hint: "present on Debian and Ubuntu; an rpm host uses rpm, below",
+        hint: "present on Debian and Ubuntu; an rpm host uses rpm, below, and an apk host (Alpine, Wolfi) needs no tool",
         probe: Probe::OnPath,
     },
     // `pack go` builds with the host's Go, and only that one: it sets GOTOOLCHAIN=local.
@@ -147,7 +147,7 @@ const TOOLS: &[Tool] = &[
         name: "rpm",
         version_args: &["--version"],
         purpose: "--packages on an rpm host (Fedora, RHEL and their relatives)",
-        hint: "present on rpm-based hosts; a host with neither gets no package data, and --packages image fails there, as does sbom with --sbom or --scan",
+        hint: "present on rpm-based hosts; a host with no dpkg, rpm or apk database gets no package data, and --packages image fails there, as does sbom with --sbom or --scan",
         probe: Probe::Rpm,
     },
 ];

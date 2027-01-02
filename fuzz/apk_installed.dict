@@ -1,0 +1,11 @@
+# libFuzzer dictionary for apk_installed: the fields that the reader branches on, each at the start of a
+# line, and the empty line between two packages.
+"\x0aP:"
+"\x0aV:"
+"\x0aA:"
+"\x0ao:"
+"\x0aF:"
+"\x0aR:"
+"\x0aC:Q1"
+"\x0a\x0aP:a\x0aV:1\x0a"
+"usr/lib"
