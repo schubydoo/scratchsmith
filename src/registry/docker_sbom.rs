@@ -1,5 +1,5 @@
 //! Docker's form of an SBOM, as `BuildKit` pushes it: an image index that lists an attestation manifest
-//! beside the image. `one_image_index` reads such an index for `index`. The functions that build one
+//! beside the image. `one_image_index` reads such an index for `index` and `verify`. The functions that build one
 //! give the bytes of `BuildKit` for the same input, apart from the subject's name, the two SPDX fields that
 //! `reproducible_spdx` replaces, and `MARK`.
 
@@ -174,12 +174,37 @@ pub(super) fn reproducible_spdx(sbom: &[u8]) -> Result<Ordered> {
     Ok(document)
 }
 
+/// What a push in Docker's form sends beside the image.
+pub(super) struct DockerForm {
+    /// A blob, as `EMPTY_CONFIG`.
+    pub(super) statement: Vec<u8>,
+    pub(super) attestation: Vec<u8>,
+    pub(super) index: Vec<u8>,
+}
+
+/// Docker's form of the SBOM `sbom` for the image with the manifest `image`.
+///
+/// # Errors
+///
+/// Fails when a part of it cannot be written as JSON.
+pub(super) fn docker_form(sbom: &Ordered, image: &[u8], platform: &Platform) -> Result<DockerForm> {
+    let image = Descriptor::of(OCI_MANIFEST, image);
+    let statement = statement(sbom, &image)?;
+    let attestation = attestation_manifest(&statement, &image)?;
+    let index = index(&image, platform, &attestation)?;
+    Ok(DockerForm {
+        statement,
+        attestation,
+        index,
+    })
+}
+
 /// The in-toto statement that the SPDX document `predicate` is about `image`.
 ///
 /// # Errors
 ///
 /// Fails when the digest of `image` is not a `sha256:` one.
-pub(super) fn statement(predicate: &Ordered, image: &Descriptor) -> Result<Vec<u8>> {
+fn statement(predicate: &Ordered, image: &Descriptor) -> Result<Vec<u8>> {
     #[derive(serde::Serialize)]
     struct Statement<'a> {
         #[serde(rename = "_type")]
@@ -225,7 +250,7 @@ pub(super) fn statement(predicate: &Ordered, image: &Descriptor) -> Result<Vec<u
 /// # Errors
 ///
 /// Fails when the manifest cannot be written as JSON.
-pub(super) fn attestation_manifest(statement: &[u8], image: &Descriptor) -> Result<Vec<u8>> {
+fn attestation_manifest(statement: &[u8], image: &Descriptor) -> Result<Vec<u8>> {
     let mut config = Descriptor::of("application/vnd.oci.empty.v1+json", EMPTY_CONFIG);
     config.data = Some("e30=");
     let mut layer = Descriptor::of("application/vnd.in-toto+json", statement);
@@ -247,11 +272,7 @@ pub(super) fn attestation_manifest(statement: &[u8], image: &Descriptor) -> Resu
 /// # Errors
 ///
 /// Fails when the index cannot be written as JSON.
-pub(super) fn index(
-    image: &Descriptor,
-    platform: &Platform,
-    attestation: &[u8],
-) -> Result<Vec<u8>> {
+fn index(image: &Descriptor, platform: &Platform, attestation: &[u8]) -> Result<Vec<u8>> {
     let mut listed = image.clone();
     listed.platform = Some(ListedPlatform {
         architecture: &platform.architecture,
@@ -309,7 +330,7 @@ struct Manifest<'a> {
 /// What names a blob or a manifest.
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Descriptor<'a> {
+struct Descriptor<'a> {
     media_type: &'static str,
     digest: String,
     size: usize,
@@ -330,7 +351,7 @@ struct ListedPlatform<'a> {
 }
 
 impl Descriptor<'_> {
-    pub(super) fn of(media_type: &'static str, bytes: &[u8]) -> Self {
+    fn of(media_type: &'static str, bytes: &[u8]) -> Self {
         Descriptor {
             media_type,
             digest: format!("sha256:{}", hex(Sha256::digest(bytes))),

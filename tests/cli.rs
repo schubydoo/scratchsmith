@@ -90,11 +90,16 @@ fn post_parse_usage_refusals_exit_2() {
     let archive = archive.to_str().unwrap();
     let rootfs = tmp.path().join("rootfs");
     let rootfs = rootfs.to_str().unwrap();
+    let by_digest = format!("localhost:5000/x@sha256:{}", "0".repeat(64));
     let profiles = cfg("profiles.toml", "[profile.ci]\nstrip = true\n");
     let sign = cfg("sign.toml", &format!("binary = \"{bin}\"\nsign = true\n"));
     let untagged = cfg(
         "untagged.toml",
         &format!("binary = \"{bin}\"\npush-untagged = true\n"),
+    );
+    let docker = cfg(
+        "docker.toml",
+        &format!("binary = \"{bin}\"\nsbom = true\npush-docker-sbom = true\n"),
     );
     let push = cfg(
         "push.toml",
@@ -286,6 +291,58 @@ fn post_parse_usage_refusals_exit_2() {
             "push-untagged from the config with --no-build",
             vec!["pack", "--config", &untagged, "--no-build", "-o", rootfs],
             "Drop --no-build and -o, and pass --push, or remove `push-untagged = true`",
+        ),
+        (
+            "--push-docker-sbom with no push target",
+            vec!["pack", "--sbom", "--push-docker-sbom", bin],
+            "--push-docker-sbom needs a push target. Pass --push or set `push` in the config, or \
+             drop --push-docker-sbom\n",
+        ),
+        (
+            "push-docker-sbom from the config with --oci-archive",
+            vec!["pack", "--config", &docker, "--oci-archive", archive],
+            "--push-docker-sbom needs a push target, and --oci-archive on the command line takes the \
+             place of any `push` in the config. Drop --oci-archive, and pass --push, or remove \
+             `push-docker-sbom = true`\n",
+        ),
+        (
+            "--push-docker-sbom and the config key with --no-build",
+            vec![
+                "pack",
+                "--config",
+                &docker,
+                "--push-docker-sbom",
+                "-n",
+                "-o",
+                rootfs,
+            ],
+            "Drop --no-build and -o, and pass --push, or drop --push-docker-sbom and remove \
+             `push-docker-sbom = true`\n",
+        ),
+        (
+            "--push-docker-sbom with no SBOM",
+            vec![
+                "pack",
+                "--push",
+                "localhost:5000/x:1",
+                "--push-docker-sbom",
+                bin,
+            ],
+            "--push-docker-sbom needs --sbom. Pass --sbom or set `sbom = true`, or drop \
+             --push-docker-sbom\n",
+        ),
+        (
+            "--push-docker-sbom with a digest in the reference",
+            vec![
+                "pack",
+                "--sbom",
+                "--push-docker-sbom",
+                "--push",
+                &by_digest,
+                bin,
+            ],
+            "--push-docker-sbom pushes an index with a digest of its own, so the --push reference \
+             cannot name one\n",
         ),
         // A config `push` is the target for --push-untagged on the command line: its tag is
         // refused, not the flag.

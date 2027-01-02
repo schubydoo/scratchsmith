@@ -69,7 +69,7 @@ the same between releases. Five of its rules matter for a script:
   reference, or the `--no-build` directory.
   `pushed` holds the reference as you gave it, or with
   [`--push-untagged`](usage.md#push-without-a-tag) the one with the digest. After a push with a tag, only
-  `signed` has the digest, so it needs `--sign`.
+  `signed` and `docker_sbom` have the digest, so it needs `--sign` or `--push-docker-sbom`.
 - `entrypoint`: the packed binary's real path in the image, after symlinks
   (`/usr/local/bin/<name>` for a program from a source). It does not change with `--entrypoint` or
   `--init`.
@@ -105,6 +105,8 @@ the same between releases. Five of its rules matter for a script:
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
 - `signed`: the by-digest reference that `--sign` signed, otherwise null.
+- `docker_sbom` (from 2.12): with [`--push-docker-sbom`](usage.md#push-the-sbom-for-docker), two by-digest
+  references: `index`, which the tag names and `--sign` signs, and `image`, the image in it. Otherwise null.
 - `packages`: the packages that own the bundled files. It is an empty list if no package owns one, and null if it
   is not reported, for example on a host with no dpkg or rpm database. See
   [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).

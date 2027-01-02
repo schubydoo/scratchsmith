@@ -2,8 +2,6 @@
 //! of an image's digest. The pull of an image is in `src/registry/pull.rs`, the login and the
 //! transport are in `src/registry/session.rs`.
 
-// The functions that build Docker's form wait for their caller, a push with an SBOM (TASK-988).
-#[cfg_attr(not(test), expect(dead_code, reason = "TASK-988 will call them"))]
 mod docker_sbom;
 mod fields;
 mod pull;
@@ -21,6 +19,7 @@ use self::session::{
     TOO_MANY_REDIRECTS,
 };
 use crate::image::{self, ImageConfig};
+use crate::platform::Platform;
 use crate::stager::StagedTree;
 use anyhow::{bail, Context, Result};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
@@ -29,7 +28,7 @@ use oci_client::errors::OciDistributionError;
 use oci_client::manifest::{OciDescriptor, OciImageIndex, OciImageManifest, OciManifest};
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference, RegistryOperation};
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderValue};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -41,6 +40,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// against a local `registry:2`. Returns what the registry said about the pushed manifest's
 /// digest; a plain push succeeds whatever it said, and only `--sign` needs a confirmed one.
 ///
+/// With `sbom`, an SPDX document of syft, the push also sends it in Docker's form, and the tag names
+/// an index of the image and that SBOM. The index goes last, so a push that fails before it leaves the
+/// tag as it was.
+///
 /// # Errors
 ///
 /// Fails on a bad reference, a rootfs or a login that cannot be read, a login that is refused, except
@@ -51,6 +54,7 @@ pub fn push_to_registry(
     reference: &str,
     cfg: &ImageConfig,
     untagged: bool,
+    sbom: Option<&str>,
 ) -> Result<Pushed> {
     // Everything cheap first. Building the image stages and gzips the whole rootfs, so a bad
     // reference, a broken credential helper or a missing trust store used to surface only
@@ -65,6 +69,12 @@ pub fn push_to_registry(
             )
         })?
     };
+    let sbom = sbom
+        .map(|sbom| {
+            index_reference(&reference)?;
+            docker_sbom::reproducible_spdx(sbom.as_bytes())
+        })
+        .transpose()?;
     if let Some(digest) = reference.digest() {
         crate::stderr::line(format_args!("warning: {}", digest_push_deprecation(digest)));
     }
@@ -77,23 +87,34 @@ pub fn push_to_registry(
     } = open_session(&reference, Access::Push)?;
 
     let built = image::build_image(staged, cfg)?;
+    let platform = parse_child_config(&built.config_bytes, "the image");
     let layer = ImageLayer::oci_v1_gzip(built.layer.gzip, None);
     let config = OciConfig::oci_v1(built.config_bytes, None);
     // The manifest is built here from the known digests, so its digest is known before the push.
     let manifest = image_manifest(&layer, &built.layer.digest, &config, &built.config_digest);
-    let pushed_digest = manifest_digest(&OciManifest::Image(manifest.clone()))?;
+    let image_manifest = manifest_bytes(&OciManifest::Image(manifest.clone()))?;
+    let image_digest = digest_of(&image_manifest);
+    let mut docker = sbom
+        .map(|sbom| {
+            let (architecture, os, variant) = platform?;
+            let platform = Platform {
+                os,
+                architecture,
+                variant,
+            };
+            docker_sbom::docker_form(&sbom, &image_manifest, &platform)
+        })
+        .transpose()?;
+    let pushed_digest = docker
+        .as_ref()
+        .map_or_else(|| image_digest.clone(), |docker| digest_of(&docker.index));
     // An untagged push PUTs the manifest under its own digest, which names no tag. The digest
     // goes where the tag would, as `manifest_target` does for a digest reference.
     let target = if untagged {
-        Reference::with_tag(
-            reference.registry().to_string(),
-            reference.repository().to_string(),
-            pushed_digest.clone(),
-        )
+        under_digest(&reference, &pushed_digest)
     } else {
         manifest_target(&reference)
     };
-    let by_digest = by_digest(&reference, &pushed_digest);
 
     let digest_ref = rt.block_on(async {
         let (auth, _) = auth.await?;
@@ -106,34 +127,136 @@ pub fn push_to_registry(
         // already has is not sent again: a reproducible layer is the same bytes on every
         // re-run or new tag. `blob_exists` asks as a pull, which a push-only credential may
         // not be allowed, so any answer but "present" uploads.
-        let blobs = [
-            (layer.data, &manifest.layers[0].digest),
-            (config.data, &manifest.config.digest),
+        let mut blobs = vec![
+            (layer.data, manifest.layers[0].digest.clone(), false),
+            (config.data, manifest.config.digest.clone(), false),
         ];
-        for (data, digest) in blobs {
-            let present = client
-                .blob_exists(&target, digest)
-                .await
-                .map_err(blob_check_failure);
-            crate::verbose::line(|| blob_decision(digest, &present));
-            if !matches!(present, Ok(true)) {
-                client
-                    .push_blob(&target, data, digest)
-                    .await
-                    .map_err(registry_error)
-                    .with_context(|| format!("pushing to {reference}"))?;
+        if let Some(docker) = &mut docker {
+            let statement = std::mem::take(&mut docker.statement);
+            for blob in [docker_sbom::EMPTY_CONFIG.to_vec(), statement] {
+                let digest = digest_of(&blob);
+                blobs.push((blob.into(), digest, true));
             }
         }
-        let answer = client
-            .push_manifest(&target, &OciManifest::Image(manifest))
-            .await;
+        for (data, digest, for_docker) in blobs {
+            let present = client
+                .blob_exists(&target, &digest)
+                .await
+                .map_err(blob_check_failure);
+            crate::verbose::line(|| blob_decision(&digest, &present));
+            if !matches!(present, Ok(true)) {
+                let sent = client.push_blob(&target, data, &digest).await;
+                sent.map_err(|e| {
+                    if for_docker {
+                        docker_sbom_failure(&reference, e, false, untagged)
+                    } else {
+                        registry_error(e).context(format!("pushing to {reference}"))
+                    }
+                })?;
+            }
+        }
+        let image = OciManifest::Image(manifest);
+        if let Some(docker) = docker {
+            let at = (&target, untagged);
+            return push_docker_form(&client, &reference, at, &image, docker, &last_put).await;
+        }
+        let answer = client.push_manifest(&target, &image).await;
         manifest_answer(&reference, answer, &last_put, &pushed_digest)
             .with_context(|| format!("pushing to {reference}"))
     })?;
     Ok(Pushed {
         digest: digest_ref,
-        by_digest,
+        by_digest: by_digest(&reference, &pushed_digest),
+        image: (image_digest != pushed_digest).then(|| by_digest(&reference, &image_digest)),
     })
+}
+
+// Push the manifests of `--push-docker-sbom`, the image and its SBOM by digest and then the index to
+// `target`. Each must get the digest that the index lists, so an answer that names another one counts as
+// one for the index.
+async fn push_docker_form(
+    client: &Client,
+    reference: &Reference,
+    (target, untagged): (&Reference, bool),
+    image: &OciManifest,
+    docker: docker_sbom::DockerForm,
+    last_put: &LastPut,
+) -> Result<PushedDigest> {
+    let digest = digest_of(&manifest_bytes(image)?);
+    let answer = client
+        .push_manifest(&under_digest(reference, &digest), image)
+        .await;
+    let image = manifest_answer(reference, answer, last_put, &digest)
+        .with_context(|| format!("pushing to {reference}"))?;
+
+    let put = async |to: &Reference, manifest: Vec<u8>, media_type, last| {
+        let digest = digest_of(&manifest);
+        let media_type = HeaderValue::from_static(media_type);
+        let answer = client.push_manifest_raw(to, manifest, media_type).await;
+        let answer = answer.map_err(|e| docker_sbom_failure(reference, e, last, untagged))?;
+        manifest_answer(reference, Ok(answer), last_put, &digest)
+    };
+    let to = under_digest(reference, &digest_of(&docker.attestation));
+    let sbom = put(&to, docker.attestation, image::OCI_MANIFEST, false).await?;
+    let index = put(target, docker.index, image::OCI_INDEX, true).await?;
+    let other = [image, sbom]
+        .into_iter()
+        .find(|answer| matches!(answer, PushedDigest::Mismatch(_)));
+    Ok(other.unwrap_or(index))
+}
+
+// `digest` in the repository of `reference`, as `manifest_target` gives it.
+fn under_digest(reference: &Reference, digest: &str) -> Reference {
+    Reference::with_tag(
+        reference.registry().to_string(),
+        reference.repository().to_string(),
+        digest.to_string(),
+    )
+}
+
+// A failure to push what `--push-docker-sbom` adds to the image. `last`: it was the index, which goes to
+// the tag. Only an answer of 4xx tells that the registry did not take that one.
+fn docker_sbom_failure(
+    reference: &Reference,
+    err: OciDistributionError,
+    last: bool,
+    untagged: bool,
+) -> anyhow::Error {
+    use OciDistributionError as E;
+    let refused = match &err {
+        E::ServerError { code, .. } | E::RegistryError { code, .. } => Some(*code),
+        _ => None,
+    };
+    let mut text = format!(
+        "pushing the SBOM in Docker's form to {reference}: {:#}",
+        registry_error(err)
+    );
+    if !untagged && (!last || refused.is_some_and(|code| (400..500).contains(&code))) {
+        text.push_str(". The tag was not changed");
+    }
+    // 401 is about the login.
+    if refused.is_some_and(|code| code != 401) {
+        text.push_str(
+            ". Some registries do not take this kind of manifest: drop --push-docker-sbom to push the \
+             image alone",
+        );
+    }
+    anyhow::Error::msg(text)
+}
+
+/// Check that `reference` can name the index of `--push-docker-sbom`.
+///
+/// # Errors
+///
+/// Fails when it names a digest.
+pub fn index_reference(reference: &Reference) -> Result<()> {
+    if reference.digest().is_some() {
+        bail!(
+            "--push-docker-sbom pushes an index with a digest of its own, so the --push reference \
+             cannot name one"
+        );
+    }
+    Ok(())
 }
 
 // Why a blob check answered neither "present" nor "absent", for the `--verbose` line.
@@ -249,8 +372,10 @@ fn image_manifest(
 pub struct Pushed {
     /// What the registry said about the pushed manifest's digest.
     pub digest: PushedDigest,
-    /// `registry/repo@sha256:…` for the manifest scratchsmith PUT.
+    /// `registry/repo@sha256:…` for the manifest scratchsmith PUT, which is the index if there is one.
     pub by_digest: String,
+    /// The same for the image in that index, or `None` for a push of the image alone.
+    pub image: Option<String>,
 }
 
 /// Parse a `--push-untagged` reference, which names a repository and nothing else. oci-client
@@ -555,7 +680,7 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
             .try_collect()
             .await?;
         let index = build_index(&children)?;
-        let pushed_digest = manifest_digest(&index)?;
+        let pushed_digest = digest_of(&manifest_bytes(&index)?);
         let answer = client
             .push_manifest_list(&manifest_target(&target_ref), &auth, index)
             .await;
@@ -801,11 +926,7 @@ fn digest_push_deprecation(digest: &str) -> String {
 // fallback strips what the URL ends with.
 fn manifest_target(reference: &Reference) -> Reference {
     match reference.digest() {
-        Some(digest) => Reference::with_tag(
-            reference.registry().to_string(),
-            reference.repository().to_string(),
-            digest.to_string(),
-        ),
+        Some(digest) => under_digest(reference, digest),
         None => reference.clone(),
     }
 }
@@ -882,16 +1003,20 @@ fn by_digest(reference: &Reference, digest: &str) -> String {
     )
 }
 
-// The digest of the manifest bytes oci-client PUTs: `push_manifest` serializes the
+// The manifest bytes oci-client PUTs: `push_manifest` serializes the
 // `OciManifest` with olpc-cjson's canonical formatter (oci-client 0.20.0 client/manifests.rs:457-474),
 // so the same value through the same formatter is the same bytes. `OciManifest` is untagged, so an index
 // without it gives the same bytes too.
-fn manifest_digest(manifest: &impl serde::Serialize) -> Result<String> {
+fn manifest_bytes(manifest: &impl serde::Serialize) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     let mut ser =
         serde_json::Serializer::with_formatter(&mut body, olpc_cjson::CanonicalFormatter::new());
     serde::Serialize::serialize(manifest, &mut ser).context("serializing the manifest")?;
-    Ok(format!("sha256:{}", image::hex(Sha256::digest(&body))))
+    Ok(body)
+}
+
+fn digest_of(bytes: &[u8]) -> String {
+    format!("sha256:{}", image::hex(Sha256::digest(bytes)))
 }
 
 #[cfg(test)]

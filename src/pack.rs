@@ -33,7 +33,7 @@ use self::view::View;
 use crate::display;
 use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, PackagesSelection};
-use crate::report::{PackReport, Timings};
+use crate::report::{DockerSbom, PackReport, Timings};
 use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::smoke;
 use crate::stager::{
@@ -55,17 +55,17 @@ const SMOKE_TIMEOUT_SECS: u32 = 15;
 // write or read. Its subject is the source of the program, or else the name that the user set for syft,
 // or else the file name of the program in the image. The path of a private stage is new in each pack,
 // and a signed SBOM makes it public. syft reads `view` if there is one. With `sign`, the SBOM stays in
-// the private folder too.
+// the private folder too. With `docker`, the last value is the SPDX document for `--push-docker-sbom`.
 fn maybe_sbom(
     tree: &StagedTree,
     view: Option<&View>,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
     goes: Goes,
-    sign: bool,
-) -> Result<(Option<PathBuf>, Option<Loss>)> {
+    (sign, docker): (bool, bool),
+) -> Result<(Option<PathBuf>, Option<Loss>, Option<String>)> {
     let Some(req) = sbom else {
-        return Ok((None, None));
+        return Ok((None, None, None));
     };
     let rootfs = &*tree.root;
     let program = tree.entrypoint.file_name().unwrap_or_default();
@@ -73,18 +73,27 @@ fn maybe_sbom(
     let subject = source.map_or(Subject::Program(&program), |s| {
         Subject::Source(&s.report.name, Some(&s.report.version))
     });
+    let docker = docker.then(|| output::docker_sbom_file(rootfs));
+    let spdx = docker.as_deref();
     let loss = match goes {
+        // No push stages in an output directory.
         Goes::To(output) => output.sbom(rootfs, view, req, subject)?,
         Goes::Stays { within, .. } if req.default_path => {
-            output::default_sbom(rootfs, view, req, subject, within.is_some())?
+            output::default_sbom(rootfs, view, req, spdx, subject, within.is_some())?
         }
-        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, subject)?,
+        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, spdx, subject)?,
         Goes::Stays { within, .. } => {
             let in_place = within.is_some();
-            view::generate_sbom(rootfs, view, req.format, &req.path, subject, in_place)?.0
+            view::generate_sbom(rootfs, view, req.format, &req.path, spdx, subject, in_place)?.0
         }
     };
-    Ok((Some(req.path.clone()), loss))
+    let (docker, again) = match docker {
+        Some(_) => {
+            output::docker_sbom(rootfs, view, subject).map(|(sbom, loss)| (Some(sbom), loss))?
+        }
+        None => (None, None),
+    };
+    Ok((Some(req.path.clone()), again.or(loss), docker))
 }
 
 // Vulnerability-scan the staged rootfs with grype when requested. It scans the files even when
@@ -1078,6 +1087,9 @@ pub struct PackOptions {
     pub sign: bool,
     /// Push the manifest by its digest only, creating or moving no tag. `--push` only.
     pub push_untagged: bool,
+    /// Push the SBOM in Docker's form too, so the tag names an index of the image and that SBOM. `--push`
+    /// with `sbom` only.
+    pub push_docker_sbom: bool,
     /// Fail the pack if the fully-staged rootfs exceeds this many bytes (`--max-size`).
     pub max_size: Option<u64>,
     /// Container engine (docker, podman or nerdctl) for the default sink and `--smoke` run
@@ -1164,6 +1176,10 @@ pub enum Conflict {
     SignWithoutPush,
     /// `push_untagged` without [`Sink::Push`]: only a push has a tag to leave alone.
     UntaggedWithoutPush,
+    /// `push_docker_sbom` without [`Sink::Push`]: the SBOM goes to the registry of the image.
+    DockerSbomWithoutPush,
+    /// `push_docker_sbom` without `sbom`: there is no SBOM to push.
+    DockerSbomWithoutSbom,
     /// `--watch` with [`Sink::Push`]: a registry is not the place for a pack on every save.
     WatchPush,
     /// `--watch` with `--format json`: one JSON document per pack is a stream shape nobody
@@ -1179,6 +1195,8 @@ impl std::fmt::Display for Conflict {
             Self::SmokePush => "--smoke needs a running image, so it isn't supported with --push; pull the pushed image and run it separately, or drop --smoke",
             Self::SignWithoutPush => "--sign needs a push target. Pass --push or set `push` in the config, or turn signing off",
             Self::UntaggedWithoutPush => "--push-untagged needs a push target. Pass --push or set `push` in the config, or remove `push-untagged = true`",
+            Self::DockerSbomWithoutPush => "--push-docker-sbom needs a push target. Pass --push or set `push` in the config, or remove `push-docker-sbom = true`",
+            Self::DockerSbomWithoutSbom => "--push-docker-sbom needs --sbom. Pass --sbom or set `sbom = true`, or remove `push-docker-sbom = true`",
             Self::WatchPush => "--watch cannot push: it packs again on every change. Pass --oci-archive, remove `push` from the config/profile, or drop --watch",
             Self::WatchJson => "--watch prints a text report for each pack; it cannot be used with --format json",
         })
@@ -1198,6 +1216,10 @@ impl Sink {
             Some(Conflict::SignWithoutPush)
         } else if opts.push_untagged && !push {
             Some(Conflict::UntaggedWithoutPush)
+        } else if opts.push_docker_sbom && !push {
+            Some(Conflict::DockerSbomWithoutPush)
+        } else if opts.push_docker_sbom && opts.sbom.is_none() {
+            Some(Conflict::DockerSbomWithoutSbom)
         } else if watch && push {
             Some(Conflict::WatchPush)
         } else if watch && json {
@@ -1313,6 +1335,7 @@ enum Delivered {
     },
     Push {
         pushed: String,
+        docker_sbom: Option<DockerSbom>,
         signed: Option<String>,
     },
 }
@@ -1339,7 +1362,7 @@ fn report(
     source: Option<&crate::fetch::PackedSource>,
 ) -> PackReport {
     let (mut tag, mut archive, mut pushed, mut staged_dir) = (None, None, None, None);
-    let (mut smoke_ok, mut signed) = (None, None);
+    let (mut smoke_ok, mut signed, mut docker_sbom) = (None, None, None);
     let mut smoke_start_unproven = false;
     match delivered {
         Delivered::Rootfs { staged_dir: dir } => staged_dir = Some(dir),
@@ -1355,9 +1378,11 @@ fn report(
         Delivered::OciArchive { archive: a } => archive = Some(a),
         Delivered::Push {
             pushed: p,
+            docker_sbom: d,
             signed: s,
         } => {
             pushed = Some(p);
+            docker_sbom = d;
             signed = s;
         }
     }
@@ -1378,6 +1403,7 @@ fn report(
         sbom: c.sbom,
         scan: c.scan,
         signed,
+        docker_sbom,
         timings: {
             let mut timings = c.clock.finish();
             // The fetch ran before the pack's clock started, and the total counts it.
@@ -1402,6 +1428,8 @@ struct Finished {
     /// What `--init` added for a dynamic tini, for the size report.
     init_libs: Vec<SizeEntry>,
     sbom: Option<String>,
+    /// The SPDX document for `--push-docker-sbom`.
+    docker_sbom: Option<String>,
     scan: Option<ScanSummary>,
 }
 
@@ -1533,10 +1561,11 @@ fn finish_staging(
     let seen = view.as_ref();
     let root = seen.map_or(dest, View::root);
     let databases = NixDatabases::of(root);
-    let ((sbom, loss), ms) = timed(|| {
+    let ((sbom, loss, docker_sbom), ms) = timed(|| {
         let (sbom, source) = (opts.sbom.as_ref(), opts.source.as_ref());
-        let (sbom, loss) = maybe_sbom(tree, seen, sbom, source, goes, opts.sign)?;
-        Ok((sbom, databases.second_look(Tool::Syft, loss)))
+        let to = (opts.sign, opts.push_docker_sbom);
+        let (sbom, loss, docker) = maybe_sbom(tree, seen, sbom, source, goes, to)?;
+        Ok((sbom, databases.second_look(Tool::Syft, loss), docker))
     })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
@@ -1550,6 +1579,7 @@ fn finish_staging(
         owners: found,
         // The report's field is text, so only it is lossy. The tools got the path itself.
         sbom: sbom.map(|p| p.display().to_string()),
+        docker_sbom,
         scan,
     })
 }
@@ -2001,6 +2031,8 @@ struct StagedImage {
     /// The program that the tini of `--init` starts.
     behind_init: Option<String>,
     sbom: Option<String>,
+    /// `Finished::docker_sbom`.
+    docker_sbom: Option<String>,
     scan: Option<ScanSummary>,
     /// The loader's image path, carried through to every image sink's report.
     interpreter: Option<String>,
@@ -2086,6 +2118,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         init_libs,
         owners,
         sbom,
+        docker_sbom,
         scan,
     } = finish_staging(
         &tree,
@@ -2158,6 +2191,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         routine,
         behind_init,
         sbom,
+        docker_sbom,
         scan,
         interpreter,
         libc,
@@ -2369,13 +2403,20 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
     }
     // The push returns the pushed image's digest when the registry reports one; a plain push
     // never fails on a missing or mismatched digest — only signing does, on a mismatched one.
+    let docker_sbom = s.docker_sbom.take();
     let (outcome, ms) = timed(|| {
-        crate::registry::push_to_registry(&s.tree, reference, &s.cfg, opts.push_untagged)
+        let (untagged, sbom) = (opts.push_untagged, docker_sbom.as_deref());
+        crate::registry::push_to_registry(&s.tree, reference, &s.cfg, untagged, sbom)
     })?;
     let crate::registry::Pushed {
         digest: digest_ref,
         by_digest,
+        image,
     } = outcome;
+    let docker_sbom = image.map(|image| DockerSbom {
+        index: by_digest.clone(),
+        image,
+    });
     s.clock.timings.deliver_ms = Some(ms);
     // An untagged push has no reference but its digest, so that is what the report names, and
     // what a signing failure names as the image to sign by hand.
@@ -2394,7 +2435,12 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
     } else {
         None
     };
-    Ok((Delivered::Push { pushed, signed }, s.into_common()))
+    let delivered = Delivered::Push {
+        pushed,
+        docker_sbom,
+        signed,
+    };
+    Ok((delivered, s.into_common()))
 }
 
 // cosign-sign the pushed image by digest, and — if an SBOM was generated — attach it as a
@@ -3188,6 +3234,7 @@ mod tests {
         );
         let push = Delivered::Push {
             pushed: "r/x:1".into(),
+            docker_sbom: None,
             signed: s("r/x@sha256:0"),
         };
         assert_eq!(
@@ -3218,8 +3265,37 @@ mod tests {
             push_untagged: true,
             ..Default::default()
         };
+        let docker = PackOptions {
+            push_docker_sbom: true,
+            ..Default::default()
+        };
+        let docker_with_sbom = PackOptions {
+            sbom: Some(SbomRequest {
+                path: "sbom.json".into(),
+                default_path: true,
+                format: crate::supplychain::SbomFormat::CyclonedxJson,
+            }),
+            ..docker.clone()
+        };
         let none = PackOptions::default();
+        let (no_push, no_sbom) = (
+            Some(Conflict::DockerSbomWithoutPush),
+            Some(Conflict::DockerSbomWithoutSbom),
+        );
         let cases = [
+            (&push, &docker_with_sbom, false, false, None),
+            (&push, &docker, false, false, no_sbom),
+            (&archive, &docker_with_sbom, false, false, no_push),
+            (&rootfs, &docker_with_sbom, false, false, no_push),
+            (&Sink::EngineLoad, &docker, false, false, no_push),
+            (&push, &docker, true, false, no_sbom),
+            (
+                &push,
+                &docker_with_sbom,
+                true,
+                false,
+                Some(Conflict::WatchPush),
+            ),
             (&push, &untagged, false, false, None),
             (
                 &archive,

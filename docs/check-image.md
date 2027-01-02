@@ -59,6 +59,8 @@ name, set `SYFT_SOURCE_NAME`, or `source.name` in [a configuration file of syft]
 that applies. Files normally have their path in the image, not the one where `pack` staged them. But
 with syft's `source.base-path` (`SYFT_SOURCE_BASE_PATH`), the SBOM can still name that directory.
 
+To show the packages on Docker Hub, [push the SBOM for Docker](usage.md#push-the-sbom-for-docker) too.
+
 The default format is CycloneDX. For SPDX, pass `--sbom-format spdx-json`. If `--symlinks` keeps a link of an
 added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 

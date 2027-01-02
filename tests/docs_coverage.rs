@@ -254,6 +254,7 @@ deny = ["libssl.so.3"]
 require = ["libc.so.6"]
 sign = true
 push-untagged = true
+push-docker-sbom = true
 push = "ghcr.io/me/tool:latest"
 max-size = "12MB"
 runtime = "podman"

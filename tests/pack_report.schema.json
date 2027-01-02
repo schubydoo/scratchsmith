@@ -20,6 +20,21 @@
       ],
       "type": "object"
     },
+    "DockerSbom": {
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "index": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "image",
+        "index"
+      ],
+      "type": "object"
+    },
     "Ecosystem": {
       "enum": [
         "github",
@@ -381,6 +396,16 @@
         "null"
       ]
     },
+    "docker_sbom": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DockerSbom"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "entrypoint": {
       "type": "string"
     },
@@ -490,6 +515,7 @@
   "required": [
     "apk_packages",
     "archive",
+    "docker_sbom",
     "entrypoint",
     "interpreter",
     "libc",

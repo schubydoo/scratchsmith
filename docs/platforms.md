@@ -429,7 +429,8 @@ pushes anything. If two sources have the same platform (os, architecture and var
 
 A source can also be an index of exactly one image and its attestation manifests (from 2.12).
 `docker buildx build --push` makes one for a single platform if it adds an SBOM (`--sbom=true`) or a
-build record, which are in those manifests. The new index lists them too, so
+build record, which are in those manifests. So does
+[`pack --push-docker-sbom`](usage.md#push-the-sbom-for-docker). The new index lists them too, so
 `docker buildx imagetools inspect` still shows them. Name such a source by its tag or by the digest of
 its index: with the digest of the image alone, they are left out. Scratchsmith does not check what they
 say. For any other index as a source, `index` exits `1`.
@@ -438,9 +439,9 @@ With `--sign`, name each source by digest. `index` lists the digest the registry
 source, and for [an index of one image](#multi-arch-images) what that index lists. A tag can move, so
 for a tag that is the image the tag names at that moment. Someone
 with push access can swap in another image, and the signature then vouches for it. `pack --push`
-reports the digest it pushed in `--format json` only with one of two flags. With `--sign`, the
-`signed` field holds it. With `--push-untagged`, the `pushed` field holds it. A plain
-`pack --push` reports only the tag.
+reports the digest it pushed in `--format json` only with one of three flags. With `--sign`, the
+`signed` field holds it. With `--push-untagged`, the `pushed` field holds it. With `--push-docker-sbom`,
+`docker_sbom.index` holds it. A plain `pack --push` reports only the tag.
 
 ```sh
 scratchsmith index --sign ghcr.io/you/app:1.0 \

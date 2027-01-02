@@ -63,8 +63,8 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`; without it syft takes its own setting, or else names `rootfs`. Returns what syft
-/// could not write or read.
+/// version)`; without it syft takes its own setting, or else names `rootfs`. The same run writes an
+/// SPDX document to `docker`, if that is set. Returns what syft could not write or read.
 ///
 /// # Errors
 ///
@@ -73,9 +73,12 @@ pub fn generate_sbom(
     rootfs: &Path,
     format: SbomFormat,
     out: &Path,
+    docker: Option<&Path>,
     source: Option<(&str, Option<&str>)>,
 ) -> Result<Option<Loss>> {
-    let args = syft_args(&absolute(rootfs), format, &from_here(out), source);
+    let docker = docker.map(from_here);
+    let (rootfs, out) = (absolute(rootfs), from_here(out));
+    let args = syft_args(&rootfs, format, &out, docker.as_deref(), source);
     run_cataloger(Tool::Syft, &args).map(|(_, loss)| loss)
 }
 
@@ -83,6 +86,7 @@ fn syft_args(
     rootfs: &Path,
     format: SbomFormat,
     out: &Path,
+    docker: Option<&Path>,
     source: Option<(&str, Option<&str>)>,
 ) -> Vec<OsString> {
     let mut args = vec![
@@ -90,6 +94,9 @@ fn syft_args(
         "-o".into(),
         prefixed(&format!("{}=", format.syft_name()), out),
     ];
+    if let Some(docker) = docker {
+        args.extend(["-o".into(), prefixed("spdx-json=", docker)]);
+    }
     if let Some((name, version)) = source {
         args.extend(["--source-name", name].map(OsString::from));
         if let Some(version) = version {
@@ -1914,6 +1921,7 @@ mod tests {
             SbomFormat::CyclonedxJson,
             Path::new("/tmp/sbom.json"),
             None,
+            None,
         );
         assert_eq!(
             args,
@@ -1927,6 +1935,7 @@ mod tests {
             Path::new("/r"),
             SbomFormat::CyclonedxJson,
             Path::new("/o"),
+            None,
             Some(("github.com/o/r", Some("v1.2.3"))),
         );
         assert_eq!(
@@ -1951,14 +1960,17 @@ mod tests {
             Path::new("/r"),
             format,
             Path::new("/o"),
+            Some(Path::new("/d")),
             Some(("out", None)),
         );
-        assert_eq!(args[3..], ["--source-name", "out"].map(OsString::from));
+        let want = ["-o", "spdx-json=/d", "--source-name", "out"];
+        assert_eq!(args[3..], want.map(OsString::from));
     }
 
     #[test]
     fn spdx_format_switches_the_syft_name() {
-        let args = syft_args(Path::new("/r"), SbomFormat::SpdxJson, Path::new("/o"), None);
+        let out = Path::new("/o");
+        let args = syft_args(Path::new("/r"), SbomFormat::SpdxJson, out, None, None);
         assert_eq!(args, ["dir:/r", "-o", "spdx-json=/o"].map(OsString::from));
     }
 

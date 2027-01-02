@@ -335,6 +335,10 @@
         "null"
       ]
     },
+    "push-docker-sbom": {
+      "default": false,
+      "type": "boolean"
+    },
     "push-untagged": {
       "default": false,
       "type": "boolean"
