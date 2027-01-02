@@ -1175,7 +1175,8 @@ fn only_a_bundle_with_a_signature_of_a_file_is_read() {
 const FAKE_COSIGN: &str = r#"#!/bin/sh
 echo "$*" >> "$ASKED"
 [ "$1" = verify-blob ] || exit "${VERSION_EXIT:-0}"
-env | grep '^COSIGN' >> "$ASKED"
+# sh can drop a variable with a dash in its name, so not `env`.
+tr '\0' '\n' < /proc/$$/environ | grep '^COSIGN' >> "$ASKED"
 [ -f "$SIGNED" ] || exit 9
 cp "$3" "$ASKED.bundle"
 file=$8 repository=
@@ -1818,7 +1819,8 @@ fn an_attestation_is_read_only_from_githubs_storage() {
 const FAKE_ATTESTATION_COSIGN: &str = r#"#!/bin/sh
 echo "$*" >> "$ASKED"
 [ "$1" = verify-blob-attestation ] || exit 0
-env | grep '^COSIGN' >> "$ASKED"
+# sh can drop a variable with a dash in its name, so not `env`.
+tr '\0' '\n' < /proc/$$/environ | grep '^COSIGN' >> "$ASKED"
 grep -q '"sig":"nap"' "$3" && sleep 1
 grep -q '"sig":"slow"' "$3" && sleep 5
 [ "$5" = "$IDENTITY" ] || { echo 'Error: no matching CertificateIdentity found' >&2; exit 1; }

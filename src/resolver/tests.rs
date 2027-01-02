@@ -5792,13 +5792,47 @@ fn a_shipped_library_notes_the_glibc_hwcaps_copies_next_to_it() {
     assert!(res.missing.is_empty() && res.hints.is_empty(), "{res:?}");
     let want = format!(
         "`libfoo.so.1` ships from {}, its baseline build. On a CPU that supports `x86-64-v3` \
-         and `x86-64-v4`, the host's ld.so loads the copy under {} instead. The image leaves \
-         the glibc-hwcaps copies out, so it runs on every CPU of its arch, without their \
-         speedup",
+         and `x86-64-v4`, the host's ld.so loads the copy under {} instead. Scratchsmith \
+         takes the baseline build here, which runs on every CPU of its arch, without the speedup of \
+         that copy",
         lib.join("libfoo.so.1").display(),
         lib.join("glibc-hwcaps").display(),
     );
     assert_eq!(res.notes, [want]);
+}
+
+// TASK-1214. The note also holds for an image that gets a level copy by `--include`.
+#[test]
+fn the_glibc_hwcaps_note_is_right_with_an_included_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let (exe, copy) = (
+        root.join("a/exe"),
+        "a/lib/glibc-hwcaps/x86-64-v3/libfoo.so.1",
+    );
+    let mut infos = HashMap::from([(
+        exe.clone(),
+        elf(&["libfoo.so.1"], &[], &["$ORIGIN/lib"], None),
+    )]);
+    for file in ["a/lib/libfoo.so.1", copy] {
+        infos.insert(root.join(file), elf(&[], &[], &[], None));
+    }
+    for path in infos.keys() {
+        touch(path);
+    }
+    let include = [format!("/{copy}")];
+    let res = resolve_with(&exe, &Sysroot::new(&root), &include, &MapSource { infos }).unwrap();
+    assert!(res.libs.iter().any(|lib| lib.path == root.join(copy)));
+    let [note] = &res.notes[..] else {
+        panic!("{:?}", res.notes);
+    };
+    assert!(
+        note.ends_with(
+            "Scratchsmith takes the baseline build here, which runs on every CPU of its arch, without \
+             the speedup of that copy"
+        ),
+        "{note}"
+    );
 }
 
 #[test]
