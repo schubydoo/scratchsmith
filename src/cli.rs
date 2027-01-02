@@ -1816,9 +1816,9 @@ fn tag_source_deprecations(entries: &[crate::registry::IndexEntry]) -> Vec<Strin
                  with --sign is deprecated, and 3.0 will refuse it. Name the source by digest \
                  instead, such as {}@{}",
                 shown(&e.source),
-                shown(&e.digest),
+                shown(&e.named),
                 shown(&repo),
-                shown(&e.digest),
+                shown(&e.named),
             )
         })
         .collect()
@@ -1858,7 +1858,9 @@ mod tests {
         let entry = |source: &str| IndexEntry {
             source: source.into(),
             platform: "linux/amd64".into(),
-            digest: digest.clone(),
+            // The image in an index of its own, which the advice must not name (TASK-988).
+            digest: format!("sha256:{}", "b".repeat(64)),
+            named: digest.clone(),
         };
         let entries = [
             entry("ghcr.io/you/app:1.0-amd64"),

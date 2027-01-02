@@ -152,14 +152,14 @@ fn image_for(raw: &[u8], platform: &Platform) -> Result<Blob> {
 }
 
 // What a descriptor says of a blob.
-struct Blob {
+pub(super) struct Blob {
     // Checked to be 64 lowercase hex digits, because it goes into a URL and an archive path.
     sha256: String,
-    size: u64,
+    pub(super) size: u64,
 }
 
 impl Blob {
-    fn of(descriptor: &Value, limit: u64) -> Result<Self> {
+    pub(super) fn of(descriptor: &Value, limit: u64) -> Result<Self> {
         let digest = descriptor["digest"].as_str().unwrap_or_default();
         let sha256 = digest
             .strip_prefix("sha256:")
@@ -180,7 +180,7 @@ impl Blob {
         })
     }
 
-    fn digest(&self) -> String {
+    pub(super) fn digest(&self) -> String {
         format!("sha256:{}", self.sha256)
     }
 

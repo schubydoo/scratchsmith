@@ -11,10 +11,13 @@
 //!
 //! The input is also the output of `cosign verify`, which lists attestations from the registry
 //! (`supplychain::require_signature`). Only an image signature may pass.
+//!
+//! It is also the source of `index` (`registry::one_image_index`). What goes into the new index must be
+//! well-formed, and must be all that the source lists.
 
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
-use scratchsmith::registry::select_token;
+use scratchsmith::registry::{one_image_index, parse_child_manifest, select_token};
 use scratchsmith::supplychain::require_signature;
 
 #[path = "../../tests/common/registry_oracle.rs"]
@@ -43,8 +46,43 @@ fn lists_a_signature(json: &[u8]) -> bool {
     })
 }
 
+fn check_one_image(data: &[u8]) -> bool {
+    let Some(index) = one_image_index(data) else {
+        return false;
+    };
+    let well_formed = |digest: &str| {
+        let hex = digest.strip_prefix("sha256:").expect("a sha256 digest");
+        let lower = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        assert!(hex.len() == 64 && hex.bytes().all(lower), "{digest}");
+    };
+    well_formed(&index.image);
+    let source: serde_json::Value = serde_json::from_slice(data).expect("JSON");
+    let listed = source["manifests"].as_array().expect("a list");
+    assert_eq!(listed.len(), 1 + index.attestations.len());
+    assert!((1..=16).contains(&index.attestations.len()));
+    for attestation in &index.attestations {
+        well_formed(&attestation.digest);
+        assert!(attestation.size <= 4 << 20, "{}", attestation.size);
+        let entry = listed.iter().find(|e| e["digest"] == *attestation.digest);
+        let entry = entry.expect("an entry of the source");
+        assert_eq!(
+            entry["annotations"]["vnd.docker.reference.digest"],
+            *index.image
+        );
+        assert_eq!(entry["platform"]["os"], "unknown");
+    }
+    assert!(parse_child_manifest(data, "src").is_err());
+    true
+}
+
 // Without this, a `checked_json` that refuses each text, and an oracle that does too, would pass.
 fn before_the_first_run() {
+    let (image, attestation) = ("0".repeat(64), "1".repeat(64));
+    let media_type = r#""mediaType":"application/vnd.oci.image"#;
+    let index = format!(
+        r#"{{{media_type}.index.v1+json","manifests":[{{{media_type}.manifest.v1+json","digest":"sha256:{image}","size":1,"platform":{{"architecture":"amd64","os":"linux"}}}},{{{media_type}.manifest.v1+json","digest":"sha256:{attestation}","size":1,"annotations":{{"vnd.docker.reference.digest":"sha256:{image}","vnd.docker.reference.type":"attestation-manifest"}},"platform":{{"architecture":"unknown","os":"unknown"}}}}]}}"#
+    );
+    assert!(check_one_image(index.as_bytes()), "{index}");
     let descriptor = r#"{"digest":"a","size":7,"platform":{"os":"b"},"annotations":{"io.containerd.image.name":1,"io.containerd.image.name":2}}"#;
     for (json, taken) in [
         (
@@ -82,6 +120,7 @@ fn before_the_first_run() {
 fuzz_target!(init: before_the_first_run(), |data: &[u8]| {
     registry_oracle::compare(data);
     image_json_oracle::compare(data);
+    check_one_image(data);
 
     let text = String::from_utf8_lossy(data);
     for body in [

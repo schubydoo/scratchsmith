@@ -2,10 +2,14 @@
 //! of an image's digest. The pull of an image is in `src/registry/pull.rs`, the login and the
 //! transport are in `src/registry/session.rs`.
 
+// The functions that build Docker's form wait for their caller, a push with an SBOM (TASK-988).
+#[cfg_attr(not(test), expect(dead_code, reason = "TASK-988 will call them"))]
+mod docker_sbom;
 mod fields;
 mod pull;
 mod session;
 
+pub use self::docker_sbom::{one_image_index, Attestation, OneImage};
 pub(crate) use self::session::explicit_trust_store;
 pub use self::session::{bearer_in, extract_challenge_param, select_token, shown};
 
@@ -289,6 +293,8 @@ pub struct IndexEntry {
     pub platform: String,
     /// The child manifest's digest (`sha256:…`).
     pub digest: String,
+    /// The digest that the source names: `digest`, or that of an index of this one image.
+    pub named: String,
 }
 
 /// The result of assembling and pushing a multi-arch index.
@@ -453,9 +459,9 @@ pub fn manifest_kind(raw: &[u8]) -> Result<ManifestKind> {
 const INDEX_FETCHES: usize = 4;
 
 // Manifest media types accepted on a manifest pull. For `index`, both OCI and Docker
-// single-image manifests are valid children, and the two list types are accepted only so a
-// mistakenly passed index is fetched and rejected with a clear message. `resolve` (for
-// `verify`) accepts an index on purpose, since an index is signed by its own digest.
+// single-image manifests are valid children. The two list types are for an index of one image and
+// its attestation manifests, and so that any other index is rejected with a clear message.
+// `resolve` (for `verify`) accepts an index on purpose, since an index is signed by its own digest.
 const CHILD_MANIFEST_TYPES: &[&str] = &[
     crate::image::OCI_MANIFEST,
     "application/vnd.docker.distribution.manifest.v2+json",
@@ -468,13 +474,14 @@ const CHILD_MANIFEST_TYPES: &[&str] = &[
 /// of `docker manifest create`. Each source is pulled to read its manifest digest and size
 /// and its platform (architecture/os, from the image config); no image is built and no
 /// cross-arch resolution happens. Children must live in the target's registry (a manifest
-/// list references them by digest, within the same repository). Returns the assembled
-/// entries and the pushed index's by-digest reference.
+/// list references them by digest, within the same repository). A source can also be an index of
+/// one image and its attestation manifests, as buildx pushes it: the new index lists them too.
+/// Returns the assembled entries and the pushed index's by-digest reference.
 ///
 /// # Errors
 ///
 /// A bad reference, or a source outside the target's repository, is a usage error. Also fails with
-/// no sources, when a source is itself an index, when two sources have one platform, when a pull or
+/// no sources, when a source is any other index, when two sources have one platform, when a pull or
 /// the push does not succeed, and when the login does not, except where `login_with_password` goes on
 /// without it.
 pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
@@ -554,6 +561,7 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
                 platform: platform_label(&c),
                 source: c.source,
                 digest: c.digest,
+                named: c.named,
             })
             .collect();
         Ok(IndexOutcome {
@@ -574,6 +582,10 @@ struct Child {
     // CPU variant (e.g. `v7` for arm), when the config declares one. Part of a platform's
     // identity: without it, arm/v7 and arm/v6 collide and runtime matching can miss.
     variant: Option<String>,
+    // The digest that the source names, which is that of an index if it is one.
+    named: String,
+    // Those of that index.
+    attestations: Vec<Attestation>,
 }
 
 // Pull one source: its raw manifest (for the exact stored size, digest, and media type) and
@@ -585,12 +597,31 @@ async fn fetch_child(
     auth: &RegistryAuth,
     source: &str,
 ) -> Result<Child> {
-    let (raw, digest) = client
+    let (mut raw, named) = client
         .pull_manifest_raw(reference, auth, CHILD_MANIFEST_TYPES)
         .await
         .map_err(registry_error)
         .with_context(|| format!("pulling the manifest for {source}"))?;
-    let (media_type, config_digest) = parse_child_manifest(&raw, source)?;
+    let mut digest = named.clone();
+    let index = one_image_index(&raw);
+    if let Some(index) = &index {
+        digest.clone_from(&index.image);
+        (raw, _) = client
+            .pull_manifest_raw(
+                &reference.clone_with_digest(digest.clone()),
+                auth,
+                CHILD_MANIFEST_TYPES,
+            )
+            .await
+            .map_err(registry_error)
+            .with_context(|| format!("pulling the manifest {digest} for {source}"))?;
+    }
+    // If what the index lists turns out to be no image, it is refused as any other index.
+    let refused = |e: anyhow::Error| match &index {
+        Some(index) => e.context(index_refusal(source, index.media_type)),
+        None => e,
+    };
+    let (media_type, config_digest) = parse_child_manifest(&raw, source).map_err(refused)?;
     let size = blob_size(&raw);
     // Up to `INDEX_FETCHES` sources are in memory at a time, so do not hold it during the next pull.
     drop(raw);
@@ -605,7 +636,7 @@ async fn fetch_child(
         .await
         .map_err(registry_error)
         .with_context(|| format!("pulling the config for {source}"))?;
-    let (architecture, os, variant) = parse_child_config(&config_bytes, source)?;
+    let (architecture, os, variant) = parse_child_config(&config_bytes, source).map_err(refused)?;
     Ok(Child {
         source: source.to_string(),
         media_type,
@@ -614,7 +645,19 @@ async fn fetch_child(
         architecture,
         os,
         variant,
+        named,
+        attestations: index.map_or_else(Vec::new, |index| index.attestations),
     })
+}
+
+// `release.yml` greps for the words "is itself a multi-arch index".
+fn index_refusal(source: &str, media_type: &str) -> String {
+    format!(
+        "source {source} is itself a multi-arch index ({}); pass the single-arch images, \
+         not an index",
+        // A registry-served string, which `is_multi_arch_media_type` matches only by a substring.
+        shown(media_type)
+    )
 }
 
 /// Parse a child image's manifest bytes into `(media_type, config_digest)`. A byte-level entry
@@ -632,12 +675,7 @@ pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)
         .unwrap_or(crate::image::OCI_MANIFEST)
         .to_string();
     if is_multi_arch_media_type(&media_type) {
-        bail!(
-            "source {source} is itself a multi-arch index ({}); pass the single-arch images, \
-             not an index",
-            // A registry-served string, matched only by a substring test above.
-            shown(&media_type)
-        );
+        bail!(index_refusal(source, &media_type));
     }
     let config_digest = manifest
         .get("config")
@@ -677,7 +715,7 @@ pub fn parse_child_config(bytes: &[u8], source: &str) -> Result<(String, String,
 }
 
 // An OCI image index or a Docker manifest list — a multi-arch manifest, not a single image.
-// Passing one as an index child is a mistake we reject with a clear message.
+// As an index child, only what `one_image_index` reads is accepted.
 fn is_multi_arch_media_type(media_type: &str) -> bool {
     media_type.contains("index") || media_type.contains("manifest.list")
 }
@@ -693,7 +731,8 @@ fn platform_label(c: &Child) -> String {
 // Assemble the gathered children into an OCI image index. Built as JSON and deserialized
 // into oci-client's typed index so an unknown architecture degrades to `Arch::Other`
 // rather than failing. Rejects duplicate platforms: two children claiming the same os/arch
-// make an ambiguous index and usually mean a mislabeled or wrong source.
+// make an ambiguous index and usually mean a mislabeled or wrong source. The attestation manifests
+// come after all images, as in an index of BuildKit, and their `unknown/unknown` is no platform.
 fn build_index(children: &[Child]) -> Result<OciImageIndex> {
     let mut seen = std::collections::HashSet::new();
     for c in children {
@@ -724,6 +763,11 @@ fn build_index(children: &[Child]) -> Result<OciImageIndex> {
                 "platform": platform,
             })
         })
+        .chain(
+            children
+                .iter()
+                .flat_map(|c| c.attestations.iter().map(|a| a.entry(&c.digest))),
+        )
         .collect();
     let index = serde_json::json!({
         "schemaVersion": 2,

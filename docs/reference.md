@@ -707,6 +707,8 @@ anonymous access and the plain HTTP rule.
 
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
 config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.
+A [source of `index` that is an index of one image](platforms.md#multi-arch-images) can have up to 64 KiB and
+list up to 16 attestation manifests of up to 4 MiB each. Past that, it is refused as any other index.
 The answer to an upload or to the push of a manifest can have any size. `unpack` has a
 [lower limit](inspect.md#the-limits-of-unpack) of 4 MiB for these files in an archive. See
 [Security changes](security-changes.md#a-manifest-or-image-config-over-16-mib-from-a-registry).

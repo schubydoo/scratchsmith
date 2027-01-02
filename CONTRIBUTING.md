@@ -51,7 +51,7 @@ tool can fail its test. See [Tests in CI](#tests-in-ci).
 | Which libraries the image gets | `src/resolver.rs` (shared parts, and glibc's search path entries), `src/resolver/glibc.rs`, `src/resolver/musl.rs`, `src/resolver/elf_info.rs` (what one ELF declares), `src/resolver/root.rs` (reads inside a `--sysroot` root) | `src/resolver/tests.rs`, `src/resolver/musl/tests.rs`, `tests/fixtures.rs` |
 | How files get into the image | `src/stager.rs` | `src/stager/tests.rs`, `tests/stager.rs` |
 | The image, its archive, and the load into Docker, podman or nerdctl | `src/image.rs` | unit tests in the same file, `tests/pack.rs` |
-| Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport), `src/registry/fields.rs` (the fields that `index` and `verify` read of a manifest or config), `src/registry/pull.rs` (image pull, not used yet) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `src/registry/pull/tests.rs`, `tests/registry_parse.rs`, `tests/pack_push_mock.rs` |
+| Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport), `src/registry/fields.rs` (the fields that `index` and `verify` read of a manifest or config), `src/registry/docker_sbom.rs` (an index of one image with its SBOM, as buildx pushes it), `src/registry/pull.rs` (image pull, not used yet) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `src/registry/pull/tests.rs`, `src/registry/docker_sbom/tests.rs`, `tests/registry_parse.rs`, `tests/pack_push_mock.rs` |
 | SBOM, scan and signature | `src/supplychain.rs` | unit tests in the same file, `tests/cli.rs`, `tests/pack_push_mock.rs` |
 
 `--strip` is an example. Its flag is the field `strip` in `src/cli.rs`, and its key is the field

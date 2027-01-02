@@ -17,6 +17,12 @@
 "type"
 "https://sigstore.dev/cosign/sign/v1"
 "cosign container image signature"
+# What index reads of an index of one image.
+"vnd.docker.reference.type"
+"vnd.docker.reference.digest"
+"attestation-manifest"
+"unknown"
+"size"
 # What unpack reads of an image's JSON, two of them in another case, which Go reads as the same key.
 "layers"
 "platform"

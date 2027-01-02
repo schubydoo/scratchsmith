@@ -71,6 +71,7 @@ fn replay_registry_parse() {
     for b in corpus("registry_parse") {
         registry_oracle::compare(&b);
         image_json_oracle::compare(&b);
+        let _ = scratchsmith::registry::one_image_index(&b);
         let _ = scratchsmith::registry::select_token(&b, "fuzz");
         let _ = scratchsmith::supplychain::require_signature(&b);
     }
