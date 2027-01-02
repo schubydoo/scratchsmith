@@ -265,6 +265,9 @@ cmd verify display_order=9 args_override_self=#false unknown_flags=error {
     flag --certificate-oidc-issuer required=#true {
         arg <URL>
     }
+    flag --certificate-github-workflow-repository {
+        arg "<OWNER/REPO>"
+    }
     flag --sbom
     flag --sbom-format {
         arg <SBOM_FORMAT> {

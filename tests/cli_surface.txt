@@ -94,6 +94,7 @@
   --platform  value=true  multiple=false  required=false
 
 [verify]
+  --certificate-github-workflow-repository  value=true  multiple=false  required=false
   --certificate-identity  value=true  multiple=false  required=false
   --certificate-identity-regexp  value=true  multiple=false  required=false
   --certificate-oidc-issuer  value=true  multiple=false  required=true
