@@ -3231,8 +3231,8 @@ struct LevelCopy<'a> {
 // sorts before the baseline of it: a CPU without the level would get the copy.
 //
 // If each name of such copies in the directory has a baseline and `by_level` takes it, the directory that
-// holds `glibc-hwcaps` goes before it. The ldconfig of glibc 2.33 and later then marks the copies with
-// their level, and a loader as new takes them on a CPU that has it. A copy with no baseline is no
+// holds `glibc-hwcaps` goes before it. The ldconfig of glibc 2.33 and later, and `ldcache::scan_levels`,
+// then mark the copies with their level, and a loader as new takes them on a CPU that has it. A copy with no baseline is no
 // reason to list that directory, as an older loader does not find a marked copy. If the directory is
 // listed anyway, the copies get the mark.
 fn hwcaps_order(

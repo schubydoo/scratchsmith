@@ -3930,7 +3930,8 @@ fn the_cache_leads_to_the_copy_that_the_resolver_picked() {
 }
 
 // TASK-1198. A `glibc-hwcaps` copy goes after a baseline of its soname in another directory, for the
-// host's ldconfig and for the writer here. Only ldconfig marks levels, so only its list gets `/a`.
+// host's ldconfig and for the writer for another architecture. That writer marks no level, so only the
+// host's list gets `/a`.
 #[test]
 fn a_hwcaps_copy_does_not_hide_its_baseline() {
     let tmp = tempfile::tempdir().unwrap();

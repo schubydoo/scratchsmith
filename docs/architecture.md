@@ -262,8 +262,9 @@ only. With no such `libc.so.6`, the old value is the only one.
   also does so for the host's own architecture with a `--sysroot` other than `/`, on an x86_64 or arm64
   host. The bytes that `ldconfig` writes depend on its version, so the same root gave another image
   digest on another host. Since 2.12.0, it also does so if a library comes from a `glibc-hwcaps`
-  directory. The cache marks such a library for its CPU level, as the `ldconfig` of glibc 2.33 or later
-  does, but not in an image for another architecture than the host's.
+  directory. The cache marks such a library for its CPU level if the directory that holds
+  `glibc-hwcaps` comes before it in the list of directories, as the `ldconfig` of glibc 2.33 or later
+  does. An image for another architecture than the host's gets no marks.
   If the image holds two copies of a library, the cache leads each program that takes the library
   from it to the copy that Scratchsmith found, if one order of the directories can do that for each
   program. If none can, `pack` warns.

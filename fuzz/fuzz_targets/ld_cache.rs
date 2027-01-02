@@ -8,7 +8,7 @@
 //! produce a cache that does not read back. `ldcache::build` is the way for a loader of another
 //! architecture than the host's. `ldcache::host_cache` has the steps around the host's `ldconfig`: the
 //! links, the order of the directories and the types. It also makes the cache that `pack --sysroot` writes
-//! itself, with a mark for each library in a `glibc-hwcaps` directory. `ldcache::index` also reads a cache that the
+//! itself, with the marks for libraries in `glibc-hwcaps` directories. `ldcache::index` also reads a cache that the
 //! user or the root supplies, so it takes any bytes. What `ldcache::missed` says about each cache is
 //! compared with a second copy of the loader's search. The links of the tree also go through
 //! `stager::link_value_inside`, which gives syft and grype a link that stays in the tree.
