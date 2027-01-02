@@ -70,8 +70,8 @@ struct Watched {
     image: PathBuf,
     // The file on the host that it is from, or that the link leads to.
     source: PathBuf,
-    // The digest of `source`, before any strip (`watch` names an exception). If `watch` does not read it, `take` sets it when the first
-    // other file comes.
+    // The digest of `source`, before any strip (`watch` names an exception). If `watch` does not read
+    // it, `take` sets it when the first other file comes.
     digest: Option<[u8; 32]>,
     // The last file that took the path, as a warning names it, and its digest.
     taken: Option<(String, Option<[u8; 32]>)>,
