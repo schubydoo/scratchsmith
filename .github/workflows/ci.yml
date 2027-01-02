@@ -758,7 +758,7 @@ jobs:
     # /usr/bin/curl. On the runner, the packed image must load and run with no NSS and no
     # ld.so.cache. It also packs a static program, itself, where Alpine's stub ldconfig would
     # fail the pack if it ran (TASK-302), and a Go program with `pack go`, with and without
-    # --cgo (TASK-304).
+    # --cgo (TASK-304). Then the runner packs curl from Alpine roots with --sysroot (TASK-1172).
     name: pack on Alpine (musl)
     needs: [changes, musl]
     if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
@@ -827,6 +827,31 @@ jobs:
             got=$(docker run --rm "$id")
             echo "$got"
             [ "$got" = "$want" ] || { echo "::error::$archive printed '$got', not '$want'"; exit 1; }
+          done
+      # The runner has no library of musl, so each one comes from the root. Nothing emulates arm64
+      # here, so that image does not run.
+      - name: Pack curl from Alpine roots on the runner, for amd64 and arm64
+        run: |
+          set -euo pipefail
+          for pair in x86_64:amd64 aarch64:arm64; do
+            arch=${pair%%:*}
+            root=$RUNNER_TEMP/alpine-$arch
+            mkdir "$root"
+            # shellcheck disable=SC2016 # the container's sh expands it
+            docker run --rm "$ALPINE" sh -c 'apk --root /r --arch "$1" --initdb --no-cache --no-scripts \
+              --keys-dir "/usr/share/apk/keys/$1" --repositories-file /etc/apk/repositories add curl >&2
+              tar -C /r -c --exclude=./dev .' sh "$arch" | tar -x --no-same-owner -C "$root"
+            report=$("$RUNNER_TEMP/bin/scratchsmith" pack --format json --ca-certs --sysroot "$root" "$root/usr/bin/curl")
+            jq -e --arg loader "/lib/ld-musl-$arch.so.1" \
+              '.libc == "musl" and .interpreter == $loader and .warnings == []' <<<"$report" >/dev/null \
+              || { echo "::error::not a clean musl pack: $report"; exit 1; }
+            got=$(docker image inspect --format '{{.Architecture}}' scratchsmith/curl:packed)
+            [ "$got" = "${pair#*:}" ] || { echo "::error::the $arch image is marked $got"; exit 1; }
+            [ "$arch" = x86_64 ] || continue
+            out=$(docker run --rm scratchsmith/curl:packed --version)
+            echo "$out"
+            grep -q '^curl .*x86_64-alpine-linux-musl' <<<"$out"
+            docker run --rm scratchsmith/curl:packed -fsS --retry 3 --max-time 30 -o /dev/null https://github.com
           done
 
   fuzz-check:

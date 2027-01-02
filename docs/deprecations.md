@@ -43,6 +43,7 @@ If no row explains a failure, look for a rarer case:
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.12.0 | With `--sysroot` on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest if a library that a program needs or `--include` names comes from a `glibc-hwcaps` directory. `pack` now [writes the `ld.so.cache`](platforms.md#pack-against-a-sysroot) of such an image itself too. The image can be a few KB larger, so a tight `--max-size` can fail | Update a digest that you pinned, or raise the limit |
 | 2.11.0 | With `--sysroot` on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest, because `pack` writes its `ld.so.cache` itself, [with one exception](platforms.md#pack-against-a-sysroot). The image can be a few KB larger, so a tight `--max-size` can fail | Update a digest that you pinned, or raise the limit |
 | 2.11.0 | The image of a program for 32-bit x86, 32-bit ARM, riscv64, ppc64le or s390x is marked with [its own architecture](platforms.md#the-architecture-of-the-image), such as `386`, and not with that of the host. So it has a new digest, and `docker run --platform linux/amd64` refuses a `386` image | Name the new platform, such as `linux/386`, or leave `--platform` out. If you compare the image with a pinned digest, update the digest |
 | 2.11.0 | On Linux 7.4 or later, [`pack go --cgo-confine`](pack-go.md#what-the-kernel-adds) and [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) also stop namespaces. A build now fails if its compiler needs one, such as a wrapper that runs `unshare`. The package lookup fails if your `rpm` or `dpkg-query` is a script that needs one | Set `CC` to the compiler itself. Leave `--cgo-confine` out only for code that you trust. For such a script, use `--packages-confine off` |
@@ -106,7 +107,7 @@ If no row explains a failure, look for a rarer case:
 | 2.4.0 | `podman load` of an `--oci-archive` file names the image `docker.io/scratchsmith/<name>:packed`, not `localhost/scratchsmith/<name>:packed` | Use the short name, `scratchsmith/<name>:packed` |
 | 2.1.0 | [`diff --exit-code`](inspect.md#diff-two-builds) also compares modes and empty directories. Two staged trees from builders with different umasks now differ | Stage both builds on one builder, or `unpack` both images and compare those trees |
 | 2.0.3 | With a login that is an identity token, `--push` and `index` fail if the token server [has only `http`, or redirects](security-changes.md#an-identity-token-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http` | Give the token server an `https` address that does not redirect |
-| 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | `unpack` has no way around the limit |
+| 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | Since 2.12.0, set a higher [`--max-size`](inspect.md#unpack-an-image) for an image that you trust |
 
 To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 
@@ -115,6 +116,8 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
+- **2.12:** `pack --sysroot` takes [musl programs](platforms.md#pack-against-a-sysroot) too, also on a host of the
+  other architecture.
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.

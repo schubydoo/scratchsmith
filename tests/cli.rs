@@ -1827,6 +1827,56 @@ fn archive_of_layer(layer: &[u8]) -> Vec<u8> {
     archive.into_inner().unwrap()
 }
 
+// TASK-1203: an image over --max-size exits 1 and the error names the flag, one of exactly that size
+// unpacks, and a bad value exits 2 before anything is read.
+#[test]
+fn unpack_holds_an_image_to_its_max_size() {
+    let mut layer = tar::Builder::new(Vec::new());
+    append_owned(&mut layer, "a", (0o644, 0, 0), &[0; 5000]);
+    let layer = layer.into_inner().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("image.tar");
+    std::fs::write(&archive, archive_of_layer(&layer)).unwrap();
+    let dest = tmp.path().join("out");
+    let unpack = |size: &str| {
+        let args = ["unpack", "--max-size", size];
+        let paths = [&archive, &dest].map(|path| path.to_str().unwrap());
+        let out = run(&[&args[..], &paths].concat());
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), stderr)
+    };
+    for (size, said) in [
+        ("0", "the limit must be at least 1 byte"),
+        ("0.5", "the limit must be at least 1 byte"),
+        ("big", "invalid size 'big'"),
+        ("1TiB", "invalid size unit 'tib'"),
+    ] {
+        let (code, stderr) = unpack(size);
+        assert_eq!(code, Some(2), "{size}: {stderr}");
+        assert!(stderr.contains(said), "{size}: {stderr}");
+        assert!(stderr.contains("--max-size <SIZE>"), "{size}: {stderr}");
+        assert!(!dest.exists(), "{size}");
+    }
+    let (code, stderr) = unpack(&(layer.len() - 1).to_string());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "error: the image's layers decompress past {} bytes in all; refusing (possible \
+             decompression bomb). If you trust the archive, set a higher --max-size\n",
+            layer.len() - 1
+        )
+    );
+    assert!(!dest.join("a").exists());
+    // The last one is past `u64::MAX`, and the size in bytes saturates.
+    for size in [&layer.len().to_string(), "40GiB", "99999999999GiB"] {
+        let (code, stderr) = unpack(size);
+        assert_eq!(code, Some(0), "{size}: {stderr}");
+        assert!(dest.join("a").exists(), "{size}");
+        std::fs::remove_dir_all(&dest).unwrap();
+    }
+}
+
 #[test]
 fn unpack_shows_file_capabilities_and_exits_0() {
     let mut layer = tar::Builder::new(Vec::new());

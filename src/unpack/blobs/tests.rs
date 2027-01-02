@@ -1,9 +1,9 @@
 use super::*;
 use crate::test_support::optional;
-use crate::unpack::archive::{read_archive, Layout};
+use crate::unpack::archive::Layout;
 use crate::unpack::fixtures::{
     archive_of_layers, digest_of, gzip_of, hex_of, oci_archive, one_layer_archive, padded, piped,
-    rewrite_in_place, tar_of, test_image, GZIP_LAYER, TAR,
+    read_archive, rewrite_in_place, tar_of, test_image, GZIP_LAYER, TAR,
 };
 use crate::unpack::run;
 

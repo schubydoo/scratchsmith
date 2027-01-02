@@ -473,7 +473,7 @@ fn build_rootfs(
     }
 
     if !opts.sysroot.is_host() {
-        refuse_for_sysroot(binary, info, opts.sysroot.path())?;
+        refuse_for_sysroot(binary, info)?;
     }
     let strip = if opts.strip {
         Some(strip_program(
@@ -680,15 +680,20 @@ fn workdir_warnings<'a>(
     })
 }
 
-// As `Loads::warnings`.
+// As `Loads::warnings`. `lost` is `RuntimeResult::lost_libs`.
 fn library_warnings(
     loads: Option<&Loads>,
     dest: &Path,
     workdir: Option<&str>,
     opts: &PackOptions,
+    lost: &HashSet<PathBuf>,
 ) -> (Vec<String>, Vec<String>) {
-    let env = &opts.image.env;
-    let image = Image { dest, workdir, env };
+    let image = Image {
+        dest,
+        workdir,
+        env: &opts.image.env,
+        lost,
+    };
     loads.map_or_else(Default::default, |loads| loads.warnings(&image))
 }
 
@@ -1882,8 +1887,8 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         mut clock,
         ..
     } = build_rootfs(binary, dest, opts, false)?;
-    // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
+        extras,
         init_libs,
         owners,
         sbom,
@@ -1901,7 +1906,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     size.add(init_libs);
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
-    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts).0);
+    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts, &extras.lost_libs).0);
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
@@ -2041,7 +2046,8 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
-    let (unfound, no_start) = library_warnings(loads.as_ref(), &dest, workdir, opts);
+    let (unfound, no_start) =
+        library_warnings(loads.as_ref(), &dest, workdir, opts, &extras.lost_libs);
     warnings.extend(unfound);
     will_not_start.extend(no_start);
 
@@ -4231,17 +4237,17 @@ mod tests {
     // from the program's place in the image.
     #[test]
     fn a_relative_include_of_a_go_program_is_read_beside_the_build() {
-        relative_includes_of_a_go_program("cc", false);
+        relative_includes_of_a_go_program("cc");
     }
 
     #[test]
     fn a_relative_include_of_a_musl_go_program_is_read_beside_the_build() {
-        relative_includes_of_a_go_program("musl-gcc", true);
+        relative_includes_of_a_go_program("musl-gcc");
     }
 
     // A program at its place in a `$TMPDIR` of `temp`, as `pack go` builds it, with libraries that
     // someone put beside its directory. Returns the roots to pack against.
-    fn plant_libraries_to_include(compiler: &str, musl: bool, temp: &Path) -> Vec<Root> {
+    fn plant_libraries_to_include(compiler: &str, temp: &Path) -> [Root; 2] {
         let root = temp.with_file_name("root");
         for dir in ["scratchsmith-x/bin", "lib", "link"] {
             std::fs::create_dir_all(temp.join(dir)).unwrap();
@@ -4273,24 +4279,19 @@ mod tests {
         let needs_foo = ["-Wl,--no-as-needed", &at("link/libfoo.so")];
         cc(main, &needs_foo, "scratchsmith-x/bin/needs");
 
-        let mut sysroots = vec![Root::default()];
-        // --sysroot refuses a musl program.
-        if !musl {
-            mirror_libraries(&temp.join("scratchsmith-x/bin/tool"), &root);
-            for dir in ["usr/local/bin", "usr/lib"] {
-                std::fs::create_dir_all(root.join(dir)).unwrap();
-            }
-            // At the place in the image that `../../lib` leads to.
-            let there = "../root/usr/lib/libthere.so";
-            cc("int foo(void) { return 1; }", &shared, there);
-            let host = root.join("usr/lib/libhost.so");
-            std::os::unix::fs::symlink(temp.join("lib/libfoo.so"), host).unwrap();
-            sysroots.push(Root::new(root));
+        mirror_libraries(&temp.join("scratchsmith-x/bin/tool"), &root);
+        for dir in ["usr/local/bin", "usr/lib"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        sysroots
+        // At the place in the image that `../../lib` leads to.
+        let there = "../root/usr/lib/libthere.so";
+        cc("int foo(void) { return 1; }", &shared, there);
+        let host = root.join("usr/lib/libhost.so");
+        std::os::unix::fs::symlink(temp.join("lib/libfoo.so"), host).unwrap();
+        [Root::default(), Root::new(root)]
     }
 
-    fn relative_includes_of_a_go_program(compiler: &str, musl: bool) {
+    fn relative_includes_of_a_go_program(compiler: &str) {
         let version = std::process::Command::new(compiler)
             .arg("--version")
             .output();
@@ -4298,7 +4299,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let temp = base.join("temp");
-        let sysroots = plant_libraries_to_include(compiler, musl, &temp);
+        let sysroots = plant_libraries_to_include(compiler, &temp);
         for (n, sysroot) in sysroots.into_iter().enumerate() {
             let packed = |program: &str, include: &str, source| {
                 let opts = PackOptions {
@@ -4441,16 +4442,12 @@ mod tests {
             cc(&args, &program);
 
             let root = base.join("root");
-            let mut sysroots = vec![Root::default()];
-            // --sysroot refuses a musl program.
-            if !musl {
-                // With no library of its own, so the host has every library that it needs.
-                let plain = base.join("plain");
-                std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
-                cc(&[src.to_str().unwrap()], &plain);
-                mirror_libraries(&plain, &root);
-                sysroots.push(Root::new(root.clone()));
-            }
+            // With no library of its own, so the host has every library that it needs.
+            let plain = base.join("plain");
+            std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+            cc(&[src.to_str().unwrap()], &plain);
+            mirror_libraries(&plain, &root);
+            let sysroots = [Root::default(), Root::new(root.clone())];
             for (n, sysroot) in sysroots.into_iter().enumerate() {
                 let opts = |source| PackOptions {
                     sysroot: sysroot.clone(),
@@ -4475,9 +4472,6 @@ mod tests {
                 }
             }
 
-            if musl {
-                continue;
-            }
             // The library at the place that the image's loader reads: found, and not the planted one.
             let at = if finds.flags == ["-Wl,-rpath,$ORIGIN"] {
                 "usr/local/bin/libfoo.so"

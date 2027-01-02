@@ -105,6 +105,7 @@ struct Dirs<'a> {
     present: OnceCell<Vec<usize>>,
     at: PathBuf,
     info: &'a ElfInfo,
+    is_musl: bool,
 }
 
 impl<'a> Dirs<'a> {
@@ -118,6 +119,7 @@ impl<'a> Dirs<'a> {
             present: OnceCell::new(),
             at: at.to_path_buf(),
             info,
+            is_musl: true,
         }
     }
 
@@ -131,10 +133,14 @@ impl<'a> Dirs<'a> {
             present: OnceCell::new(),
             at: at.to_path_buf(),
             info,
+            is_musl: false,
         }
     }
 
     fn read(&self, entry: &str, lib: &str) -> Vec<PathBuf> {
+        if self.is_musl {
+            return resolver::musl_entry_dirs(entry, &self.at);
+        }
         resolver::loader_paths(entry, &self.at, self.info, lib)
     }
 
@@ -180,6 +186,8 @@ pub(super) struct Image<'a> {
     pub(super) dest: &'a Path,
     pub(super) workdir: Option<&'a str>,
     pub(super) env: &'a [String],
+    /// See `stager::RuntimeResult::lost_libs`.
+    pub(super) lost: &'a HashSet<PathBuf>,
 }
 
 impl Image<'_> {
@@ -264,7 +272,12 @@ impl Loads {
         for edge in &resolution.edges {
             if let Some(to) = &edge.to {
                 let of = edges.entry(edge.from.clone()).or_default();
-                of.push((edge.clone(), resolution.image_path(to)));
+                let mut edge = edge.clone();
+                // The walk of musl leaves it empty for the packed program.
+                if is_musl && edge.program.as_os_str().is_empty() {
+                    edge.program.clone_from(&packed.1);
+                }
+                of.push((edge, resolution.image_path(to)));
             }
         }
         let loader = resolution.interpreter.iter().flat_map(|interp| {
@@ -278,7 +291,12 @@ impl Loads {
         let libraries = opts.add_binaries.iter().zip(&openers);
         let libraries = libraries.filter(|(_, openers)| !openers.is_empty());
         let libraries = libraries.map(|(add, _)| add.dst.clone()).collect();
-        let whole_dirs = whole_dirs(resolution, &libraries, root, &lib);
+        // musl splits each list at a `:`, also one from `$ORIGIN`.
+        let whole_dirs = if is_musl {
+            HashSet::new()
+        } else {
+            whole_dirs(resolution, &libraries, root, &lib)
+        };
         Some(Self {
             files: std::iter::once(packed).chain(added).collect(),
             openers,
@@ -663,6 +681,9 @@ impl<'a> Search<'a> {
             let runpath = Dirs::new(&info.runpaths, &object.at, info);
             let library_path = process.library_path.clone();
             for name in &info.needed {
+                if self.loads.is_musl && resolver::musl_reserved(name) {
+                    continue;
+                }
                 let names = self.expand(name, &object.at, info);
                 // The usual one, if `$PLATFORM` gives it more.
                 if !names
@@ -791,11 +812,14 @@ impl<'a> Search<'a> {
                 prose(&dst),
             ),
         };
+        let place = prose(staged);
+        let why = if self.image.lost.contains(&to) {
+            format!("In the image, another file replaced it at {place}")
+        } else {
+            format!("The image has it at {place}, where the loader does not look for it")
+        };
         self.warn_of(
-            format!(
-                "{needs}. The image has it at {}, where the loader does not look for it, so ",
-                prose(staged)
-            ),
+            format!("{needs}. {why}, so "),
             effect,
             &format!(". Put it where the loader looks: {fix}"),
             known,
@@ -976,7 +1000,8 @@ impl<'a> Search<'a> {
         let Some(info) = self.loads.objects.get(real) else {
             return;
         };
-        if !resolver::is_bare(&edge.soname) || main.names.contains(&names[0]) {
+        let is_loader = self.loads.is_musl && resolver::musl_reserved(&edge.soname);
+        if is_loader || !resolver::is_bare(&edge.soname) || main.names.contains(&names[0]) {
             return;
         }
         let program = Opened {
@@ -997,7 +1022,8 @@ impl<'a> Search<'a> {
         let Some((of, tail)) = warning else { return };
         match &process.opener {
             None => self.warn(Some(format!("in the image, {of} loads {tail}"))),
-            // Never of a quiet walk: that is for musl, or has no `opener`.
+            // Never of a quiet walk: `other_library` gives none for a musl program of the host, and the
+            // other quiet walks have no `opener`.
             Some((program, _)) => self.join_warning(
                 format!("in the image, {of}, opened by "),
                 printable(program),
@@ -1007,8 +1033,8 @@ impl<'a> Search<'a> {
     }
 
     // The parts of a warning if `hit` is another library than the one of `edge`, which the image has at
-    // `staged`: what loads it, and the text after `loads`. Only for a bare name of a glibc program, which
-    // the loader looks for beside the library (`DepEdge::beside_file`).
+    // `staged`: what loads it, and the text after `loads`. Only for a bare name, which glibc's loader looks
+    // for beside the library (`DepEdge::beside_file`). Not for a musl program of the host.
     // Silent if the user chose the file, with an added file or LD_LIBRARY_PATH. Also if this cannot tell
     // what the loader does:
     // - `Loads::staged` does not know the file.
@@ -1025,8 +1051,9 @@ impl<'a> Search<'a> {
     ) -> Option<(String, String)> {
         let (dest, Hit { file, at, .. }) = (self.image.dest, hit);
         let got = self.staged.get(file);
-        if self.loads.is_musl
-            || !edge.beside_file
+        let is_musl = self.loads.is_musl;
+        if is_musl && self.loads.is_host
+            || !is_musl && !edge.beside_file
             || edge.as_written
             || !resolver::is_bare(&edge.soname)
             || got.is_none()
@@ -1059,24 +1086,37 @@ impl<'a> Search<'a> {
         let of = printable(&edge.from);
         // If its own place opens `file` too, the image can have the library only at a `DST`.
         let moved = there.as_ref() == Some(file);
-        let (found, why) = if by_cache && !moved {
+        let to = edge.to.as_ref()?;
+        let lost = self.image.lost.contains(to);
+        let (found, why) = if by_cache && !moved && !lost {
             let why = format!(
                 "because the programs there share one loader cache. To change that, list {} in the \
                  RPATH of {of}, or in its RUNPATH if it has one.",
                 printable(dir)
             );
             (printable(&beside), why)
+        } else if is_musl && !moved && !lost && leads.is_some() && leads == there {
+            let why = format!(
+                "because the directories that musl's loader searches in the image, or the links in them, \
+                 are not the same as on this machine. To change that, list {} first in the RPATH of \
+                 {of}, or in its RUNPATH if it has one.",
+                printable(dir)
+            );
+            (printable(&beside), why)
         } else {
             let mut cause = "the links to libraries there are not all those of the host";
-            let found = if moved {
-                let to = edge.to.as_ref()?;
+            let found = if moved || lost {
                 let mut added = self.loads.added_at(to, dest);
                 let added = added.find(|(_, opened)| opened != file);
-                // The image does not have it if another library was copied over it. `to` can be a path of the
-                // host or one in the root.
+                // The image does not have it if another file took its path. `to` can be a path of the host or
+                // one in the root.
                 added.map_or_else(
                     || {
-                        cause = "the image has the other library at the path of that one";
+                        cause = if moved {
+                            "the image has the other library at the path of that one"
+                        } else {
+                            "another file replaced that one in the image"
+                        };
                         format!("{} on this machine", printable(to))
                     },
                     |(at, _)| printable(at),
