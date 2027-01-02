@@ -652,6 +652,7 @@ fn go_install(
         let mut dry_run = go_command();
         dry_run.args(["install", "-n", target]);
         with_settings(&mut dry_run);
+        dry_run.envs(NO_COMPILER);
         crate::supplychain::run_captured(dry_run, "go install -n", &go_hint(), limit)?;
         confine_build(&mut command, &all, folders, &area)?;
         let hint =
@@ -838,15 +839,30 @@ const UNLISTED_SETTINGS: [&str; 12] = [
     "GO_EXTLINK_ENABLED",
 ];
 
+// The settings that name a compiler, for a run of Go outside the confinement that builds nothing. A
+// plain `go env` asks the one of `CC` which flags it knows, and `go install -n` asks each that a cgo
+// package needs for its version (TASK-1217). Both go on without an answer, as on a host with no
+// compiler, and nobody can execute this file.
+const NO_COMPILER: [(&str, &str); 3] = [
+    ("CC", "/dev/null"),
+    ("CXX", "/dev/null"),
+    ("FC", "/dev/null"),
+];
+
 // Every Go setting as a build with `settings` sees it, the user's go env file included.
 fn all_settings(settings: &[(&str, &OsStr)]) -> Result<BTreeMap<String, String>> {
-    let env = |names: &[&str]| {
+    let env = |names: &[&str], more: &[(&str, &str)]| {
         let mut command = go_command();
         command.args(["env", "-json"]).args(names);
-        go_env_json::<BTreeMap<_, _>>(command.envs(settings.iter().copied()))
+        command.envs(settings.iter().copied());
+        go_env_json::<BTreeMap<_, _>>(command.envs(more.iter().copied()))
     };
-    let mut all = env(&[])?;
-    all.extend(env(&UNLISTED_SETTINGS)?);
+    let mut all = env(&[], &NO_COMPILER)?;
+    // Named, no setting here starts a compiler.
+    all.extend(env(
+        &[&UNLISTED_SETTINGS[..], &["CC", "CXX"]].concat(),
+        &[],
+    )?);
     Ok(all)
 }
 

@@ -1124,14 +1124,35 @@ pub(crate) fn build_database(
     }
     fed.context("writing the package headers to rpmdb")?;
 
+    let files = read_database(&root, &db_dir)
+        .with_context(|| format!("reading {}", crate::display::printable(&db_dir)))?;
+    if files.is_empty() {
+        bail!("rpmdb --importdb wrote no database");
+    }
+    Ok(files)
+}
+
+// The files of the new database in `db_dir` below `root`, sorted. No link below `root` is followed, and
+// each file is checked and read through one open file.
+fn read_database(
+    root: &Path,
+    db_dir: &Path,
+) -> std::io::Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
+    use rustix::fs::{openat, statat, AtFlags, FileType, Mode, OFlags};
+    use std::os::unix::ffi::OsStrExt;
+    let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut dir = rustix::fs::open(root, folder, Mode::empty())?;
+    for part in db_dir.strip_prefix(root).unwrap_or(db_dir).components() {
+        let part = part.as_os_str();
+        dir = openat(&dir, part, folder | OFlags::NOFOLLOW, Mode::empty())?;
+    }
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(&db_dir)
-        .with_context(|| format!("reading {}", crate::display::printable(&db_dir)))?
-    {
+    for entry in rustix::fs::Dir::read_from(&dir)? {
         let entry = entry?;
-        let name = entry.file_name();
+        let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes());
         let text = name.to_string_lossy();
-        let meta = entry.metadata()?;
+        // First, because the open of a device can do something.
+        let stat = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         // `__db.NNN` are the Berkeley DB backend's region files: per-machine state, not
         // data, and rebuilt by a reader like the others. `.dbenv.lock` is that backend's
         // environment lock, the counterpart of `.rpm.lock`, and never holds data.
@@ -1139,13 +1160,22 @@ pub(crate) fn build_database(
             || text == ".dbenv.lock"
             || text.starts_with("__db.")
             || text.ends_with("-shm")
-            || (text.ends_with("-wal") && meta.len() == 0);
-        if meta.is_file() && !working_file {
-            files.push((name.clone(), std::fs::read(entry.path())?));
+            || (text.ends_with("-wal") && stat.st_size == 0);
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || working_file {
+            continue;
         }
-    }
-    if files.is_empty() {
-        bail!("rpmdb --importdb wrote no database");
+        // NONBLOCK: a pipe must not hold up the open.
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+        let file = openat(&dir, name, flags | OFlags::CLOEXEC, Mode::empty())?;
+        let file = std::fs::File::from(file);
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(std::io::Error::other("a file changed during the read"));
+        }
+        let mut bytes = Vec::new();
+        // No more than this size, so that the read has an end.
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, meta.len()), &mut bytes)?;
+        files.push((name.to_owned(), bytes));
     }
     files.sort();
     Ok(files)
@@ -1180,6 +1210,38 @@ mod tests {
             let (error, reached) = unread_export(why);
             assert_eq!(error.to_string(), words, "{why:?}");
             assert_eq!(reached, ended, "{why:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_database_is_read_without_following_a_link() {
+        use std::os::unix::fs::symlink;
+        let tmp = crate::tempdir::private_tempdir(".tmp").unwrap();
+        let root = tmp.path().join("root");
+        let other = tmp.path().join("other");
+        let db = root.join("var/lib/rpm");
+        for dir in [&db, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("rpmdb.sqlite"), "data").unwrap();
+        }
+        std::fs::write(db.join("rpmdb.sqlite-wal"), "").unwrap();
+        std::fs::write(db.join(".rpm.lock"), "x").unwrap();
+        symlink(other.join("rpmdb.sqlite"), db.join("link")).unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, db.join("pipe"), rustix::fs::Mode::RUSR).unwrap();
+        let files = read_database(&root, &db).unwrap();
+        assert_eq!(files, [("rpmdb.sqlite".into(), b"data".to_vec())]);
+        // A link in place of the folder, or of one above it.
+        for (link, to) in [("var/lib/rpm", "."), ("var/lib", "sub"), ("var", "sub")] {
+            let link = root.join(link);
+            std::fs::remove_dir_all(&link).unwrap();
+            let rest = db.strip_prefix(&link).unwrap();
+            let to = other.join(to);
+            std::fs::create_dir_all(to.join(rest)).unwrap();
+            symlink(&to, &link).unwrap();
+            assert!(std::fs::read_dir(&db).is_ok(), "the link leads nowhere");
+            read_database(&root, &db).unwrap_err();
+            std::fs::remove_file(&link).unwrap();
+            std::fs::create_dir_all(&link).unwrap();
         }
     }
 

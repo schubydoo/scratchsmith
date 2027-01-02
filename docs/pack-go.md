@@ -266,6 +266,10 @@ through Go's own resolver.
       link to it. Otherwise the pack exits `1`.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
       nothing, downloads the modules with your logins.
+    - From 2.12, your compiler runs only in the confined build, with one exception: with `--cgo` on a host
+      that is neither x86_64 nor arm64, `-dumpmachine` asks it before the build if it targets musl. Up to
+      2.11, `go env` and the download also started it, and those of `CXX` and `FC`, outside the
+      confinement, to ask for its version and the flags that it knows.
     - [A newer kernel stops more](#what-the-kernel-adds), such as Unix sockets and UDP.
     - It gets only a part of your environment, so no token such as `GITHUB_TOKEN`. See
       [the lists below](#the-environment-of-a-confined-build).
