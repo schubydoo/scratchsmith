@@ -12,6 +12,7 @@ fn verify_report_schema_is_stable() {
         identity: "^https://github\\.com/you/".into(),
         identity_is_regexp: true,
         issuer: "https://token.actions.githubusercontent.com".into(),
+        github_workflow_repository: Some("you/app".into()),
         signature: true,
         attestation: Some("cyclonedx".into()),
         tag_digest: Some("sha256:aaa".into()),
@@ -21,6 +22,7 @@ fn verify_report_schema_is_stable() {
         sorted_keys(&json),
         [
             "attestation",
+            "github_workflow_repository",
             "identity",
             "identity_is_regexp",
             "image",
@@ -47,6 +49,7 @@ fn verify_text_names_an_exact_identity() {
         identity: "me@example.com".into(),
         identity_is_regexp: false,
         issuer: "https://accounts.google.com".into(),
+        github_workflow_repository: None,
         signature: true,
         attestation: None,
         tag_digest: None,

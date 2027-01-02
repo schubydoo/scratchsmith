@@ -18,6 +18,8 @@ const INDEX_MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
 const PATTERN: &str = r"^https://github\.com/you/app/\.github/workflows/release\.yml@";
 
+const REPOSITORY: &str = "--certificate-github-workflow-repository";
+
 // Its `)` closes no group.
 const BAD_PATTERN: &str = "^a)|(b";
 const BAD_PATTERN_ERROR: &str = "error: the pattern ^a)|(b is not a valid regular expression";
@@ -75,9 +77,15 @@ fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
 }
 
 // A cosign that logs each call to `$ASKED` and exits with `$VERIFY_EXIT` for `verify` and
-// `$ATTEST_EXIT` for `verify-attestation`, as cosign does on a mismatch. A passing `verify` prints
+// `$ATTEST_EXIT` for `verify-attestation`, as cosign does on a mismatch. `$SIGNED_FROM` and
+// `$ATTESTED_FROM` are the repositories in the certificates, by default any. A passing `verify` prints
 // one entry whose type is `$VERIFY_TYPE`, by default a signature as cosign 3 reports it.
 const FAKE_COSIGN: &str = r#"echo "$*" >> "$ASKED"
+case "$1" in verify) from=$SIGNED_FROM ;; *) from=$ATTESTED_FROM ;; esac
+case "$* " in
+*"$from "*) ;;
+*' --certificate-github-workflow-repository '*) echo "Error: expected another repository, got $from" >&2; exit 1 ;;
+esac
 case "$1" in
 verify) [ "${VERIFY_EXIT:-0}" = 0 ] || { echo 'Error: no matching signatures' >&2; exit "$VERIFY_EXIT"; }
   printf '\n[{"critical":{"identity":{"docker-reference":"%s"},"type":"%s"},"optional":{}}]\n' "$2" "${VERIFY_TYPE:-https://sigstore.dev/cosign/sign/v1}" ;;
@@ -134,7 +142,7 @@ fn a_tag_is_checked_by_the_digest_it_points_to() {
         asked(tmp.path()),
         format!(
             "version\nverify {by_digest} --certificate-identity-regexp ^(?:{PATTERN}) \
-             --certificate-oidc-issuer {ISSUER} --output json\n"
+             --certificate-oidc-issuer {ISSUER} {REPOSITORY} you/app --output json\n"
         ),
         "cosign gets the digest, never the tag"
     );
@@ -142,8 +150,8 @@ fn a_tag_is_checked_by_the_digest_it_points_to() {
         stdout.trim_end(),
         format!(
             "verified signature: {by_digest}\n  signed by an identity that matches {PATTERN}\n  \
-             issued by {ISSUER}\nnote: this proves who signed this image digest. It does not \
-             prove that the image is safe, or that the SBOM is complete.\nnote: {tag} is a tag. \
+             issued by {ISSUER}\n  from a workflow run of you/app\nnote: this proves who signed \
+             this image digest. It does not prove that the image is safe, or that the SBOM is complete.\nnote: {tag} is a tag. \
              It pointed to {} when verify ran. A tag can move, so pin the digest.",
             digest_of(IMAGE_MANIFEST)
         )
@@ -176,6 +184,7 @@ fn a_tag_is_checked_by_the_digest_it_points_to() {
             "identity": "me@example.com",
             "identity_is_regexp": false,
             "issuer": "https://accounts.example.com",
+            "github_workflow_repository": null,
             "signature": true,
             "attestation": null,
         })
@@ -205,7 +214,8 @@ fn sbom_checks_the_attestation_of_the_chosen_type() {
         let (stdout, stderr) = text(&out);
         assert_eq!(out.status.code(), Some(0), "{stderr}");
         let ids = format!(
-            "--certificate-identity-regexp ^(?:{PATTERN}) --certificate-oidc-issuer {ISSUER}"
+            "--certificate-identity-regexp ^(?:{PATTERN}) --certificate-oidc-issuer {ISSUER} \
+             {REPOSITORY} you/app"
         );
         assert_eq!(
             asked(tmp.path()),
@@ -216,7 +226,7 @@ fn sbom_checks_the_attestation_of_the_chosen_type() {
         );
         assert!(
             stdout.contains(&format!(
-                "verified attestation: {kind} SBOM, same identity and issuer\n"
+                "verified attestation: {kind} SBOM, same identity, issuer and repository\n"
             )),
             "{stdout}"
         );
@@ -313,6 +323,214 @@ fn a_failed_check_exits_1_and_names_the_check() {
             "{stderr}"
         );
         assert_eq!(stdout, "", "a failure prints no report");
+    }
+}
+
+// Run `verify --format json` on the image with `args`. The result is the exit code, the repository in
+// the report, stderr, and the repository that each check named.
+fn repository_run(
+    image: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Option<i32>, serde_json::Value, String, Vec<String>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = verify(
+        tmp.path(),
+        &[&[image, "--format", "json"], args].concat(),
+        env,
+    );
+    let (stdout, stderr) = text(&out);
+    let report = serde_json::from_str::<serde_json::Value>(&stdout).unwrap_or_default();
+    let checks = asked(tmp.path());
+    let checks = checks.lines().filter(|line| *line != "version");
+    let named = checks.map(|line| {
+        let mut words = line.split(' ');
+        let check = words.next().unwrap();
+        words.find(|word| *word == REPOSITORY);
+        format!("{check} {}", words.next().unwrap_or("none"))
+    });
+    (
+        out.status.code(),
+        report["github_workflow_repository"].clone(),
+        stderr,
+        named.collect(),
+    )
+}
+
+#[test]
+fn the_repository_of_the_flag_must_be_that_of_the_signature_and_the_attestation() {
+    let (_rt, server) = mock_registry();
+    let image = format!("{}/app@{}", server.address(), digest_of(IMAGE_MANIFEST));
+    let id = [
+        "--certificate-identity-regexp",
+        PATTERN,
+        "--certificate-oidc-issuer",
+        ISSUER,
+        REPOSITORY,
+        "a/b",
+        "--sbom",
+    ];
+    let (both, signature) = (
+        &["verify a/b", "verify-attestation a/b"][..],
+        &["verify a/b"][..],
+    );
+    for (signed, attested, failed, checks) in [
+        ("a/b", "a/b", None, both),
+        ("you/app", "a/b", Some("signature"), signature),
+        ("a/b", "you/app", Some("attestation"), both),
+    ] {
+        let env = [("SIGNED_FROM", signed), ("ATTESTED_FROM", attested)];
+        let (code, repository, stderr, ran) = repository_run(&image, &id, &env);
+        assert_eq!(ran, checks, "{stderr}");
+        if let Some(failed) = failed {
+            assert_eq!(code, Some(1), "{stderr}");
+            let says = format!(
+                "error: {failed} check failed for {image} with the pattern {PATTERN}, from a \
+                 workflow run of a/b: cosign failed: "
+            );
+            assert!(stderr.starts_with(&says), "{stderr}");
+        } else {
+            assert_eq!((code, stderr.as_str()), (Some(0), ""));
+            assert_eq!(repository, "a/b");
+        }
+    }
+    // The flag is for each issuer, and cosign decides.
+    let other = ["--certificate-identity", "x", "--certificate-oidc-issuer"];
+    let other = [&other[..], &["https://ghe.example", REPOSITORY, "a/b"]].concat();
+    for (signed, code) in [("a/b", 0), ("you/app", 1)] {
+        let got = repository_run(&image, &other, &[("SIGNED_FROM", signed)]);
+        assert_eq!(got.0, Some(code), "{}", got.2);
+        assert_eq!(got.3, ["verify a/b"]);
+    }
+}
+
+#[test]
+fn a_repository_that_is_not_owner_repo_exits_2_before_any_request() {
+    let (rt, server) = mock_registry();
+    let image = format!("{}/app:1", server.address());
+    for (value, shown) in [
+        ("", "\"\""),
+        ("o", "\"o\""),
+        ("o/r/x", "\"o/r/x\""),
+        ("o/r\n", "\"o/r\\n\""),
+        ("https://github.com/o/r", "\"https://github.com/o/r\""),
+    ] {
+        // Also before the refusal of an empty issuer, which exits 1.
+        for issuer in [ISSUER, ""] {
+            let id = ["--certificate-identity", "x", "--certificate-oidc-issuer"];
+            let args = [&id[..], &[issuer, REPOSITORY, value]].concat();
+            let (code, _, stderr, ran) = repository_run(&image, &args, &[]);
+            assert_eq!(code, Some(2), "{stderr}");
+            assert_eq!(
+                stderr,
+                format!(
+                    "error: {REPOSITORY} takes a GitHub repository as OWNER/REPO, such as \
+                     cli/cli, not {shown}\n"
+                )
+            );
+            assert_eq!(ran, [""; 0]);
+        }
+    }
+    let requests = rt.block_on(server.received_requests()).unwrap();
+    assert_eq!(requests.len(), 0, "the registry was asked");
+}
+
+// 3.0 refuses it. 2.x only warns, and a check that passes at once runs cosign once.
+#[test]
+fn another_repository_than_that_of_the_identity_warns() {
+    let (_rt, server) = mock_registry();
+    let image = format!("{}/app@{}", server.address(), digest_of(IMAGE_MANIFEST));
+    let warning = |what: &str| {
+        format!(
+            "warning: cosign did not confirm that the {what} of {image} is from a workflow run of \
+             you/app, the repository that the identity names. This is deprecated, and 3.0 will \
+             refuse the image. If another repository signs it, name that one with {REPOSITORY}\n"
+        )
+    };
+    let id = [
+        "--certificate-identity-regexp",
+        PATTERN,
+        "--certificate-oidc-issuer",
+        ISSUER,
+        "--sbom",
+    ];
+    for (signed, attested, warned, checks) in [
+        (
+            "you/app",
+            "you/app",
+            None,
+            &["verify you/app", "verify-attestation you/app"][..],
+        ),
+        (
+            "a/b",
+            "a/b",
+            Some("signature"),
+            &["verify you/app", "verify none", "verify-attestation none"],
+        ),
+        (
+            "you/app",
+            "a/b",
+            Some("attestation"),
+            &[
+                "verify you/app",
+                "verify-attestation you/app",
+                "verify-attestation none",
+            ],
+        ),
+    ] {
+        let env = [("SIGNED_FROM", signed), ("ATTESTED_FROM", attested)];
+        let (code, repository, stderr, ran) = repository_run(&image, &id, &env);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert_eq!(stderr, warned.map_or_else(String::new, warning));
+        assert_eq!(repository.as_str(), warned.xor(Some("you/app")));
+        assert_eq!(ran, checks);
+    }
+
+    // The failure is the one of the user's own check, with no warning.
+    let env = [("SIGNED_FROM", "a/b"), ("VERIFY_EXIT", "1")];
+    let (code, _, stderr, ran) = repository_run(&image, &id, &env);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.ends_with(": cosign failed: Error: no matching signatures\n"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("3.0"), "{stderr}");
+    assert_eq!(ran, ["verify you/app", "verify none"]);
+
+    // `--verbose` has the reason.
+    let args = [&["--verbose"], &id[..]].concat();
+    let (_, _, stderr, _) = repository_run(&image, &args, &[("SIGNED_FROM", "a/b")]);
+    assert!(
+        stderr.starts_with(
+            "verbose: the signature is not confirmed for the repository you/app: cosign failed: \
+             Error: expected another repository, got a/b\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn nothing_warns_if_the_repository_is_named_or_cannot_be_known() {
+    const VARIABLE: &str = "COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY";
+    let (_rt, server) = mock_registry();
+    let image = format!("{}/app@{}", server.address(), digest_of(IMAGE_MANIFEST));
+    let exact = "https://github.com/you/app/.github/workflows/release.yml@refs/heads/main";
+    let any = r"^https://github\.com/.+/release\.yml@";
+    for (id, value, issuer, flag, variable, want) in [
+        // cosign reads the variable itself, and the report does not name it.
+        ("", exact, ISSUER, None, "a/b", None),
+        ("", exact, ISSUER, Some("a/b"), "x/y", Some("a/b")),
+        ("", exact, "https://ghe.example", None, "", None),
+        ("-regexp", any, ISSUER, None, "", None),
+    ] {
+        let id = format!("--certificate-identity{id}");
+        let mut args = vec![id.as_str(), value, "--certificate-oidc-issuer", issuer];
+        args.extend(flag.iter().flat_map(|flag| [REPOSITORY, *flag]));
+        let env = [("SIGNED_FROM", "a/b"), (VARIABLE, variable)];
+        let (code, repository, stderr, ran) = repository_run(&image, &args, &env);
+        assert_eq!((code, stderr.as_str()), (Some(0), ""), "{args:?}");
+        assert_eq!(repository.as_str(), want, "{args:?}");
+        assert_eq!(ran, [format!("verify {}", flag.unwrap_or("none"))]);
     }
 }
 
@@ -750,6 +968,7 @@ fn cosign_gets_no_setting_that_contradicts_the_report() {
     .map(|option| format!("COSIGN_{option}"));
     // A private Sigstore, a check that the user relaxed on purpose, and a password.
     let kept = [
+        "COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY",
         "COSIGN_INSECURE_IGNORE_TLOG",
         "COSIGN_PASSWORD",
         "COSIGN_REKOR_URL",

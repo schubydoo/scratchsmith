@@ -1276,6 +1276,7 @@ fn cosign_checks_the_signer_of_the_file() {
             "identity": IDENTITY,
             "identity_is_regexp": false,
             "issuer": ISSUER,
+            "github_workflow_repository": "o/r",
         })
     );
     // Only the program is left, not the copies for cosign.
@@ -1454,6 +1455,10 @@ fn cosign_checks_the_repository_of_the_signature() {
             .collect::<Vec<_>>()
     };
     let from = |repository: &str| signed_release(PROGRAM, &bundle_from(repository));
+    let reported = |fetched: &Fetched| {
+        let signer = fetched.source.report.signer.as_ref().unwrap();
+        signer.github_workflow_repository.clone()
+    };
     let asks =
         |options: Options| Request::new("o/r@v1.0.0", options, NamedIn::CommandLine).unwrap();
 
@@ -1461,6 +1466,7 @@ fn cosign_checks_the_repository_of_the_signature() {
     if case == "set" {
         let fetched = from("a/b").fetch(&signed_request()).unwrap();
         assert_eq!(fetched.warnings, [""; 0]);
+        assert_eq!(reported(&fetched), None);
         // A shell passes on only the name that it could set itself.
         if std::env::var_os("COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY").is_some() {
             let said = std::fs::read_to_string(&asked).unwrap();
@@ -1484,6 +1490,7 @@ fn cosign_checks_the_repository_of_the_signature() {
         );
         let verified = &fetched.source.report.verified;
         assert_eq!(*verified, ["user-sha256", "cosign-identity"]);
+        assert_eq!(reported(&fetched), None);
         assert_eq!(runs(), ["o/r", "none"], "{repository}");
     }
 
@@ -1516,6 +1523,7 @@ fn cosign_checks_the_repository_of_the_signature() {
     };
     let fetched = from("").fetch(&asks(google)).unwrap();
     assert_eq!(fetched.warnings, [""; 0]);
+    assert_eq!(reported(&fetched), None);
     assert_eq!(runs(), ["none"]);
 
     // The user's own repository takes the place of the source.
@@ -1527,6 +1535,7 @@ fn cosign_checks_the_repository_of_the_signature() {
     };
     let fetched = from("a/b").fetch(&named("a/b")).unwrap();
     assert_eq!(fetched.warnings, [""; 0]);
+    assert_eq!(reported(&fetched).as_deref(), Some("a/b"));
     assert_eq!(runs(), ["a/b"]);
     let err = from("o/r").refusal(&named("a/b"));
     assert!(
@@ -1561,7 +1570,9 @@ fn cosign_checks_the_repository_of_the_signature() {
         fake.on_api(&at.replace("/o/r/", "/O/R/"), answer);
     }
     let loud = Request::new("O/R@v1.0.0", signed_options(), NamedIn::CommandLine).unwrap();
-    assert_eq!(fake.fetch(&loud).unwrap().warnings, [""; 0]);
+    let fetched = fake.fetch(&loud).unwrap();
+    assert_eq!(fetched.warnings, [""; 0]);
+    assert_eq!(reported(&fetched).as_deref(), Some("o/r"));
     assert_eq!(runs(), ["o/r"]);
 
     // A first run that takes the whole limit ends the check, and another leaves the second all of it.
@@ -1922,6 +1933,7 @@ fn cosign_checks_the_attestation_of_the_file() {
             "identity": IDENTITY,
             "identity_is_regexp": false,
             "issuer": ISSUER,
+            "github_workflow_repository": "o/r",
         })
     );
     // Only the program is left.
