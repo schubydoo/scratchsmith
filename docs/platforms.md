@@ -71,10 +71,11 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   only one of them. If they differ, `pack` warns and names both. The one under `DIR` can also be an NSS
   module, such as `libresolv.so.2`, which `pack` adds for name lookups. The module then stays, and the
   program gets it in place of its own library. [`--nss none`](configure-image.md#trim-the-nss-modules)
-  leaves the modules out. The program, its loader and the link with the name that you gave `pack` can
-  lose their path in the image in the same way, such as to a library. If another file that `pack` copied
-  has the path in the end, and the two differ, `pack` warns and names both. The program can then fail to
-  start.
+  leaves the modules out. The program, its loader, a link to a library and the link with the name that you
+  gave `pack` can lose their path in the image in the same way. So can a library or the program to a file
+  that `pack` writes itself: `/etc/passwd`, `/etc/group`, `/etc/nsswitch.conf`, `/etc/ld.so.conf`,
+  `/etc/ld.so.cache` or the [path file of musl's loader](#pack-a-musl-binary). If another file has the path
+  in the end, and the two differ, `pack` warns and names both. The program can then fail to start.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
@@ -87,10 +88,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   root's tini, as
   [Pack for another architecture](#pack-for-another-architecture) says.
 - **The loader cache.** On an x86_64 or arm64 host, `pack` writes the image's `ld.so.cache` itself, so
-  the image does not depend on the `ldconfig` of the host, and the host needs none. If a library that
-  `--include` names or a program needs comes from a `glibc-hwcaps` directory, `pack` still runs `ldconfig`.
-  A file that only `--add-file` or `--add-binary` brings there does not count. Up to 2.10.0, `pack` ran
-  `ldconfig` for each glibc image of the host's architecture.
+  the image does not depend on the `ldconfig` of the host, and the host needs none. In 2.11.0, `pack`
+  still ran `ldconfig` if a library that `--include` names or a program needs comes from a
+  `glibc-hwcaps` directory. Up to 2.10.0, it ran `ldconfig` for each glibc image of the host's
+  architecture.
 - **Another architecture.** [Pack for another architecture](#pack-for-another-architecture) shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.
 - **Not yet covered.** With `pack` and a root other than `/`, a dynamic musl binary exits `2`, and so does

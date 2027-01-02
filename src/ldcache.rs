@@ -3,7 +3,8 @@
 //! It scans the staged directories the way `ldconfig -r` does (glibc 2.39 `elf/ldconfig.c`
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
 //! pack makes the soname links here (`link_sonames`). With `--sysroot`, it writes the cache from that
-//! scan too (`encode`), unless a needed or `--include` library is in a `glibc-hwcaps` directory.
+//! scan too (`encode`), and for a tree with a `glibc-hwcaps` directory from a second one that can mark
+//! the libraries there with their CPU level (`scan_levels`).
 //! Otherwise it keeps the cache of the host's `ldconfig`, and corrects a type that depends on the file
 //! system and an order that hides names from ld.so (`rewrite`).
 //! `search_order` picks the order of the directories for both.
@@ -14,7 +15,8 @@ use crate::resolver::{canonical_in, is_dso, try_canonical_in};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
-use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
+use goblin::elf::note::NT_GNU_PROPERTY_TYPE_0;
+use goblin::elf::program_header::{PT_DYNAMIC, PT_GNU_PROPERTY, PT_LOAD};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -25,6 +27,11 @@ use std::path::{Path, PathBuf};
 const MAGIC: &[u8] = b"glibc-ld.so.cache1.1";
 const HEADER: usize = 48;
 const ENTRY: usize = 24;
+// `DL_CACHE_HWCAP_EXTENSION`: the low 32 bits of the field are a place in the list of level names.
+const HWCAP_LEVEL: u64 = 1 << 62;
+// `cache_extension_magic`, and the tag of the section that lists the level names.
+const EXTENSION_MAGIC: u32 = 0xeaa4_2174;
+const TAG_GLIBC_HWCAPS: u32 = 1;
 // `cache_file_new_flags_endian_little`: both supported targets are little-endian.
 const ENDIAN_LITTLE: u8 = 2;
 const FLAG_ELF_LIBC6: i32 = 0x0003;
@@ -46,11 +53,27 @@ pub struct Entry {
     pub path: Vec<u8>,
     /// The type of the library. ld.so passes over an entry of another type than its own.
     pub flags: i32,
+    /// For a file from a `glibc-hwcaps` directory that the cache marks as such.
+    pub level: Option<Level>,
+}
+
+/// The CPU level of an entry. ld.so takes the entry only on a CPU that has both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Level {
+    /// The name of the directory in `glibc-hwcaps`. Empty if the cache does not say it.
+    pub name: Vec<u8>,
+    /// The x86 ISA level that the file itself asks for, from 0. `x86-64-v2` is 1.
+    pub isa: u32,
 }
 
 impl Entry {
     fn dir(&self) -> Option<&Path> {
         Path::new(std::ffi::OsStr::from_bytes(&self.path)).parent()
+    }
+
+    fn level_key(&self) -> (bool, Option<&[u8]>) {
+        let name = self.level.as_ref().map(|level| &level.name[..]);
+        (name.is_none(), name)
     }
 
     // Whether a loader for `machine` takes the entry. A scan for another machine than those of
@@ -128,6 +151,7 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
         conf_dirs,
         triplet,
         signed,
+        false,
         |elf| host_flags(machine, elf),
         |root, dir, name, soname| match link_soname(root, dir, name, soname) {
             Err(e)
@@ -180,6 +204,7 @@ pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<V
         conf_dirs,
         Some(triplet),
         signed,
+        false,
         |elf| (elf.is_64 && elf.header.e_machine == machine).then_some(flags),
         link_soname,
     )?
@@ -189,11 +214,16 @@ pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<V
     Ok(entries)
 }
 
-// `compare` in cache.c: descending by soname. No entry that `encode` gets has hwcaps, and the sort is
-// stable, as ldconfig's insertion is. ldconfig puts a 32-bit library after a 64-bit one of the same name,
-// which the search of ld.so does not need.
+// `compare` in cache.c: descending by soname, then the entries with a level by its name, before those
+// without one, where the search of ld.so ends. The sort is stable, as ldconfig's insertion is. ldconfig
+// puts a 32-bit library after a 64-bit one of the same name, which the search does not need.
 fn sort(entries: &mut Vec<Entry>, signed: bool) {
-    sort_by_soname(entries, |e| &e.soname, signed, |_, _| Ordering::Equal);
+    sort_by_soname(
+        entries,
+        |e| &e.soname,
+        signed,
+        |a, b| a.level_key().cmp(&b.level_key()),
+    );
 }
 
 // How often `sort_by_soname` tries to repeat entries, and how many pairs of names it compares for
@@ -464,13 +494,35 @@ impl Scan {
     }
 }
 
+/// What a current `ldconfig -X` caches for an `ld.so.conf` that lists `dirs`, in cache order, with the
+/// level of each library in a `glibc-hwcaps` directory, less a file that is no library. It marks a level
+/// directory if the directory that holds `glibc-hwcaps` comes before it in the list, also if `dirs`
+/// does not list it. [`link_sonames`] made the soname links before.
+///
+/// # Errors
+///
+/// Fails if a directory or library cannot be read for another reason than its permissions or a path that
+/// is too long.
+pub(crate) fn scan_levels(root: &Path, dirs: &[PathBuf], machine: u16) -> Result<Vec<Entry>> {
+    let signed = signed_char(machine);
+    let triplet = target(machine).map(|(_, triplet, _)| triplet);
+    let flags = |elf: &Elf| host_flags(machine, elf);
+    let no_link = |_: &Path, _: &Path, _: &[u8], _: &[u8]| Ok(());
+    let mut entries = scan_with(root, dirs, triplet, signed, true, flags, no_link)?.entries;
+    entries.retain(|e| e.flags != 0);
+    sort(&mut entries, signed);
+    Ok(entries)
+}
+
 // `wanted` picks the libraries, and gives the cache flags of each. `link` makes the link of a soname,
-// from the root, the directory, the library's name and the soname.
+// from the root, the directory, the library's name and the soname. With `levels`, the entries have their
+// level (`scan_levels`).
 fn scan_with(
     root: &Path,
     conf_dirs: &[PathBuf],
     triplet: Option<&str>,
     signed: bool,
+    levels: bool,
     wanted: impl Fn(&Elf) -> Option<i32>,
     link: impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
 ) -> Result<Scan> {
@@ -508,27 +560,83 @@ fn scan_with(
         if !seen.insert((meta.dev(), meta.ino())) {
             continue;
         }
-        for (soname, flags, mixed) in search_dir(root, &host, signed, &wanted, &link)? {
-            let mut path = shown.to_vec();
-            path.push(b'/');
-            path.extend_from_slice(&soname);
+        for d in search_dir(root, &host, signed, false, &wanted, &link)? {
             scan.entries.push(Entry {
-                soname,
-                path,
-                flags,
+                path: [shown, b"/", &d.soname].concat(),
+                soname: d.soname,
+                flags: d.flags,
+                level: None,
             });
-            scan.mixed |= mixed;
+            scan.mixed |= d.mixed;
+        }
+        if !levels {
+            continue;
+        }
+        for (name, host) in level_dirs(root, &host)? {
+            let meta = std::fs::metadata(&host);
+            let Some(meta) = if_there(&host, meta)?.filter(std::fs::Metadata::is_dir) else {
+                continue;
+            };
+            // Listed before the directory that holds it, it is an ordinary directory.
+            if !seen.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
+            for d in search_dir(root, &host, signed, true, &wanted, &link)? {
+                // The file and not its soname: ldconfig makes no link here.
+                scan.entries.push(Entry {
+                    path: [shown, b"/glibc-hwcaps/", &name, b"/", &d.name].concat(),
+                    soname: d.soname,
+                    flags: d.flags,
+                    level: Some(Level {
+                        name: name.clone(),
+                        isa: d.isa,
+                    }),
+                });
+            }
         }
     }
     Ok(scan)
 }
 
+// `add_glibc_hwcaps_subdirectories`: each entry of `dir/glibc-hwcaps` that can be a directory with a name
+// that ld.so can look up, and where it leads. ldconfig takes them in the order of the file system.
+fn level_dirs(root: &Path, dir: &Path) -> Result<Vec<(Vec<u8>, PathBuf)>> {
+    let holder = dir.join("glibc-hwcaps");
+    let Some(holder) = if_there(&holder, try_canonical_in(root, &holder))?.flatten() else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for entry in if_there(&holder, std::fs::read_dir(&holder))?
+        .into_iter()
+        .flatten()
+    {
+        let Some(entry) = if_allowed(&holder, entry)? else {
+            continue;
+        };
+        let name = entry.file_name().into_encoded_bytes();
+        if name.starts_with(b".") || name.contains(&b':') {
+            continue;
+        }
+        let at = entry.path();
+        if let Some(at) = if_there(&at, try_canonical_in(root, &at))?.flatten() {
+            found.push((name, at));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+// A library of one directory, under the soname that ldconfig caches.
 struct Dlib {
+    // Its file, or a link to it.
     name: Vec<u8>,
     soname: Vec<u8>,
     is_link: bool,
-    // Of the library at `name`.
+    // Of the library at `name`. From `search_dir`, of the file that the path in the cache leads to, as
+    // in `Scan`.
     flags: i32,
+    // As in `Level`.
+    isa: u32,
     // As in `Scan`, for this soname.
     mixed: bool,
 }
@@ -556,15 +664,16 @@ fn if_there<T>(dir: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
     }
 }
 
-// The sonames that ldconfig caches for one directory, creating the soname links it would. Each with
-// the flags of the file that its path leads to, as in `Scan`, and whether its libraries differ in them.
+// What ldconfig caches for one directory, creating the soname links it would. It makes none in a level
+// directory (`level`), where it also reads a link with any name.
 fn search_dir(
     root: &Path,
     dir: &Path,
     signed: bool,
+    level: bool,
     wanted: &impl Fn(&Elf) -> Option<i32>,
     link: &impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
-) -> Result<Vec<(Vec<u8>, i32, bool)>> {
+) -> Result<Vec<Dlib>> {
     let listing = if_there(dir, std::fs::read_dir(dir))?;
     let mut names = Vec::new();
     for entry in listing.into_iter().flatten() {
@@ -578,7 +687,7 @@ fn search_dir(
     let mut dlibs: Vec<Dlib> = Vec::new();
     for name in &names {
         let n = name.as_bytes();
-        if !is_dso(n) || skipped(n) {
+        if !(is_dso(n) || level) || skipped(n) {
             continue;
         }
         let file = dir.join(name);
@@ -586,6 +695,9 @@ fn search_dir(
             continue;
         };
         let mut is_link = lmeta.file_type().is_symlink();
+        if !is_link && !is_dso(n) {
+            continue;
+        }
         let real = if is_link {
             let Some(real) = if_there(&file, try_canonical_in(root, &file))?.flatten() else {
                 continue;
@@ -597,13 +709,13 @@ fn search_dir(
         if !if_allowed(&real, std::fs::metadata(&real))?.is_some_and(|m| m.is_file()) {
             continue;
         }
-        let Some((soname, flags)) = if_allowed(&real, crate::resolver::read_elf(&real))?
+        let Some((soname, flags, isa)) = if_allowed(&real, crate::resolver::read_elf(&real))?
             .and_then(|b| dso_soname(&b, wanted, n))
         else {
             continue;
         };
         types.insert(n, flags);
-        let Some(soname) = cached_name(n, Some(&soname), is_link).map(<[u8]>::to_vec) else {
+        let Some(soname) = listed_name(n, &soname, is_link).map(<[u8]>::to_vec) else {
             continue;
         };
         // A link that is cached under another name than its own is treated as a file.
@@ -618,6 +730,7 @@ fn search_dir(
                     d.name = n.to_vec();
                     d.is_link = is_link;
                     d.flags = flags;
+                    d.isa = isa;
                 }
             }
             None => dlibs.push(Dlib {
@@ -625,13 +738,14 @@ fn search_dir(
                 soname,
                 is_link,
                 flags,
+                isa,
                 mixed: false,
             }),
         }
     }
 
     for d in &mut dlibs {
-        if !d.is_link && d.name != d.soname {
+        if !level && !d.is_link && d.name != d.soname {
             link(root, dir, &d.name, &d.soname)?;
             // A file that holds the name stays, whatever it is.
             let at = dir.join(std::ffi::OsStr::from_bytes(&d.soname));
@@ -643,15 +757,14 @@ fn search_dir(
                     // `plugin.so`.
                     if_allowed(&at, crate::resolver::read_elf(&at))?
                         .and_then(|b| dso_soname(&b, wanted, &d.soname))
-                        .map_or(0, |(_, flags)| flags)
+                        .map_or(0, |(_, flags, _)| flags)
                 };
                 d.mixed |= d.flags != flags;
                 d.flags = flags;
             }
         }
     }
-    let sonames = dlibs.into_iter().map(|d| (d.soname, d.flags, d.mixed));
-    Ok(sonames.collect())
+    Ok(dlibs)
 }
 
 // `create_links`: point the soname at the library unless a file already holds that name or
@@ -1115,12 +1228,13 @@ fn soname_starts<B: SonameBytes + ?Sized>(
 }
 
 // `process_elf_file`: a shared object that `wanted` takes, with a dynamic string table. Its
-// soname, or `file_name` when it has none, and its flags; `None` when ldconfig would skip the file.
+// soname, or `file_name` when it has none, its flags and its ISA level; `None` when ldconfig would skip
+// the file.
 fn dso_soname(
     bytes: &[u8],
     wanted: &impl Fn(&Elf) -> Option<i32>,
     file_name: &[u8],
-) -> Option<(Vec<u8>, i32)> {
+) -> Option<(Vec<u8>, i32, u32)> {
     let elf = Elf::parse(bytes).ok()?;
     if elf.header.e_type != ET_DYN {
         return None;
@@ -1130,7 +1244,70 @@ fn dso_soname(
         return None;
     }
     let soname = elf.soname.map_or(file_name, str::as_bytes).to_vec();
-    Some((soname, flags))
+    Some((soname, flags, isa_level(bytes, &elf)))
+}
+
+// The highest bit of `GNU_PROPERTY_X86_ISA_1_NEEDED` in the property note of an x86 file, as ldconfig
+// reads it (`process_elf_file`, and `read_gnu_property` for x86), or 0. `gcc -mneeded` writes it, and so
+// does `ld -z x86-64-v3`.
+fn isa_level(bytes: &[u8], elf: &Elf) -> u32 {
+    const ISA_1_NEEDED: u32 = 0xc000_8002;
+    // For crafted program headers that share one long note: a bound on all the steps together.
+    const STEPS: usize = 1 << 16;
+    if !matches!(elf.header.e_machine, EM_386 | EM_X86_64) {
+        return 0;
+    }
+    let word = |at: usize| u32_at(bytes, at);
+    let align = if elf.is_64 { 8 } else { 4 };
+    let mut level = None;
+    let mut steps = 0..STEPS;
+    let headers = elf.program_headers.iter();
+    for ph in headers.filter(|ph| ph.p_type == PT_GNU_PROPERTY && ph.p_align == align as u64) {
+        let (Ok(mut note), Ok(size)) = (usize::try_from(ph.p_offset), usize::try_from(ph.p_filesz))
+        else {
+            continue;
+        };
+        let end = note.saturating_add(size);
+        while note.saturating_add(12) < end && steps.next().is_some() {
+            let (Some(name_size), Some(size), Some(kind)) =
+                (word(note), word(note + 4), word(note + 8))
+            else {
+                break;
+            };
+            let is_property = name_size == 4
+                && kind == NT_GNU_PROPERTY_TYPE_0 as usize
+                && bytes.get(note + 12..note + 16) == Some(b"GNU\0");
+            if !is_property {
+                let name_end = (12 + name_size).next_multiple_of(align);
+                note = note.saturating_add((name_end + size).next_multiple_of(align));
+                continue;
+            }
+            // ldconfig reads the first such note only, and the properties must go up by their type.
+            if size < 8 || size % align != 0 {
+                break;
+            }
+            let (mut at, end) = (note + 16, note + 16 + size);
+            let mut last = 0;
+            while at + 8 <= end && steps.next().is_some() {
+                let (Some(kind), Some(size)) = (word(at), word(at + 4)) else {
+                    break;
+                };
+                at += 8;
+                if kind < last || at + size > end || kind > ISA_1_NEEDED as usize {
+                    break;
+                }
+                last = kind;
+                if kind == ISA_1_NEEDED as usize {
+                    let needed = word(at).filter(|_| size == 4).unwrap_or(0);
+                    level = needed.checked_ilog2().or(level);
+                    break;
+                }
+                at += size.next_multiple_of(align);
+            }
+            break;
+        }
+    }
+    level.unwrap_or(0)
 }
 
 /// `dirs` in an order in which the cache leads to the right copy of each soname of `wishes`: ld.so
@@ -1456,11 +1633,14 @@ pub struct HostCache {
     pub cache: Vec<u8>,
     /// The cache that a pack with `--sysroot` writes itself.
     pub own: Vec<u8>,
+    /// The same for a tree with a `glibc-hwcaps` directory.
+    pub levels: Vec<u8>,
 }
 
 /// For the `ld_cache` fuzz target, not a stable API: the cache steps of a pack for a loader of the
-/// host's architecture, with `machine` as that one. `own` is the cache of a pack with `--sysroot`.
-/// Without it, the host's `ldconfig` writes the cache. Here `encode` does, in the order of the scan,
+/// host's architecture, with `machine` as that one. `own` is the cache of a pack with `--sysroot`, and
+/// `levels` the one for a tree with a `glibc-hwcaps` directory.
+/// Without `--sysroot`, the host's `ldconfig` writes the cache. Here `encode` does, in the order of the scan,
 /// and it records `types` in turn as the types of the entries. `extend` can add an extension, as a
 /// newer `ldconfig` does.
 /// It always runs `rewrite` with the types, where a pack does so only for a tree with libraries of
@@ -1489,6 +1669,7 @@ pub fn host_cache(
     for (e, recorded) in written.iter_mut().zip(types.iter().cycle()) {
         e.flags = *recorded;
     }
+    let levels = encode(&scan_levels(root, &order, machine)?)?;
     let mut cache = extend(encode(&written)?);
     rewrite(&mut cache, &entries, machine, true)?;
     Ok(HostCache {
@@ -1496,6 +1677,7 @@ pub fn host_cache(
         entries,
         cache,
         own: encode(&listed)?,
+        levels,
     })
 }
 
@@ -1509,7 +1691,11 @@ pub(crate) fn cached_name<'a>(
     if !is_dso(name) || skipped(name) {
         return None;
     }
-    let soname = soname.unwrap_or(name);
+    listed_name(name, soname.unwrap_or(name), is_link)
+}
+
+// `cached_name` for a `name` that ldconfig reads.
+fn listed_name<'a>(name: &'a [u8], soname: &'a [u8], is_link: bool) -> Option<&'a [u8]> {
     // DT_SONAME is read out of the file and names the link made next to it, so a name
     // that is not one plain file name would place that link outside the directory.
     if soname.is_empty() || soname.contains(&b'/') || soname == b"." || soname == b".." {
@@ -1588,7 +1774,9 @@ fn word(n: usize) -> Result<u32> {
 }
 
 /// The cache file: header, entries, then the string table they point into. String offsets
-/// count from the start of the file. No extension directory (offset 0), which ld.so allows.
+/// count from the start of the file. If an entry has a level, the extension follows, with the level names
+/// (`write_extensions` in cache.c). It leaves out the version of ldconfig, which ld.so does not read.
+/// Otherwise there is no extension (offset 0), which ld.so allows.
 pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
     let str_offset = HEADER + entries.len() * ENTRY;
     let mut strings: Vec<u8> = Vec::new();
@@ -1598,6 +1786,9 @@ pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
         strings.push(0);
         Ok(at)
     };
+    // ld.so looks up each of its own level names in the sorted list.
+    let names = entries.iter().filter_map(|e| Some(&e.level.as_ref()?.name));
+    let names: Vec<&Vec<u8>> = names.collect::<BTreeSet<_>>().into_iter().collect();
     let mut table = Vec::with_capacity(entries.len() * ENTRY);
     for e in entries {
         let key = intern(&e.soname)?;
@@ -1606,8 +1797,18 @@ pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
         table.extend_from_slice(&key.to_le_bytes());
         table.extend_from_slice(&value.to_le_bytes());
         table.extend_from_slice(&0u32.to_le_bytes()); // osversion_unused
-        table.extend_from_slice(&0u64.to_le_bytes()); // hwcap
+        let hwcap = match &e.level {
+            Some(level) => {
+                let at = word(names.partition_point(|name| **name < level.name))?;
+                HWCAP_LEVEL | u64::from(level.isa) << 32 | u64::from(at)
+            }
+            None => 0,
+        };
+        table.extend_from_slice(&hwcap.to_le_bytes());
     }
+    let names = names.into_iter().map(|name| intern(name));
+    let names = names.collect::<Result<Vec<u32>>>()?;
+    let extension = (str_offset + strings.len()).next_multiple_of(4);
 
     let mut out = Vec::with_capacity(str_offset + strings.len());
     out.extend_from_slice(MAGIC);
@@ -1615,11 +1816,25 @@ pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
     out.extend_from_slice(&word(strings.len())?.to_le_bytes());
     out.push(ENDIAN_LITTLE);
     out.extend_from_slice(&[0; 3]);
-    out.extend_from_slice(&0u32.to_le_bytes()); // extension_offset
+    let extension_offset = if names.is_empty() {
+        0
+    } else {
+        word(extension)?
+    };
+    out.extend_from_slice(&extension_offset.to_le_bytes());
     out.extend_from_slice(&[0; 12]);
     debug_assert_eq!(out.len(), HEADER);
     out.extend_from_slice(&table);
     out.extend_from_slice(&strings);
+    if !names.is_empty() {
+        out.resize(extension, 0);
+        // The magic, the number of sections, and the tag, flags, place and size of the only one.
+        let (place, size) = (word(extension + 24)?, word(names.len() * 4)?);
+        let head = [EXTENSION_MAGIC, 1, TAG_GLIBC_HWCAPS, 0, place, size];
+        for number in head.into_iter().chain(names) {
+            out.extend_from_slice(&number.to_le_bytes());
+        }
+    }
     Ok(out)
 }
 
@@ -1692,13 +1907,35 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
     (0..n)
         .map(|i| {
             let o = HEADER + i * ENTRY;
+            let hwcap: [u8; 8] = bytes[o + 16..o + ENTRY].try_into()?;
+            let level = is_level(hwcap).then(|| Level {
+                name: level_name(bytes, u32_at(o + 16).unwrap_or(0) as usize)
+                    .and_then(|at| cstr(at).ok())
+                    .unwrap_or_default(),
+                // The place of the highest bit of a 32-bit field.
+                isa: hwcap[4].into(),
+            });
             Ok(Entry {
                 flags: u32_at(o)?.cast_signed(),
                 soname: cstr(u32_at(o + 4)? as usize)?,
                 path: cstr(u32_at(o + 8)? as usize)?,
+                level,
             })
         })
         .collect()
+}
+
+// Where the extension of `cache` says that the level name with this `index` is.
+fn level_name(cache: &[u8], index: usize) -> Option<usize> {
+    let extension = u32_at(cache, 32).filter(|at| *at != 0)?;
+    if u32_at(cache, extension)? != EXTENSION_MAGIC as usize {
+        return None;
+    }
+    // The format has two tags, and ldconfig writes each once.
+    let mut sections = (0..u32_at(cache, extension + 4)?.min(2)).map(|i| extension + 8 + i * 16);
+    let names = sections.find(|at| u32_at(cache, *at) == Some(TAG_GLIBC_HWCAPS as usize))?;
+    let (place, size) = (u32_at(cache, names + 8)?, u32_at(cache, names + 12)?);
+    (index < size / 4).then(|| u32_at(cache, place + index * 4))?
 }
 
 #[cfg(test)]
@@ -2048,6 +2285,248 @@ pub(crate) mod tests {
             soname: soname.into(),
             path: format!("{dir}/{soname}").into(),
             flags,
+            level: None,
+        }
+    }
+
+    // `dso` with a property note that holds `properties`: each type with its bytes.
+    fn with_properties(mut dso: Vec<u8>, properties: &[(u32, &[u8])]) -> Vec<u8> {
+        let mut note = Vec::new();
+        for (kind, data) in properties {
+            note.extend(kind.to_le_bytes());
+            note.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
+            note.extend_from_slice(data);
+            note.resize(note.len().next_multiple_of(8), 0);
+        }
+        let size = u32::try_from(note.len()).unwrap();
+        // A note of another kind comes first.
+        let words = [[4, 3, 1], [4, size, 5]].map(|words: [u32; 3]| words.map(u32::to_le_bytes));
+        let [other, own] = words.map(|words| [words.as_flattened(), b"GNU\0"].concat());
+        let note = [&other[..], b"abc\0\0\0\0\0", &own, &note].concat();
+        dso.resize(dso.len().next_multiple_of(8), 0);
+        let (at, size) = (dso.len() as u64, note.len() as u64);
+        dso.extend(note);
+        // The two program headers again, and the one of the note.
+        let table = dso.len() as u64;
+        dso.extend_from_within(64..64 + 2 * 56);
+        dso.extend([PT_GNU_PROPERTY, 4].map(u32::to_le_bytes).as_flattened());
+        dso.extend(
+            [at, at, at, size, size, 8]
+                .map(u64::to_le_bytes)
+                .as_flattened(),
+        );
+        dso[32..40].copy_from_slice(&table.to_le_bytes());
+        dso[56..58].copy_from_slice(&3u16.to_le_bytes());
+        dso
+    }
+
+    const ISA_1_NEEDED: u32 = 0xc000_8002;
+
+    fn for_isa(soname: &str, needed: u32) -> Vec<u8> {
+        let needed = needed.to_le_bytes();
+        with_properties(
+            tiny_dso(EM_X86_64, Some(soname)),
+            &[(ISA_1_NEEDED, &needed)],
+        )
+    }
+
+    #[test]
+    fn the_isa_level_is_the_highest_bit_that_the_property_note_needs() {
+        let plain = || tiny_dso(EM_X86_64, None);
+        let level = |bytes: &[u8]| isa_level(bytes, &Elf::parse(bytes).unwrap());
+        let v3 = &4u32.to_le_bytes()[..];
+        for (properties, want) in [
+            (&[(ISA_1_NEEDED, v3)][..], 2),
+            (&[(ISA_1_NEEDED, &[0xf, 0, 0, 0])], 3),
+            (&[(ISA_1_NEEDED, &[0, 0, 0, 0x80])], 31),
+            (&[(ISA_1_NEEDED, &[0; 4])], 0),
+            // One of another length, and properties before it: in order, and not.
+            (&[(ISA_1_NEEDED, &[4, 0, 0, 0, 0, 0, 0, 0])], 0),
+            (&[(0xc000_0002, &[3, 0, 0, 0]), (ISA_1_NEEDED, v3)], 2),
+            (&[(2, &[]), (1, &[]), (ISA_1_NEEDED, v3)], 0),
+            (&[(0xc001_0002, &[1, 0, 0, 0]), (ISA_1_NEEDED, v3)], 0),
+            (&[], 0),
+        ] {
+            let bytes = with_properties(plain(), properties);
+            assert_eq!(level(&bytes), want, "{properties:?}");
+            // A cut note is no panic.
+            let note = plain().len()..bytes.len() - 3 * 56;
+            for cut in note {
+                let mut short = bytes.clone();
+                let size = bytes.len() - 16;
+                short[size - 8..size]
+                    .copy_from_slice(&((cut - plain().len()) as u64).to_le_bytes());
+                assert!(level(&short) <= want);
+            }
+        }
+        assert_eq!(level(&plain()), 0);
+        // Another architecture has no such level.
+        let arm = with_properties(tiny_dso(EM_AARCH64, None), &[(ISA_1_NEEDED, v3)]);
+        assert_eq!(level(&arm), 0);
+    }
+
+    // Libraries in the `glibc-hwcaps` directories `a` and `z`, and the directories of `ld.so.conf`.
+    fn level_tree(root: &Path, a: &str, z: &str) -> [PathBuf; 3] {
+        let wide = |soname: &str| tiny_dso(EM_X86_64, Some(soname));
+        for (at, bytes) in [
+            ("/opt/a/libv.so.1".into(), wide("libv.so.1")),
+            ("/opt/z/libv.so.1".into(), wide("libv.so.1")),
+            (format!("{a}/x86-64-v3/libv.so.1.2"), wide("libv.so.1")),
+            // The newer file counts, with its own ISA level.
+            (
+                format!("{a}/x86-64-v3/libv.so.1.10"),
+                for_isa("libv.so.1", 7),
+            ),
+            // Read after the older one.
+            (format!("{a}/x86-64-v3/libr.so.1.1"), wide("libr.so.1")),
+            (
+                format!("{a}/x86-64-v3/libr.so.1.2"),
+                for_isa("libr.so.1", 7),
+            ),
+            (format!("{a}/x86-64-v4/libv.so.1"), for_isa("libv.so.1", 15)),
+            (format!("{z}/x86-64-v3/libv.so.1"), wide("libv.so.1")),
+            (format!("{a}/none/libonly.so"), tiny_dso(EM_X86_64, None)),
+            (
+                format!("{a}/none/libsmall.so.1"),
+                dso32_bytes(EM_386, "libs.so.1"),
+            ),
+            (format!("{a}/none/libarm.so.1"), tiny_dso(EM_AARCH64, None)),
+            // ldconfig does not read this name of a file, but that of a link to it.
+            (format!("{a}/none/plugin.so"), wide("plugin.so.2")),
+            // Listed before the directory that holds it.
+            (format!("{z}/x86-64-v2/libv.so.1.0"), wide("libv.so.1")),
+            // Not listed.
+            ("/opt/store/libstore.so.1.0".into(), wide("libstore.so.1")),
+            (format!("{a}/.hidden/libh.so.1"), wide("libh.so.1")),
+            (format!("{a}/a:b/libh.so.1"), wide("libh.so.1")),
+            (format!("{a}/libfile.so"), wide("libfile.so")),
+            (
+                "/usr/lib/x86_64-linux-gnu/glibc-hwcaps/x86-64-v2/libsys.so.1".into(),
+                wide("libsys.so.1"),
+            ),
+        ] {
+            put(root, &at, &bytes);
+        }
+        link(root, "/lib", "usr/lib");
+        link(root, &format!("{a}/store"), "../../store");
+        link(root, &format!("{a}/gone"), "../../gone");
+        link(root, &format!("{a}/none/extra"), "plugin.so");
+        link(root, &format!("{a}/x86-64-v3/libv.so"), "libv.so.1.10");
+        link(
+            root,
+            &format!("{z}/x86-64-v3/libbase.so"),
+            "../../libv.so.1",
+        );
+        let conf = [&format!("{z}/x86-64-v2"), "/opt/a", "/opt/z"].map(PathBuf::from);
+        let lines = conf.iter().map(|dir| format!("{}\n", dir.display()));
+        put(
+            root,
+            "/etc/ld.so.conf",
+            lines.collect::<String>().as_bytes(),
+        );
+        conf
+    }
+
+    // For the libraries in `glibc-hwcaps` directories: the entries, their marks and their order are those
+    // of the host's ldconfig, which also reads them back alike.
+    #[test]
+    fn scan_levels_matches_the_ldconfig_of_the_host() {
+        if crate::resolver::host_machine() != EM_X86_64 {
+            crate::test_support::skip_optional("the tree is laid out for an x86_64 host");
+            return;
+        }
+        let ldconfig = required!(host_ldconfig(), "ldconfig is not installed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (a, z) = ("/opt/a/glibc-hwcaps", "/opt/z/glibc-hwcaps");
+        let conf = level_tree(root, a, z);
+        link_sonames(root, &conf, EM_X86_64).unwrap();
+        let before = links(root);
+        let entries = scan_levels(root, &conf, EM_X86_64).unwrap();
+        let ours = encode(&entries).unwrap();
+        assert_eq!(parse(&ours).unwrap(), entries);
+        put(root, "/ours", &ours);
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new(ldconfig).args(args).output();
+            let out = out.unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let at = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        run(&["-X", "-c", "new", "-r", root.to_str().unwrap()]);
+        assert_eq!(links(root), before);
+        let theirs = fs::read(at("etc/ld.so.cache")).unwrap();
+        assert_eq!(entries, parse(&theirs).unwrap());
+        // Each but the first line, with the file, and the last one, with the version.
+        let listed = |name: &str| {
+            let text = run(&["-p", "-C", &at(name)]);
+            let lines = text.lines().filter(|line| line.contains(" => "));
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(listed("ours"), listed("etc/ld.so.cache"));
+        assert_eq!(listed("ours").len(), entries.len());
+
+        let of = |soname: &str| -> Vec<String> {
+            let of = entries.iter().filter(|e| e.soname == soname.as_bytes());
+            of.map(|e| {
+                let level = e.level.as_ref().map(|level| {
+                    let name = String::from_utf8_lossy(&level.name);
+                    format!(" {name} {}", level.isa)
+                });
+                String::from_utf8_lossy(&e.path).into_owned() + &level.unwrap_or_default()
+            })
+            .collect()
+        };
+        let want = [
+            format!("{a}/x86-64-v3/libv.so.1.10 x86-64-v3 2"),
+            format!("{z}/x86-64-v3/libv.so.1 x86-64-v3 0"),
+            format!("{a}/x86-64-v4/libv.so.1 x86-64-v4 3"),
+            format!("{z}/x86-64-v2/libv.so.1"),
+            "/opt/a/libv.so.1".into(),
+            "/opt/z/libv.so.1".into(),
+        ];
+        assert_eq!(of("libv.so.1"), want);
+        let newer = format!("{a}/x86-64-v3/libr.so.1.2 x86-64-v3 2");
+        assert_eq!(of("libr.so.1"), [newer]);
+        assert_eq!(of("plugin.so.2"), [format!("{a}/none/extra none 0")]);
+        assert_eq!(
+            of("libstore.so.1"),
+            [format!("{a}/store/libstore.so.1.0 store 0")]
+        );
+        assert_eq!(of("libh.so.1"), Vec::<String>::new());
+    }
+
+    // A cache can name a level in a way that leads nowhere: the entry has one, with no name.
+    #[test]
+    fn parse_reads_an_entry_whose_level_name_is_not_there() {
+        let name = b"x86-64-v2".to_vec();
+        let level = Some(Level { name, isa: 1 });
+        let marked = Entry {
+            level,
+            ..entry("liba.so", "/a", 0x0303)
+        };
+        let whole = encode(&[marked.clone(), entry("liba.so", "/b", 0x0303)]).unwrap();
+        assert_eq!(parse(&whole).unwrap()[0], marked);
+        let extension = u32_at(&whole, 32).unwrap();
+        assert_eq!(extension % 4, 0);
+        // The magic, the number of sections, the tag, the place, the size, the index and the name's place.
+        for at in [0, 4, 8, 16, 20, 24].map(|at| extension + at) {
+            let mut cache = whole.clone();
+            let value = if at == extension + 20 {
+                0
+            } else {
+                0xffff_fff0u32
+            };
+            cache[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            let entries = parse(&cache).unwrap();
+            let named = at == extension + 4;
+            let level = entries[0].level.as_ref().unwrap();
+            assert_eq!(level.name.is_empty(), !named, "{at}");
+            assert_eq!(entries[1].level, None);
+        }
+        for cut in extension..whole.len() {
+            let entries = parse(&whole[..cut]).unwrap();
+            assert_eq!(entries[0].level.as_ref().unwrap().name, b"", "{cut}");
         }
     }
 
@@ -3155,8 +3634,15 @@ pub(crate) mod tests {
     // to a file in `/proc`.
     fn found_in(dir: &Path) -> Result<Vec<Vec<u8>>> {
         let take = |_: &Elf| Some(0);
-        let found = search_dir(Path::new("/"), dir, true, &take, &|_, _, _, _| Ok(()))?;
-        Ok(found.into_iter().map(|(soname, ..)| soname).collect())
+        let found = search_dir(
+            Path::new("/"),
+            dir,
+            true,
+            false,
+            &take,
+            &|_, _, _, _| Ok(()),
+        )?;
+        Ok(found.into_iter().map(|d| d.soname).collect())
     }
 
     // TASK-1104: each of these errors left a library out of the cache, and the pack exited 0.
@@ -3199,7 +3685,15 @@ pub(crate) mod tests {
         };
         mode(0o000);
         let host = Path::new("/");
-        let scan = scan_with(host, &dirs, None, true, |_| Some(0), |_, _, _, _| Ok(()));
+        let scan = scan_with(
+            host,
+            &dirs,
+            None,
+            true,
+            false,
+            |_| Some(0),
+            |_, _, _, _| Ok(()),
+        );
         mode(0o755);
         let err = format!("{:#}", scan.err().expect("the scan must fail"));
         let want = format!("reading {}: ", dirs[3].display());
@@ -3326,6 +3820,7 @@ pub(crate) mod tests {
             soname: soname.to_vec(),
             path: path.to_vec(),
             flags: FLAG_ELF_LIBC6,
+            level: None,
         };
         let entries = [
             entry(b"liba.so", b"/opt/liba.so"),
@@ -3352,11 +3847,13 @@ pub(crate) mod tests {
                 soname: b"libz.so.1".to_vec(),
                 path: b"/lib/libz.so.1".to_vec(),
                 flags: 0x0a03,
+                level: None,
             },
             Entry {
                 soname: b"libc.so.6".to_vec(),
                 path: b"/lib/libc.so.6".to_vec(),
                 flags: 0x0a03,
+                level: None,
             },
         ];
         let bytes = encode(&entries).unwrap();
@@ -3582,8 +4079,12 @@ pub(crate) mod tests {
         assert_eq!(missed(&cache, EM_X86_64, |_, _| false), BTreeMap::new());
         assert_eq!(extension_strings(&cache), EXTENSION);
         for (e, row) in written.iter().zip(cache[HEADER..].as_chunks::<ENTRY>().0) {
-            assert!(all.contains(e), "{e:?}");
-            assert_eq!(row[16..] == hwcap, e.soname == b"liba.so", "{e:?}");
+            let name = e.level.as_ref().map(|level| &level.name[..]);
+            let want = (e.soname == b"liba.so").then_some(&b"x86-64-v3"[..]);
+            assert_eq!(name, want, "{e:?}");
+            let level = None;
+            assert!(all.contains(&Entry { level, ..e.clone() }), "{e:?}");
+            assert_eq!(row[16..] == hwcap, want.is_some(), "{e:?}");
         }
         // A cut extension is an error, and no panic.
         let mut cut = with_extension(encode(&all).unwrap());

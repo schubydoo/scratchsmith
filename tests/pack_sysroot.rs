@@ -3534,6 +3534,102 @@ fn a_warning_of_a_library_gives_no_command_for_a_path_that_a_shell_would_run() {
     }
 }
 
+// TASK-1175. `pack` writes /etc/passwd over the library at that path, so the image does not have it. A
+// second program brings a library of the same name, which the loader of the first one can find.
+#[test]
+fn a_library_that_a_generated_file_replaced_is_not_said_to_be_in_the_image() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    mirror_libraries(Path::new(bin), &base.join("root"));
+    let r = base.join("root").display().to_string();
+    let (lib, other) = (format!("{r}/etc/passwd"), format!("{r}/opt/m/libf.so"));
+    let (prog, second) = (format!("{r}/opt/prog"), format!("{r}/opt/second"));
+    let link = |dirs: &str| format!("-Wl,--enable-new-dtags,-rpath,{dirs}");
+    link_with(
+        Path::new(&second),
+        Path::new(&other),
+        "libf.so",
+        &link("/opt/m"),
+    );
+    link_with(
+        Path::new(&prog),
+        Path::new(&lib),
+        "libf.so",
+        &link("/opt/l:/opt/m"),
+    );
+    // Only the cache leads this one to the other library.
+    let cached = format!("{r}/opt/cached");
+    link_with(
+        Path::new(&cached),
+        Path::new(&lib),
+        "libf.so",
+        &link("/opt/l"),
+    );
+    std::fs::create_dir(format!("{r}/opt/l")).unwrap();
+    std::os::unix::fs::symlink("../../etc/passwd", format!("{r}/opt/l/libf.so")).unwrap();
+    let replaced = format!(
+        "the image does not have {lib}: the generated /etc/passwd has the same path there, /etc/passwd, \
+         and replaced it. A program that needs the first one gets the other one"
+    );
+    let missed = format!(
+        "/opt/prog needs `libf.so`. In the image, another file replaced it at /etc/passwd, so /opt/prog \
+         cannot start. Put it where the loader looks: `--add-file {lib}:/opt/l/libf.so`"
+    );
+    let loads_other = |prog: &str| {
+        format!(
+        "in the image, /opt/{prog} loads /opt/m/libf.so for `libf.so`, not {lib} on this machine, which `pack` \
+         found for it, because another file replaced that one in the image. To change that, put a copy \
+         of that file, named `libf.so`, in another directory, and list that directory first in the RPATH \
+         of {r}/opt/{prog}, or in its RUNPATH if it has one."
+    )
+    };
+    let [by_path, by_cache] = ["prog", "cached"].map(loads_other);
+    let out = base.join("out");
+    let add_second = ["--add-binary".to_string(), format!("{second}:/opt/second")];
+    let add_lib = ["--add-file".to_string(), format!("{lib}:/opt/l/libf.so")];
+    for (name, args, want, code) in [
+        ("prog", &[][..], &[&replaced, &missed][..], 127),
+        ("prog", &add_lib, &[&replaced], 7),
+        ("prog", &add_second, &[&replaced, &by_path], 7),
+        ("cached", &add_second, &[&replaced, &by_cache], 7),
+    ] {
+        let _ = std::fs::remove_dir_all(&out);
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json", "-n", "--packages", "none", "-o"])
+            .args([&out, Path::new("--sysroot"), Path::new(&r)])
+            .args(args)
+            .arg(format!("{r}/opt/{name}"))
+            .output()
+            .unwrap();
+        assert_eq!(packed.status.code(), Some(0), "{}", text(&packed));
+        let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+        assert_eq!(
+            report["warnings"],
+            serde_json::json!(want),
+            "{name} {args:?}"
+        );
+        std::fs::create_dir_all(out.join("proc")).unwrap();
+        let ran = in_rootfs(&out, &Path::new("/opt").join(name))
+            .output()
+            .unwrap();
+        assert_eq!(
+            ran.status.code(),
+            Some(code),
+            "{name} {args:?}: {}",
+            text(&ran)
+        );
+    }
+}
+
 // As above, for what a library needs: one that the program loads at its start, and one that a
 // program can open later (`--include`, `--add-binary`).
 #[test]
@@ -3861,6 +3957,70 @@ fn cpu_is_x86_64_v2() -> bool {
     return is_x86_feature_detected!("sse4.2") && is_x86_feature_detected!("popcnt");
     #[cfg(not(target_arch = "x86_64"))]
     false
+}
+
+// TASK-1204. The loader of the image takes the copy for its CPU from the cache that `pack` writes, skips
+// one whose file asks for another CPU than its directory says, and else takes the baseline.
+#[test]
+fn the_images_loader_takes_the_copy_for_its_cpu_from_the_cache_of_a_sysroot_pack() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    if !cpu_is_x86_64_v2() {
+        return skip_optional("no x86-64-v2 CPU");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    let at = |path: &str| Path::new(&root).join(&path[1..]);
+    let main = "#include <dlfcn.h>\nint main(int c,char**v){void*h=dlopen(v[1],RTLD_NOW);\
+                return h?((int(*)(void))dlsym(h,\"value\"))():9;}";
+    build(&at("/opt/prog"), "", main, &["-ldl"]);
+    // A property note that needs the highest ISA level, which no CPU has.
+    let note = base.join("isa.s");
+    std::fs::write(
+        &note,
+        ".section .note.gnu.property,\"a\"\n.p2align 3\n.long 4,16,5\n.asciz \"GNU\"\n\
+         .long 0xc0008002,4,0x80000000,0\n",
+    )
+    .unwrap();
+    let isa = ["-x", "assembler", note.to_str().unwrap()];
+    let mut args = Vec::new();
+    for (path, soname, value, more) in [
+        ("/opt/libv.so", "libv.so", 1, &[][..]),
+        ("/opt/glibc-hwcaps/none/libv.so", "libv.so", 2, &[]),
+        // The cache holds the name of the file, which is not the soname.
+        ("/opt/glibc-hwcaps/x86-64-v2/libv-2.so", "libv.so", 3, &[]),
+        ("/opt/libw.so", "libw.so", 4, &[]),
+        ("/opt/glibc-hwcaps/x86-64-v2/libw.so", "libw.so", 5, &isa),
+    ] {
+        let code = format!("int value(void){{return {value};}}");
+        build(&at(path), soname, &code, more);
+        args.extend(["--include", path]);
+    }
+    let rootfs = base.join("rootfs");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "--sysroot", &root, "-o"])
+        .arg(&rootfs)
+        .args(&args)
+        .arg(at("/opt/prog"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    for (name, want) in [("libv.so", 3), ("libw.so", 4)] {
+        let ran = in_rootfs(&rootfs, Path::new("/opt/prog"))
+            .arg(name)
+            .output();
+        let ran = ran.unwrap();
+        assert_eq!(ran.status.code(), Some(want), "{name}: {ran:?}");
+    }
 }
 
 // The programs of the next test, each of which exits with 7.
@@ -4843,6 +5003,27 @@ fn a_tini_that_replaces_the_program_is_named() {
     }
 }
 
+// TASK-1175. The program has the path of a file that `pack` writes itself.
+#[test]
+fn a_generated_file_that_replaces_the_program_is_named() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    std::fs::create_dir_all(root.at("etc")).unwrap();
+    for name in ["passwd", "group", "nsswitch.conf"] {
+        let program = root.at(&format!("etc/{name}"));
+        std::fs::copy(root.at("app/prog"), &program).unwrap();
+        let (_, report, _) = root.rootfs(name, &format!("etc/{name}"), &[]);
+        let told = format!(
+            "the generated /etc/{name} replaced the program {program} in the image, because both have the \
+             path /etc/{name} there. Running that path does not start the program"
+        );
+        let mut warnings = report["warnings"].as_array().unwrap().iter();
+        assert!(warnings.any(|w| *w == *told), "{report:#}");
+        std::fs::remove_file(&program).unwrap();
+    }
+}
+
 // TASK-706. The loader finds `libown.so` by tini's RUNPATH, and libc in a default directory.
 #[test]
 fn init_adds_the_loader_and_the_libraries_of_a_dynamic_tini() {
@@ -5561,6 +5742,27 @@ fn init_announces_a_tini_with_a_loader_path_that_the_kernel_cannot_use() {
             assert!(warning.ends_with(says), "{warning}");
         }
     }
+}
+
+// TASK-1175. The program brings the library of tini too, and `pack` writes /etc/passwd over it.
+#[test]
+fn init_says_that_another_file_replaced_a_library_of_tini() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let main = root.source("uses.c", "int own(void);int main(void){return own();}");
+    let (uses, own) = (root.at("app/uses"), root.at("opt/own/libown.so"));
+    let rpath = "-Wl,--enable-new-dtags,-rpath,/opt/own";
+    cc(&["-o", &uses, &main, &own, rpath]);
+    std::fs::create_dir_all(root.at("etc")).unwrap();
+    std::fs::rename(root.at("opt/own/libown.so.1"), root.at("etc/passwd")).unwrap();
+    std::fs::remove_file(&own).unwrap();
+    std::os::unix::fs::symlink("../../etc/passwd", &own).unwrap();
+    let (_, _, warning) = root.rootfs("lost", "app/uses", &["--init"]);
+    let why =
+        "/tini needs `libown.so`. In the image, another file replaced it at /etc/passwd, so /tini \
+               cannot start. ";
+    assert!(warning.contains(why), "{warning}");
 }
 
 // TASK-706. The warning stays, with the reason, and the pack still works.
