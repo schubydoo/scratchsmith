@@ -5792,9 +5792,9 @@ fn a_shipped_library_notes_the_glibc_hwcaps_copies_next_to_it() {
     assert!(res.missing.is_empty() && res.hints.is_empty(), "{res:?}");
     let want = format!(
         "`libfoo.so.1` ships from {}, its baseline build. On a CPU that supports `x86-64-v3` \
-         and `x86-64-v4`, the host's ld.so loads the copy under {} instead. Unless you add \
-         one, the image has no glibc-hwcaps copy, so it runs on every CPU of its arch, without the \
-         speedup",
+         and `x86-64-v4`, the host's ld.so loads the copy under {} instead. Scratchsmith \
+         takes the baseline build here, which runs on every CPU of its arch, without the speedup of \
+         that copy",
         lib.join("libfoo.so.1").display(),
         lib.join("glibc-hwcaps").display(),
     );
@@ -5828,8 +5828,8 @@ fn the_glibc_hwcaps_note_is_right_with_an_included_copy() {
     };
     assert!(
         note.ends_with(
-            "Unless you add one, the image has no glibc-hwcaps copy, so it runs on every CPU of its \
-             arch, without the speedup"
+            "Scratchsmith takes the baseline build here, which runs on every CPU of its arch, without \
+             the speedup of that copy"
         ),
         "{note}"
     );

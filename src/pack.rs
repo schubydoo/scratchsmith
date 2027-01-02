@@ -18,7 +18,7 @@ use self::add_binary::{
 };
 use self::glibc::symbol_version_warnings;
 use self::init_libs::{add_init_libs, Packed};
-use self::locales::{locale_env_warning, CUtf8};
+use self::locales::{charmap, locale_env_warning, CUtf8};
 use self::output::Output;
 pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
@@ -1520,7 +1520,8 @@ fn stage_requested_files(
     let (locales, env) = (&opts.locales, &opts.image.env);
     let roots = [from.root, Path::new("/")];
     let c_utf8 = CUtf8::of(dest, locales, env, &added.packed.info, roots);
-    warnings.extend(locale_env_warning(locales, env, &c_utf8));
+    let charmap = |name: &str| charmap(dest, name);
+    warnings.extend(locale_env_warning(locales, env, &c_utf8, &charmap));
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.
     let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
