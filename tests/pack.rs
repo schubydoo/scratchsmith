@@ -3765,6 +3765,7 @@ fn local_key_cosign(dir: &Path, cosign: &str, tools: &[(&str, &str)]) -> std::ff
          case $verb in\n\
          sign|attest) set -- --key cosign.key --signing-config signing.json \"$@\" ;;\n\
          verify) set -- --key cosign.pub --insecure-ignore-tlog \"$1\" ;;\n\
+         verify-attestation) set -- --key cosign.pub --insecure-ignore-tlog \"$2\" \"$3\" \"$1\" ;;\n\
          esac\n\
          exec '{cosign}' $verb \"$@\"",
         dir = dir.display()
@@ -3862,6 +3863,16 @@ esac"#,
     let source = &build["resolvedDependencies"][0];
     assert_eq!(source["uri"], "pkg:golang/a.com/b@v1.0.0");
     assert_eq!(source["digest"]["dirHash1"], HASH_HEX);
+
+    let id = ["--certificate-identity", "x", "--certificate-oidc-issuer"];
+    let id = [&id[..], &["https://example.com", "--format", "json"]].concat();
+    let out = run(&[&["verify", image, "--provenance"][..], &id].concat());
+    assert!(out.status.success(), "{out:?}");
+    let verified: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let claims = verified["provenance"].as_array().unwrap();
+    assert_eq!(claims.len(), 1, "{verified}");
+    assert_eq!(claims[0]["source"], report["source"]["spec"]);
+    assert_eq!(claims[0]["digest"], report["source"]["digest"]);
 }
 
 // TASK-703: a real signature on an image that has no tag, made and checked by its digest.

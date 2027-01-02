@@ -457,6 +457,33 @@ pub fn cosign_verify_attestation(
     .map(|_| ())
 }
 
+/// Check an image's attestations of `predicate_type` as [`cosign_verify_attestation`] does, and return
+/// what cosign prints: each one that matches, in a line of its own. It is untrusted.
+///
+/// # Errors
+///
+/// As [`cosign_verify_attestation`], and when cosign prints more than 16 MiB.
+pub(crate) fn cosign_attestations(
+    image_ref: &str,
+    predicate_type: &str,
+    identity: &CertificateIdentity,
+    issuer: &str,
+    repository: Option<&str>,
+) -> Result<Vec<u8>> {
+    let printed = run_cosign(
+        &cosign_verify_attestation_args(image_ref, predicate_type, identity, issuer, repository),
+        &NOT_FOR_VERIFY,
+        Io::Captured,
+        Reads::Records,
+    )?;
+    if printed.len() > RECORDS_MAX {
+        bail!("cosign printed more than 16 MiB of attestations, which is too much to read");
+    }
+    Ok(printed)
+}
+
+const RECORDS_MAX: usize = 16 << 20;
+
 fn cosign_verify_attestation_args(
     image_ref: &str,
     predicate_type: &str,
@@ -1698,6 +1725,8 @@ enum Reads<'a> {
     Json,
     // As `Nothing`, but stdout counts, and the read stops soon after `VERSION_MAX`.
     Version,
+    // As `All`, but soon after `RECORDS_MAX`, the rest is read and dropped, so that the tool can end.
+    Records,
 }
 
 fn run_to_end(
@@ -1799,6 +1828,7 @@ impl Pipes {
         let (printed, said) = (Arc::default(), Arc::default());
         let (pipe, into) = (child.stdout.take(), Arc::clone(&printed));
         let short = matches!(reads, Reads::Version);
+        let capped = matches!(reads, Reads::Records);
         let stdout = crate::proc::spawn_reader(move || {
             let Some(mut pipe) = pipe else { return Ok(()) };
             let mut chunk = vec![0; 1 << 16];
@@ -1807,6 +1837,9 @@ impl Pipes {
                     Ok(0) => return Ok(()),
                     Ok(n) => {
                         let mut into = lock(&into);
+                        if capped && into.len() > RECORDS_MAX {
+                            continue;
+                        }
                         into.extend_from_slice(&chunk[..n]);
                         if short && into.len() > VERSION_MAX {
                             return Ok(());
@@ -1819,7 +1852,7 @@ impl Pipes {
         });
         let temp = match reads {
             Reads::Trace(temp) => Some(temp.to_path_buf()),
-            Reads::All | Reads::Nothing | Reads::Json | Reads::Version => None,
+            Reads::All | Reads::Nothing | Reads::Json | Reads::Version | Reads::Records => None,
         };
         let (pipe, into) = (child.stderr.take(), Arc::clone(&said));
         let stderr = crate::proc::spawn_reader(move || {
@@ -1858,7 +1891,7 @@ impl Pipes {
         }
         let whole = |out: &[u8]| serde_json::from_slice::<serde::de::IgnoredAny>(out).is_ok();
         let enough = match reads {
-            Reads::All | Reads::Trace(_) => false,
+            Reads::All | Reads::Trace(_) | Reads::Records => false,
             Reads::Nothing | Reads::Version => true,
             Reads::Json => !worked || whole(&lock(&self.printed)),
         };
@@ -2655,6 +2688,23 @@ mod tests {
             let (out, _) = run("printf '[1,'; { sleep 3; echo '2]'; } &", reads);
             assert_eq!(out.unwrap(), b"[1,2]\n");
         }
+    }
+
+    #[test]
+    fn records_past_the_limit_are_dropped_and_the_tool_still_ends() {
+        let run = |reads| {
+            let mut command = Command::new("sh");
+            command.args(["-c", "head -c 40000000 /dev/zero"]);
+            let limit = Duration::from_secs(60);
+            let ran = run_to_end(command, "sh", "hint", Io::Captured, limit, reads);
+            ran.unwrap().0.len()
+        };
+        assert_eq!(run(Reads::All), 40_000_000);
+        let kept = run(Reads::Records);
+        assert!(
+            kept > RECORDS_MAX && kept < RECORDS_MAX + (1 << 20),
+            "{kept}"
+        );
     }
 
     #[test]

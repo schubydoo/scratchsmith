@@ -15,6 +15,12 @@ fn verify_report_schema_is_stable() {
         github_workflow_repository: Some("you/app".into()),
         signature: true,
         attestation: Some("cyclonedx".into()),
+        provenance: Some(vec![ProvenanceClaim {
+            build_type: "https://example.com/#go-v1".into(),
+            source: "example.com/a@v1.0.0".into(),
+            digest: None,
+            builder: "https://example.com/#local-v1".into(),
+        }]),
         tag_digest: Some("sha256:aaa".into()),
     };
     let json = serde_json::to_value(&report).unwrap();
@@ -28,9 +34,22 @@ fn verify_report_schema_is_stable() {
             "image",
             "issuer",
             "kind",
+            "provenance",
             "requested",
             "signature"
         ]
+    );
+    assert_eq!(
+        sorted_keys(&json["provenance"][0]),
+        ["build_type", "builder", "digest", "source"]
+    );
+    assert!(
+        report.to_text().contains(
+            "verified provenance: same identity, issuer and repository\n  the signer says: packed \
+             from example.com/a@v1.0.0, with no checked hash\nnote: "
+        ),
+        "{}",
+        report.to_text()
     );
     assert_eq!(json["kind"], "image");
     let index = VerifyReport {
@@ -52,6 +71,7 @@ fn verify_text_names_an_exact_identity() {
         github_workflow_repository: None,
         signature: true,
         attestation: None,
+        provenance: None,
         tag_digest: None,
     };
     assert_eq!(

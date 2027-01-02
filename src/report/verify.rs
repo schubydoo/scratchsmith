@@ -22,16 +22,33 @@ pub struct VerifyReport {
     /// The OIDC issuer that the signer's certificate had to name.
     pub issuer: String,
     /// The GitHub repository that scratchsmith had cosign check, and that cosign confirmed for the
-    /// signature and, with `--sbom`, for the attestation. `None` also when only the user's own
+    /// signature and, with `--sbom` and `--provenance`, for the attestations. `None` also when only the user's own
     /// `COSIGN_*` variable named one.
     pub github_workflow_repository: Option<String>,
     /// The signature check passed. Always true in a report.
     pub signature: bool,
     /// The attestation type checked with `--sbom`, such as `cyclonedx`.
     pub attestation: Option<String>,
+    /// What the provenance records checked with `--provenance` say, each claim once.
+    pub provenance: Option<Vec<ProvenanceClaim>>,
     /// The digest the tag in `requested` pointed to, when a tag was given. Text only.
     #[serde(skip)]
     pub tag_digest: Option<String>,
+}
+
+/// What one record of `pack --provenance` says. Only who signed it was checked.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ProvenanceClaim {
+    /// The kind of source, as the URI of its section in the docs.
+    pub build_type: String,
+    /// The source as the packer gave it, such as `OWNER/REPO@TAG`.
+    pub source: String,
+    /// The hash in the form of `source.digest` in the pack report. `None` for a module that Go's
+    /// checksum database did not check.
+    pub digest: Option<String>,
+    /// The builder, as the URI of its section in the docs.
+    pub builder: String,
 }
 
 impl TextReport for VerifyReport {
@@ -59,6 +76,18 @@ impl TextReport for VerifyReport {
         if let Some(kind) = &self.attestation {
             // Trusted: one of scratchsmith's own words (`SbomFormat::cosign_predicate_type`).
             let _ = writeln!(out, "verified attestation: {kind} SBOM, same {same}");
+        }
+        if let Some(claims) = &self.provenance {
+            let _ = writeln!(out, "verified provenance: same {same}");
+            for claim in claims {
+                let digest = claim.digest.as_deref().map(shown);
+                let _ = writeln!(
+                    out,
+                    "  the signer says: packed from {}, {}",
+                    shown(&claim.source),
+                    digest.as_deref().unwrap_or("with no checked hash")
+                );
+            }
         }
         out.push_str(
             "note: this proves who signed this image digest. It does not prove that the image \

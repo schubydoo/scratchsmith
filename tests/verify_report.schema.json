@@ -6,6 +6,32 @@
         "index"
       ],
       "type": "string"
+    },
+    "ProvenanceClaim": {
+      "properties": {
+        "build_type": {
+          "type": "string"
+        },
+        "builder": {
+          "type": "string"
+        },
+        "digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "build_type",
+        "builder",
+        "digest",
+        "source"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -37,6 +63,15 @@
     "kind": {
       "$ref": "#/$defs/ManifestKind"
     },
+    "provenance": {
+      "items": {
+        "$ref": "#/$defs/ProvenanceClaim"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "requested": {
       "type": "string"
     },
@@ -52,6 +87,7 @@
     "image",
     "issuer",
     "kind",
+    "provenance",
     "requested",
     "signature"
   ],

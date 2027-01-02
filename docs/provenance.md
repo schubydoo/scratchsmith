@@ -113,10 +113,37 @@ scratchsmith, on the machine of the one who signed. Nothing but the signature vo
 - **Where and when it was packed.** The record holds no time, no host or user name, no path of the machine, no
   environment variable, and no value of `--env` or `--label`.
 
-## Read a record
+## Check a record
 
-`cosign verify-attestation` checks the signer and prints each record. Use
+`scratchsmith verify --provenance` checks the signature of the image and that the same signer attached a record. Give
 [the identity and issuer of the signer](verifying.md#verifying-an-image-you-signed-with-pack):
+
+```sh
+scratchsmith verify "$IMAGE" --provenance \
+  --certificate-identity-regexp '^https://github\.com/you/app/\.github/workflows/release\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+```text
+verified provenance: same identity, issuer and repository
+  the signer says: packed from github.com/owner/repo/cmd/tool@v1.4.2, h1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+```
+
+- It exits `1` if cosign confirms no record of `pack --provenance`. It skips a record with another `buildType`, such as
+  that of buildx or GitHub, and leaves out one that it cannot read, with a warning.
+- It exits `2` for an image index, which has no record. Check the digest of the image.
+- It does not compare the source with anything. To demand one, read `provenance` in
+  [the JSON report](verifying.md#the-verify-json-report). It is a list, because a second pack of the same image, such as from
+  another release with the same program, adds a record:
+
+```sh
+scratchsmith verify "$IMAGE" --provenance --format json ... \
+  | jq -e 'any(.provenance[]; .source == "github.com/owner/repo/cmd/tool@v1.4.2")'
+```
+
+- It reads up to 16 MiB of records and up to 100 different ones. Past that, it exits `1`.
+
+`cosign verify-attestation` prints each record whole:
 
 ```sh
 cosign verify-attestation "$IMAGE" --type slsaprovenance1 \

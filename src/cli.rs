@@ -786,7 +786,7 @@ pub enum Command {
         #[arg(long = "certificate-oidc-issuer", value_name = "URL")]
         certificate_oidc_issuer: String,
         /// The GitHub repository whose workflow run must have made the signature, and with --sbom
-        /// the attestation, in the upper and lower case of GitHub. The identity of a reusable
+        /// and --provenance the attestations, in the upper and lower case of GitHub. The identity of a reusable
         /// workflow is the same for each repository that calls it. If the issuer is that of GitHub
         /// Actions, 3.0 will check the repository that the identity names by default.
         #[arg(
@@ -800,6 +800,10 @@ pub enum Command {
         /// The SBOM attestation format to check (with --sbom; defaults to cyclonedx-json).
         #[arg(long = "sbom-format", value_enum, requires = "sbom")]
         sbom_format: Option<crate::supplychain::SbomFormat>,
+        /// Also check the record that `pack --provenance` attaches, and report which module or release
+        /// file it names. The record is a claim of the signer.
+        #[arg(long)]
+        provenance: bool,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -887,6 +891,7 @@ fn dispatch(cli: Cli) -> Result<()> {
 }
 
 // Run one subcommand.
+#[allow(clippy::too_many_lines)] // one arm for each command
 fn run_command(command: Command) -> Result<()> {
     match command {
         Command::Pack(args) => run_pack(*args),
@@ -925,6 +930,7 @@ fn run_command(command: Command) -> Result<()> {
             certificate_github_workflow_repository,
             sbom,
             sbom_format,
+            provenance,
             format,
         } => {
             use crate::supplychain::{CertificateIdentity, SbomFormat};
@@ -939,6 +945,7 @@ fn run_command(command: Command) -> Result<()> {
                 issuer: certificate_oidc_issuer,
                 repository: certificate_github_workflow_repository,
                 sbom: sbom.then(|| sbom_format.unwrap_or(SbomFormat::CyclonedxJson)),
+                provenance,
             };
             let report = crate::verify::run(&request)?;
             emit(&report, format)?;

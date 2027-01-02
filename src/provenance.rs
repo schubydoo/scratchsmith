@@ -1,19 +1,25 @@
-//! The provenance record of `pack --provenance`: a SLSA v1 predicate that says from which source the
-//! packed program came. `docs/provenance.md` explains each field to those who read a record.
+//! The provenance record of `pack --provenance`, a SLSA v1 predicate that says from which source the
+//! packed program came, and the reader of these records for `verify --provenance`.
+//! `docs/provenance.md` explains each field to those who read a record.
 //!
 //! The record can go to a public log for good, so nothing of the host goes in: no path, host name, user
 //! name, environment value or time, and no `--label` or `--env` value.
 
 use crate::fetch::{Ecosystem, PackedSource};
-use anyhow::{Context, Result};
+use crate::report::ProvenanceClaim;
+use crate::unpack::{checked_json, Doc};
+use anyhow::{bail, Context, Result};
+use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 use std::path::Path;
 
 /// The `cosign --type` of SLSA provenance v1. `slsaprovenance` is an older form.
 pub(crate) const COSIGN_TYPE: &str = "slsaprovenance1";
+
+const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
 
 // Each URI is an identifier for good, and leads to its section of the docs page.
 const GO: &str = "https://schubydoo.github.io/scratchsmith/latest/provenance/#go-v1";
@@ -122,9 +128,7 @@ pub(crate) fn record(
             let hash = report.digest.as_deref().filter(|_| checked);
             let hash = hash.map(|hash| {
                 let hash = hash.strip_prefix("h1:")?;
-                let hash = base64::engine::general_purpose::STANDARD
-                    .decode(hash)
-                    .ok()?;
+                let hash = STANDARD.decode(hash).ok()?;
                 Some((GO_HASH, crate::image::hex(hash)))
             });
             let hash = hash.map(|hash| hash.context("the hash of the module has another form"));
@@ -227,6 +231,115 @@ fn in_purl(text: &str) -> String {
         }
     }
     out
+}
+
+/// The records in the output of `cosign verify-attestation`, read by [`read`].
+#[derive(Debug, Default)]
+pub struct Records {
+    /// What the records of scratchsmith say, each claim once.
+    pub claims: BTreeSet<ProvenanceClaim>,
+    /// How many are of another kind, such as those of buildx, GitHub or a later scratchsmith.
+    pub foreign: usize,
+    /// How many say that they are of scratchsmith, or are no statement at all, and cannot be read.
+    pub unreadable: usize,
+}
+
+/// The most different claims that [`read`] takes. A second pack of the same bytes adds a record.
+pub const MAX_CLAIMS: usize = 100;
+
+/// Read the output of `cosign verify-attestation`: one signed envelope in each line. cosign checked who
+/// signed it, but not what the statement in it says. Public for the `registry_parse` fuzz target.
+///
+/// # Errors
+///
+/// Fails when a line is no envelope, and when there are more than [`MAX_CLAIMS`] claims.
+pub fn read(output: &[u8]) -> Result<Records> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        payload: String,
+    }
+    let mut records = Records::default();
+    for line in output.split(|byte| *byte == b'\n') {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        // serde's message can quote the output.
+        let Ok(Envelope { payload }) = serde_json::from_slice(line) else {
+            bail!(
+                "cosign exited 0, but its output is not the expected JSON, one attestation in each \
+                 line"
+            );
+        };
+        let statement = STANDARD.decode(payload).ok();
+        let statement = statement.and_then(|json| checked_json(&json, Doc::Provenance).ok());
+        let Some(statement) = statement else {
+            records.unreadable += 1;
+            continue;
+        };
+        let build_type = &statement["predicate"]["buildDefinition"]["buildType"];
+        let ecosystem = match build_type.as_str() {
+            Some(GO) => Ecosystem::Go,
+            Some(GITHUB) => Ecosystem::Github,
+            _ => {
+                records.foreign += 1;
+                continue;
+            }
+        };
+        let Some(claim) = claim(&statement, ecosystem) else {
+            records.unreadable += 1;
+            continue;
+        };
+        records.claims.insert(claim);
+        if records.claims.len() > MAX_CLAIMS {
+            bail!("the image has more than {MAX_CLAIMS} different provenance records");
+        }
+    }
+    Ok(records)
+}
+
+fn claim(statement: &serde_json::Value, ecosystem: Ecosystem) -> Option<ProvenanceClaim> {
+    if statement["predicateType"] != PREDICATE_TYPE {
+        return None;
+    }
+    let predicate = &statement["predicate"];
+    let build = &predicate["buildDefinition"];
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    let dependencies = build["resolvedDependencies"].as_array()?;
+    let mut sources = dependencies.iter().filter(|d| d["name"] == SOURCE);
+    // A second one would leave open which of them the program came from.
+    let (Some(source), None) = (sources.next(), sources.next()) else {
+        return None;
+    };
+    let digest = match ecosystem {
+        Ecosystem::Go => match &source["digest"][GO_HASH] {
+            // The checksum database did not check the module.
+            serde_json::Value::Null => None,
+            hash => Some(format!("h1:{}", STANDARD.encode(from_hex(hash.as_str()?)?))),
+        },
+        Ecosystem::Github => {
+            let hash = source["digest"]["sha256"].as_str()?;
+            from_hex(hash)?;
+            Some(format!("sha256:{hash}"))
+        }
+    };
+    Some(ProvenanceClaim {
+        build_type: text(&build["buildType"])?,
+        source: text(&build["externalParameters"]["source"])?,
+        digest,
+        builder: text(&predicate["runDetails"]["builder"]["id"])?,
+    })
+}
+
+// The bytes of a SHA-256 in lowercase hex.
+fn from_hex(hex: &str) -> Option<Vec<u8>> {
+    let lower = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if hex.len() != 64 || !hex.bytes().all(lower) {
+        return None;
+    }
+    let pairs = (0..64).step_by(2);
+    pairs
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
+        .collect()
 }
 
 #[cfg(test)]

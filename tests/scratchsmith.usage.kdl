@@ -284,6 +284,7 @@ cmd verify display_order=9 args_override_self=#false unknown_flags=error {
             choices cyclonedx-json spdx-json
         }
     }
+    flag --provenance
     flag --format default=text {
         arg <FORMAT> {
             choices text json

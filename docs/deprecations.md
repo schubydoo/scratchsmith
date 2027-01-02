@@ -124,7 +124,7 @@ has all of them.
   [a distro image](platforms.md#a-root-from-a-distro-image) with `--sysroot-image`. `verify` can check
   [which repository a signature comes from](verifying.md#the-repository-of-the-signer).
 - **2.12:** `pack go` and `pack github` can attach [a signed record of the source](provenance.md) to the pushed image,
-  with `--provenance`.
+  with `--provenance`. `verify --provenance` checks it.
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.
@@ -717,7 +717,7 @@ A signature with another issuer, such as Google's, gives no warning, and 3.0 doe
 </summary>
 
 `verify` warns if cosign does not confirm
-[the repository that the identity names](verifying.md#the-repository-of-the-signer). With `--sbom`, it also checks the
+[the repository that the identity names](verifying.md#the-repository-of-the-signer). With `--sbom` or `--provenance`, it also checks the
 attestation for it, if the signature passed that check. The image can still be good, if its repository calls a
 signing workflow of another one.
 

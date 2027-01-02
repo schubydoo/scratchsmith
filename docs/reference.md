@@ -55,7 +55,7 @@ the same between releases. Five of its rules matter for a script:
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
-  (`verify`), `source.ecosystem`, `source.verified` and `type` in `apk_packages` (`pack`), and `field` in
+  and the `build_type` and `builder` of `provenance` (`verify`), `source.ecosystem`, `source.verified` and `type` in `apk_packages` (`pack`), and `field` in
   `escaped_paths` and `kind` in `special_files` (`diff`).
 - A new value of a flag, such as a new `--fail-on` gate, can appear in the report, as in `violations`, but only
   if you use that value.
@@ -569,7 +569,7 @@ ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For `pack github` with `--asset-bundle`, cosign can run twice to check
 [the repository of the signature](pack-go.md#the-repository-of-a-signature), and each run has the whole limit.
 So can `verify` for [the repository of the signer](verifying.md#the-repository-of-the-signer), with up to three runs
-with `--sbom`.
+with `--sbom` or `--provenance`, and four with both.
 For the files of
 [a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,

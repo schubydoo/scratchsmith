@@ -153,6 +153,133 @@ fn a_hash_in_another_form_gives_no_record() {
     }
 }
 
+// As cosign prints an attestation with this predicate.
+fn attested(predicate: &Value) -> String {
+    let statement = json!({
+        "_type": "https://in-toto.io/Statement/v0.1",
+        "predicateType": PREDICATE_TYPE,
+        "subject": [{"name": "localhost:5000/app", "digest": {"sha256": HASH_HEX}}],
+        "predicate": predicate,
+    });
+    envelope(&statement.to_string())
+}
+
+fn envelope(statement: &str) -> String {
+    json!({
+        "payloadType": "application/vnd.in-toto+json",
+        "payload": STANDARD.encode(statement),
+        "signatures": [{"sig": "x"}],
+    })
+    .to_string()
+}
+
+#[test]
+fn each_record_reads_back_as_its_source() {
+    let mut unchecked = go();
+    unchecked.report.verified.clear();
+    let sources = [go(), github(), unchecked];
+    let mut lines: Vec<_> = sources.iter().map(|s| attested(&built(s, None))).collect();
+    lines.push(lines[0].clone());
+    let records = read((lines.join("\n") + "\n").as_bytes()).unwrap();
+    assert_eq!((records.foreign, records.unreadable), (0, 0));
+    assert_eq!(records.claims.len(), 3, "each claim once");
+    for (source, build_type) in sources.iter().zip([GO, GITHUB, GO]) {
+        // The hash as in the pack report, so that a script can compare the two.
+        let checked = !source.report.verified.is_empty();
+        let claim = ProvenanceClaim {
+            build_type: build_type.into(),
+            source: source.report.spec.clone(),
+            digest: source.report.digest.clone().filter(|_| checked),
+            builder: LOCAL.into(),
+        };
+        assert!(records.claims.contains(&claim), "{claim:?}");
+    }
+}
+
+#[test]
+fn a_record_of_another_kind_is_skipped() {
+    let mut later = built(&go(), None);
+    later["buildDefinition"]["buildType"] = GO.replace("go-v1", "cargo-v1").into();
+    let buildx = json!({"buildDefinition": {"buildType": "https://mobyproject.org/buildkit@v1"}});
+    let older = json!({"buildType": GO, "materials": []});
+    let lines = [&later, &buildx, &older, &json!([1]), &Value::Null].map(attested);
+    let records = read(lines.join("\n").as_bytes()).unwrap();
+    assert!(records.claims.is_empty());
+    assert_eq!((records.foreign, records.unreadable), (5, 0));
+}
+
+#[test]
+fn a_record_that_can_be_read_in_two_ways_or_lacks_a_value_is_left_out() {
+    let whole = attested(&built(&github(), None));
+    let text = |s: &PackedSource| {
+        let line: Value = serde_json::from_str(&attested(&built(s, None))).unwrap();
+        String::from_utf8(STANDARD.decode(line["payload"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    let (go, github) = (text(&go()), text(&github()));
+    for (from, old, new) in [
+        (&github, r#""name":"source""#, r#""name":"other""#),
+        (&github, r#""source":"owner"#, r#""Source":"owner"#),
+        (&github, r#""source":"owner/repo@v1.0""#, r#""source":7"#),
+        (&github, r#""id":"#, r#""ID":"#),
+        (&github, r#""builder":{"#, r#""builder":{"id":"x","#),
+        (&github, r#""builder":{"#, r#""Builder":1,"builder":{"#),
+        (
+            &github,
+            r#""runDetails":"#,
+            r#""RunDetails":1,"runDetails":"#,
+        ),
+        (
+            &github,
+            r#""buildType":"#,
+            r#""buildtype":"x","buildType":"#,
+        ),
+        (&github, PREDICATE_TYPE, "https://slsa.dev/provenance/v0.2"),
+        (&github, r#""sha256":"0001"#, r#""sha256":"0A01"#),
+        (&github, r#""sha256":"0001"#, r#""sha256":"01"#),
+        (
+            &github,
+            r#""resolvedDependencies":["#,
+            &format!(
+                r#""resolvedDependencies":[{{"name":"source","digest":{{"sha256":"{HASH_HEX}"}}}},"#
+            ),
+        ),
+        (&go, r#""dirHash1":"0001"#, r#""dirHash1":"zz01"#),
+        (&go, r#""dirHash1":""#, r#""dirHash1":1,"x":""#),
+    ] {
+        let changed = from.replace(old, new);
+        assert_ne!(*from, changed, "{old}");
+        let lines = [envelope(&changed), whole.clone()].join("\n");
+        let records = read(lines.as_bytes()).unwrap();
+        assert_eq!((records.claims.len(), records.unreadable), (1, 1), "{new}");
+    }
+    for payload in ["!", "e30", "eA=="] {
+        let records = read(json!({"payload": payload}).to_string().as_bytes()).unwrap();
+        assert_eq!(records.unreadable, 1, "{payload}");
+    }
+}
+
+#[test]
+fn output_that_is_not_of_cosign_and_too_many_claims_are_refused() {
+    for output in ["Verified OK", "[1]", r#"{"payload":1}"#] {
+        let err = read(output.as_bytes()).unwrap_err().to_string();
+        assert!(err.contains("not the expected JSON"), "{err}");
+    }
+    let many = |count: usize| {
+        let lines = (0..count).map(|n| {
+            let mut source = github();
+            source.report.spec = format!("o/r@v{n}");
+            attested(&built(&source, None))
+        });
+        read(lines.collect::<Vec<_>>().join("\n").as_bytes())
+    };
+    assert_eq!(many(MAX_CLAIMS).unwrap().claims.len(), MAX_CLAIMS);
+    let err = many(MAX_CLAIMS + 1).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "the image has more than 100 different provenance records"
+    );
+}
+
 // Those who read a record rely on its fields. A change that takes one away needs a new `buildType`.
 #[test]
 fn provenance_schema_golden_matches() {
