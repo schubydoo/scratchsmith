@@ -329,6 +329,10 @@
       },
       "type": "object"
     },
+    "provenance": {
+      "default": false,
+      "type": "boolean"
+    },
     "push": {
       "type": [
         "string",

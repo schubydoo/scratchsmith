@@ -314,3 +314,5 @@ the packer gave to `pack github` proves which file was packed. Neither proves th
 off on the build. The packer can also have cosign
 [check who signed the release file](pack-go.md#check-who-signed-the-file), or
 [which workflow attested it](pack-go.md#check-githubs-attestation-of-the-file).
+
+With `--provenance`, the packer attaches [a signed record of the source](provenance.md) to the image.

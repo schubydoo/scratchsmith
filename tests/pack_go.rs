@@ -89,6 +89,7 @@ fn a_source_that_is_not_exact_exits_2_on_the_command_line_and_in_the_config() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one table
 fn other_refusals_exit_2_before_any_build() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = |name: &str, body: &str| {
@@ -136,6 +137,21 @@ fn other_refusals_exit_2_before_any_build() {
         (
             vec!["pack".into(), "./app".into(), "--cgo".into()],
             "--cgo builds a Go program",
+        ),
+        (
+            vec!["pack".into(), "./app".into(), "--provenance".into()],
+            "this pack takes a file",
+        ),
+        (
+            vec![
+                "pack".into(),
+                "--config".into(),
+                cfg(
+                    "record.toml",
+                    "binary = \"./app\"\nsign = true\nprovenance = true\npush = \"localhost:5000/x:1\"\n",
+                ),
+            ],
+            "this pack takes a file",
         ),
         (
             vec![
@@ -199,8 +215,13 @@ fn the_last_refusals_start_no_build() {
     let archive = tmp.path().join("x.oci.tar");
     let archive = archive.to_str().unwrap();
     let go = ["pack", "go", "a.com/b@v1.0.0"];
-    let cases: [(&[&str], &str); 10] = [
+    let cases: [(&[&str], &str); 12] = [
         (&["--sign"], "--sign needs a push target"),
+        (&["--provenance"], "it needs --push and --sign"),
+        (
+            &["--provenance", "--push", "localhost:5000/x:1"],
+            "it needs --push and --sign",
+        ),
         (&["--sign", "--oci-archive", archive], "Drop --oci-archive"),
         (&["--push-untagged"], "--push-untagged needs a push target"),
         (
@@ -619,6 +640,135 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
         syft_args.contains("--source-name\nexample.com/hello\n--source-version\nv1.0.0"),
         "{syft_args}"
     );
+}
+
+// The record can go to a public log for good. So beside the values that the test lists, it holds
+// nothing of this host or of the command line.
+#[test]
+#[allow(clippy::too_many_lines)] // one record, whole
+fn the_provenance_record_names_the_module_and_nothing_of_the_host() {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let proxy = file_proxy(&dir.join("proxy"));
+    let (_rt, server) = common::mock_registry();
+    let reference = format!("{}/app:1", server.address());
+    let path = fake_tools(
+        dir,
+        &[("cosign", common::KEEP_RECORD), ("syft", common::FAKE_SYFT)],
+    );
+    let config = dir.join("c.toml");
+    std::fs::write(&config, "sign = true\nprovenance = true\n").unwrap();
+    let pack = |fails: &str, args: &[&str]| {
+        let _ = std::fs::remove_file(dir.join("asked"));
+        let out = scratchsmith()
+            .args([
+                "pack",
+                "go",
+                "example.com/hello@v1.0.0",
+                "--push",
+                &reference,
+            ])
+            .args(["--env", "SECRET=s3cret-env", "--label", "team=s3cret-label"])
+            .args(["--packages", "none", "--sbom", "--sbom-file"])
+            .arg(dir.join("sbom.json"))
+            .args(args)
+            .env("PATH", &path)
+            .env("DOCKER_CONFIG", dir)
+            .env("TMPDIR", dir)
+            .env("GOPROXY", &proxy)
+            .env("GOSUMDB", "off")
+            .env("GOMODCACHE", dir.join("modcache"))
+            .env("SEEN", dir)
+            .env("FAILS", fails)
+            .output()
+            .unwrap();
+        let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+        (out, asked)
+    };
+
+    // Signed, with no record unless the user asks for one.
+    let (out, asked) = pack("", &["--sign"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        asked.contains("sign --yes") && !asked.contains("slsaprovenance"),
+        "{asked}"
+    );
+
+    let (out, asked) = pack("", &["--config", config.to_str().unwrap(), "--strip"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let verbs: Vec<_> = asked.lines().filter_map(|l| l.split(' ').next()).collect();
+    assert_eq!(verbs, ["version", "sign", "attest", "attest"], "{asked}");
+    let digest = |line: &str| line.rsplit('@').next().unwrap().to_string();
+    let calls: Vec<_> = asked.lines().skip(1).map(digest).collect();
+    assert!(
+        calls
+            .iter()
+            .all(|d| *d == calls[0] && d.starts_with("sha256:")),
+        "{asked}"
+    );
+    let record = std::fs::read_to_string(dir.join("record")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&record).unwrap();
+    let program = &value["runDetails"]["byproducts"][0]["digest"]["sha256"];
+    assert_eq!(program.as_str().unwrap().len(), 64);
+    let go = value["runDetails"]["builder"]["version"]["go"]
+        .as_str()
+        .unwrap();
+    assert!(go.starts_with("go1."), "{go}");
+    let page = "https://schubydoo.github.io/scratchsmith/latest/provenance/";
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "buildDefinition": {
+                "buildType": format!("{page}#go-v1"),
+                "externalParameters": {
+                    "source": "example.com/hello@v1.0.0",
+                    "platform": HOST_PLATFORM,
+                    "cgo": false,
+                },
+                // GOSUMDB=off: nobody checked the module, so the record gives no hash.
+                "resolvedDependencies": [
+                    {"name": "source", "uri": "pkg:golang/example.com/hello@v1.0.0"},
+                ],
+            },
+            "runDetails": {
+                "builder": {
+                    "id": format!("{page}#local-v1"),
+                    "version": {"scratchsmith": env!("CARGO_PKG_VERSION"), "go": go},
+                },
+                "byproducts": [{"name": "/usr/local/bin/hello", "digest": {"sha256": program}}],
+            },
+        })
+    );
+    for secret in ["s3cret", "localhost", "127.0.0.1", dir.to_str().unwrap()] {
+        assert!(!record.contains(secret), "{secret}: {record}");
+    }
+
+    let (out, _) = pack("slsaprovenance1", &["--sign", "--provenance"]);
+    // Go keeps its module cache read-only; clear it so the temporary directory can go.
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", dir.join("modcache"))
+        .status();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let said = format!(
+        "{reference} was pushed and signed, but its provenance attestation failed. cosign reads the \
+         record from a private folder in $TMPDIR ({}), so a cosign in a container must see that \
+         folder: ",
+        dir.display()
+    );
+    assert!(stderr(&out).contains(&said), "{}", stderr(&out));
+    // Each private folder is gone, also after the failure.
+    let left = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    let left: Vec<_> = left
+        .filter(|name| name.as_bytes().starts_with(b"scratchsmith"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 // TASK-290: a post-pack hook runs after the delivery, so what it does to the built program does not

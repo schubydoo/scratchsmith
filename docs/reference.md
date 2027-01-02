@@ -27,8 +27,8 @@ report. With exit `1`, it depends on the command:
 - Without `--exit-code`, `diff` exits `0` when the directories differ. With it, `diff` also exits `0`
   if only FIFOs, sockets or devices differ, [until 3.0](deprecations.md#diff-special-files).
 - `pack --sign` and `index --sign` can fail after the push. The image or index is then in the registry,
-  and no report is printed. The error says that it is not signed, or that only the SBOM attestation
-  is missing.
+  and no report is printed. The error says that it is not signed, or which attestation failed, that of
+  the SBOM or of the [provenance record](provenance.md).
 - Each command also exits `1` if it cannot write its report to standard output. The report is then lost
   or cut off. See [When output cannot be written](#when-output-cannot-be-written).
 - `pack --oci-archive /dev/stdout` writes the archive to standard output, and then the report.
@@ -183,7 +183,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 | `scan_ms` | Scan for vulnerabilities (`--scan`) |
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
 | `smoke_ms` | Smoke-run the image (`--smoke`) |
-| `sign_ms` | Sign the image and attest the SBOM (`--sign`) |
+| `sign_ms` | Sign the image and attest the SBOM and the [provenance record](provenance.md) (`--sign`) |
 | `total_ms` | The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted. The pull of `--sysroot-image` counts only here |
 
 A phase that did not run is `null`. With `--no-build`, `deliver_ms` is `null`, because no image
@@ -879,7 +879,7 @@ is 16 MiB.
 `graph --sysroot-image` puts the download and the root of the image in directories under `$TMPDIR` (or
 `/tmp`). `pack` puts these files there: the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
-directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
+directory and it can), the SBOM and the provenance record that `--sign` attests, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, the download and the root of `--sysroot-image`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for

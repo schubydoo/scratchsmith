@@ -436,6 +436,11 @@ pub struct PackArgs {
     // The sink check after the config merge refuses a pack with no target.
     #[arg(long)]
     pub sign: bool,
+    /// Attach a signed SLSA provenance record of the module or release file to the pushed image. Needs
+    /// --push, --sign, and `pack go`, `pack github` or `[fetch]`. By default cosign sends the record
+    /// to a public log, so the path of a private module or repository becomes public.
+    #[arg(long)]
+    pub provenance: bool,
     /// Push the image by its digest only, creating or moving no image tag. The push
     /// reference then names just the repository, with no tag. Requires a push target,
     /// --push or `push` in the config. With --sign, cosign still stores its signature under
@@ -1300,6 +1305,7 @@ fn sink_flags(args: &mut PackArgs, file: &mut crate::config::Config) -> SinkFlag
 
 // Each CLI flag over the config's value. Every key by name and no `..`, so a key added to
 // `Config` fails to compile here until this pack reads it, rather than parse and do nothing.
+#[allow(clippy::too_many_lines)] // one line for each key
 fn merge_pack_options(
     args: PackArgs,
     file: crate::config::Config,
@@ -1344,6 +1350,7 @@ fn merge_pack_options(
         deny: file_deny,
         require: file_require,
         sign: file_sign,
+        provenance: file_provenance,
         push_untagged: file_push_untagged,
         max_size: file_max_size,
         runtime: file_runtime,
@@ -1393,6 +1400,7 @@ fn merge_pack_options(
             healthcheck: args.healthcheck.or_base(file_healthcheck),
         },
         sign: args.sign || file_sign,
+        provenance: args.provenance || file_provenance,
         push_untagged: args.push_untagged || file_push_untagged,
         max_size: max_size(args.max_size.or(file_max_size))?,
         runtime: args.runtime.or(file_runtime).unwrap_or_default(),
@@ -1487,6 +1495,9 @@ fn validate_pack_request(request: &PackRequest) -> Result<()> {
         && matches!(request.target, Target::Fetch(..))
     {
         bail!(UsageError(crate::pack::GO_UPX_SCAN_GATE.into()));
+    }
+    if opts.provenance && matches!(request.target, Target::Path(..)) {
+        bail!(UsageError(crate::pack::NO_PROVENANCE_SOURCE.into()));
     }
     // `off` asks for nothing, and it is how a command line turns the config's value off.
     if opts.packages_confine != PackagesConfine::Off && !opts.names_root() {

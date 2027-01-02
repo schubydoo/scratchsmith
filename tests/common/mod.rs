@@ -643,6 +643,60 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
     (rt, server)
 }
 
+/// A mock registry for repository `app` that accepts any blob and manifest, so a push
+/// succeeds with no Docker daemon. A manifest PUT answers with its own digest.
+pub fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
+    mock_registry_with(true)
+}
+
+/// As `mock_registry`, but with `location: false` a manifest PUT answers 201 with no
+/// `Location`, as AWS ECR does.
+pub fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock::MockServer) {
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, ResponseTemplate};
+    let (rt, server) = mock_server();
+    rt.block_on(async {
+        let upload = |status| ResponseTemplate::new(status).insert_header("Location", "/upload");
+        for (verb, at, status) in [
+            ("POST", "/v2/app/blobs/uploads/", 202),
+            ("PATCH", "/upload", 202),
+            ("PUT", "/upload", 201),
+        ] {
+            Mock::given(method(verb))
+                .and(path(at))
+                .respond_with(upload(status))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("PUT"))
+            .and(path_regex("^/v2/app/manifests/"))
+            .respond_with(move |req: &wiremock::Request| {
+                let digest = format!("sha256:{}", sha256_hex(&req.body));
+                let created = ResponseTemplate::new(201);
+                if location {
+                    created
+                        .insert_header("Location", format!("/v2/app/manifests/{digest}").as_str())
+                } else {
+                    created
+                }
+            })
+            .mount(&server)
+            .await;
+    });
+    (rt, server)
+}
+
+/// A fake cosign that copies the record of `attest --predicate` to `$SEEN/record`, and logs each call in
+/// `$SEEN/asked`. An attestation of type `$FAILS` fails.
+pub const KEEP_RECORD: &str = r#"echo "$*" >> "$SEEN/asked"
+[ "$1" = attest ] || exit 0
+while [ $# -gt 1 ]; do
+    case $1 in --type) type=$2 ;; --predicate) record=$2 ;; esac
+    shift
+done
+[ "$type" = "$FAILS" ] && exit 1
+[ "$type" != slsaprovenance1 ] || cp "$record" "$SEEN/record""#;
+
 /// `name` with a random end. A pid is no replacement: two containers that share a Docker daemon can
 /// have the same one.
 pub fn unique_name(name: &str) -> String {

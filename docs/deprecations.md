@@ -123,6 +123,8 @@ has all of them.
   other architecture. `pack` and `graph` can take the root from
   [a distro image](platforms.md#a-root-from-a-distro-image) with `--sysroot-image`. `verify` can check
   [which repository a signature comes from](verifying.md#the-repository-of-the-signer).
+- **2.12:** `pack go` and `pack github` can attach [a signed record of the source](provenance.md) to the pushed image,
+  with `--provenance`.
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.

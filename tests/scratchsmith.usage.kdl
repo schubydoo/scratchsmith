@@ -30,6 +30,7 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
         arg <REF>
     }
     flag --sign
+    flag --provenance
     flag --push-untagged
     flag --entrypoint {
         arg <PATH>
