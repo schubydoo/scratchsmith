@@ -1034,6 +1034,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-image-that-another-repository-signed-the-identity-does-not-say-which-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image that another repository signed: the identity does not say which one
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1726,6 +1737,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-image-that-another-repository-signed-the-identity-does-not-say-which-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image that another repository signed: the identity does not say which one
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2266,7 +2288,8 @@ code.</p>
 has all of them.</p>
 <ul>
 <li><strong>2.12:</strong> <code>pack --sysroot</code> takes <a href="../platforms/#pack-against-a-sysroot">musl programs</a> too, also on a host of the
-  other architecture.</li>
+  other architecture. <code>verify</code> can check
+  <a href="../verifying/#the-repository-of-the-signer">which repository a signature comes from</a>.</li>
 <li><strong>2.11:</strong> <code>pack</code> takes <a href="../platforms/#pack-a-musl-binary">musl programs</a> on arm64 too. <code>post-pack</code>
   <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> run with <code>pack go</code> and <code>pack github</code>.
   <a href="../pack-go/#confine-the-build"><code>--cgo-confine</code></a> also confines a <code>pack go</code> build with cgo off.
@@ -2508,6 +2531,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>2.11.0</td>
 <td>Refused</td>
 <td><code>--asset-certificate-github-workflow-repository</code> with the repository that signs the file</td>
+</tr>
+<tr>
+<td><a href="#verify-other-repository">A signature for <code>verify</code> that is not from the repository that the identity names</a>, with the issuer of GitHub Actions</td>
+<td>2.12.0</td>
+<td>Refused</td>
+<td><code>--certificate-github-workflow-repository</code> with the repository that signs the image</td>
 </tr>
 <tr>
 <td><a href="../github-action/#args">A file name pattern in the <code>args</code> input of the GitHub Action</a> that matches files on the runner, such as <code>--config *.toml</code></td>
@@ -2871,6 +2900,17 @@ repository and releases in another, or if the repository had another name then.<
 repository, name it with <code>--asset-certificate-github-workflow-repository</code>, or with
 <code>asset-certificate-github-workflow-repository</code> in <code>[fetch]</code>. Then cosign checks that one, and the warning is gone.
 A signature with another issuer, such as Google's, gives no warning, and 3.0 does not change it.</p>
+</details>
+<details id="verify-other-repository">
+<summary>
+<h3 id="an-image-that-another-repository-signed-the-identity-does-not-say-which-one">An image that another repository signed: the identity does not say which one<a class="headerlink" href="#an-image-that-another-repository-signed-the-identity-does-not-say-which-one" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>verify</code> warns if cosign does not confirm
+<a href="../verifying/#the-repository-of-the-signer">the repository that the identity names</a>. With <code>--sbom</code>, it also checks the
+attestation for it, if the signature passed that check. The image can still be good, if its repository calls a
+signing workflow of another one.</p>
+<p>If you trust the repository that signs the image, name it with the option or cosign's variable. Then the warning is
+gone. 3.0 changes nothing for another issuer, or for a pattern that names no single repository.</p>
 </details>
 <h2 id="an-exit-code-that-changes-in-30">An exit code that changes in 3.0<a class="headerlink" href="#an-exit-code-that-changes-in-30" title="Permanent link">&para;</a></h2>
 <p><code>verify</code> already refuses the input below and exits <code>1</code>, the same code as for an image that is not signed.

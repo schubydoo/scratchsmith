@@ -1890,8 +1890,8 @@ cannot forge a line or change the terminal.</p>
 <li><code>signer</code> has <code>identity</code>, <code>identity_is_regexp</code> (<code>true</code> if <code>identity</code> is a pattern) and <code>issuer</code>, as you gave them. If
   you gave no issuer with <code>--asset-attestation</code>, <code>issuer</code> is that of GitHub Actions,
   <code>https://token.actions.githubusercontent.com</code>. With <code>"github-attestation"</code>, <code>signer</code> names the
-  signer of the attestation, which is the workflow that attested the file. It does not have the repository of
-  <code>--asset-certificate-github-workflow-repository</code>.</li>
+  signer of the attestation, which is the workflow that attested the file. From 2.12, <code>signer</code> also has
+  <code>github_workflow_repository</code>, with <a href="../verifying/#the-verify-json-report">the same meaning as in <code>verify</code></a>.</li>
 <li><code>confinement</code> has <code>landlock</code>, the version of
   <a href="../pack-go/#what-the-kernel-adds">the Landlock rules that confined the build</a>, such as <code>6</code>, and <code>extra_read</code>, the
   real paths of the <code>--cgo-confine-read</code> folders.</li>
@@ -2039,9 +2039,9 @@ says what the running tool gets.</p>
 <h3 id="an-empty-or-invalid-signer-in-verify">An empty or invalid signer in <code>verify</code><a class="headerlink" href="#an-empty-or-invalid-signer-in-verify" title="Permanent link">&para;</a></h3>
 <p><code>verify</code> exits <code>1</code>, not <code>2</code>, if <code>--certificate-identity</code> or <code>--certificate-oidc-issuer</code> is empty, or if
 the <code>--certificate-identity-regexp</code> pattern is not a valid regular expression. A pattern that is empty
-or does not start with <code>^</code> exits <code>2</code>. So does a run that also has a bad image reference, or <code>--sbom</code> on
-an image index. In 3.0, an empty value and a pattern with an unmatched <code>)</code>
-<a href="../deprecations/#an-exit-code-that-changes-in-30">exit <code>2</code> too</a>.</p>
+or does not start with <code>^</code> exits <code>2</code>. So does a run that also has a bad image reference, a
+<code>--certificate-github-workflow-repository</code> that is not <code>OWNER/REPO</code>, or <code>--sbom</code> on an image index. In 3.0,
+an empty value and a pattern with an unmatched <code>)</code> <a href="../deprecations/#an-exit-code-that-changes-in-30">exit <code>2</code> too</a>.</p>
 <h2 id="history-of-the-exit-codes">History of the exit codes<a class="headerlink" href="#history-of-the-exit-codes" title="Permanent link">&para;</a></h2>
 <p>These releases changed an exit code or fixed one. The "wrong-exit-<code>0</code> rule" is
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">the fix of a wrong exit <code>0</code></a>
@@ -2280,6 +2280,8 @@ Landlock, a <code>strip</code> for another architecture or a compiler that <code
 ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For <code>pack github</code> with <code>--asset-bundle</code>, cosign can run twice to check
 <a href="../pack-go/#the-repository-of-a-signature">the repository of the signature</a>, and each run has the whole limit.
+So can <code>verify</code> for <a href="../verifying/#the-repository-of-the-signer">the repository of the signer</a>, with up to three runs
+with <code>--sbom</code>.
 For the files of
 <a href="../configure-image/#add-an-init">a dynamic tini</a>, <code>ldconfig</code> past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of <code>verify</code> and <code>pack github</code> (<code>cosign verify</code>,

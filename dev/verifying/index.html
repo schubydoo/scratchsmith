@@ -853,6 +853,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#the-repository-of-the-signer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The repository of the signer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-verify-json-report" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1177,6 +1188,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#the-repository-of-the-signer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The repository of the signer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-verify-json-report" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1444,6 +1466,8 @@ cosign 3 made. The command takes cosign's names for the identity and issuer flag
   digests the index lists, so sign an index from sources given by digest, as
   <a href="../platforms/#multi-arch-images">Multi-arch images</a> explains. To check the images before you sign, see
   <a href="../platforms/#check-the-child-images-before-you-sign-the-index">Check the child images</a>.</li>
+<li><strong>The repository:</strong> if the signer is a shared workflow, also name
+  <a href="#the-repository-of-the-signer">the repository that runs it</a>.</li>
 <li><strong><code>COSIGN_*</code> variables:</strong> cosign gets yours, for example for a private Sigstore, except those that
   <a href="../security-changes/#cosign-variable-in-verify">replace what <code>verify</code> checks</a>.</li>
 <li><strong>A private image:</strong> <code>verify</code> reads the registry login from your Docker config, as <code>--push</code>
@@ -1466,6 +1490,19 @@ letter wrong. <code>^([Bb]c|B)</code> can then accept another identity, and <cod
 another build, use <code>--certificate-identity</code>, or start the pattern with <code>^(?i)</code> to ignore case in all of it. For
 the check itself, still use <a href="#verifying-releases">a version from the top of this page</a>.</p>
 </details>
+<h4 id="the-repository-of-the-signer">The repository of the signer<a class="headerlink" href="#the-repository-of-the-signer" title="Permanent link">&para;</a></h4>
+<p>If repositories share a reusable workflow, the identity
+<a href="../pack-go/#the-repository-of-a-signature">does not say which one</a> the signature comes from.</p>
+<p>From 2.12, <code>--certificate-github-workflow-repository you/app</code> has cosign check that a workflow run of <code>you/app</code>
+signed the image and, with <code>--sbom</code>, the attestation. Another repository, or none, exits <code>1</code>. A value that is not
+<code>OWNER/REPO</code> exits <code>2</code>. Use GitHub's upper and lower case, and the name that the repository had when it signed.
+Before 2.12, set <code>COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY</code>, which 2.12 reads too if you do not pass the option.</p>
+<p>Without both, if the issuer is that of GitHub Actions, cosign first checks the repository that the identity names.
+If only that fails, <code>verify</code> warns and exits <code>0</code>, and <code>--verbose</code> shows why.
+<a href="../deprecations/#verify-other-repository">3.0 refuses the image</a>.</p>
+<p>A pattern names a repository only if it starts with <code>^https://github\.com/OWNER/REPO/</code>, has each <code>.</code> in the name
+as <code>\.</code>, and has no <code>|</code> outside a group. The <code>\</code> in <code>github\.com</code> is optional, also before a <code>/</code>. Any other pattern
+gets no such check and no warning, so add the option.</p>
 <h4 id="the-verify-json-report">The <code>verify</code> JSON report<a class="headerlink" href="#the-verify-json-report" title="Permanent link">&para;</a></h4>
 <p><code>scratchsmith verify --format json</code> prints one object if every check passed. A failure prints no report.</p>
 <table>
@@ -1499,6 +1536,10 @@ the check itself, still use <a href="#verifying-releases">a version from the top
 <tr>
 <td><code>issuer</code></td>
 <td>the issuer that you gave</td>
+</tr>
+<tr>
+<td><code>github_workflow_repository</code> (from 2.12)</td>
+<td><a href="#the-repository-of-the-signer">the GitHub repository</a> that scratchsmith had cosign check and that cosign confirmed, else null, also if only the <code>COSIGN_*</code> variable named one</td>
 </tr>
 <tr>
 <td><code>signature</code></td>
