@@ -5,8 +5,8 @@
 use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{
-    forget_unread, meta_of, note_unread, tell_unread, DepEdge, Pin, Resolution, ResolvedLib,
-    StartFile, Unread, MUSL_DEFAULT_DIRS,
+    forget_unread, meta_of, note_unread, root_option, tell_unread, DepEdge, Pin, Resolution,
+    ResolvedLib, StartFile, Unread, MUSL_DEFAULT_DIRS,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -290,8 +290,8 @@ impl ExtrasFrom<'_> {
     fn host_note(&self, flag: &str, image: &str) -> Option<String> {
         self.sysroot().then(|| {
             format!(
-                "{flag}: --sysroot {} has no {image}, so this host's is staged",
-                printable(self.root)
+                "{flag}: {} has no {image}, so this host's is staged",
+                root_option(self.root)
             )
         })
     }
@@ -516,7 +516,7 @@ fn find_ca_bundle(
     let Some((src, note)) = found else {
         let [first, second, third, fourth] = CA_BUNDLE_SOURCES;
         let tried = if from.sysroot() {
-            format!(", in --sysroot {} or on this host", printable(from.root))
+            format!(", in {} or on this host", root_option(from.root))
         } else {
             String::new()
         };
@@ -601,7 +601,7 @@ fn find_tini_in(
         unread = hidden;
         if let Some(machine) = from.foreign() {
             let why = unread.map_or_else(
-                || format!("--sysroot {} has no tini", printable(from.root)),
+                || format!("{} has no tini", root_option(from.root)),
                 |unread| unread.to_string(),
             );
             bail!(crate::error::UsageError(format!(
@@ -1330,7 +1330,7 @@ fn stage_locales_with_host(
                 continue;
             }
             let why = unread.map_or_else(
-                || format!("--sysroot {} has no {LOCALE_ROOT}/{shown}", printable(root)),
+                || format!("{} has no {LOCALE_ROOT}/{shown}", root_option(root)),
                 |unread| unread.to_string(),
             );
             warnings.push(format!(

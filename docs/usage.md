@@ -272,7 +272,7 @@ scratchsmith pack --push ghcr.io/you/app:latest ./app
 The login comes from your Docker configuration. In CI, you can write `config.json` yourself and set
 `DOCKER_CONFIG` to its directory, as the [GitLab job](ci.md#gitlab-ci) does.
 
-- With no login for the registry, `--push`, `index` and `verify` go on anonymously.
+- With no login for the registry, `--push`, `--sysroot-image`, `index` and `verify` go on anonymously.
 - A Docker configuration file that cannot be read or parsed counts as no login, with a warning. A missing
   one gives no warning.
 - If a credential helper fails, the command stops and names the registry.
@@ -534,7 +534,8 @@ See [For scripts](reference.md#for-scripts) and [Exit codes](reference.md#exit-c
 The program was built against a newer library than the one in the image. The libraries in the image
 come from the host that ran `pack`. Pack on a host whose libraries are as new as the ones that the
 program was built with. Or pack against a newer root, with
-[`--sysroot`](platforms.md#pack-against-a-sysroot).
+[`--sysroot`](platforms.md#pack-against-a-sysroot) or, from 2.12,
+[`--sysroot-image`](platforms.md#a-root-from-a-distro-image).
 
 The pack already warned about this. The text report prints it on standard output as `warning: …`, and
 `--format json` lists it in `warnings`. The pack still succeeds, unless `--smoke` finds that the

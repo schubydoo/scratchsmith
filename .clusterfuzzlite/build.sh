@@ -124,7 +124,8 @@ printf '{"imageLayoutVersion":"1.0.0"}' > "$oci/oci-layout"
 rm -f "$layer_tar"
 
 # JSON seeds for registry_parse: a valid child manifest, config blob, token response, an
-# index with no mediaType (the manifest-kind reader's other branch), and cosign's list with an
+# index with no mediaType (the manifest-kind reader's other branch), an index and a manifest that
+# `--sysroot-image` can pull, and cosign's list with an
 # attestation and a signature, so mutation reaches each field (mediaType/config.digest,
 # architecture/os/variant, token/access_token, manifests, critical.type) from valid JSON
 # instead of bouncing off the outer serde parse.
@@ -134,6 +135,8 @@ printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"dig
 printf '{"architecture":"amd64","os":"linux","variant":"v8"}' > "$json_seed/config.json"
 printf '{"token":"t","access_token":"a"}' > "$json_seed/token.json"
 printf '{"schemaVersion":2,"manifests":[]}' > "$json_seed/index.json"
+printf '{"manifests":[{"digest":"sha256:%s","size":9,"platform":{"os":"linux","architecture":"amd64"}}]}' "$zero" > "$json_seed/pull-index.json"
+printf '{"config":{"digest":"sha256:%s","size":9},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"sha256:%s","size":9}]}' "$zero" "$zero" > "$json_seed/pull-manifest.json"
 printf '[{"critical":{"type":"https://slsa.dev/provenance/v1"}},{"critical":{"type":"cosign container image signature"}}]' > "$json_seed/cosign.json"
 
 # An rpm header seed for rpm_headers: the 8-byte magic, an entry count of 4, a data length of

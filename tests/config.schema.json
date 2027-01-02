@@ -418,6 +418,12 @@
         "null"
       ]
     },
+    "sysroot-image": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "tmp": {
       "default": false,
       "type": "boolean"

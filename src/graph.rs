@@ -3,6 +3,7 @@
 //! audit view: it stages nothing.
 
 use crate::display;
+use crate::proc::DirAtSignal;
 use crate::report::{DepGraphReport, DepNode};
 use crate::resolver::{self, keep_new, push_unique, Resolution, Root, Sysroot};
 use anyhow::{bail, Result};
@@ -26,7 +27,7 @@ pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraph
     } else {
         resolver::locate(root.path(), binary)?
     };
-    let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root.path()), includes)?;
+    let resolution = resolver::resolve_with_includes(&real, &Sysroot::of(root.clone()), includes)?;
     resolution.print_deprecations();
     resolution.print_hints();
     // Not `print_arch_warnings`: the report has those. A deprecation goes to standard error too.
@@ -35,6 +36,15 @@ pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraph
     resolution.print_notes();
     resolution.print_other_loads();
     Ok(report(&real, resolution))
+}
+
+// Pull the image of `--sysroot-image` for the architecture of `binary`, which is read first: a wrong
+// file fails before a large download.
+pub(crate) fn pull_sysroot(binary: &Path, image: &str) -> Result<(Root, DirAtSignal)> {
+    let host = Path::new("/");
+    let real = resolver::locate(host, binary)?;
+    let (start, _) = resolver::read_start(host, &real, &real)?;
+    crate::registry::sysroot(image, start.object.info.machine)
 }
 
 // The graph of one resolution, split from `build` so a test can feed a resolution by hand.
@@ -104,6 +114,7 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         interpreter: resolution.interpreter_path(),
         libc: resolution.libc(),
         sysroot: resolution.sysroot.path().display().to_string(),
+        sysroot_image: resolution.sysroot.image().map(str::to_owned),
         nodes,
         warnings: warnings(&resolution),
         missing_shown: resolution.missing_for_display(),
@@ -297,6 +308,7 @@ mod tests {
     fn check_complete_fails_only_when_missing() {
         let mut report = DepGraphReport {
             sysroot: "/".into(),
+            sysroot_image: None,
             root: "/app".into(),
             interpreter: None,
             libc: None,

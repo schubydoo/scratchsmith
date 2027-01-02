@@ -249,8 +249,8 @@ It checks only a signature that carries an identity.
 
 The [`:toolbox` image](#run-pack-in-a-container-the-toolbox-image) has the tools that `pack` uses,
 but not the libraries of your program. So use it for a static program, for one whose libraries the
-toolbox also has, or with `--sysroot`. Its entrypoint is `scratchsmith`, and a CI job runs a shell. So clear the entrypoint first. In
-GitLab:
+toolbox also has, or with `--sysroot` or `--sysroot-image`. Its entrypoint is `scratchsmith`, and a CI job
+runs a shell. So clear the entrypoint first. In GitLab:
 
 ```yaml
 image:
@@ -336,6 +336,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 
     So `pre-pack` has already run when one of them refuses the pack. The check that the
     `--sysroot` directory exists comes before `pre-pack`, so a hook cannot create the root.
+    The pull for `--sysroot-image` comes after `pre-pack`.
     `post-pack` runs only when the pack succeeded, after every delivery step: the load or push,
     the archive, the signature and the smoke run.
 
@@ -521,10 +522,10 @@ certificate store. It runs every subcommand that needs no external tool. That is
 `doctor` is the one that looks like an exception: it probes for each external tool and reports
 every one as missing, which is the right answer on an image that carries none.
 
-`verify` does not run there, because it needs cosign. `pack` without `--sysroot` needs ldconfig for a dynamic glibc
-binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
+`verify` does not run there, because it needs cosign. `pack` without `--sysroot` or
+`--sysroot-image` needs ldconfig for a dynamic glibc binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
 grype for the options that use them. So there it works only in simple cases with `--oci-archive` or
-`--push`, such as a static program, or a dynamic program (musl from 2.12) with `--sysroot`. Add
+`--push`, such as a static program, or a dynamic program (musl from 2.12) with one of these two options. Add
 `--tmpfs /tmp` to `docker run`, because the image has no `/tmp`, and let the image's user,
 65532, write to the directory of the archive. The `:toolbox` image below runs both.
 
@@ -549,8 +550,9 @@ variable.
 
 The `:toolbox` image bundles the `pack` toolchain (ldconfig, strip, syft, grype, cosign,
 upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a container.
-Wolfi is glibc-based and has no musl loader, so without `--sysroot` the toolbox packs no dynamic musl
-program. From 2.12, it can with a [musl root](platforms.md#pack-against-a-sysroot). The toolbox
+Wolfi is glibc-based and has no musl loader, so without `--sysroot` or `--sysroot-image` the toolbox packs no
+dynamic musl program. From 2.12, it can with a [musl root](platforms.md#pack-against-a-sysroot) or a
+[musl image](platforms.md#a-root-from-a-distro-image). The toolbox
 has no dpkg and no rpm database, so `--packages` has no data there. The `packages` field is `null`.
 An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom` output that you set fails
 too. With a scan gate, the default warns about the apk database of

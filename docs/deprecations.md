@@ -118,7 +118,8 @@ The main new features, newest first. The [changelog](https://github.com/schubydo
 has all of them.
 
 - **2.12:** `pack --sysroot` takes [musl programs](platforms.md#pack-against-a-sysroot) too, also on a host of the
-  other architecture. `verify` can check
+  other architecture. `pack` and `graph` can take the root from
+  [a distro image](platforms.md#a-root-from-a-distro-image) with `--sysroot-image`. `verify` can check
   [which repository a signature comes from](verifying.md#the-repository-of-the-signer).
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
@@ -193,7 +194,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A signature for `pack github --asset-bundle` that is not from the repository of the release](#asset-bundle-other-repository), with the issuer of GitHub Actions | 2.11.0 | Refused | `--asset-certificate-github-workflow-repository` with the repository that signs the file |
 | [A signature for `verify` that is not from the repository that the identity names](#verify-other-repository), with the issuer of GitHub Actions | 2.12.0 | Refused | `--certificate-github-workflow-repository` with the repository that signs the image |
 | [A file name pattern in the `args` input of the GitHub Action](github-action.md#args) that matches files on the runner, such as `--config *.toml` | 2.10.0 | Passed as written, not as the file names | The file names themselves |
-| <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
+| <a id="packages-confine-default"></a>`--sysroot` or `--sysroot-image` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
 Each row links to the text that explains the problem with the input.
 

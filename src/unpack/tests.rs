@@ -200,16 +200,17 @@ fn only_an_error_of_unpack_names_the_flag() {
     let tmp = tempfile::tempdir().unwrap();
     let layer = tar_of(&[("a", b"x")]);
     let archive = one_layer_archive(tmp.path(), TAR, &layer);
-    let bytes = layer.len() as u64 - 1;
-    for (flag, end) in [
+    let (bytes, out) = (layer.len() as u64 - 1, tmp.path().join("out"));
+    let unpack = run_within(&archive, &out, None, bytes);
+    let pull = open_to_owner_within(&archive, &out, bytes);
+    for (result, end) in [
         (
-            true,
+            unpack,
             "bomb). If you trust the archive, set a higher --max-size",
         ),
-        (false, "bomb)"),
+        (pull, "bomb)"),
     ] {
-        let max = MaxSize { bytes, flag };
-        let err = apply_image(&archive, &tmp.path().join("out"), None, max).unwrap_err();
+        let err = result.unwrap_err();
         assert!(err.to_string().ends_with(end), "{err:#}");
     }
 }

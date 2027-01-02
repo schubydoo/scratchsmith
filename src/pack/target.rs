@@ -7,10 +7,18 @@ use crate::resolver;
 use anyhow::{bail, Result};
 use std::path::Path;
 
-// What `--sysroot` does not cover yet, refused before anything is read under the root. Its
-// cause is named, so each refusal goes away with the step that lifts it.
-pub(super) fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo) -> Result<()> {
+// What `--sysroot` and `--sysroot-image` do not cover yet, refused before anything is read under the
+// root. Its cause is named, so each refusal goes away with the step that lifts it.
+pub(super) fn refuse_for_sysroot(
+    binary: &Path,
+    info: &resolver::ElfInfo,
+    opts: &PackOptions,
+) -> Result<()> {
     let bin = display::printable(binary);
+    let flag = match opts.sysroot_image {
+        Some(_) => "--sysroot-image",
+        None => "--sysroot",
+    };
     if info.is_musl() {
         // The walk refuses it too, but with exit 1. With `--sysroot` it has always been exit 2.
         resolver::ensure_packable_musl(binary, info)
@@ -28,7 +36,7 @@ pub(super) fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo) -> Res
         && !supported.contains(&info.machine)
     {
         bail!(crate::error::UsageError(format!(
-            "{bin} is built for {}, and --sysroot packs another architecture only for x86_64 \
+            "{bin} is built for {}, and {flag} packs another architecture only for x86_64 \
              and aarch64. Pack it on a host of its own architecture",
             goblin::elf::header::machine_to_str(info.machine),
         )));
@@ -155,7 +163,8 @@ mod tests {
     #[test]
     fn a_sysroot_pack_refuses_an_unsupported_architecture() {
         let main = glibc_program();
-        let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info);
+        let opts = PackOptions::default();
+        let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info, &opts);
         assert!(refuse(&main).is_ok());
         let (x86, arm) = (
             goblin::elf::header::EM_X86_64,

@@ -335,7 +335,7 @@ impl Loads {
             return Default::default();
         };
         // Each look at a path starts at this folder.
-        let _held = resolver::hold_root(image.dest);
+        let _held = resolver::hold_root(image.dest, None);
         let mut search = Search {
             loads: self,
             image,

@@ -246,6 +246,7 @@ locale = ["en_US.UTF-8"]
 symlinks = "preserve"
 include = ["libfoo.so"]
 sysroot = "/srv/glibc-root"
+sysroot-image = "debian@sha256:0"
 nss = ["files"]
 packages = ["image"]
 packages-confine = "on"

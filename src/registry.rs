@@ -6,6 +6,8 @@ mod fields;
 mod pull;
 mod session;
 
+pub use self::pull::{image_blobs, image_for, Blob};
+pub(crate) use self::pull::{pinned, sysroot};
 pub(crate) use self::session::explicit_trust_store;
 pub use self::session::{bearer_in, extract_challenge_param, select_token, shown};
 
