@@ -1,7 +1,7 @@
 ---
-default: minor
+default: patch
 ---
 
-#### `pack --smoke` names a missing emulator on a busy host too
+#### `pack --smoke` fails on a busy host too if the kernel refused the program
 
-On a busy host, docker can report that the kernel refused the program (`exec format error`), but not end its command within the 15 seconds of the smoke run. `pack` then only said that the program may not have run, or even printed `smoke-run ok`. It now warns that the program did not start and, for an image of another architecture, that the host has no emulator for it. The exit code stays `0` in this case.
+On a busy host, docker's command can still run after the 15 seconds of the smoke run, although the kernel refused the program (`exec format error`), for example because the host has no emulator for an arm64 image. `pack` then printed `smoke-run ok` and exited `0`. It now names the cause and exits `1` if the engine says that the container has ended with an error. If the engine gives no clear answer, or the pack already warned that a file may not start, it still exits `0`, and the warning now says that the program did not start and names a missing emulator.

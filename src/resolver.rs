@@ -4075,6 +4075,12 @@ pub(crate) fn init_misfit(tini: &ElfInfo, binary: &Path, main: &ElfInfo) -> Opti
     })
 }
 
+/// Whether a warning says that the kernel may not start `file`, the packed program `main`, a `/tini` or
+/// an added one.
+pub(crate) fn warned_of_exec(file: &ElfInfo, main: &ElfInfo) -> bool {
+    file.loader_fault.is_some() || init_misfit(file, Path::new("/"), main).is_some()
+}
+
 // `noun` is "library", or "file" for a program. `advice` gets what a copy that fits is. `None` for a file of
 // another class or machine, which this notice does not cover.
 fn misfit(

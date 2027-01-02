@@ -371,7 +371,8 @@ fn an_arm64_pack_is_an_arm64_image() {
 // `--smoke` runs the arm64 image with `--platform linux/arm64`. With an arm64 emulator
 // registered (the test job's setup-qemu step), it runs. Without one (the coverage job), it
 // fails with the fix named, as a host fact rather than a usage error. On a busy host (TASK-1206),
-// docker may not end the run within the smoke run's 15 seconds. That only warns, so try again.
+// docker may not end the run within the smoke run's 15 seconds. Without a clear answer of docker, that
+// only warns, so try again.
 #[test]
 fn a_smoke_run_of_an_arm64_image_runs_it_or_names_the_missing_emulator() {
     if !docker_available() {

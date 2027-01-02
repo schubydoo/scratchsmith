@@ -273,7 +273,7 @@ says what the running tool gets.
 <a id="a-smoke-run-that-nerdctl-ends-with-exit-code-1"></a>
 `pack --smoke` exits `1` if the engine says that the container never started. nerdctl has this rule from
 2.7.0, docker and podman from 2.7.7. Two cases only warn: a run that ends with exit code `125`,
-[until 3.0](deprecations.md#smoke-exit-125), and a container whose program has not started after 15 seconds.
+[until 3.0](deprecations.md#smoke-exit-125), and a container that has not started after 15 seconds.
 [Smoke-run the image](check-image.md#smoke-run-the-image) has the other results of a smoke run.
 
 ### An empty or invalid signer in `verify`
@@ -454,6 +454,20 @@ exit `0`, now with a warning. Each error counts, also "too many open files", exc
 permission, a name that is too long and links that form a loop. A hidden rpm database beside a dpkg one that
 `pack` reads changes nothing, because `pack` then reads only the dpkg one.
 This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.11.0: a smoke run that the kernel refused on a busy host
+
+</summary>
+
+Up to 2.11.0, `pack --smoke` could print `smoke-run ok` and exit `0` although the kernel refused the program
+(`exec format error`), if the engine's command had not ended after 15 seconds. From 2.12.0, it exits `1` if
+the engine says that the container has ended with an error. [Some of these runs only
+warn](check-image.md#smoke-run-the-image). This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
 

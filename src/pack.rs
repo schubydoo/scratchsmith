@@ -2122,6 +2122,7 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             platform.as_deref(),
             &entrypoint,
             &s.will_not_start,
+            outcome.ended_refused(&entrypoint) && warned_of_refusal(&s.tree, &entrypoint),
             opts.runtime,
         )?;
         for line in warnings {
@@ -2139,10 +2140,32 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     Ok((delivered, s.into_common()))
 }
 
+// Whether the pack warned, outside `will_not_start`, that the kernel can refuse the program: for a
+// machine with no image mark, or by `resolver::warned_of_exec`.
+fn warned_of_refusal(tree: &StagedTree, entrypoint: &str) -> bool {
+    use resolver::LinkInfoSource as _;
+    let read = |path: &Path| {
+        let path = tree.root.join(path.strip_prefix("/").unwrap_or(path));
+        let read = resolver::GoblinSource.read_regular_in(&tree.root, &path);
+        read.ok().flatten()
+    };
+    let unmarked = tree
+        .machine
+        .is_some_and(|machine| image::own_architecture(machine).is_none());
+    let main = read(&tree.entrypoint);
+    let warned = |main| {
+        resolver::warned_of_exec(main, main)
+            || read(Path::new(entrypoint)).is_some_and(|file| resolver::warned_of_exec(&file, main))
+    };
+    unmarked || main.as_ref().is_some_and(warned)
+}
+
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
 // pass may come with warnings for standard error. One is for a run that the engine gave no clear
 // answer about, or had not started at the time limit. One is for a probable crash, also in 3.0
-// (decision-303). The others are deprecations: an exit code 125 from a container that the engine
+// (decision-303). One is for a refusal by the kernel that came only at the time limit. It fails the
+// pack if the engine also says that the program ended with an error, unless the pack warned of a file
+// that will not start, by `will_not_start` or `warned` (decision-320). The others are deprecations: an exit code 125 from a container that the engine
 // does not say has started, or a gap the pack already warned of (`will_not_start`), fails the pack
 // only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an --add-binary
 // file the program never runs leaves a working image, so failing either in a minor would break a
@@ -2152,8 +2175,10 @@ fn smoke_verdict(
     platform: Option<&str>,
     entrypoint: &str,
     will_not_start: &[String],
+    warned: bool,
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
+    let ended_refused = outcome.ended_refused(entrypoint) && will_not_start.is_empty() && !warned;
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
     let emulated = platform.filter(|platform| !smoke::host_cpu_runs(platform));
     let no_emulator = |platform: &str| {
@@ -2166,10 +2191,10 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         )
     };
-    if let (Some(platform), true) = (emulated, outcome.exec_format_failed()) {
+    if let (Some(platform), true) = (emulated, outcome.exec_format_failed() || ended_refused) {
         bail!("smoke-run failed: {}", no_emulator(platform));
     }
-    if outcome.loader_failed() || outcome.exec_refused(entrypoint) {
+    if outcome.loader_failed() || outcome.exec_refused(entrypoint) || ended_refused {
         // Only the end of the messages is quoted, so say what an earlier one was.
         let why = if outcome.version_refused() {
             "the image could not start the binary, because the loader refused a library version"
@@ -2191,7 +2216,7 @@ fn smoke_verdict(
     let mut warnings = Vec::new();
     let refused_at_limit = outcome.refused_at_limit(entrypoint);
     if refused_at_limit {
-        // At the limit, the contract has only a warning (decision-222).
+        // Up to 2.11.0, such a run passed with a warning, so it can fail only in 3.0.
         let why = emulated.map_or_else(
             || {
                 format!(
@@ -2760,9 +2785,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_machine_with_no_image_mark_counts_as_warned() {
+        let tree = |number| StagedTree {
+            root: PathBuf::from("/no-such-root"),
+            entrypoint: PathBuf::from("/app"),
+            loader: None,
+            machine: Some(stager::Machine {
+                number,
+                is_64: true,
+                big_endian: false,
+            }),
+            named: None,
+            named_linked: false,
+        };
+        let warned = |number| warned_of_refusal(&tree(number), "/app");
+        assert!(warned(goblin::elf::header::EM_MIPS));
+        assert!(!warned(goblin::elf::header::EM_AARCH64));
+    }
+
     // TASK-1206: the runtime's refusal came, but its CLI had not ended at the limit.
     #[test]
-    fn a_refusal_at_the_time_limit_only_warns_and_names_a_missing_emulator() {
+    fn a_refusal_at_the_time_limit_names_a_missing_emulator_and_fails_only_with_proof() {
         let refused = "exec /app: exec format error";
         for (platform, hint) in [
             (None, "the kernel refused it"),
@@ -2773,11 +2817,42 @@ mod tests {
                 slow.timed_out = true;
                 slow.engine_says_started = Some(says);
                 let lines =
-                    smoke_verdict(&slow, platform, "/app", &[], image::Runtime::Docker).unwrap();
+                    smoke_verdict(&slow, platform, "/app", &[], false, image::Runtime::Docker)
+                        .unwrap();
                 assert_eq!(lines.len(), 1, "{lines:?}");
                 assert!(lines[0].contains("the program did not start"), "{lines:?}");
                 assert!(lines[0].contains(hint), "{lines:?}");
                 assert!(lines[0].contains(refused), "{lines:?}");
+            }
+            // The engine says that the program ended. Only a pack that gave no warning fails.
+            let mut ended = smoke::SmokeOutcome::of(None, refused);
+            ended.timed_out = true;
+            ended.engine_says_started = Some(smoke::Started::Yes);
+            ended.code_at_limit = Some(255);
+            let verdict = |outcome: &smoke::SmokeOutcome, gaps: &[String], warned| {
+                smoke_verdict(
+                    outcome,
+                    platform,
+                    "/app",
+                    gaps,
+                    warned,
+                    image::Runtime::Docker,
+                )
+            };
+            let error = verdict(&ended, &[], false).unwrap_err().to_string();
+            let why = platform.map_or("the image could not start the binary", |_| hint);
+            assert!(error.starts_with("smoke-run failed: "), "{error}");
+            assert!(error.contains(why), "{error}");
+            let gap = ["/x needs `liby.so`, so it will not start".to_string()];
+            let lines = verdict(&ended, &gap, false).unwrap();
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(lines[0].contains(hint), "{lines:?}");
+            assert!(lines[1].contains("This will not start: /x"), "{lines:?}");
+            let lines = verdict(&ended, &[], true).unwrap();
+            assert!(lines.len() == 1 && lines[0].contains(hint), "{lines:?}");
+            for code in [Some(0), None] {
+                ended.code_at_limit = code;
+                assert!(verdict(&ended, &[], false).unwrap().is_empty(), "{code:?}");
             }
         }
     }
@@ -2788,7 +2863,8 @@ mod tests {
         let ran = smoke::SmokeOutcome::of;
         let runtime = image::Runtime::Docker;
         let verdict = |outcome, gaps: &[String]| {
-            smoke_verdict(&outcome, None, "/app", gaps, runtime).map_err(|e| format!("{e:#}"))
+            smoke_verdict(&outcome, None, "/app", gaps, false, runtime)
+                .map_err(|e| format!("{e:#}"))
         };
         // The binary ran and chose to exit non-zero: a pass, with no deprecation.
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
@@ -2809,8 +2885,15 @@ mod tests {
         // TASK-1104: under an emulator too, a program that exits 0 or still runs started, also if it
         // prints this phrase.
         let on = |platform, code, says| {
-            smoke_verdict(&ran(code, says), Some(platform), "/app", &[], runtime)
-                .map_err(|e| format!("{e:#}"))
+            smoke_verdict(
+                &ran(code, says),
+                Some(platform),
+                "/app",
+                &[],
+                false,
+                runtime,
+            )
+            .map_err(|e| format!("{e:#}"))
         };
         let phrase = "plugin: exec format error, ignored";
         assert_eq!(on("linux/arm64", Some(0), phrase), Ok(Vec::new()));

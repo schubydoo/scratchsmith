@@ -721,7 +721,7 @@ pub(crate) fn image_architecture(machine: Option<Machine>) -> &'static str {
 
 // The `GOARCH` of a machine. 32-bit ARM gets no variant, because the header does not say which one
 // the program needs. Docker reads `arm` alone as `arm/v7`.
-fn own_architecture(machine: Machine) -> Option<&'static str> {
+pub(crate) fn own_architecture(machine: Machine) -> Option<&'static str> {
     use goblin::elf::header::{EM_386, EM_AARCH64, EM_ARM, EM_PPC64, EM_RISCV, EM_S390, EM_X86_64};
     Some(match (machine.number, machine.is_64, machine.big_endian) {
         // In any class and byte order, as before TASK-1196. `architecture_warning` names the ones that

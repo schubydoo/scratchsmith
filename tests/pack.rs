@@ -24,7 +24,7 @@ use common::{
     cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
     skip_optional, skip_required, small_fixture, small_fixture_str, small_program,
     static_cc_available, strip_available, syft_available, tool_available, unique_name,
-    upx_available, walk_contains, DockerCleanup, FAKE_SYFT,
+    upx_available, walk_contains, write_program, DockerCleanup, FAKE_SYFT,
 };
 
 // One Docker test of a process at a time: they share the daemon, and the smoke runs have time
@@ -2741,31 +2741,49 @@ esac"#;
 // TASK-1206. On a busy host, docker prints the kernel's refusal, but its command has not ended at the
 // time limit. Here it ends when the container is removed.
 #[test]
-fn a_refused_program_at_the_time_limit_warns_and_is_not_reported_as_started() {
+fn a_refused_program_at_the_time_limit_is_never_reported_as_started() {
     const DOCKER: &str = r#"case "$1 $CASE" in
 "run other-file") echo "exec /helper: exec format error" >&2; echo $$ > "$PID"; exec sleep 60 ;;
 run*) echo "exec /app: exec format error" >&2; echo $$ > "$PID"; exec sleep 60 ;;
 "inspect unclear") echo "the daemon is busy" >&2; exit 1 ;;
-"inspect never") echo "0001-01-01T00:00:00Z|created" ;;
-"inspect running") echo "2026-12-22T09:13:10.379108087Z|running" ;;
-inspect*) echo "2026-12-22T09:13:10.379108087Z|exited" ;;
+"inspect never") echo "0001-01-01T00:00:00Z|created|0" ;;
+"inspect running") echo "2026-12-22T09:13:10.379108087Z|running|255" ;;
+"inspect exit-0") echo "2026-12-22T09:13:10.379108087Z|exited|0" ;;
+inspect*) echo "2026-12-22T09:13:10.379108087Z|exited|255" ;;
 rm*) kill "$(cat "$PID")"; echo "$3" ;;
 esac"#;
-    let Some(bin) = small_fixture() else {
-        return skip_required("no id binary to pack");
-    };
     let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()).filter(|_| cc_available()) else {
+        return skip_required("no C compiler");
+    };
+    // No NUL ends its loader path, so the kernel refuses it, and the pack warns of that.
+    let no_nul = tmp.path().join("no-nul");
+    let mut bytes = std::fs::read(&bin).unwrap();
+    let u64_at =
+        |at: usize| usize::try_from(u64::from_le_bytes(bytes[at..][..8].try_into().unwrap()));
+    let mut headers = (0..).map(|i| u64_at(32).unwrap() + i * 56);
+    let interp = headers
+        .find(|at| bytes[*at..][..4] == [3, 0, 0, 0])
+        .unwrap();
+    let end = u64_at(interp + 8).unwrap() + u64_at(interp + 32).unwrap();
+    bytes[end - 1] = b'x';
+    write_program(&no_nul, bytes);
     let tools = fake_tools_dir(tmp.path(), &[("docker", DOCKER)]);
     let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    let refused = "did not start: the kernel refused it. Its messages: exec /app";
+    let failed =
+        "error: smoke-run failed: the image could not start the binary. Its messages: exec /app";
     let cases = [
-        ("unclear", true),
-        ("never", true),
-        ("exited", true),
-        ("running", false),
-        ("other-file", false),
+        ("exited", &bin, 1, failed),
+        ("unclear", &bin, 0, refused),
+        ("never", &bin, 0, refused),
+        ("warned", &no_nul, 0, refused),
+        ("exit-0", &bin, 0, ""),
+        ("running", &bin, 0, ""),
+        ("other-file", &bin, 0, ""),
     ];
     // Side by side, because each one waits for the limit.
-    let packs = cases.map(|(case, refused)| {
+    let packs = cases.map(|(case, bin, code, says)| {
         let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--smoke", "--entrypoint", "/app"])
             .arg(bin)
@@ -2776,26 +2794,23 @@ esac"#;
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        (case, refused, pack)
+        (case, code, says, pack)
     });
-    for (case, refused, pack) in packs {
+    for (case, code, says, pack) in packs {
         let out = pack.wait_with_output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(out.status.code(), Some(0), "{case}: {stderr}");
-        let warned =
-            stderr.contains("did not start: the kernel refused it. Its messages: exec /app");
-        assert_eq!(warned, refused, "{case}: {stderr}");
-        assert_eq!(
-            stderr.matches("smoke-run").count(),
-            usize::from(refused),
-            "{case}: {stderr}"
-        );
+        assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
+        assert!(stderr.contains(says), "{case}: {stderr}");
+        let lines = stderr.matches("smoke-run").count();
+        assert_eq!(lines, usize::from(!says.is_empty()), "{case}: {stderr}");
         assert_eq!(
             stdout.contains("smoke-run ok"),
-            !refused,
+            says.is_empty(),
             "{case}: {stdout}"
         );
+        let warned = stderr.contains("so the kernel refuses to start it");
+        assert_eq!(warned, case == "warned", "{case}: {stderr}");
     }
 }
 

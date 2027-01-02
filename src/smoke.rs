@@ -70,8 +70,9 @@ pub struct SmokeOutcome {
     pub timed_out: bool,
     /// `None`: not asked, because the exit code settles it (0, 126 or 127).
     pub engine_says_started: Option<Started>,
-    /// The engine says that the container had ended, although its CLI had not at the time limit.
-    pub(crate) ended_at_limit: bool,
+    /// The exit code that the engine gives for a container that had ended at the time limit, although
+    /// the engine's CLI had not.
+    pub(crate) code_at_limit: Option<i32>,
 }
 
 impl SmokeOutcome {
@@ -87,7 +88,7 @@ impl SmokeOutcome {
             versions,
             timed_out: false,
             engine_says_started: None,
-            ended_at_limit: false,
+            code_at_limit: None,
         }
     }
 
@@ -114,12 +115,23 @@ impl SmokeOutcome {
     }
 
     /// As `exec_refused`, for a run stopped at the time limit: on a busy host, the engine's CLI can
-    /// still run long after the kernel refused the program. Not if the engine says that the
-    /// container runs, because then the program printed the line.
+    /// still run long after the kernel refused the program. True also if the engine does not say
+    /// that the container started.
     #[must_use]
     pub fn refused_at_limit(&self, entrypoint: &str) -> bool {
+        self.ended_refused(entrypoint)
+            || (self.timed_out
+                && self.engine_says_started != Some(Started::Yes)
+                && self.says_exec_refused(entrypoint))
+    }
+
+    /// `refused_at_limit` with proof: the engine says that the container started and ended, with a
+    /// non-zero exit code.
+    #[must_use]
+    pub fn ended_refused(&self, entrypoint: &str) -> bool {
         self.timed_out
-            && (self.ended_at_limit || self.engine_says_started != Some(Started::Yes))
+            && self.engine_says_started == Some(Started::Yes)
+            && self.code_at_limit.is_some_and(|code| code != 0)
             && self.says_exec_refused(entrypoint)
     }
 
@@ -363,8 +375,8 @@ fn run_container(
     // nerdctl exits 1 for its own failure, where docker and podman mostly exit 125, 126 or 127.
     // `loader_failed` takes the last two. Docker also exits 1 when its daemon does not answer.
     outcome.engine_says_started = match (at_limit, outcome.code) {
-        (Some((started, ended)), _) => {
-            outcome.ended_at_limit = ended;
+        (Some((started, code)), _) => {
+            outcome.code_at_limit = code;
             Some(started)
         }
         (None, Some(0 | 126 | 127)) => None,
@@ -402,14 +414,14 @@ impl Container {
         cmd
     }
 
-    // Ask the engine whether the container started, and whether it has ended. `run_stderr` is what
-    // its `run` printed.
-    fn state(&self, run_stderr: &str) -> (Started, bool) {
+    // Ask the engine whether the container started, and for its exit code if it has ended.
+    // `run_stderr` is what its `run` printed.
+    fn state(&self, run_stderr: &str) -> (Started, Option<i32>) {
         let nerdctl = self.runtime == Runtime::Nerdctl;
         let format = if nerdctl {
-            "{{.State.Status}}|{{.State.Error}}"
+            "{{.State.Status}}|{{.State.Error}}|{{.State.ExitCode}}"
         } else {
-            "{{.State.StartedAt}}|{{.State.Status}}"
+            "{{.State.StartedAt}}|{{.State.Status}}|{{.State.ExitCode}}"
         };
         let cmd = self.engine(&[
             "inspect",
@@ -420,17 +432,19 @@ impl Container {
             &self.name,
         ]);
         match ask_engine(cmd) {
-            Ok(got) if nerdctl => {
-                let ended = got.code == Some(0) && got.stdout.trim_start().starts_with("exited|");
-                (nerdctl_started(&got, run_stderr), ended)
+            Ok(mut got) => {
+                let (rest, code) = split_code(&got.stdout, nerdctl);
+                let started = if nerdctl {
+                    got.stdout = rest.to_owned();
+                    nerdctl_started(&got, run_stderr)
+                } else if got.code == Some(0) {
+                    start_time(rest)
+                } else {
+                    Started::Unclear
+                };
+                (started, code)
             }
-            Ok(got) if got.code == Some(0) => {
-                let (time, status) = got.stdout.split_once('|').unwrap_or((&got.stdout, ""));
-                // podman says `stopped` until it has cleaned up.
-                let ended = matches!(status.trim(), "exited" | "stopped");
-                (start_time(time), ended)
-            }
-            _ => (Started::Unclear, false),
+            Err(_) => (Started::Unclear, None),
         }
     }
 
@@ -550,6 +564,20 @@ fn unique() -> String {
     format!("{}-{random:016x}", std::process::id())
 }
 
+// Split the exit code from the end of an engine's answer. `None` unless the container has ended. The
+// error of nerdctl before it can hold a `|`.
+fn split_code(answer: &str, nerdctl: bool) -> (&str, Option<i32>) {
+    let answer = answer.trim();
+    let split = answer.rsplit_once('|');
+    let Some((rest, code)) = split.and_then(|(rest, code)| Some((rest, code.parse().ok()?))) else {
+        return (answer, None);
+    };
+    // podman says `stopped` until it has cleaned up.
+    let status = rest.split('|').nth(usize::from(!nerdctl));
+    let ended = matches!(status, Some("exited" | "stopped"));
+    (rest, ended.then_some(code))
+}
+
 // Read docker's or podman's `State.StartedAt`. A container that never started has Go's zero time,
 // `0001-01-01T00:00:00Z` from docker and `0001-01-01 00:00:00 +0000 UTC` from podman.
 fn start_time(answer: &str) -> Started {
@@ -663,7 +691,7 @@ fn run_bounded(
         versions,
         timed_out,
         engine_says_started: None,
-        ended_at_limit: false,
+        code_at_limit: None,
     })
 }
 
@@ -882,19 +910,52 @@ mod tests {
     fn a_refusal_at_the_time_limit_counts_unless_the_container_runs() {
         // TASK-1206. Docker gives a start time for a refused program too.
         let line = "exec /app: exec format error\n";
-        for (says, ended, refused) in [
-            (Started::Unclear, false, true),
-            (Started::Never, false, true),
-            (Started::Yes, true, true),
-            (Started::Yes, false, false),
+        for (says, code, refused, proven) in [
+            (Started::Unclear, None, true, false),
+            (Started::Never, None, true, false),
+            (Started::Yes, Some(255), true, true),
+            (Started::Yes, Some(0), false, false),
+            (Started::Yes, None, false, false),
         ] {
             let mut slow = outcome(None, line);
             slow.engine_says_started = Some(says);
-            slow.ended_at_limit = ended;
+            slow.code_at_limit = code;
             assert!(!slow.refused_at_limit("/app"), "no time limit: {says:?}");
             slow.timed_out = true;
-            assert_eq!(slow.refused_at_limit("/app"), refused, "{says:?} {ended}");
-            assert!(!slow.refused_at_limit("/other"), "{says:?} {ended}");
+            assert_eq!(slow.refused_at_limit("/app"), refused, "{says:?} {code:?}");
+            assert_eq!(slow.ended_refused("/app"), proven, "{says:?} {code:?}");
+            assert!(!slow.refused_at_limit("/other"), "{says:?} {code:?}");
+        }
+    }
+
+    #[test]
+    fn the_exit_code_of_an_ended_container_is_split_from_the_answer() {
+        for (nerdctl, answer, rest, code) in [
+            (
+                false,
+                "2026-12-22T09:13:10Z|exited|255\n",
+                "2026-12-22T09:13:10Z|exited",
+                Some(255),
+            ),
+            (
+                false,
+                "2026-12-22 01:13:17 -0800 PST|stopped|1",
+                "2026-12-22 01:13:17 -0800 PST|stopped",
+                Some(1),
+            ),
+            (
+                false,
+                "2026-12-22T09:13:10Z|running|1",
+                "2026-12-22T09:13:10Z|running",
+                None,
+            ),
+            (false, "2026-12-22T09:13:10Z", "2026-12-22T09:13:10Z", None),
+            (true, "exited||255\n", "exited|", Some(255)),
+            (true, "running||1\n", "running|", None),
+            (true, "|a|b|0", "|a|b", None),
+            (true, "|no users found", "|no users found", None),
+        ] {
+            assert_eq!(split_code(answer, nerdctl), (rest, code), "{answer:?}");
         }
     }
 
