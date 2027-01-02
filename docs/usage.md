@@ -210,8 +210,8 @@ scratchsmith pack --oci-archive ./app.oci.tar ./app
 For a regular file, scratchsmith writes the archive to a temporary file beside the target, and
 then renames it. A failed pack never leaves half an archive under the name that you gave. The
 directory of the archive must be writable. A pack that is interrupted can leave one
-`.scratchsmith-oci-*.tmp` file there, which is safe to delete. A directory as the destination is
-an error.
+`.scratchsmith-oci-*.tmp` file there, or one with a short random name if the path is almost 4,095
+bytes long. It is safe to delete. A directory as the destination is an error.
 
 A new archive gets the file mode that your umask gives, so other users can usually read it. The
 archive can hold `--add-file` content. For a private image, write the archive to a directory that
@@ -617,8 +617,8 @@ it does not, list the files that the program opens on the host, as in
 - any other file with [`--add-file`](configure-image.md#add-a-host-file)
 - a `/tmp` with [`--tmp`](configure-image.md#add-a-writable-tmp)
 
-If `pack` warned that a program, or a library that it opens, loads another library than the one it found,
-follow the fix in that warning.
+If `pack` warned that a program, or a library that it opens, loads another library than the one it found, or
+that the name of an `--include` library is another file in the image, follow the fix in that warning.
 
 If the program uses glibc and opens the library by its name, the loader can also show which library it looks
 for in the image:

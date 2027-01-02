@@ -477,7 +477,7 @@ mod tests {
                 let dir = tmp.path().join("usr/lib/locale").join(dir);
                 std::fs::create_dir_all(&dir).unwrap();
                 // As `localedef` writes it: the magic, a count, two offsets, and the two values.
-                let head = b"\x0d\x11\x03\x20\x02\0\0\0\x10\0\0\0\x11\0\0\0\x02";
+                let head = b"\x1e\x11\x03\x20\x02\0\0\0\x10\0\0\0\x11\0\0\0\x02";
                 let file = [&head[..], charmap.as_bytes(), b"\0"].concat();
                 std::fs::write(dir.join("LC_MEASUREMENT"), file).unwrap();
             }

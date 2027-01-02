@@ -715,6 +715,43 @@ fn the_report_lists_its_warnings_in_the_order_of_the_pack_steps() {
     }
 }
 
+// The data of `en_US` tells its character map, so glibc loads it for `en_US.UTF-8` or refuses it.
+#[test]
+fn a_staged_locale_is_checked_by_the_character_map_of_its_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let root = tmp.path().join("root");
+    mirror_libraries(&bin, &root);
+    let locale = root.join("usr/lib/locale/en_US");
+    std::fs::create_dir_all(&locale).unwrap();
+    for (charmap, warns) in [("UTF-8", false), ("ISO-8859-1", true)] {
+        // As `localedef` writes it: the magic, a count, two offsets, and the two values.
+        let head = b"\x1e\x11\x03\x20\x02\0\0\0\x10\0\0\0\x11\0\0\0\x02";
+        let file = [&head[..], charmap.as_bytes(), b"\0"].concat();
+        std::fs::write(locale.join("LC_MEASUREMENT"), file).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--format", "json"])
+            .args([
+                "--locale",
+                "en_US",
+                "--env",
+                "LANG=en_US.UTF-8",
+                "--sysroot",
+            ])
+            .args([&root, Path::new("-o"), &tmp.path().join(charmap), &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let told = report["warnings"].to_string().contains("en_US");
+        assert_eq!(told || stderr.contains("en_US"), warns, "{report} {stderr}");
+    }
+}
+
 // TASK-286: the recipe in docs/platforms.md ("Unpack the image once") without the network.
 // An image stands in for the distro image: `pack --oci-archive` writes one that holds this
 // host's libraries, `unpack` extracts it, and a pack against that root stages the same tree
@@ -1121,7 +1158,9 @@ const RPM_IN_ROOT: &str = r#"  "--root "*" --whatprovides rpm") echo rpm ;;
 // the end.
 #[test]
 fn a_root_s_package_database_needs_no_tmpdir() {
-    let tmp = tempfile::tempdir().unwrap();
+    // The output directory gets the copy only if no other user can replace a directory above it, and
+    // with umask 002 the group can do that in a folder for `$TMPDIR`.
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     let Some(bin) = small_program(&base) else {
         skip_required("no program to pack");
@@ -1261,7 +1300,8 @@ fn the_rpm_records_of_a_root_are_at_a_path_of_a_distribution() {
             let there = out.join(dir).join("rpmdb.sqlite").is_file();
             assert_eq!(there, dir == in_image, "{host_path}: {dir}");
         }
-        assert!(!out.join("home").exists(), "{host_path}");
+        // The program can be below `/home` itself.
+        assert!(!out.join("home/me").exists(), "{host_path}");
     }
 }
 
@@ -3257,6 +3297,147 @@ fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
                 let ran = in_rootfs(&out, Path::new(at)).output().unwrap();
                 assert_eq!(ran.status.code(), Some(own), "{search}: {at}");
             }
+        }
+    }
+}
+
+// TASK-1220. The program opens `libv.so.1` with dlopen, and only `--include` names the library. In the
+// image, a library of the root has the path of its soname link. Only glibc's `ldconfig` leads the link to
+// a newer version.
+#[test]
+#[allow(clippy::too_many_lines)] // One fixture, for both loaders.
+fn a_sysroot_pack_warns_of_an_included_library_that_lost_its_soname_link() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    for is_musl in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (root, app) = (base.join("root"), base.join("app"));
+        let in_root = root.join(app.strip_prefix("/").unwrap());
+        let p = |path: &Path| path.to_str().unwrap().to_string();
+        let build = |args: &[&str]| if is_musl { musl_gcc(args) } else { cc(args) };
+        let source = p(&base.join("s.c"));
+        let library = |at: &Path, code: u8| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&source, format!("int ver(void){{return {code};}}")).unwrap();
+            build(&[
+                "-shared",
+                "-fPIC",
+                "-Wl,-soname,libv.so.1",
+                "-o",
+                &p(at),
+                &source,
+            ]);
+        };
+        let program = |at: &Path| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let code = "#include <dlfcn.h>\nint main(void){void*z=dlopen(\"libv.so.1\",RTLD_NOW);\
+                        return z?((int(*)(void))dlsym(z,\"ver\"))():3;}";
+            std::fs::write(&source, code).unwrap();
+            build(&["-o", &p(at), &source, "-ldl", "-Wl,-rpath,$ORIGIN/../lib"]);
+        };
+        let link = |at: &Path| std::os::unix::fs::symlink("libv.so.1.0", at).unwrap();
+        // Outside the root, and beside it in the root the other library.
+        program(&app.join("bin/open"));
+        library(&app.join("lib/libv.so.1.0"), 10);
+        link(&app.join("lib/libv.so.1"));
+        library(&in_root.join("lib/libv.so.1"), 12);
+        library(&in_root.join("lib/libv.so.1.0"), 11);
+        // All in the root.
+        program(&root.join("opt/bin/open"));
+        library(&root.join("opt/lib/libv.so.1.0"), 10);
+        library(&root.join("opt/lib/libv.so.1.2"), 12);
+        link(&root.join("opt/lib/libv.so.1"));
+        if is_musl {
+            let loader = scratchsmith::resolver::read_elf_info(&app.join("bin/open")).unwrap();
+            mirror(Path::new(&loader.interpreter.unwrap()), &root);
+        } else {
+            mirror_libraries(Path::new(bin), &root);
+        }
+        let warning = |link: &str, got: &str, lib: &str, own: &str| {
+            format!(
+                "in the image, {link} is {got}, not {lib}, to which the link of that name leads on this \
+                 machine. A program that opens `libv.so.1` there with dlopen gets {got}. To load \
+                 {lib}, open {own}"
+            )
+        };
+        let own = p(&app.join("lib/libv.so.1.0"));
+        let place = p(&app.join("lib/libv.so.1"));
+        let other = p(&in_root.join("lib/libv.so.1"));
+        let replaced = warning(&place, &other, &own, &own);
+        // The library itself is not in the image, so only the older warning comes.
+        let same_path = format!("{other}.0");
+        let gone = format!(
+            "the image does not have {own}: {same_path} has the same path there, {own}, and replaced it. A \
+             program that needs the first one gets the other one"
+        );
+        let [old, new] = ["0", "2"].map(|n| format!("/opt/lib/libv.so.1.{n}"));
+        let [real_old, real_new] = [&old, &new].map(|lib| format!("{}{lib}", root.display()));
+        let newer = warning("/opt/lib/libv.so.1", &real_new, &real_old, &old);
+        let (outside, inside) = (p(&app.join("bin/open")), p(&root.join("opt/bin/open")));
+        let (relative, in_both) = ("../lib/libv.so.1.0", "/opt/lib/libv.so.1");
+        // musl's image has no such link, so the name leads nowhere.
+        let by_ldconfig = if is_musl {
+            (3, None)
+        } else {
+            (12, Some(&newer))
+        };
+        for (packed, at, includes, (code, want)) in [
+            (
+                &outside,
+                &*outside,
+                &[relative, &*other][..],
+                (12, Some(&replaced)),
+            ),
+            (
+                &outside,
+                &*outside,
+                &[&*other, relative],
+                (12, Some(&replaced)),
+            ),
+            (
+                &outside,
+                &*outside,
+                &[relative, &*same_path, &*other],
+                (12, Some(&gone)),
+            ),
+            (&inside, "/opt/bin/open", &[&*old, &*new], by_ldconfig),
+            (&inside, "/opt/bin/open", &[in_both, &*old], (10, None)),
+        ] {
+            let out = base.join("out");
+            let _ = std::fs::remove_dir_all(&out);
+            let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "--packages", "none", "--format", "json"])
+                .args(["--sysroot", &p(&root), "-o", &p(&out)])
+                .args(includes.iter().flat_map(|lib| ["--include", lib]))
+                .arg(packed)
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(0), "{}", text(&run));
+            let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            let all = report["warnings"].as_array().unwrap().iter();
+            let all: Vec<_> = all.map(|w| w.as_str().unwrap()).collect();
+            let about = |w: &&&str| {
+                w.starts_with("in the image, ") || w.starts_with("the image does not have ")
+            };
+            let ours: Vec<_> = all.iter().filter(about).map(ToString::to_string).collect();
+            let want: Vec<_> = want.into_iter().cloned().collect();
+            assert_eq!(ours, want, "{is_musl} {includes:?}: {all:#?}");
+            std::fs::create_dir_all(out.join("proc")).unwrap();
+            let ran = in_rootfs(&out, Path::new(at)).output().unwrap();
+            assert_eq!(
+                ran.status.code(),
+                Some(code),
+                "{is_musl} {includes:?}: {}",
+                text(&ran)
+            );
         }
     }
 }
