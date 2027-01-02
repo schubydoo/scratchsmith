@@ -1715,6 +1715,11 @@ error for each one in the final image, with its path and type. It also warns abo
   <a href="#the-limits-of-unpack">it can check</a>. On overlay storage, podman and Docker with the classic image store
   also make root the owner of a directory that a later layer uses without an entry for it, also if its mode
   is <code>0755</code>. <code>unpack</code> does not warn about that, because it applies no owners.</li>
+<li>A mode of the root of the image, from an entry such as <code>./</code>, that can keep out a user who is not root, such
+  as <code>0700</code>, <code>0750</code>, or <code>0701</code> for a user of group 0. Some runtimes, such as podman 5.8.9 and 6.2, use that mode for <code>/</code>, with root as the owner
+  and group, so the container can fail with <code>Permission denied</code>. Docker 29 and containerd ignore it. The last
+  layer with such an entry counts. <code>tar -C "$(mktemp -d)" -c .</code> writes <code>0700</code>: run <code>chmod 755</code> on the directory
+  first.</li>
 <li>Whiteouts in more absent directories than <a href="#the-limits-of-unpack">the limit</a>. <code>unpack</code> then makes none of
   these directories for that layer, and container runtimes do.</li>
 <li>A whiteout in a directory that the image lacks and the file system cannot hold, such as <code>n/&lt;name&gt;/</code> with a
@@ -1957,7 +1962,8 @@ need <code>chmod -R u+w</code> before <code>rm -rf</code>.</p>
 already there, keep their mode. An entry for the root of the image, such as <code>./</code>, does not change the mode
 of the target directory, and <code>unpack</code> does not report its setuid and setgid bits. Docker 29 ignores the
 mode of that entry too, but some runtimes use it for <code>/</code>, such as podman 5.8.9 and 6.2, and older podman
-with <code>vfs</code> storage. There, a mode such as <code>0700</code> stops a container whose user is not root.</p>
+with <code>vfs</code> storage. There, a mode such as <code>0700</code> can stop a container whose user is not root, so <code>unpack</code>
+<a href="#unpack-an-image">warns about it</a>.</p>
 <p><code>unpack</code> warns if a container runtime can show another mode for a directory of a lower layer.</p>
 <p>A file, FIFO or device whose tar entry has a blank mode gets the mode <code>0000</code>, as in Docker and podman.
 If you are not root, run <code>chmod -R u+r</code> on the tree before a <code>diff</code> or a scan of it. <code>unpack</code> refuses a
