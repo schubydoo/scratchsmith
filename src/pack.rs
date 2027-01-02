@@ -2475,7 +2475,7 @@ fn sign_pushed(
             .with_context(|| {
                 let temp = output::shown_temp_dir();
                 let also = if provenance.is_some() {
-                    ", so it has no provenance record either"
+                    ", so no provenance record was attached either"
                 } else {
                     ""
                 };

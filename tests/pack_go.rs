@@ -766,7 +766,7 @@ fn the_provenance_record_names_the_module_and_nothing_of_the_host() {
 
     let (out, _) = pack("cyclonedx", &["--sign", "--provenance"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    let said = "its SBOM attestation failed, so it has no provenance record either. cosign";
+    let said = "its SBOM attestation failed, so no provenance record was attached either. cosign";
     assert!(stderr(&out).contains(said), "{}", stderr(&out));
 
     let (out, _) = pack("slsaprovenance1", &["--sign", "--provenance"]);
