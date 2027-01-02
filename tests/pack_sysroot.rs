@@ -4773,6 +4773,27 @@ fn a_tini_that_replaces_the_program_is_named() {
     }
 }
 
+// TASK-1175. The program has the path of a file that `pack` writes itself.
+#[test]
+fn a_generated_file_that_replaces_the_program_is_named() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    std::fs::create_dir_all(root.at("etc")).unwrap();
+    for name in ["passwd", "group", "nsswitch.conf"] {
+        let program = root.at(&format!("etc/{name}"));
+        std::fs::copy(root.at("app/prog"), &program).unwrap();
+        let (_, report, _) = root.rootfs(name, &format!("etc/{name}"), &[]);
+        let told = format!(
+            "the generated /etc/{name} replaced the program {program} in the image, because both have the \
+             path /etc/{name} there. Running that path does not start the program"
+        );
+        let mut warnings = report["warnings"].as_array().unwrap().iter();
+        assert!(warnings.any(|w| *w == *told), "{report:#}");
+        std::fs::remove_file(&program).unwrap();
+    }
+}
+
 // TASK-706. The loader finds `libown.so` by tini's RUNPATH, and libc in a default directory.
 #[test]
 fn init_adds_the_loader_and_the_libraries_of_a_dynamic_tini() {

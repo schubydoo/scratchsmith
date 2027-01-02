@@ -9,7 +9,7 @@ use crate::resolver::{
     MUSL_DEFAULT_DIRS,
 };
 use anyhow::{bail, Context, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -55,10 +55,14 @@ pub struct StagedTree {
     pub named_linked: bool,
 }
 
-/// The paths in the image of the program, of the link by the name that the user gave, and of the loader,
-/// with the last file that took each one.
+/// The paths in the image of the program, of the link by the name that the user gave, of the loader, and of
+/// each library and the links to it, with the last file that took each one.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Starts(Vec<Watched>);
+pub(crate) struct Starts {
+    watched: Vec<Watched>,
+    // Their paths, as a program can have thousands of libraries.
+    places: HashSet<PathBuf>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Watched {
@@ -68,8 +72,8 @@ struct Watched {
     source: PathBuf,
     // The digest of `source`, before any strip. If `watch` does not need it, the first other file sets it.
     digest: Option<[u8; 32]>,
-    // The last file that changed what the path has, and its digest.
-    taken: Option<(PathBuf, Option<[u8; 32]>)>,
+    // The last file that took the path, as a warning names it, and its digest.
+    taken: Option<(String, Option<[u8; 32]>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +81,8 @@ enum Start {
     Program,
     ProgramLink,
     Loader,
+    Library,
+    LibraryLink,
 }
 
 impl Starts {
@@ -86,7 +92,8 @@ impl Starts {
         // only here the image surely has the source at these paths.
         let is_place = [TINI, LOCALTIME, CA_BUNDLE].map(Path::new).contains(&image);
         let reads_now = is_place || what == Start::ProgramLink;
-        self.0.push(Watched {
+        self.places.insert(image.to_path_buf());
+        self.watched.push(Watched {
             what,
             image: image.to_path_buf(),
             source: source.to_path_buf(),
@@ -103,33 +110,77 @@ impl Starts {
         image: &Path,
         copy: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        if !self.0.iter().any(|watched| watched.image == image) {
+        if !self.places.contains(image) {
             return copy();
         }
         let before = staged_digest(dest, image);
         let copied = copy()?;
-        let is_other = differs(dest, before, image);
         let after = staged_digest(dest, image);
-        for watched in self.0.iter_mut().filter(|watched| watched.image == image) {
-            // The first copy replaces the link also if that led to the same content.
-            let is_link = watched.what == Start::ProgramLink && watched.taken.is_none();
-            if is_other || is_link {
-                if watched.taken.is_none() {
-                    watched.digest = watched.digest.or(before);
-                }
-                watched.taken = Some((last.to_path_buf(), after));
+        self.take(image, before, &printable(last), after);
+        Ok(copied)
+    }
+
+    // Run `write`, which can write each of `images` with a content of its own.
+    fn generate<T>(
+        &mut self,
+        dest: &Path,
+        images: &[&Path],
+        write: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let images = images.iter().filter(|image| self.places.contains(**image));
+        let before: Vec<_> = images
+            .map(|image| (*image, staged_digest(dest, image)))
+            .collect();
+        let written = write()?;
+        for (image, before) in before {
+            let after = staged_digest(dest, image);
+            // Else it did not write this one: a generated file can always be read.
+            if before != after {
+                let last = format!("the generated {}", printable(image));
+                self.take(image, before, &last, after);
             }
         }
-        Ok(copied)
+        Ok(written)
+    }
+
+    fn take(
+        &mut self,
+        image: &Path,
+        before: Option<[u8; 32]>,
+        last: &str,
+        after: Option<[u8; 32]>,
+    ) {
+        for watched in self.watched.iter_mut().filter(|w| w.image == image) {
+            if watched.taken.is_none() {
+                watched.digest = watched.digest.or(before);
+            }
+            watched.taken = Some((last.to_string(), after));
+        }
     }
 
     // A warning for each of them that another file has replaced for good. For use after the last copy, as a
     // later one can put the first file back.
     fn warnings(&self) -> impl Iterator<Item = String> + '_ {
-        self.0.iter().filter_map(|watched| {
+        self.watched.iter().filter_map(|watched| {
             let (last, digest) = watched.taken.as_ref()?;
-            let is_back = watched.digest.is_some() && watched.digest == *digest;
+            if watched.digest.is_some() && watched.digest == *digest {
+                return None;
+            }
+            let (source, image) = (printable(&watched.source), printable(&watched.image));
             let (what, then) = match watched.what {
+                Start::Library => {
+                    return Some(format!(
+                        "the image does not have {source}: {last} has the same path there, {image}, \
+                         and replaced it. A program that needs the first one gets the other one"
+                    ))
+                }
+                // The library is still at its own path.
+                Start::LibraryLink => {
+                    return Some(format!(
+                        "in the image, {image} is {last}, which replaced a link there to {source}. A \
+                         program that needs the library of that link gets the other one"
+                    ))
+                }
                 Start::Program => ("program", "Running that path does not start the program"),
                 Start::ProgramLink => (
                     "link to the program",
@@ -140,14 +191,10 @@ impl Starts {
                     "A program with that path as its loader does not get that loader",
                 ),
             };
-            (!is_back).then(|| {
-                format!(
-                    "{} replaced the {what} {} in the image, because both have the path {} there. {then}",
-                    printable(last),
-                    printable(&watched.source),
-                    printable(&watched.image)
-                )
-            })
+            Some(format!(
+                "{last} replaced the {what} {source} in the image, because both have the path {image} \
+                 there. {then}"
+            ))
         })
     }
 }
@@ -1672,12 +1719,16 @@ pub fn stage_with_includes(
     dest: &Path,
     opts: StageOptions,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let (tree, replaced, starts) = stage_files_at(binary, resolution, dest, opts.place)?;
+    let (tree, starts) = stage_files_at(binary, resolution, dest, opts.place)?;
     let mut hooks = NssHooks::none();
     let mut includes =
         stage_default_includes_with(resolution, dest, *opts.nss, starts, &mut hooks)?;
-    includes.warnings.splice(0..0, replaced);
-    let unlisted = configure_loader(dest, resolution)?;
+    let configs: Vec<&Path> = match &resolution.musl {
+        Some(search) => search.path_files().map(|(path, _)| path).collect(),
+        None => LOADER_FILES.map(Path::new).to_vec(),
+    };
+    let configure = || configure_loader(dest, resolution);
+    let unlisted = includes.starts.generate(dest, &configs, configure)?;
     includes.warnings.extend(unlisted);
     Ok((tree, includes))
 }
@@ -1739,7 +1790,9 @@ fn stage_default_includes_with(
     }
 
     if let Some(body) = nss.nsswitch() {
-        write_into(dest, Path::new("/etc/nsswitch.conf"), body.as_bytes())?;
+        let at = Path::new("/etc/nsswitch.conf");
+        let write = || write_into(dest, at, body.as_bytes());
+        report.starts.generate(dest, &[at], write)?;
         crate::verbose::line(|| "wrote /etc/nsswitch.conf".to_string());
         report.staged.push(PathBuf::from("/etc/nsswitch.conf"));
     }
@@ -1843,19 +1896,6 @@ fn stage_nss_module(
         report.staged.push(src.to_path_buf());
         return Ok(());
     }
-    // The library that the image opens at the module's path, which the copy below replaces: its own file
-    // there, or a soname link to it.
-    let opened = opened_file(dest, &image);
-    let is_opened = |lib: &&ResolvedLib| {
-        let staged = staged_path(dest, &resolution.image_path(&lib.path), false);
-        opened.is_some() && staged.ok() == opened
-    };
-    let replaced = resolution.libs.iter().rev().find(is_opened);
-    let replaced = replaced.filter(|lib| lib.path != real).map(|lib| {
-        let at = resolution.image_path(&lib.path);
-        let digest = staged_digest(dest, &at);
-        (lib.path.as_path(), at == image, digest)
-    });
     // A module that is also a library of the binary (libresolv, or a libnss_*
     // in its DT_NEEDED) can land on the same image path as that library, so it
     // copies from the same pin, or this copy would replace the pinned one
@@ -1877,16 +1917,6 @@ fn stage_nss_module(
     // The same check on the copy, so a link swapped in after the first
     // read does not ship (TASK-370).
     check_staged_nss(name, &real, &staged, libc_info)?;
-    if let Some((library, same_place, digest)) = replaced {
-        if differs(dest, digest, &image) {
-            let tell = if same_place {
-                replaced_library
-            } else {
-                replaced_link
-            };
-            report.warnings.push(tell(library, &real, &image));
-        }
-    }
     crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
     report.staged.push(src.to_path_buf());
     Ok(())
@@ -1956,7 +1986,9 @@ fn write_user_db(dest: &Path, report: &mut IncludeReport) -> Result<()> {
         ("/etc/passwd", MINIMAL_PASSWD),
         ("/etc/group", MINIMAL_GROUP),
     ] {
-        write_into(dest, Path::new(path), body.as_bytes())?;
+        let at = Path::new(path);
+        let write = || write_into(dest, at, body.as_bytes());
+        report.starts.generate(dest, &[at], write)?;
         crate::verbose::line(|| format!("wrote {path}"));
         report.staged.push(PathBuf::from(path));
     }
@@ -2413,13 +2445,13 @@ fn stage_files(
     stage_files_at(binary, resolution, dest, place).map(|(tree, ..)| tree)
 }
 
-// With the warnings of `stage_libs`, and what this and a later copy can replace.
+// With what this and a later copy can replace.
 fn stage_files_at(
     binary: &Path,
     resolution: &Resolution,
     dest: &Path,
     place: Placement,
-) -> Result<(StagedTree, Vec<String>, Starts)> {
+) -> Result<(StagedTree, Starts)> {
     let Placement {
         symlinks,
         at,
@@ -2459,7 +2491,7 @@ fn stage_files_at(
     }
     starts.watch(dest, Start::Program, &binary_host, &binary_real);
 
-    let (loader, replaced) = stage_loader_and_libs(resolution, dest, &mut starts)?;
+    let loader = stage_loader_and_libs(resolution, dest, &mut starts)?;
 
     Ok((
         StagedTree {
@@ -2471,32 +2503,46 @@ fn stage_files_at(
             named,
             named_linked,
         },
-        replaced,
         starts,
     ))
 }
 
-// The loader, the libraries and the paths that the loader opens them by. Returns where the loader is, and
-// the warnings of `stage_libs`. `starts` gets the loader.
+// The loader, the libraries and the paths that the loader opens them by. Returns where the loader is.
+// `starts` gets each of them.
 fn stage_loader_and_libs(
     resolution: &Resolution,
     dest: &Path,
     starts: &mut Starts,
-) -> Result<(Option<PathBuf>, Vec<String>)> {
+) -> Result<Option<PathBuf>> {
     let loader = stage_loader(resolution, dest, starts)?;
-    let replaced = stage_libs(resolution, dest, loader.as_deref(), starts)?;
+    stage_libs(resolution, dest, loader.as_deref(), starts)?;
     for (edge, at, real) in resolution.opened_paths() {
-        let at = resolution.image_path(&at);
-        link_found_path(dest, &at, &resolution.image_path(real))
+        link_library(resolution, dest, &resolution.image_path(&at), real, starts)
             .with_context(|| soname_context(&edge.soname))?;
     }
     if let Some(search) = &resolution.musl {
         for (at, real) in &search.links {
-            let at = resolution.image_path(at);
-            link_found_path(dest, &at, &resolution.image_path(real))?;
+            link_library(resolution, dest, &resolution.image_path(at), real, starts)?;
         }
     }
-    Ok((loader, replaced))
+    Ok(loader)
+}
+
+// `link_found_path` to the library `real`. `starts` gets the link.
+fn link_library(
+    resolution: &Resolution,
+    dest: &Path,
+    at: &Path,
+    real: &Path,
+    starts: &mut Starts,
+) -> Result<()> {
+    if link_found_path(dest, at, &resolution.image_path(real))? {
+        // `at` can have a `..`, and a later copy names the place without it.
+        let place = staged_path(dest, at, false)?;
+        let place = Path::new("/").join(place.strip_prefix(dest)?);
+        starts.watch(dest, Start::LibraryLink, real, &place);
+    }
+    Ok(())
 }
 
 /// Stage what `resolution`, for `machine`, loads and the loader's configuration under `dest`, an empty
@@ -2510,7 +2556,7 @@ pub(crate) fn stage_without_program(
     strip: Option<&str>,
 ) -> Result<Vec<SizeEntry>> {
     // No library of tini replaces another: all come from the root, where `resolve_tini` places it.
-    let (loader, _) = stage_loader_and_libs(resolution, dest, &mut Starts::default())?;
+    let loader = stage_loader_and_libs(resolution, dest, &mut Starts::default())?;
     if resolution.musl.is_some() {
         configure_loader(dest, resolution)?;
     } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
@@ -2724,29 +2770,29 @@ fn stage_loader(
 // Each library: place the real file, then recreate the soname symlink the loader
 // looks up when the real file name differs (the versioned-soname case). `libs` keeps one name
 // per file, so `stage_files_at` links the paths that every other name opens. Under `--sysroot`, a
-// library of the root and one outside it can have one path in the image. The last one stays, and a
-// warning names both if they differ. `starts` notes a library that takes the path of one of them.
+// library of the root and one outside it can have one path in the image. The last one stays. `starts`
+// notes each library and its link, and one that takes the path of another file.
 fn stage_libs(
     resolution: &Resolution,
     dest: &Path,
     loader: Option<&Path>,
     starts: &mut Starts,
-) -> Result<Vec<String>> {
-    let (mut placed, mut warnings) = (BTreeMap::new(), Vec::new());
+) -> Result<()> {
     for lib in &resolution.libs {
         let image = resolution.image_path(&lib.path);
-        let first = placed.insert(image.clone(), &lib.path);
-        let first = first.map(|first| (first, staged_digest(dest, &image)));
         starts.replace(dest, &lib.path, &image, || {
-            stage_lib(resolution, dest, lib, loader)
+            stage_lib(resolution, dest, lib, &image, loader)
         })?;
-        if let Some((first, digest)) = first {
-            if differs(dest, digest, &image) {
-                warnings.push(replaced_library(first, &lib.path, &image));
-            }
+        starts.watch(dest, Start::Library, &lib.path, &image);
+        // `./libx.so` too: ld.so.cache can then answer the bare name of a file with no DT_SONAME.
+        let bare = lib.soname.strip_prefix("./").unwrap_or(&lib.soname);
+        if crate::resolver::is_bare(bare) {
+            let dir = image.parent().context("library has no parent dir")?;
+            link_library(resolution, dest, &dir.join(bare), &lib.path, starts)
+                .with_context(|| soname_context(&lib.soname))?;
         }
     }
-    Ok(warnings)
+    Ok(())
 }
 
 // `None` if the staged copy cannot be read, which its mode can cause.
@@ -2755,48 +2801,21 @@ fn staged_digest(dest: &Path, image: &Path) -> Option<[u8; 32]> {
     Some(crate::resolver::sha256(&bytes))
 }
 
-// Whether the file at `image` is not one with the digest `before`. On purpose, also if it cannot
-// compare the two.
-fn differs(dest: &Path, before: Option<[u8; 32]>, image: &Path) -> bool {
-    before.is_none() || before != staged_digest(dest, image)
-}
-
-fn replaced_library(first: &Path, last: &Path, image: &Path) -> String {
-    format!(
-        "the image does not have {}: {} has the same path there, {}, and replaced it. A program that \
-         needs the first one gets the other one",
-        printable(first),
-        printable(last),
-        printable(image)
-    )
-}
-
-// `replaced_library` for a link that led to `first`, which is still at its own path.
-fn replaced_link(first: &Path, last: &Path, image: &Path) -> String {
-    format!(
-        "in the image, {} is {}, which replaced a link there to {}. A program that needs the library of \
-         that link gets the other one",
-        printable(image),
-        printable(last),
-        printable(first)
-    )
-}
-
 fn stage_lib(
     resolution: &Resolution,
     dest: &Path,
     lib: &ResolvedLib,
+    image: &Path,
     loader: Option<&Path>,
 ) -> Result<()> {
-    let image = resolution.image_path(&lib.path);
     // On a merged-/usr host the loader has two names: PT_INTERP (`/lib64/...`) and the
     // real path libc's DT_NEEDED resolves to. One host file stays one file in the image.
     if let Some(loader) = loader.filter(|_| is_loader_alias(resolution, lib)) {
-        link_to_loader(dest, &image, loader)?;
+        link_to_loader(dest, image, loader)?;
         crate::verbose::line(|| format!("linked {} to the interpreter", lib.path.display()));
     } else {
         let pin = resolution.pins.get(&lib.path);
-        let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, &image)?;
+        let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, image)?;
         let digest = resolution.pins.digest(&lib.path);
         check_staged_digest(&lib.path, &staged, digest)?;
         if !resolution.pins.holds(&lib.path) {
@@ -2804,13 +2823,6 @@ fn stage_lib(
             check_staged_copy(&lib.path, &staged, e_type)?;
         }
         crate::verbose::line(|| format!("staged {}", lib.path.display()));
-    }
-    // `./libx.so` too: ld.so.cache can then answer the bare name of a file with no DT_SONAME.
-    let bare = lib.soname.strip_prefix("./").unwrap_or(&lib.soname);
-    if crate::resolver::is_bare(bare) {
-        let dir = image.parent().context("library has no parent dir")?;
-        link_found_path(dest, &dir.join(bare), &image)
-            .with_context(|| soname_context(&lib.soname))?;
     }
     Ok(())
 }
@@ -3060,6 +3072,9 @@ fn write_musl_path_file(
     Ok(warnings)
 }
 
+// What `generate_ld_cache` writes.
+const LOADER_FILES: [&str; 2] = ["/etc/ld.so.conf", "/etc/ld.so.cache"];
+
 // Regenerate /etc/ld.so.cache inside the staged root. A fresh root has no
 // ld.so.conf, so make the soname links, write one listing every dir we staged into, then let
 // ldconfig (which knows the glibc cache format) build the cache against that root. The host's
@@ -3093,8 +3108,7 @@ fn generate_ld_cache_for(
     let needs = cache_needs(dest, resolution);
     let wishes = needs.iter().map(|(e, dir)| (&e.soname[..], dir.as_path()));
     let needed = |name: &[u8]| needs.iter().any(|(e, _)| e.soname.as_bytes() == name);
-    let conf = Path::new("/etc/ld.so.conf");
-    let cache = Path::new("/etc/ld.so.cache");
+    let [conf, cache] = LOADER_FILES.map(Path::new);
     let (cached, copies, mut warnings) = if let Some(machine) = foreign {
         // The cache written here has no mark for a CPU level.
         let by_cpu = hwcaps_order(resolution, dirs, |_| false);

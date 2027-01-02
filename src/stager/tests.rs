@@ -4533,12 +4533,9 @@ fn a_module_does_not_link_to_a_library_that_replaced_its_own() {
             libs,
             ..Resolution::default()
         };
-        assert_eq!(
-            stage_libs(&res, &dest, None, &mut Starts::default())
-                .unwrap()
-                .len(),
-            1
-        );
+        let mut starts = Starts::default();
+        stage_libs(&res, &dest, None, &mut starts).unwrap();
+        assert_eq!(starts.warnings().count(), 1);
         stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
         let module = under(&dest, &outside.join("libresolv.so.2"));
         assert_eq!(module.is_symlink(), root_is_last);
@@ -4626,6 +4623,226 @@ fn a_replaced_file_is_listed_and_counted_once() {
     }
 }
 
+const COPY_ALL: Placement = Placement {
+    symlinks: SymlinkMode::CopyAll,
+    at: None,
+    named: None,
+};
+
+// Stage the default includes, and return their warnings and those of `starts`.
+fn include_warnings(res: &Resolution, dest: &Path, starts: Starts) -> Vec<String> {
+    let (nss, mut hooks) = (NssSelection::default(), NssHooks::none());
+    let report = stage_default_includes_with(res, dest, nss, starts, &mut hooks).unwrap();
+    let from_starts = report.starts.warnings();
+    report.warnings.iter().cloned().chain(from_starts).collect()
+}
+
+fn replaced_library(first: &Path, last: &Path, image: &Path) -> String {
+    format!(
+        "the image does not have {}: {} has the same path there, {}, and replaced it. A program that \
+         needs the first one gets the other one",
+        first.display(),
+        last.display(),
+        image.display()
+    )
+}
+
+// `image` was a link to the library `first`.
+fn replaced_link(first: &Path, last: &Path, image: &Path) -> String {
+    format!(
+        "in the image, {} is {}, which replaced a link there to {}. A program that needs the library of \
+         that link gets the other one",
+        image.display(),
+        last.display(),
+        first.display()
+    )
+}
+
+// What loses a path of the image in the tests below.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Loser {
+    Program,
+    Library,
+    Link,
+}
+
+// In the root, a program, a library or the library of a soname link with `bytes`, which has the path
+// `image` in the image. Returns the file and the warning if `last` replaces it.
+fn loser_at(
+    res: &mut Resolution,
+    loser: Loser,
+    image: &Path,
+    bytes: &[u8],
+    last: &Path,
+) -> (PathBuf, PathBuf, String) {
+    let at = under(res.root(), image);
+    let app = under(res.root(), Path::new("/bin/app"));
+    let mut lib = |soname: &OsStr, path: &Path| {
+        res.libs.push(ResolvedLib {
+            soname: soname.to_str().unwrap().into(),
+            path: path.to_path_buf(),
+        });
+    };
+    let (file, told) = match loser {
+        Loser::Program => {
+            let told = replaced_start(last, "program", &at, image);
+            (at, told)
+        }
+        Loser::Library => {
+            lib(OsStr::new("libx.so.1"), &at);
+            let told = replaced_library(&at, last, image);
+            (at, told)
+        }
+        Loser::Link => {
+            let real = at.with_file_name("libreal.so.1.0");
+            lib(image.file_name().unwrap(), &real);
+            let told = replaced_link(&real, last, image);
+            (real, told)
+        }
+    };
+    let file = make_file(&file, bytes);
+    let program = if loser == Loser::Program {
+        file.clone()
+    } else {
+        make_file(&app, b"app")
+    };
+    (program, file, told)
+}
+
+// TASK-1175. Each file that `pack` writes itself can have the path of the program, of a library or of the
+// link to one.
+#[test]
+fn a_generated_file_that_replaces_another_is_named() {
+    for image in [
+        "/etc/passwd",
+        "/etc/group",
+        "/etc/nsswitch.conf",
+        "/etc/ld.so.conf",
+        "/etc/ld.so.cache",
+        "/etc/ld-musl-x86_64.path",
+    ] {
+        for loser in [Loser::Program, Loser::Library, Loser::Link] {
+            let mut bytes = b"other".to_vec();
+            for same in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = fs::canonicalize(tmp.path()).unwrap().join("root");
+                let mut res = if image.contains("musl") {
+                    musl_res(&root, &["/opt/lib"])
+                } else {
+                    Resolution::default()
+                };
+                let libc = make_file(&root.join("lib/libc.so.6"), &tiny_so(62));
+                res.sysroot = crate::resolver::Root::new(root);
+                let last = PathBuf::from(format!("the generated {image}"));
+                let image = Path::new(image);
+                let (program, _, told) = loser_at(&mut res, loser, image, &bytes, &last);
+                res.libs.push(ResolvedLib {
+                    soname: "libc.so.6".into(),
+                    path: libc,
+                });
+                let dest = tmp.path().join("dest");
+                let nss = &NssSelection::default();
+                let opts = StageOptions {
+                    place: COPY_ALL,
+                    nss,
+                };
+                let (_, report) = stage_with_includes(&program, &res, &dest, opts).unwrap();
+                let staged = fs::read(under(&dest, image)).unwrap();
+                assert_eq!(staged == bytes, same, "{image:?} over the {loser:?}");
+                let expected = if same { vec![] } else { vec![told] };
+                let warnings: Vec<_> = report.starts.warnings().collect();
+                assert_eq!(warnings, expected, "{image:?} over the {loser:?}");
+                bytes = staged;
+            }
+        }
+    }
+}
+
+// TASK-1175. The place of the soname link to a library from outside the root is that of a library in it.
+#[test]
+fn a_library_that_replaces_the_soname_link_of_another_is_named() {
+    for same in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let libs = [(false, "/lib/liba.so.1.0"), (true, "/lib/liba.so.1")];
+        let (mut res, program) = replaced_fixture(&base, &libs, "/bin/app");
+        res.libs[0].soname = "liba.so.1".into();
+        let [first, last] = [0, 1].map(|at| &res.libs[at].path);
+        if same {
+            fs::copy(first, last).unwrap();
+        }
+        let dest = base.join("dest");
+        let (_, starts) = stage_files_at(&program, &res, &dest, COPY_ALL).unwrap();
+        let image = base.join("lib/liba.so.1");
+        assert!(!under(&dest, &image).is_symlink());
+        let expected = if same {
+            vec![]
+        } else {
+            vec![replaced_link(first, last, &image)]
+        };
+        assert_eq!(starts.warnings().collect::<Vec<_>>(), expected);
+    }
+}
+
+// TASK-1175. The files of --init, --tz and --ca-certs replace a library or a link to one.
+#[test]
+fn an_extra_that_replaces_a_library_is_named() {
+    let extras = RuntimeExtras {
+        ca_certs: true,
+        tz: true,
+        init: true,
+        tmp: false,
+    };
+    for (image, source) in [
+        (TINI, "/usr/bin/tini-static"),
+        (LOCALTIME, LOCALTIME),
+        (CA_BUNDLE, CA_BUNDLE),
+    ] {
+        for (loser, same) in [
+            (Loser::Library, false),
+            (Loser::Library, true),
+            (Loser::Link, false),
+            (Loser::Link, true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(tmp.path()).unwrap().join("root");
+            // Another tree for the extras, as one root cannot have both files at the path.
+            let from = tmp.path().join("extras");
+            for (at, bytes) in [
+                ("/usr/bin/tini-static", tiny_elf(None)),
+                (LOCALTIME, b"TZif2".to_vec()),
+                (CA_BUNDLE, b"PEM".to_vec()),
+            ] {
+                make_file(&under(&from, Path::new(at)), &bytes);
+            }
+            let from = fs::canonicalize(&from).unwrap();
+            let last = under(&from, Path::new(source));
+            let bytes = if same {
+                fs::read(&last).unwrap()
+            } else {
+                b"lib".to_vec()
+            };
+            let mut res = Resolution {
+                sysroot: crate::resolver::Root::new(root),
+                ..Resolution::default()
+            };
+            let image = Path::new(image);
+            let (program, file, told) = loser_at(&mut res, loser, image, &bytes, &last);
+            let dest = tmp.path().join("dest");
+            let (_, mut starts) = stage_files_at(&program, &res, &dest, COPY_ALL).unwrap();
+            // As a strip does, which the comparison must not see.
+            fs::write(under(&dest, &res.image_path(&file)), b"stripped").unwrap();
+            let from = ExtrasFrom {
+                root: &from,
+                machine: None,
+            };
+            let result = stage_runtime_extras_over(&dest, extras, from, &mut starts).unwrap();
+            let expected = if same { vec![] } else { vec![told] };
+            assert_eq!(result.warnings, expected, "{image:?} over the {loser:?}");
+        }
+    }
+}
+
 // TASK-1157. An NSS module of the root replaces a library from outside it.
 #[test]
 fn an_nss_module_that_replaces_another_library_is_named() {
@@ -4640,20 +4857,14 @@ fn an_nss_module_that_replaces_another_library_is_named() {
         if same {
             fs::copy(library, &module).unwrap();
         }
-        stage_files(&program, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let (_, starts) = stage_files_at(&program, &res, &dest, COPY_ALL).unwrap();
         let staged = under(&dest, library);
         assert_eq!(fs::read(&staged).unwrap(), fs::read(library).unwrap());
-        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        let warnings = include_warnings(&res, &dest, starts);
         assert_eq!(fs::read(&staged).unwrap(), fs::read(&module).unwrap());
-        let told = format!(
-            "the image does not have {}: {} has the same path there, {}, and replaced it. A program \
-             that needs the first one gets the other one",
-            base.join("lib").join(name).display(),
-            module.display(),
-            library.display(),
-        );
+        let told = replaced_library(&base.join("lib").join(name), &module, library);
         let expected = if same { vec![] } else { vec![told] };
-        assert_eq!(report.warnings, expected);
+        assert_eq!(warnings, expected);
     }
 }
 
@@ -4673,19 +4884,13 @@ fn an_nss_module_that_replaces_a_link_to_a_library_is_named() {
         if same {
             fs::copy(library, &module).unwrap();
         }
-        stage_files(&program, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let (_, starts) = stage_files_at(&program, &res, &dest, COPY_ALL).unwrap();
         assert!(under(&dest, &image).is_symlink());
-        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        let warnings = include_warnings(&res, &dest, starts);
         assert!(!under(&dest, &image).is_symlink());
-        let told = format!(
-            "in the image, {} is {}, which replaced a link there to {}. A program that needs the \
-             library of that link gets the other one",
-            image.display(),
-            module.display(),
-            library.display(),
-        );
+        let told = replaced_link(library, &module, &image);
         let expected = if same { vec![] } else { vec![told] };
-        assert_eq!(report.warnings, expected);
+        assert_eq!(warnings, expected);
     }
 }
 
@@ -4751,17 +4956,8 @@ fn a_file_that_replaces_the_program_or_the_loader_is_named() {
                 fs::copy(by, replaced).unwrap();
             }
             let dest = base.join("dest");
-            let place = Placement {
-                symlinks: SymlinkMode::CopyAll,
-                at: None,
-                named: None,
-            };
-            let (_, mut warnings, starts) = stage_files_at(&outside, &res, &dest, place).unwrap();
-            let nss = NssSelection::default();
-            let mut hooks = NssHooks::none();
-            let report = stage_default_includes_with(&res, &dest, nss, starts, &mut hooks).unwrap();
-            warnings.extend(report.warnings);
-            warnings.extend(report.starts.warnings());
+            let (_, starts) = stage_files_at(&outside, &res, &dest, COPY_ALL).unwrap();
+            let warnings = include_warnings(&res, &dest, starts);
             let staged = fs::read(under(&dest, &image)).unwrap();
             assert_eq!(staged, fs::read(by).unwrap(), "{last} over the {first}");
             let told = replaced_start(by, first, replaced, &image);
@@ -4786,8 +4982,8 @@ fn a_file_that_replaces_the_link_to_the_program_is_named() {
             at: None,
             named: Some(&link),
         };
-        let (_, mut warnings, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
-        warnings.extend(starts.warnings());
+        let (_, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+        let warnings: Vec<_> = starts.warnings().collect();
         let library = &res.libs[0].path;
         let read = |at: &Path| fs::read(under(&dest, at)).unwrap();
         assert_eq!(read(&link), fs::read(library).unwrap());
@@ -4821,13 +5017,20 @@ fn only_the_last_file_at_the_path_counts() {
             at: None,
             named: None,
         };
-        let (_, _, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+        let (_, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
         let in_root = under(res.root(), &program);
         let last = if back { &program } else { &in_root };
         let staged = fs::read(under(&dest, &program)).unwrap();
         assert_eq!(staged, fs::read(last).unwrap());
-        let told = replaced_start(&in_root, "program", &program, &program);
-        let expected = if back { vec![] } else { vec![told] };
+        // The program is a library too, which the root's one replaces or is replaced by.
+        let expected = if back {
+            vec![replaced_library(&in_root, &program, &program)]
+        } else {
+            vec![
+                replaced_start(&in_root, "program", &program, &program),
+                replaced_library(&program, &in_root, &program),
+            ]
+        };
         assert_eq!(starts.warnings().collect::<Vec<_>>(), expected);
     }
 }
@@ -4848,7 +5051,7 @@ fn a_copy_of_the_program_puts_it_back() {
         at: None,
         named: None,
     };
-    let (_, _, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+    let (_, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
     let staged = fs::read(under(&dest, &program)).unwrap();
     assert_eq!(staged, fs::read(&program).unwrap());
     let told = replaced_start(&res.libs[0].path, "loader", &loader, &program);
@@ -4874,7 +5077,7 @@ fn a_replaced_link_is_compared_with_the_program_itself() {
             at: None,
             named: Some(&link),
         };
-        let (_, _, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+        let (_, starts) = stage_files_at(&program, &res, &dest, place).unwrap();
         let staged = under(&dest, &link);
         assert!(!staged.is_symlink());
         assert_eq!(fs::read(&staged).unwrap(), fs::read(same).unwrap());
@@ -4925,7 +5128,7 @@ fn an_extra_that_replaces_the_program_is_named() {
             };
             let dest = tmp.path().join("dest");
             let res = Resolution::default();
-            let (_, _, mut starts) = stage_files_at(&program, &res, &dest, place).unwrap();
+            let (_, mut starts) = stage_files_at(&program, &res, &dest, place).unwrap();
             let from = ExtrasFrom {
                 root: &root,
                 machine: None,
