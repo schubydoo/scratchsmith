@@ -359,6 +359,8 @@ struct StagedRootfs {
     /// The warnings that say the loader will refuse to start an object in the image, which
     /// `--smoke` warns on until 3.0 fails the pack. They are in `warnings` too.
     will_not_start: Vec<String>,
+    /// See `Resolution::doubts_a_start`.
+    start_doubted: bool,
     /// See `relative_needs`. The image sinks check them once everything is staged.
     relative_needs: Vec<(PathBuf, String)>,
     /// See `token_needs`. Every sink checks them once everything is staged.
@@ -528,6 +530,7 @@ fn build_rootfs(
         size: sizes,
         warnings,
         will_not_start,
+        start_doubted: resolution.doubts_a_start(),
         relative_needs: relative_needs(&resolution),
         token_needs: token_needs(&resolution),
         loads: Loads::new(&start, (&added.binaries, joined.openers), &resolution, opts),
@@ -1918,6 +1921,10 @@ struct StagedImage {
     /// `StagedRootfs::will_not_start`, the `token_warnings` for every CPU, and the second list of
     /// `Loads::warnings`, for the smoke-run.
     will_not_start: Vec<String>,
+    /// The pack warned that the kernel does not start a program of the image, or may not.
+    start_doubted: bool,
+    /// The program that the tini of `--init` starts.
+    behind_init: Option<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
     /// The loader's image path, carried through to every image sink's report.
@@ -1987,6 +1994,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         mut size,
         mut warnings,
         mut will_not_start,
+        mut start_doubted,
         relative_needs,
         token_needs,
         loads,
@@ -2022,7 +2030,9 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     }
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
-    warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));
+    let relative_loader = loader_warning(interpreter.as_deref(), &dest, workdir);
+    start_doubted |= relative_loader.is_some();
+    warnings.extend(relative_loader);
     let unopened = token_warnings(&token_needs, &dest, workdir);
     for (warning, everywhere) in unopened {
         // The smoke-run's CPU may be one on which the file starts.
@@ -2038,12 +2048,14 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
     let mut cfg = opts.image.clone();
+    let mut behind_init = None;
     if let Some(tini) = &extras.tini_image_path {
         let base = if cfg.entrypoint.is_empty() {
             vec![tree.entrypoint.display().to_string()]
         } else {
             cfg.entrypoint.clone()
         };
+        behind_init = base.first().cloned();
         cfg.entrypoint = init_entrypoint(tini, base);
     }
 
@@ -2069,6 +2081,8 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         size,
         warnings,
         will_not_start,
+        start_doubted,
+        behind_init,
         sbom,
         scan,
         interpreter,
@@ -2121,7 +2135,9 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             &outcome,
             platform.as_deref(),
             &entrypoint,
+            s.behind_init.as_deref(),
             &s.will_not_start,
+            s.start_doubted,
             opts.runtime,
         )?;
         for line in warnings {
@@ -2151,7 +2167,9 @@ fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
     entrypoint: &str,
+    behind_init: Option<&str>,
     will_not_start: &[String],
+    start_doubted: bool,
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
@@ -2166,7 +2184,11 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    if outcome.loader_failed() || outcome.exec_refused(entrypoint) {
+    // TASK-1207 (decision-316): 2.11.0 passed such a run. If the pack warned of the start of a file, the
+    // run still passes, until 3.0.
+    let refused = outcome.start_refused(entrypoint, behind_init);
+    let newly_failed = refused && !start_doubted && will_not_start.is_empty();
+    if outcome.loader_failed() || outcome.exec_refused(entrypoint) || newly_failed {
         // Only the end of the messages is quoted, so say what an earlier one was.
         let why = if outcome.version_refused() {
             "the image could not start the binary, because the loader refused a library version"
@@ -2222,7 +2244,7 @@ fn smoke_verdict(
     // binary and the libraries it loads, which the check above caught, so what is left is an object
     // the program did not load.
     if !will_not_start.is_empty() {
-        let what = if outcome.start_unproven() {
+        let what = if refused || outcome.start_unproven() {
             "This will not start"
         } else {
             "The program started, but this will not"
@@ -2745,7 +2767,8 @@ mod tests {
         let ran = smoke::SmokeOutcome::of;
         let runtime = image::Runtime::Docker;
         let verdict = |outcome, gaps: &[String]| {
-            smoke_verdict(&outcome, None, "/app", gaps, runtime).map_err(|e| format!("{e:#}"))
+            smoke_verdict(&outcome, None, "/app", None, gaps, false, runtime)
+                .map_err(|e| format!("{e:#}"))
         };
         // The binary ran and chose to exit non-zero: a pass, with no deprecation.
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
@@ -2766,7 +2789,8 @@ mod tests {
         // TASK-1104: under an emulator too, a program that exits 0 or still runs started, also if it
         // prints this phrase.
         let on = |platform, code, says| {
-            smoke_verdict(&ran(code, says), Some(platform), "/app", &[], runtime)
+            let outcome = ran(code, says);
+            smoke_verdict(&outcome, Some(platform), "/app", None, &[], false, runtime)
                 .map_err(|e| format!("{e:#}"))
         };
         let phrase = "plugin: exec format error, ignored";
@@ -2848,6 +2872,33 @@ mod tests {
                 "{both:?}"
             );
         }
+    }
+
+    // TASK-1207: what 2.11.0 missed fails, unless the pack warned of the start of a file.
+    #[test]
+    fn a_refused_program_fails_the_smoke_run_unless_the_pack_warned_of_a_start() {
+        let says = "[FATAL tini (7)] exec app failed: Exec format error";
+        let verdict = |outcome: &smoke::SmokeOutcome, gaps: &[String], doubted| {
+            let runtime = image::Runtime::Docker;
+            smoke_verdict(outcome, None, "/tini", Some("app"), gaps, doubted, runtime)
+                .map_err(|e| format!("{e:#}"))
+        };
+        let mut run = smoke::SmokeOutcome::of(Some(1), says);
+        let err = verdict(&run, &[], false).unwrap_err();
+        assert!(err.contains("could not start the binary"), "{err}");
+        assert!(err.contains(says), "{err}");
+        assert_eq!(verdict(&run, &[], true), Ok(Vec::new()));
+        let gap = "/opt/tool needs GLIBC_2.38, so it will not start".to_string();
+        let lines = verdict(&run, std::slice::from_ref(&gap), false).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("This will not start: /opt/tool"),
+            "{lines:?}"
+        );
+        // At the time limit there is no exit code.
+        (run.code, run.timed_out) = (None, true);
+        run.engine_says_started = Some(smoke::Started::Yes);
+        assert_eq!(verdict(&run, &[], false), Ok(Vec::new()));
     }
 
     // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.

@@ -400,7 +400,8 @@ never started. From 2.7.7, they exit `1`:
 
 - docker or podman says that the container never started, before the 15 second limit, and its command
   did not end with code `125`
-- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture
+- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture. Two
+  cases exit `1` only [from 2.12.0](#up-to-2110-a-smoke-run-whose-program-the-kernel-refused)
 - glibc's loader refused a library version, and more than 64 KiB of other messages followed
 
 This shipped as a fix under the wrong-exit-`0` rule.
@@ -453,6 +454,26 @@ dpkg database beside an rpm one that `rpm` could read. The packages of the hidde
 exit `0`, now with a warning. Each error counts, also "too many open files", except for a missing path, no
 permission, a name that is too long and links that form a loop. A hidden rpm database beside a dpkg one that
 `pack` reads changes nothing, because `pack` then reads only the dpkg one.
+This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.11.0: a smoke run whose program the kernel refused
+
+</summary>
+
+Up to 2.11.0, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the kernel
+refused the program with `Exec format error`, in an image for the host's architecture. From 2.12.0, they
+exit `1`:
+
+- podman with crun, and an `--entrypoint` that is a bare name or a relative path
+- `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
+
+If the pack warned that a file will not start, or about a loader path, such a run still exits `0` in 2.x. It also
+does if the engine does not say that the container started.
 This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>

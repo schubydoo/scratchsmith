@@ -818,6 +818,12 @@ impl Resolution {
         warnings.filter(|w| !SINCE_295.contains(&w.about))
     }
 
+    /// Whether one of `arch_warnings` says that the kernel does not start a program, or may not.
+    pub(crate) fn doubts_a_start(&self) -> bool {
+        let about = [LOADER_SLASH, NOT_TAKEN, NO_LOADER, OTHER_ABI];
+        self.arch_warnings.iter().any(|w| about.contains(&w.about))
+    }
+
     /// Drop the lines that 3.0 refuses the loader path of a program for: a tini or an added file has its own.
     /// Returns whether 2.9.5 had one.
     pub(crate) fn drop_loader_faults(&mut self) -> bool {

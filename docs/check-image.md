@@ -689,7 +689,8 @@ These results fail the pack, because the binary did not start:
 - the loader refused to start without a library version (glibc's `version 'GLIBC_2.38' not found`).
   A `weak version` in that message does not stop the program, so it does not count.
 - for musl, a symbol that no loaded library defines
-- the runtime did not exec the entrypoint, or the kernel refused it (`exec format error`)
+- the runtime did not exec the entrypoint, or the kernel refused it or the program behind `--init`
+  (`exec format error`)
 - the engine says that the container never started. If the run exits with code 125, this only warns
   until 3.0, as described below.
 - the run exits with code 126 or 127, which shells use for a command that did not run

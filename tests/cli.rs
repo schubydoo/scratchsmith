@@ -7403,10 +7403,21 @@ esac"#;
 
 // Run `pack --smoke` on `bin` with `FAKE_ENGINE` as `engine`: the output and the logged calls.
 fn fake_smoke(bin: &std::path::Path, engine: &str, envs: &[(&str, &str)]) -> (Output, Vec<String>) {
+    fake_smoke_with(bin, engine, envs, &[])
+}
+
+// `fake_smoke` with more arguments of `pack`.
+fn fake_smoke_with(
+    bin: &std::path::Path,
+    engine: &str,
+    envs: &[(&str, &str)],
+    args: &[&str],
+) -> (Output, Vec<String>) {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("log");
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--smoke", "--packages", "none", "--runtime", engine])
+        .args(args)
         .arg(bin)
         .env("PATH", fake_tools(tmp.path(), &[(engine, FAKE_ENGINE)]))
         .env("FAKE_LOG", &log)
@@ -7532,6 +7543,99 @@ fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
         assert_eq!(failed, code == 1, "{case}");
         assert_eq!(stderr.contains("may not have run"), warns, "{case}");
         assert!(calls.iter().any(|c| c.starts_with("rm -f ")), "{calls:?}");
+    }
+}
+
+// TASK-1207: a program that the kernel refused fails the pack, also if crun names the file that it
+// found for the entrypoint, or if a musl-built tini of `--init` says it. A run that had a warning
+// still passes.
+#[test]
+fn a_program_that_the_kernel_refused_fails_the_smoke_run_under_crun_and_a_musl_tini() {
+    let tmp = tempfile::tempdir().unwrap();
+    // No engine runs them here.
+    let mut elf = common::tiny_static_elf();
+    if cfg!(target_arch = "aarch64") {
+        elf[18..20].copy_from_slice(&183u16.to_le_bytes());
+    }
+    let bin = tmp.path().join("app");
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+    std::fs::write(&bin, &elf).unwrap();
+    std::fs::write(root.join("usr/bin/tini-static"), &elf).unwrap();
+    let sysroot = format!("--sysroot={}", root.display());
+    let crun = |path: &str| {
+        format!("\n  \"msg\": \"exec container process `{path}`: Exec format error\",")
+    };
+    let found = crun("/usr/bin/app");
+    let tini = "\n[FATAL tini (7)] exec app failed: Exec format error";
+    let (ran, never) = (
+        "2026-12-22 01:13:17.789920954 -0800 PST",
+        "0001-01-01 00:00:00 +0000 UTC",
+    );
+    let with_init = ["--init", &sysroot, "--entrypoint", "app"];
+    let bare = ["--entrypoint", "app"];
+    for (args, says, run, started, code) in [
+        (&bare[..], &*found, "1", ran, 1),
+        (
+            &["--entrypoint", "./app"],
+            &crun("/usr/bin/./app"),
+            "1",
+            ran,
+            1,
+        ),
+        (&with_init, tini, "1", ran, 1),
+        // The program started: it speaks of another file, or exits 0.
+        (&bare, &crun("/usr/bin/helper"), "1", ran, 0),
+        (&with_init, &tini.replace("app", "/helper"), "1", ran, 0),
+        (&bare, &found, "0", ran, 0),
+        (&with_init, tini, "0", ran, 0),
+        // `--init` added no tini.
+        (&bare, tini, "1", ran, 0),
+        // These had a warning.
+        (&bare, &found, "125", never, 0),
+        (&bare, &found, "1", "none", 0),
+        (&with_init, tini, "1", "none", 0),
+    ] {
+        let envs = [
+            ("FAKE_RUN", run),
+            ("FAKE_SAYS", says),
+            ("FAKE_STARTED", started),
+        ];
+        let (out, _) = fake_smoke_with(&bin, "podman", &envs, args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let case = format!("{args:?} {says:?} {run} {started:?}: {stderr}");
+        assert_eq!(out.status.code(), Some(code), "{case}");
+        let failed = stderr.contains("smoke-run failed: the image could not start the binary");
+        assert_eq!(failed, code == 1, "{case}");
+    }
+}
+
+// TASK-1207: the pack warned that the kernel refuses such a loader path, so the smoke run passes until 3.0.
+#[test]
+fn a_refused_program_with_a_warning_about_its_loader_path_still_passes() {
+    let Some((bin, loader)) = common::glibc_fixture() else {
+        return skip_required("no glibc host");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    let mut bytes = std::fs::read(bin).unwrap();
+    let path = format!("{loader}\0");
+    let at = bytes.windows(path.len()).position(|w| w == path.as_bytes());
+    let end = at.unwrap() + loader.len();
+    let says = "\nexec container process `/usr/bin/app`: Exec format error";
+    let envs = [
+        ("FAKE_RUN", "1"),
+        ("FAKE_SAYS", says),
+        ("FAKE_STARTED", "2026-12-22 01:13:17.789920954 -0800 PST"),
+    ];
+    for (last, code) in [(b'\0', 1), (b'x', 0)] {
+        bytes[end] = last;
+        std::fs::write(&app, &bytes).unwrap();
+        let (out, _) = fake_smoke_with(&app, "podman", &envs, &["--entrypoint", "app"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{stderr}");
+        let warned = stderr.contains("so the kernel refuses to start it");
+        assert_eq!(warned, code == 0, "{stderr}");
     }
 }
 
