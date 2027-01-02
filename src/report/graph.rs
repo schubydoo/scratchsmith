@@ -67,27 +67,25 @@ impl TextReport for DepGraphReport {
     /// object needed by two parents) or a cycle terminates. What an object at the last of the
     /// `LEVELS` needs is in a tree of its own, after the one before.
     fn to_text(&self) -> String {
-        let by_id: std::collections::HashMap<&str, &DepNode> =
-            self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let by_id: std::collections::HashMap<&str, Shown> = self
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), (n, self.path_of(n))))
+            .collect();
 
         let mut out = String::new();
-        if let Some(root) = by_id.get(self.root.as_str()) {
+        if let Some(&(root, path)) = by_id.get(self.root.as_str()) {
             // A fixed word starts the line, so the binary's file name cannot start one, where
             // the runner would read a workflow command in it (TASK-432).
-            let _ = writeln!(out, "binary: {} ({})", shown(&root.name), shown(&root.id));
+            let _ = writeln!(out, "binary: {} ({})", shown(&root.name), shown(path));
             let mut seen = std::collections::HashSet::new();
             seen.insert(root.id.as_str());
             let mut deeper = Vec::new();
             render_children(root, &by_id, &mut seen, "", 1, &mut deeper, &mut out);
             let mut next = 0;
-            while let Some(&node) = deeper.get(next) {
+            while let Some(&(node, path)) = deeper.get(next) {
                 next += 1;
-                let _ = writeln!(
-                    out,
-                    "continued: {} ({})",
-                    shown(&node.name),
-                    shown(&node.id)
-                );
+                let _ = writeln!(out, "continued: {} ({})", shown(&node.name), shown(path));
                 render_children(node, &by_id, &mut seen, "", 1, &mut deeper, &mut out);
             }
         }
@@ -106,17 +104,29 @@ impl TextReport for DepGraphReport {
     }
 }
 
+// A node, and its path as the text shows it.
+type Shown<'a> = (&'a DepNode, &'a str);
+
+impl DepGraphReport {
+    // The path in the image of `--sysroot-image`: the directory that held its root is gone after the run.
+    fn path_of<'a>(&self, node: &'a DepNode) -> &'a str {
+        let inside = node.id.strip_prefix(&self.sysroot);
+        let inside = inside.filter(|path| self.sysroot_image.is_some() && path.starts_with('/'));
+        inside.unwrap_or(&node.id)
+    }
+}
+
 // Render `node`'s children as an indented subtree: resolved `needs` first, then the
 // unresolved `missing` sonames. `seen` guards repeats: an object shown before is printed
 // as `(*)` and not expanded, so diamonds and cycles terminate. A child at the last level that needs
 // something goes to `deeper` instead.
 fn render_children<'a>(
     node: &'a DepNode,
-    by_id: &std::collections::HashMap<&'a str, &'a DepNode>,
+    by_id: &std::collections::HashMap<&'a str, Shown<'a>>,
     seen: &mut std::collections::HashSet<&'a str>,
     prefix: &str,
     level: usize,
-    deeper: &mut Vec<&'a DepNode>,
+    deeper: &mut Vec<Shown<'a>>,
     out: &mut String,
 ) {
     let total = node.needs.len() + node.missing.len();
@@ -125,7 +135,7 @@ fn render_children<'a>(
         idx += 1;
         let (last, glyph) = branch(idx, total);
         let child_prefix = if last { "    " } else { "│   " };
-        if let Some(child) = by_id.get(child_id.as_str()) {
+        if let Some(&(child, path)) = by_id.get(child_id.as_str()) {
             if seen.contains(child_id.as_str()) {
                 let _ = writeln!(out, "{prefix}{glyph}{} (*)", shown(&child.name));
             } else {
@@ -134,12 +144,12 @@ fn render_children<'a>(
                     out,
                     "{prefix}{glyph}{} ({}){}",
                     shown(&child.name),
-                    shown(&child.id),
+                    shown(path),
                     if cut { " (continued below)" } else { "" }
                 );
                 seen.insert(child.id.as_str());
                 if cut {
-                    deeper.push(child);
+                    deeper.push((child, path));
                     continue;
                 }
                 let prefix = format!("{prefix}{child_prefix}");

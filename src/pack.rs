@@ -2462,7 +2462,8 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
 // cosign-sign the pushed image by digest, and — if an SBOM was generated — attach it as a
 // signed attestation, and the record at `provenance` too. Signing by digest (not tag) pins the exact
 // image just pushed. Returns the signed digest reference for the report. The image is public by now, so
-// each failure says how far signing got. The attested SBOM is the private one of the stage at `rootfs`: the file at the
+// each failure says how far signing got, but not that the image has no signature: an earlier pack can have
+// signed the same digest. The attested SBOM is the private one of the stage at `rootfs`: the file at the
 // user's path can have changed since.
 fn sign_pushed(
     reference: &str,
@@ -2471,7 +2472,7 @@ fn sign_pushed(
     provenance: Option<&Path>,
     opts: &PackOptions,
 ) -> Result<String> {
-    let not_signed = || format!("{reference} was pushed, but it is not signed");
+    let not_signed = || format!("{reference} was pushed, but this pack did not sign it");
     let digest_ref = digest.for_signing().with_context(not_signed)?;
     supplychain::cosign_sign(&digest_ref).with_context(not_signed)?;
     if let Some(req) = &opts.sbom {

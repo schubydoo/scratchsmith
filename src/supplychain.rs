@@ -118,18 +118,36 @@ pub fn check_cosign() -> Result<()> {
 pub(crate) fn check_cosign_for_provenance() -> Result<()> {
     let needs = "--provenance needs cosign 2.2.1 or later, so nothing was pushed";
     let json = cosign_version_json(limit_for(Tool::Cosign)).context(needs)?;
-    if let Some((version, _)) = cosign_release(&json).filter(|(_, release)| *release < [2, 2, 1]) {
+    if let Some(version) = too_old_for_provenance(&json) {
         bail!("{needs}. The installed cosign is {version}");
     }
     Ok(())
 }
 
-// The version in the output of `cosign version --json`, such as `v2.2.1`, and its numbers.
+fn too_old_for_provenance(json: &[u8]) -> Option<String> {
+    let (version, release) = cosign_release(json)?;
+    (release < [2, 2, 1]).then_some(version)
+}
+
+// The version in the output of `cosign version --json`, such as `v2.2.1`, and its numbers. `None` too for
+// the pseudo-version that Go gives a build of sources with no tag, such as
+// `v2.0.0-20240102030405-0123456789ab`: it names no release.
 fn cosign_release(json: &[u8]) -> Option<(String, [u32; 3])> {
     let json: serde_json::Value = serde_json::from_slice(json).ok()?;
     let version = json["gitVersion"].as_str()?;
     let release = version.strip_prefix('v').unwrap_or(version);
-    let mut numbers = release.split(['-', '+']).next()?.split('.').map(str::parse);
+    let release = release.split('+').next()?;
+    let (numbers, pre) = release.split_once('-').unwrap_or((release, ""));
+    let is_untagged = pre.split_once('-').is_some_and(|(time, commit)| {
+        time.len() == 14
+            && time.bytes().all(|b| b.is_ascii_digit())
+            && commit.len() == 12
+            && commit.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    if is_untagged && numbers.ends_with(".0.0") {
+        return None;
+    }
+    let mut numbers = numbers.split('.').map(str::parse);
     let mut next = || numbers.next()?.ok();
     let release = [next()?, next()?, next()?];
     Some((crate::display::escape_for_display(version), release))
@@ -2049,12 +2067,37 @@ mod tests {
             ("devel", None),
             ("v2.2", None),
             ("", None),
+            // Go's pseudo-versions: with no tag before the commit, and after v2.2.0.
+            ("v2.0.0-20240102030405-0123456789ab", None),
+            ("v2.0.0-20240102030405-0123456789ab+dirty", None),
+            ("v0.0.0-20240102030405-0123456789ab", None),
+            ("v2.2.1-0.20240102030405-0123456789ab", Some([2, 2, 1])),
+            ("v2.0.0-rc.1", Some([2, 0, 0])),
+            ("v2.0.0", Some([2, 0, 0])),
         ] {
             let json = serde_json::json!({ "gitVersion": version }).to_string();
             let read = cosign_release(json.as_bytes());
             assert_eq!(read, release.map(|r| (version.to_string(), r)));
         }
         assert_eq!(cosign_release(b"GitVersion: v2.2.0"), None);
+    }
+
+    #[test]
+    fn a_provenance_record_needs_cosign_2_2_1_or_a_version_that_names_no_release() {
+        for (version, is_old) in [
+            ("v2.2.0", true),
+            ("v2.0.0", true),
+            ("v2.1.2-0.20240102030405-0123456789ab", true),
+            ("v2.2.1", false),
+            ("2.2.1", false),
+            ("v3.0.0", false),
+            ("v2.0.0-20240102030405-0123456789ab", false),
+            ("devel", false),
+        ] {
+            let json = serde_json::json!({ "gitVersion": version }).to_string();
+            let old = too_old_for_provenance(json.as_bytes());
+            assert_eq!(old, is_old.then(|| version.to_owned()));
+        }
     }
 
     #[test]

@@ -340,9 +340,10 @@ pub(super) fn user_elf_of(path: &Path, bytes: &[u8], with_versions: bool) -> Res
 // The user's own binary, not a library: keep the parser's cause and advise a rebuild.
 pub(super) fn damaged_binary(path: &Path, cause: &str) -> anyhow::Error {
     anyhow::anyhow!(
-        "{} starts like an ELF and cannot be parsed (truncated or corrupt). Rebuild the binary \
-         or replace it with an intact copy: {cause}",
-        printable(path)
+        "{} starts like an ELF and cannot be parsed (truncated or corrupt): {}. Rebuild the \
+         binary or replace it with an intact copy",
+        printable(path),
+        cause.trim_end_matches('.')
     )
 }
 

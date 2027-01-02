@@ -431,7 +431,7 @@ impl LinkInfoSource for MapSource {
         match self.infos.get(&key) {
             Some(info) => Ok(Some(info.clone())),
             None if std::fs::read(&key).is_ok_and(|b| b.starts_with(b"\x7fELF")) => {
-                Err(UnparsableElf(key).into())
+                Err(UnparsableElf(key, "fuzz: junk".into()).into())
             }
             None => Ok(None),
         }
