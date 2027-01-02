@@ -7,7 +7,8 @@ To check an image that you made, see
 Some sections are closed at first. Select the title of a section to open it.
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.6.3 or newer, and `gh`
-2.68.0 or newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
+2.68.0 or newer, signed in (`gh auth login`). The cosign package of a Linux distribution can be too old, such as
+2.5.0 on Debian 13. If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
 an image that has an attestation and no signature. Unset the `COSIGN_*` variables that you
 do not need: cosign reads them as options, and `COSIGN_KEY`, for example, can replace the check of the
 identity.
