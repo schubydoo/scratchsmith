@@ -4255,6 +4255,70 @@ fn cpu_is_x86_64_v2() -> bool {
     false
 }
 
+// TASK-1204. The loader of the image takes the copy for its CPU from the cache that `pack` writes, skips
+// one whose file asks for another CPU than its directory says, and else takes the baseline.
+#[test]
+fn the_images_loader_takes_the_copy_for_its_cpu_from_the_cache_of_a_sysroot_pack() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    if !cpu_is_x86_64_v2() {
+        return skip_optional("no x86-64-v2 CPU");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    let at = |path: &str| Path::new(&root).join(&path[1..]);
+    let main = "#include <dlfcn.h>\nint main(int c,char**v){void*h=dlopen(v[1],RTLD_NOW);\
+                return h?((int(*)(void))dlsym(h,\"value\"))():9;}";
+    build(&at("/opt/prog"), "", main, &["-ldl"]);
+    // A property note that needs the highest ISA level, which no CPU has.
+    let note = base.join("isa.s");
+    std::fs::write(
+        &note,
+        ".section .note.gnu.property,\"a\"\n.p2align 3\n.long 4,16,5\n.asciz \"GNU\"\n\
+         .long 0xc0008002,4,0x80000000,0\n",
+    )
+    .unwrap();
+    let isa = ["-x", "assembler", note.to_str().unwrap()];
+    let mut args = Vec::new();
+    for (path, soname, value, more) in [
+        ("/opt/libv.so", "libv.so", 1, &[][..]),
+        ("/opt/glibc-hwcaps/none/libv.so", "libv.so", 2, &[]),
+        // The cache holds the name of the file, which is not the soname.
+        ("/opt/glibc-hwcaps/x86-64-v2/libv-2.so", "libv.so", 3, &[]),
+        ("/opt/libw.so", "libw.so", 4, &[]),
+        ("/opt/glibc-hwcaps/x86-64-v2/libw.so", "libw.so", 5, &isa),
+    ] {
+        let code = format!("int value(void){{return {value};}}");
+        build(&at(path), soname, &code, more);
+        args.extend(["--include", path]);
+    }
+    let rootfs = base.join("rootfs");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "--sysroot", &root, "-o"])
+        .arg(&rootfs)
+        .args(&args)
+        .arg(at("/opt/prog"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    for (name, want) in [("libv.so", 3), ("libw.so", 4)] {
+        let ran = in_rootfs(&rootfs, Path::new("/opt/prog"))
+            .arg(name)
+            .output();
+        let ran = ran.unwrap();
+        assert_eq!(ran.status.code(), Some(want), "{name}: {ran:?}");
+    }
+}
+
 // The programs of the next test, each of which exits with 7.
 fn build_prefix_programs(root: &str) {
     let at = |path: &str| Path::new(&root).join(path);
