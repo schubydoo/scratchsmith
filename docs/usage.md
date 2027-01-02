@@ -532,8 +532,8 @@ See [For scripts](reference.md#for-scripts) and [Exit codes](reference.md#exit-c
 **``version `GLIBC_2.38' not found`` or ``version `GLIBCXX_3.4.32' not found``**
 
 The program was built against a newer library than the one in the image. The libraries in the image
-come from the host that ran `pack`. Pack on a host whose libraries are as new as the ones that the
-program was built with. Or pack against a newer root, with
+come from the host that ran `pack`, or from the root that you named. Pack on a host whose libraries
+are as new as the ones that the program was built with. Or pack against a newer root, with
 [`--sysroot`](platforms.md#pack-against-a-sysroot) or, from 2.12,
 [`--sysroot-image`](platforms.md#a-root-from-a-distro-image).
 

@@ -557,7 +557,7 @@ the toolbox, or of another root such as Alpine's, and the report lists the packa
 [`apk_packages`](check-image.md#apk-packages). The toolbox has no tool for a root with a dpkg or rpm
 database, from either option. An `image` output that you set fails there. If `--sbom` or `--scan` is on, a
 `sbom` output that you set fails too. With a scan gate, the default gives a
-[deprecation](deprecations.md#gate-without-package-records). A `--sysroot` with no database stays quiet.
+[deprecation](deprecations.md#gate-without-package-records). A root with no database stays quiet.
 The toolbox has no Go either, so `pack go` exits `1` there and names the missing `go`. Build the program
 on a host with Go and pack its path, or run `pack go` on that host.
 

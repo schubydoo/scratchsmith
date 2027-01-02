@@ -26,7 +26,8 @@ pub fn on() -> bool {
 /// line or forge another one.
 pub fn line(build: impl FnOnce() -> String) {
     if on() {
-        crate::stderr::line(format_args!("verbose: {}", format_line(&build())));
+        let text = crate::resolver::with_image_paths(build());
+        crate::stderr::line(format_args!("verbose: {}", format_line(&text)));
     }
 }
 

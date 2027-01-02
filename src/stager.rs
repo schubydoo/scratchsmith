@@ -5,8 +5,8 @@
 use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{
-    forget_unread, meta_of, note_unread, root_option, tell_unread, DepEdge, Pin, Resolution,
-    ResolvedLib, StartFile, Unread, MUSL_DEFAULT_DIRS,
+    advice_on, forget_unread, meta_of, note_unread, root_option, tell_unread, DepEdge, Pin,
+    Resolution, ResolvedLib, StartFile, Unread, MUSL_DEFAULT_DIRS,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -604,12 +604,13 @@ fn find_tini_in(
                 || format!("{} has no tini", root_option(from.root)),
                 |unread| unread.to_string(),
             );
-            bail!(crate::error::UsageError(format!(
+            let text = format!(
                 "--init: {why}, and this host's tini is built for {}, not \
                  {}. Install tini in the root, or drop --init",
                 goblin::elf::header::machine_to_str(crate::resolver::host_machine()),
                 goblin::elf::header::machine_to_str(machine),
-            )));
+            );
+            bail!(crate::error::UsageError(advice_on(from.root, text)));
         }
     }
     let (picked, hidden) = note_unread(find_tini);
@@ -667,6 +668,7 @@ fn pick_tini(
          and libraries; install tini-static for an init that needs nothing from the image",
         printable(&path)
     );
+    let warning = advice_on(&path, warning);
     Ok((path, Some(warning)))
 }
 
@@ -892,7 +894,7 @@ fn stage_added_files_with(
         let (_, link) = crate::resolver::lstat_in(root, named).map_err(|e| {
             let in_root = !crate::resolver::is_host(root) && named.starts_with(root);
             let hint = if e.kind() == std::io::ErrorKind::NotFound && in_root {
-                format!(": {}", crate::resolver::NOT_IN_ROOT)
+                format!(": {}", crate::resolver::not_in_root(root))
             } else {
                 String::new()
             };
@@ -1333,10 +1335,11 @@ fn stage_locales_with_host(
                 || format!("{} has no {LOCALE_ROOT}/{shown}", root_option(root)),
                 |unread| unread.to_string(),
             );
-            warnings.push(format!(
+            let text = format!(
                 "--locale {shown}: {why}, so it comes from this host, and the root's libc may not \
                  read it. Compile it in the root to match"
-            ));
+            );
+            warnings.push(advice_on(root, text));
         }
         let host_dir = host.join(LOCALE_ROOT.trim_start_matches('/')).join(name);
         let (there, unread) = note_unread(|| is_dir(&host_dir));
@@ -2428,12 +2431,13 @@ fn check_nss_module(
 ) -> Result<([u8; 32], crate::resolver::ElfInfo)> {
     use std::io::Read;
     let refuse = |what: &str| {
-        anyhow::anyhow!(
+        let text = format!(
             "the NSS module `{name}` beside libc resolved to {}, and {what}. Refusing it, \
              because that name can point at any host file. Put glibc's own module there, or \
              leave it out with `--nss`.",
             printable(real)
-        )
+        );
+        anyhow::anyhow!(advice_on(real, text))
     };
     // fstat on the open file: the open did not wait on a FIFO.
     let meta = file

@@ -13,8 +13,8 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 ```
 
 To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci). In the scan recipe,
-`--packages sbom` needs a [package database](#hosts-with-no-package-database) on the host or in the
-`--sysroot` root. Without this flag, the gate can pass
+`--packages sbom` needs a [package database](#hosts-with-no-package-database) on the host, in the
+`--sysroot` root or in the image of `--sysroot-image`. Without this flag, the gate can pass
 [without a check of the libc](#what-the-scan-gate-can-miss).
 [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
 

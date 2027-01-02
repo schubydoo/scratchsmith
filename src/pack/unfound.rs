@@ -614,18 +614,21 @@ impl<'a> Search<'a> {
                 continue;
             }
             let (dst, twin) = (printable(dst), printable(twin));
-            let source = source.as_deref().map(printable);
+            let lib = source.as_deref();
+            let source = lib.map(printable);
             let source = source.map_or(String::new(), |lib| format!("the SRC to {lib} and "));
+            let tail = format!(
+                " can load both copies, by opening {dst}. For one copy, set {source}the DST to {twin}, \
+                 and open the library there"
+            );
+            let tail = resolver::advice_on(lib.unwrap_or(Path::new("/")), tail);
             self.join_warning(
                 format!(
                     "the image has {twin} a second time at {dst}, which leads to the same file on the \
                      host. So "
                 ),
                 printable(program),
-                format!(
-                    " can load both copies, by opening {dst}. For one copy, set {source}the DST to {twin}, \
-                     and open the library there"
-                ),
+                tail,
             );
         }
     }
@@ -803,8 +806,15 @@ impl<'a> Search<'a> {
             ),
         };
         // Both paths can hold text from a crafted file, and the option is there to be pasted.
-        let fix = match shell_pair(&to, &dst) {
+        // Nor can it name a file of an image.
+        let pair = shell_pair(&to, &dst).filter(|_| resolver::path_in_image(&to).is_none());
+        let fix = match pair {
             Some(pair) => format!("`--add-file {pair}`{folders}"),
+            None if resolver::path_in_image(&to).is_some() => format!(
+                "add {} with --add-file SRC:DST, where DST is {}{folders}",
+                prose(&to),
+                prose(&dst),
+            ),
             None => format!(
                 "add {} with --add-file SRC:DST, where DST is {}{folders}. A path holds characters \
                  that cannot be pasted safely, so no command is given",
@@ -821,7 +831,7 @@ impl<'a> Search<'a> {
         self.warn_of(
             format!("{needs}. {why}, so "),
             effect,
-            &format!(". Put it where the loader looks: {fix}"),
+            &resolver::advice_on(&to, format!(". Put it where the loader looks: {fix}")),
             known,
         );
         Some((to.clone(), at, to))
@@ -1117,7 +1127,8 @@ impl<'a> Search<'a> {
                         } else {
                             "another file replaced that one in the image"
                         };
-                        format!("{} on this machine", printable(to))
+                        let here = resolver::path_in_image(to).map_or(" on this machine", |_| "");
+                        format!("{}{here}", printable(to))
                     },
                     |(at, _)| printable(at),
                 )
@@ -1132,6 +1143,7 @@ impl<'a> Search<'a> {
             );
             (found, why)
         };
+        let why = resolver::advice_on(&edge.from, why);
         let tail = format!(
             "{} for `{}`, not {}, which `pack` found for it, {why}",
             printable(at),

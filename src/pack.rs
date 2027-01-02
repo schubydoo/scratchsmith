@@ -831,10 +831,8 @@ fn only_the_program(source: &crate::fetch::PackedSource, sysroot: &Root) -> Stri
     };
     let root = if sysroot.is_host() {
         "this host"
-    } else if sysroot.image().is_some() {
-        "the --sysroot-image root"
     } else {
-        "the --sysroot root"
+        resolver::the_root(sysroot.path())
     };
     format!(
         "only the program comes from {origin}. Its libraries come from {root}, where its `$ORIGIN` \
@@ -1255,7 +1253,9 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
             // What would fail after the pull for a reason known now.
             let ready = match (&opts.project_error, &sink) {
                 (Some(why), _) => Err(anyhow::anyhow!("{why}")),
-                (None, Sink::Rootfs(dir)) => Output::open(dir).map(drop),
+                (None, Sink::Rootfs(dir)) => {
+                    Output::open(dir).and_then(|_| output::refuse_temp_dir(dir, &image))
+                }
                 _ => Ok(()),
             };
             let pulled = ready.and_then(|()| pull_sysroot(binary, &image, &opts));
@@ -4598,7 +4598,7 @@ mod tests {
                     Ok(vec![inside("libthere.so")])
                 );
                 let err = packed("tool", "../../../root/usr/lib/libhost.so", go()).unwrap_err();
-                assert!(err.contains(resolver::NOT_IN_ROOT), "{err}");
+                assert!(err.contains("it is not in the --sysroot root"), "{err}");
             }
             for (program, include, missing) in [
                 ("tool", "../../lib/libinherits.so", "libbar.so"),

@@ -13,9 +13,35 @@ use std::path::Path;
 /// string: a file name can hold anything but `/` and NUL, and a raw newline or terminal escape
 /// would let it forge a line of scratchsmith's own output. A name that is not UTF-8 shows
 /// U+FFFD for each invalid sequence.
+///
+/// A path in the root of `--sysroot-image` shows as its path in the image, with the image: the
+/// temporary directory of the root is gone after the run.
 #[must_use]
 pub fn printable(path: &Path) -> String {
-    escape_for_display(&path.to_string_lossy())
+    let [shown] = printable_all([path]);
+    shown
+}
+
+/// [`printable`] for the paths of one message, which names the image only once.
+pub(crate) fn printable_all<const N: usize>(paths: [&Path; N]) -> [String; N] {
+    let mut named = false;
+    paths.map(|path| {
+        let Some((inside, image)) = crate::resolver::path_in_image(path) else {
+            return escape_for_display(&path.to_string_lossy());
+        };
+        let image = if std::mem::replace(&mut named, true) {
+            "that image".to_owned()
+        } else {
+            image
+        };
+        if inside == Path::new("/") {
+            return image;
+        }
+        format!(
+            "{} in {image}",
+            escape_for_display(&inside.to_string_lossy())
+        )
+    })
 }
 
 /// A string from the packed binary, an image's file names, or a registry, made safe to print:
