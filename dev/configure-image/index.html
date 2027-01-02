@@ -1564,7 +1564,8 @@ also comes if the image has another file with the name of one of the libraries, 
 That tini may not start. <code>pack</code> also warns of a tini that does not fit the program in
 <a href="../deprecations/#library-of-another-byte-order">byte order or, if both are dynamic, ARM float type</a>, and of
 one with <a href="../deprecations/#loader-path-that-the-kernel-cannot-use">a loader path that the kernel cannot use</a>. 3.0
-refuses both. With <code>--sysroot</code>, tini comes from the root,
+refuses both. A static amd64 tini beside a <code>386</code> program starts on an amd64 host, but not on a 32-bit x86 one.
+With <code>--sysroot</code>, tini comes from the root,
 as <a href="../platforms/#pack-against-a-sysroot">Pack against a sysroot</a> explains.</p>
 <h2 id="add-a-host-file">Add a host file<a class="headerlink" href="#add-a-host-file" title="Permanent link">&para;</a></h2>
 <p>A scratch image starts empty. A program that reads a configuration file, a template, or a data
