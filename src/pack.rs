@@ -19,7 +19,7 @@ use self::add_binary::{
 use self::glibc::symbol_version_warnings;
 use self::init_libs::{add_init_libs, Packed};
 use self::locales::{lacks_c_utf8, locale_env_warning};
-use self::output::Output;
+use self::output::{Output, Subject};
 pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
     database_root, drop_unread_sbom, limits_tool_writes, lookup_owners, report_packages, Readers,
@@ -68,21 +68,18 @@ fn maybe_sbom(
     let rootfs = &*tree.root;
     let program = tree.entrypoint.file_name().unwrap_or_default();
     let program = program.to_string_lossy();
-    // The flag would win over a name that the user set for syft.
-    let users = std::env::var_os("SYFT_SOURCE_NAME").is_some_and(|name| !name.is_empty());
-    let named = match source {
-        Some(s) => Some((s.report.name.as_str(), Some(s.report.version.as_str()))),
-        None => (!users).then_some((&*program, None)),
-    };
+    let subject = source.map_or(Subject::Program(&program), |s| {
+        Subject::Source(&s.report.name, &s.report.version)
+    });
     let loss = match goes {
-        Goes::To(output) => output.sbom(rootfs, view, req, named)?,
+        Goes::To(output) => output.sbom(rootfs, view, req, subject)?,
         Goes::Stays { within, .. } if req.default_path => {
-            output::default_sbom(rootfs, view, req, named, within.is_some())?
+            output::default_sbom(rootfs, view, req, subject, within.is_some())?
         }
-        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, named)?,
+        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, subject)?,
         Goes::Stays { within, .. } => {
             let in_place = within.is_some();
-            view::generate_sbom(rootfs, view, req.format, &req.path, named, in_place)?.0
+            view::generate_sbom(rootfs, view, req.format, &req.path, subject, in_place)?.0
         }
     };
     Ok((Some(req.path.clone()), loss))

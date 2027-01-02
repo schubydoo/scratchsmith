@@ -594,7 +594,7 @@ impl<'a> Output<'a> {
         rootfs: &Path,
         view: Option<&View>,
         req: &SbomRequest,
-        source: Option<(&str, Option<&str>)>,
+        subject: Subject,
     ) -> Result<Option<supplychain::Loss>> {
         let image_path = self.image_path(&req.path);
         let meta = if req.default_path {
@@ -606,7 +606,7 @@ impl<'a> Output<'a> {
         };
         // `/dev/stdout` is another stream for syft, whose output scratchsmith captures.
         if !req.default_path && meta.as_ref().is_some_and(is_own_stream) {
-            return Ok(view::generate_sbom(rootfs, view, req.format, &req.path, source, false)?.0);
+            return Ok(view::generate_sbom(rootfs, view, req.format, &req.path, subject, false)?.0);
         }
         // What a pipe gets cannot be changed after it.
         let private = image_path.is_some() || meta.is_some_and(|m| !m.is_file());
@@ -615,8 +615,13 @@ impl<'a> Output<'a> {
         } else {
             req.path.clone()
         };
-        let (loss, sbom) = view::generate_sbom(rootfs, view, req.format, &file, source, false)?;
-        without_private_name(&sbom, rootfs)?;
+        let (loss, sbom) = view::generate_sbom(rootfs, view, req.format, &file, subject, false)?;
+        let sbom = sbom?;
+        // A program packed by path: what `name_program` does not know in the SBOM of another syft stays
+        // there, and that is no error, as in 2.11.0 for an image.
+        if matches!(subject, Subject::Source(..)) {
+            without_private_name(&sbom, rootfs)?;
+        }
         let Some(image) = image_path else {
             if private {
                 self.pending.replace(Some(Pending {
@@ -642,6 +647,25 @@ impl<'a> Output<'a> {
     }
 }
 
+/// What the SBOM is about.
+#[derive(Clone, Copy)]
+pub(super) enum Subject<'a> {
+    /// The name and version of the program's source, which syft gets as flags.
+    Source(&'a str, &'a str),
+    /// The file name of a program packed by path. A flag would win over a name that the user set for
+    /// syft, so `name_program` puts it in the SBOM.
+    Program(&'a str),
+}
+
+impl<'a> Subject<'a> {
+    pub(super) fn flags(self) -> Option<(&'a str, Option<&'a str>)> {
+        match self {
+            Self::Source(name, version) => Some((name, Some(version))),
+            Self::Program(_) => None,
+        }
+    }
+}
+
 fn without_private_name(sbom: &str, rootfs: &Path) -> Result<()> {
     let private = rootfs.parent().and_then(Path::file_name);
     if private.is_some_and(|name| sbom.contains(&*name.to_string_lossy())) {
@@ -651,6 +675,100 @@ fn without_private_name(sbom: &str, rootfs: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// `sbom` with `program` as its subject, if syft named that after the path of the tree at `root`, and not
+/// as the user set it. In SPDX, the name is also in the namespace and in the id of the root package.
+/// `private`: no one but this pack uses the path. What has another form than syft 1.51.0 and 1.57.2 give
+/// it stays as it is.
+pub(super) fn name_program(sbom: String, root: &Path, private: bool, program: &str) -> String {
+    let json: serde_json::Value = serde_json::from_str(&sbom).unwrap_or_default();
+    let spdx = json["spdxVersion"].is_string();
+    let subject = if spdx {
+        &json["name"]
+    } else {
+        &json["metadata"]["component"]["name"]
+    };
+    let Some(path) = subject.as_str() else {
+        return sbom;
+    };
+    let is_root = if private {
+        // With a `source.base-path` of the user, the name starts below that.
+        let mut up = root.iter().rev();
+        let (rootfs, folder) = (up.next(), up.next());
+        let mut named = Path::new(path).iter().rev();
+        rootfs.is_some() && (named.next(), named.next()) == (rootfs, folder)
+    } else {
+        let real = std::fs::canonicalize(root).ok();
+        let mut ways = real.into_iter().chain(std::path::absolute(root).ok());
+        ways.any(|root| root.to_string_lossy() == path)
+    };
+    if !is_root {
+        return sbom;
+    }
+    if !spdx {
+        // The subject comes before the files, and one of those can have the same path in the image.
+        return with_value(&sbom, "name", path, program, 1);
+    }
+    let mut said = with_value(&sbom, "name", path, program, usize::MAX);
+    if let Some(old) = json["documentNamespace"].as_str() {
+        // `https://anchore.com/syft/dir/<path>-<UUID>`
+        let parts = old.split_once("/dir/").and_then(|(start, rest)| {
+            let end = rest.len().checked_sub("-".len() + 36)?;
+            Some((start, rest.get(end..)?))
+        });
+        if let Some((start, id)) = parts {
+            let new = format!("{start}/dir/{}{id}", url_part(program));
+            said = with_value(&said, "documentNamespace", old, &new, 1);
+        }
+    }
+    let packages = json["packages"].as_array().into_iter().flatten();
+    let mut ids = packages
+        .filter(|package| package["name"] == path)
+        .filter_map(|package| package["SPDXID"].as_str());
+    if let Some(old) = ids.next() {
+        let plain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+        let new = program.replace(|c| !plain(c), "-");
+        let new = format!("\"SPDXRef-DocumentRoot-Directory-{new}\"");
+        said = said.replace(&serde_json::Value::from(old).to_string(), &new);
+    }
+    said
+}
+
+// `text`, a JSON document, with `new` in place of the first `most` values `old` of `key`. It reads each
+// value, as Go and serde escape some characters in another way.
+fn with_value(text: &str, key: &str, old: &str, new: &str, most: usize) -> String {
+    let key = format!("\"{key}\":");
+    let (mut said, mut rest, mut left) = (String::with_capacity(text.len()), text, most);
+    while let Some(at) = rest.find(&key).filter(|_| left > 0) {
+        let (before, value) = rest.split_at(at + key.len());
+        said.push_str(before);
+        rest = value;
+        let mut values = serde_json::Deserializer::from_str(value).into_iter::<String>();
+        if values
+            .next()
+            .is_some_and(|value| value.is_ok_and(|value| value == old))
+        {
+            said.push_str(&serde_json::Value::from(new).to_string());
+            rest = &value[values.byte_offset()..];
+            left -= 1;
+        }
+    }
+    said + rest
+}
+
+// `text` as a part of the path of a URL, escaped as Go does it.
+fn url_part(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut part = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~$&+,:;=@".contains(&byte) {
+            part.push(byte.into());
+        } else {
+            let _ = write!(part, "%{byte:02X}");
+        }
+    }
+    part
 }
 
 /// `sbom` of the tree at `root` without the path of that tree: in `CycloneDX`, syft 1.51.0 puts it in
@@ -724,14 +842,14 @@ pub(super) fn default_sbom(
     rootfs: &Path,
     view: Option<&View>,
     req: &SbomRequest,
-    source: Option<(&str, Option<&str>)>,
+    subject: Subject,
     in_place: bool,
 ) -> Result<Option<supplychain::Loss>> {
     let writing = || SbomFile(printable(&req.path));
     let file = PrivateFile::new((!in_place).then_some(rootfs), &req.path).with_context(writing)?;
     let (loss, sbom) =
-        view::generate_sbom(rootfs, view, req.format, &file.path(), source, in_place)?;
-    write_default(&req.path, sbom.into())?;
+        view::generate_sbom(rootfs, view, req.format, &file.path(), subject, in_place)?;
+    write_default(&req.path, sbom?.into())?;
     Ok(loss)
 }
 
@@ -746,10 +864,10 @@ pub(super) fn signed_sbom(
     rootfs: &Path,
     view: Option<&View>,
     req: &SbomRequest,
-    source: Option<(&str, Option<&str>)>,
+    subject: Subject,
 ) -> Result<Option<supplychain::Loss>> {
     let file = private_sbom(rootfs);
-    let (loss, sbom) = view::generate_sbom(rootfs, view, req.format, &file, source, false)?;
+    let (loss, sbom) = view::generate_sbom(rootfs, view, req.format, &file, subject, false)?;
     let path = view::at_home(&req.path);
     let writing = || SbomFile(printable(&path));
     // scratchsmith captures this stream of syft, so nobody reads the SBOM there.
@@ -761,7 +879,7 @@ pub(super) fn signed_sbom(
         .mode(0o755)
         .create(folder(&path))
         .with_context(writing)?;
-    write_within(path, sbom.into(), true, SBOM_LIMIT)?;
+    write_within(path, sbom?.into(), true, SBOM_LIMIT)?;
     Ok(loss)
 }
 
@@ -1570,6 +1688,51 @@ mod tests {
         let left = named_in_image("x/.x/rootfs/y".into(), root, true);
         let left = without_private_name(&left, root).unwrap_err().to_string();
         assert!(left.contains("private directory"), "{left}");
+    }
+
+    #[test]
+    fn the_program_takes_the_place_of_the_path_only_as_the_subject() {
+        let root = Path::new("/srv/.tmpa/rootfs");
+        // An output directory with the path of a file in the image, and names that only end like it.
+        let app = Path::new("/app");
+        let bom = |name: &str| {
+            format!(
+                r#"{{"metadata":{{"component":{{"name": "{name}"}}}},"components":[{{"name":"{name}"}}]}}"#
+            )
+        };
+        let named = name_program(bom("/app"), app, false, "a\"b");
+        let want = r#"{"metadata":{"component":{"name":"a\"b"}},"components":[{"name":"/app"}]}"#;
+        assert_eq!(named, want);
+        for (name, root, private) in [
+            ("mine", root, true),
+            ("rootfs", root, true),
+            ("x/.tmpb/rootfs", root, true),
+            ("app", app, false),
+            ("/x/app", app, false),
+        ] {
+            assert_eq!(name_program(bom(name), root, private, "p"), bom(name));
+        }
+        // Go can escape a character that serde leaves as it is.
+        let sbom = bom(r"/a\u2028\u003c/.tmpa/rootfs");
+        let named = name_program(sbom, root, true, "p");
+        let start = r#"{"metadata":{"component":{"name":"p"}}"#;
+        assert!(named.starts_with(start), "{named}");
+        // A form that syft does not have today stays, and is no error.
+        for other in [
+            "",
+            "no JSON",
+            r#"{"spdxVersion":1,"name":"/srv/.tmpa/rootfs"}"#,
+            r#"{"spdxVersion":"2","name":["/srv/.tmpa/rootfs"]}"#,
+        ] {
+            assert_eq!(name_program(other.into(), root, true, "p"), other);
+        }
+        for space in ["", "/dir/", "x/dir/é", "ééééééééééééééééééééé/dir/"] {
+            let sbom = |name| {
+                format!(r#"{{"spdxVersion":"2","name":"{name}","documentNamespace":"{space}"}}"#)
+            };
+            let named = name_program(sbom("/srv/.tmpa/rootfs"), root, true, "p");
+            assert_eq!(named, sbom("p"));
+        }
     }
 
     #[test]

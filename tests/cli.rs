@@ -4537,8 +4537,8 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     let (_, said, asked) = pack_with_fakes(tmp.path(), &tools, "out", &extra);
     let real = std::fs::canonicalize(small_fixture().unwrap()).unwrap();
     let program = real.file_name().unwrap().to_str().unwrap();
-    let named = format!("--source-name {program} -vvv\n");
-    assert!(asked.ends_with(&named), "{asked}{said}");
+    // The flag would win over the name that a user set for syft.
+    assert!(!asked.contains("--source-name"), "{asked}{said}");
     let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
     assert_eq!(sbom, "/usr/bin/id\n");
 
@@ -4553,26 +4553,149 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     pack_with_fakes(tmp.path(), &tools, "piped", &extra);
     assert_eq!(reader.join().unwrap(), "/usr/bin/id\n");
 
-    // A name that the user gave syft wins, as the flag would replace it.
-    for (set, flag) in [("mine", false), ("", true)] {
-        let asked = tmp.path().join("asked");
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "--sbom", "--packages", "none", "--sbom-file"])
-            .arg(tmp.path().join("named.json"))
-            .arg("--oci-archive")
-            .arg(tmp.path().join("image.tar"))
-            .arg(small_fixture().unwrap())
-            .env("PATH", &tools)
-            .env("ASKED", &asked)
-            .env("SYFT_SOURCE_NAME", set)
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{said}");
-        let args = std::fs::read_to_string(&asked).unwrap();
-        let last = args.lines().last().unwrap();
-        assert_eq!(last.contains("--source-name"), flag, "{args}");
+    // An SBOM of another form that still names the folder is no error.
+    let syft = r#"name=$(basename "$(dirname "${1#dir:}")")
+echo "{\"spdxVersion\":\"x\",\"name\":\"${1#dir:}\",\"documentNamespace\":\"$name\"}" > "${3#*=}""#;
+    let tools = fake_tools(tmp.path(), &[("syft", syft)]);
+    pack_with_fakes(tmp.path(), &tools, "other", &extra);
+    let sbom = std::fs::read_to_string(tmp.path().join("other.sbom.json")).unwrap();
+    assert!(
+        sbom.contains(&format!(r#""name":"{program}","documentNamespace":".tmp"#)),
+        "{sbom}"
+    );
+}
+
+// As through 2.11.0, an image pack does not need to read the file that syft wrote at a path of the user.
+#[test]
+fn an_sbom_file_that_cannot_be_read_back_does_not_fail_an_image_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = r#"printf '\377' > "${3#*=}""#;
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--oci-archive", "image.tar"])
+        .args(["--sbom", "--sbom-file", "s.json"])
+        .arg(bin)
+        .current_dir(tmp.path())
+        .env("PATH", fake_tools(tmp.path(), &[("syft", syft)]))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let sbom = std::fs::read(tmp.path().join("s.json")).unwrap();
+    assert_eq!(sbom, b"\xff");
+}
+
+// The name that the user set for syft stays the subject, and the program is it only without one.
+#[allow(clippy::too_many_lines)] // One table of each setting, for each output and format.
+#[test]
+fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !common::syft_available() {
+        skip_required("no syft to generate the SBOM");
+        return;
     }
+    // The path of the program is in the image, so no `.tmp` in that.
+    let tmp = tempfile::Builder::new().prefix("sbom").tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    // The URL and the id of SPDX write its name in another way.
+    let app = base.join("my app+é");
+    std::fs::copy(bin, &app).unwrap();
+    for (dir, text) in [
+        ("none", ""),
+        ("name", "source: {name: mine}\n"),
+        ("version", "source: {version: v9}\n"),
+    ] {
+        std::fs::create_dir(base.join(dir)).unwrap();
+        std::fs::write(base.join(dir).join(".syft.yaml"), text).unwrap();
+    }
+    let program = ("my app+é", "my%20app+%C3%A9", "my-app--");
+    let mine = ("mine", "mine", "mine");
+    let config = base.join("name/.syft.yaml").display().to_string();
+    let folder = base.display().to_string();
+    let (base, app) = (&base, &app);
+    std::thread::scope(|scope| {
+        for (case, home, var, value, subject, version) in [
+            ("no setting", "none", "SYFT_CONFIG", "", program, None),
+            ("home", "name", "SYFT_CONFIG", "", mine, None),
+            ("named file", "none", "SYFT_CONFIG", &*config, mine, None),
+            ("variable", "none", "SYFT_SOURCE_NAME", "mine", mine, None),
+            ("version", "version", "SYFT_CONFIG", "", program, Some("v9")),
+            (
+                "base",
+                "none",
+                "SYFT_SOURCE_BASE_PATH",
+                &*folder,
+                program,
+                None,
+            ),
+        ] {
+            scope.spawn(move || {
+                let work = &base.join(format!("work {case}"));
+                std::fs::create_dir(work).unwrap();
+                for deliver in ["--oci-archive=image.tar", "--no-build"] {
+                    for format in ["cyclonedx-json", "spdx-json"] {
+                        let case = format!("{case}, {deliver}, {format}");
+                        let _ = std::fs::remove_dir_all(work.join("out"));
+                        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                            .args(["pack", "--packages", "none", "--sbom", deliver])
+                            .args(["--sbom-file", "s.json", "--sbom-format", format])
+                            .args(["-o", "out"].iter().filter(|_| deliver == "--no-build"))
+                            .arg(app)
+                            .current_dir(work)
+                            .env_remove("XDG_CONFIG_HOME")
+                            .env_remove("XDG_CONFIG_DIRS")
+                            .env("XDG_CACHE_HOME", base.join("none"))
+                            .env("SYFT_CHECK_FOR_APP_UPDATE", "false")
+                            .env("TMPDIR", base)
+                            .env("HOME", base.join(home))
+                            .env(var, value)
+                            .output()
+                            .unwrap();
+                        let said = String::from_utf8_lossy(&out.stderr);
+                        assert_eq!(out.status.code(), Some(0), "{case}: {said}");
+                        let text = std::fs::read_to_string(work.join("s.json")).unwrap();
+                        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        let (name, url, id) = subject;
+                        let version = serde_json::json!(version);
+                        if format == "cyclonedx-json" {
+                            let root = &json["metadata"]["component"];
+                            assert_eq!(root["name"], name, "{case}");
+                            assert_eq!(root["version"], version, "{case}");
+                        } else {
+                            assert_eq!(json["name"], name, "{case}");
+                            let space = json["documentNamespace"].as_str().unwrap();
+                            let (space, uuid) = space.split_at(space.len() - 37);
+                            assert!(uuid.starts_with('-'), "{case}: {uuid}");
+                            assert_eq!(
+                                space,
+                                format!("https://anchore.com/syft/dir/{url}"),
+                                "{case}"
+                            );
+                            let id = format!("SPDXRef-DocumentRoot-Directory-{id}");
+                            let all = json["packages"].as_array().unwrap();
+                            let root = all.iter().find(|package| package["SPDXID"] == *id);
+                            let root = root.unwrap_or_else(|| panic!("{case}: no {id} in {text}"));
+                            assert_eq!(root["name"], name, "{case}");
+                            assert_eq!(root["versionInfo"], version, "{case}");
+                            let all = json["relationships"].as_array().unwrap();
+                            let named = all.iter().filter(|r| r["relatedSpdxElement"] == *id);
+                            assert_eq!(named.count(), 1, "{case}");
+                        }
+                        // With that setting, syft writes the files of SPDX from there.
+                        if var != "SYFT_SOURCE_BASE_PATH" {
+                            assert!(!text.contains(".tmp"), "{case}: {text}");
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 // Flags for a link that `--symlinks` keeps, so syft and grype read the view. Its files are in `base`.

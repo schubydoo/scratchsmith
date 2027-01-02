@@ -3,7 +3,7 @@
 //! list what is not in the image. So they get a second tree of the same files, in which each link leads
 //! where the image's own leads.
 
-use super::output::{self, PrivateFile, SbomFile};
+use super::output::{self, PrivateFile, SbomFile, Subject};
 use super::{Goes, PackOptions};
 use crate::display::printable;
 use crate::stager::{self, AddFile, SymlinkMode};
@@ -266,17 +266,17 @@ pub(super) fn generate_sbom(
     view: Option<&View>,
     format: SbomFormat,
     out: &Path,
-    source: Option<(&str, Option<&str>)>,
+    subject: Subject,
     in_place: bool,
-) -> Result<(Option<Loss>, String)> {
+) -> Result<(Option<Loss>, Result<String>)> {
     let root = view.map_or(dest, View::root);
     let own = view.is_some() || !in_place;
     let out = &*at_home(out);
     let meta = std::fs::metadata(out).ok();
     // scratchsmith captures this stream of syft, so nobody reads the SBOM there.
     if meta.as_ref().is_some_and(output::is_own_stream) {
-        let loss = supplychain::generate_sbom(root, format, out, source)?;
-        return Ok((loss, String::new()));
+        let loss = supplychain::generate_sbom(root, format, out, subject.flags())?;
+        return Ok((loss, Ok(String::new())));
     }
     let writing = || SbomFile(printable(out));
     // What a pipe gets cannot be changed after it.
@@ -288,8 +288,16 @@ pub(super) fn generate_sbom(
     let file = private
         .as_ref()
         .map_or_else(|| out.to_path_buf(), PrivateFile::path);
-    let loss = supplychain::generate_sbom(root, format, &file, source)?;
-    let sbom = std::fs::read_to_string(&file).with_context(writing)?;
+    let loss = supplychain::generate_sbom(root, format, &file, subject.flags())?;
+    let sbom = match std::fs::read_to_string(&file) {
+        // syft was content with the file. Only a caller that needs the text fails.
+        Err(e) if private.is_none() => return Ok((loss, Err(e).with_context(writing))),
+        sbom => sbom.with_context(writing)?,
+    };
+    let sbom = match subject {
+        Subject::Program(name) => output::name_program(sbom, root, own, name),
+        Subject::Source(..) => sbom,
+    };
     let sbom = output::named_in_image(sbom, root, own);
     if pipe {
         // The user named this path. For the default one, `out` is a private file.
@@ -298,7 +306,7 @@ pub(super) fn generate_sbom(
     } else {
         std::fs::write(out, &sbom).with_context(writing)?;
     }
-    Ok((loss, sbom))
+    Ok((loss, Ok(sbom)))
 }
 
 #[cfg(test)]
@@ -1128,17 +1136,14 @@ mod tests {
                 assert_eq!(packed.is_err(), fails, "{:?}", packed.err());
                 let args = std::fs::read_to_string(base.join("args")).unwrap();
                 let (dir, rest) = args.trim_end().split_once(' ').unwrap();
-                let (out, file, name) = (out.display(), file.display(), packed_name());
+                let (out, file) = (out.display(), file.display());
                 if link {
                     assert!(dir.starts_with(&format!("dir:{out}/.tmp")), "{args}");
                     assert!(dir.ends_with("/rootfs"), "{args}");
                 } else {
                     assert_eq!(dir, format!("dir:{out}"));
                 }
-                assert_eq!(
-                    rest,
-                    format!("-o cyclonedx-json={file} --source-name {name} -vvv")
-                );
+                assert_eq!(rest, format!("-o cyclonedx-json={file} -vvv"));
                 let left = std::fs::read_dir(out_dir).unwrap();
                 let mut left = left.map(|e| e.unwrap().file_name().into_string().unwrap());
                 assert!(left.all(|name| !name.starts_with(".tmp")), "{name}");
@@ -1182,9 +1187,10 @@ mod tests {
             std::process::id(),
             memory.as_raw_fd()
         ));
-        let (format, source) = (SbomFormat::CyclonedxJson, Some(("app", None)));
+        let (format, source) = (SbomFormat::CyclonedxJson, Subject::Program("app"));
         let (_, text) = generate_sbom(&tree, Some(&view), format, &file, source, true).unwrap();
         let json = std::fs::read(&file).unwrap();
+        let text = text.unwrap();
         assert_eq!(String::from_utf8(json).unwrap(), text);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_names_no_host_path(&json, "app");
