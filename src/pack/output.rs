@@ -846,7 +846,7 @@ fn keeps_entries(dir: &Path, me: u32) -> bool {
 
 // Whether another user can rename an entry of mine or of root in `dir`. root is trusted, and a
 // sticky bit keeps others from it.
-fn others_rename_in(dir: &Path, me: u32) -> bool {
+pub(super) fn others_rename_in(dir: &Path, me: u32) -> bool {
     std::fs::metadata(dir).map_or(true, |m| {
         ![0, me].contains(&m.uid()) || (m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
     })
@@ -1379,7 +1379,9 @@ pub(super) fn names_in(dir: &OwnedFd) -> rustix::io::Result<Vec<std::ffi::CStrin
 // display escaping, and the lib build without cfg(test) still checks production code.
 #[allow(clippy::disallowed_methods)]
 mod tests {
-    use super::super::tests::{fetched_by, glibc_id, AFTER_COPY, AFTER_READ, NO_GLIBC_ID};
+    use super::super::tests::{
+        fetched_by, glibc_id, unshared_tempdir, AFTER_COPY, AFTER_READ, NO_GLIBC_ID,
+    };
     use super::super::{pack, PackOptions, Sink};
     use super::*;
     use crate::test_support::required;
@@ -1447,7 +1449,7 @@ mod tests {
     #[test]
     fn only_a_directory_of_this_user_alone_is_a_spare_place() {
         use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = unshared_tempdir();
         let out = std::fs::canonicalize(tmp.path()).unwrap().join("out");
         let output = Output::open(&out).unwrap();
         let chmod = |at: &Path, mode| {
@@ -1762,7 +1764,7 @@ mod tests {
     // decision-150: who can change the output directory decides if staging in it is deprecated.
     #[test]
     fn an_output_directory_that_others_can_change_is_shared() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = unshared_tempdir();
         let shared = |out: &Path| Output::open(out).unwrap().is_shared();
         let chmod = |at: &Path, mode| {
             std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -1826,7 +1828,7 @@ mod tests {
     // TASK-789: with umask 002 a new directory has mode 0775, also in a home directory of mode 0700.
     #[test]
     fn a_group_that_a_closed_parent_keeps_out_gives_no_deprecation() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = unshared_tempdir();
         let chmod = |at: &Path, mode| {
             std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
         };
@@ -1912,7 +1914,7 @@ mod tests {
     // directory and link of the copy is as if someone had replaced it at once.
     #[test]
     fn a_new_directory_or_link_with_another_owner_is_a_clash() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = unshared_tempdir();
         for (mode, dir, link, want) in [
             (0o777, true, false, true),
             (0o777, false, true, true),
@@ -1983,7 +1985,7 @@ mod tests {
 
     // A fresh `BASE` with an empty `out` and an empty `victim`.
     fn base() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = unshared_tempdir();
         let (out, victim) = (tmp.path().join("out"), tmp.path().join("victim"));
         std::fs::create_dir(&out).unwrap();
         std::fs::create_dir(&victim).unwrap();

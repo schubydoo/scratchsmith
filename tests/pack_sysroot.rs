@@ -3298,6 +3298,76 @@ fn a_sysroot_pack_warns_past_a_library_of_another_architecture() {
     }
 }
 
+// TASK-1173. The same for an `--include` library that the program opens by its name: past the one for
+// another machine, the cache leads to the copy of the other program, which gives 7.
+#[test]
+fn a_sysroot_pack_warns_of_an_included_library_past_one_of_another_architecture() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    let r = root.display().to_string();
+    let link = |search: &str| format!("-Wl,--enable-new-dtags,-rpath,{search}");
+    let other = root.join("opt/a/prog");
+    let other_lib = root.join("opt/a/libf.so");
+    link_with(&other, &other_lib, "libf.so", &link(&format!("{r}/opt/a")));
+
+    let (main, nine) = (base.join("main.c"), base.join("nine.c"));
+    let code = "#include <dlfcn.h>\nint main(void){void *l=dlopen(\"libf.so\",RTLD_NOW);\
+                return l?((int(*)(void))dlsym(l,\"f\"))():1;}";
+    std::fs::write(&main, code).unwrap();
+    std::fs::write(&nine, "int f(void){return 9;}").unwrap();
+    let (prog, own) = (root.join("opt/p/prog"), root.join("opt/b/libf.so"));
+    for dir in ["opt/p", "opt/b"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let so = ["-shared", "-fPIC", "-Wl,-soname,libf.so", "-o"].map(Path::new);
+    cc(&[&so[..], &[&own, &nine]].concat());
+    let foreign = base.join("foreign.so");
+    for_another_machine(&own, &foreign);
+    for (search, code) in [
+        (format!("/opt/x:{r}/opt/b"), 7),
+        (format!("/opt/x:{r}/opt/b:/opt/b"), 9),
+    ] {
+        let search = link(&search);
+        cc(&[
+            Path::new("-o"),
+            &prog,
+            &main,
+            Path::new(&search),
+            Path::new("-ldl"),
+        ]);
+        let out = base.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--sysroot", &r, "-o"])
+            .args([&out, &prog])
+            .args(["--include", "libf.so", "--add-file"])
+            .arg(format!("{}:/opt/x/libf.so", foreign.display()))
+            .arg("--add-binary")
+            .arg(format!("{}:/opt/a/prog", other.display()))
+            .output()
+            .unwrap();
+        let said = text(&packed);
+        assert_eq!(packed.status.code(), Some(0), "{said}");
+        let warning = "in the image, /opt/p/prog loads /opt/a/libf.so for `libf.so`, not \
+                       /opt/b/libf.so, which `pack` found for it";
+        assert_eq!(said.contains(warning), code == 7, "{search}: {said}");
+        std::fs::create_dir_all(out.join("proc")).unwrap();
+        let ran = in_rootfs(&out, Path::new("/opt/p/prog")).output().unwrap();
+        assert_eq!(ran.status.code(), Some(code), "{search}: {}", text(&ran));
+    }
+}
+
 // The lines of standard error that name 3.0 of a pack of `args` against `root`, into `out`.
 fn named_3_0(root: &str, out: &Path, args: &[&str]) -> Vec<String> {
     let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
