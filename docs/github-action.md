@@ -202,13 +202,13 @@ entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short 
 
 ## Pack a musl or an arm64 program
 
-A dynamic musl binary (x86_64 or arm64) packs the same way as a glibc one, on a runner of its own
-architecture. `pack` reads its libraries from the runner too, so the runner needs musl's loader at
+A dynamic musl binary (x86_64 or arm64) packs the same way as a glibc one. Without
+`sysroot`, `pack` reads its libraries from the runner too, so the runner needs musl's loader at
 `/lib/ld-musl-x86_64.so.1`, or `/lib/ld-musl-aarch64.so.1` on arm64. On an Ubuntu runner, install
 the `musl` package in an earlier step. See [Pack a musl binary](platforms.md#pack-a-musl-binary).
 musl needs scratchsmith v2.3.0 or later, and v2.11.0 or later on arm64.
 
-To pack an arm64 glibc binary on an amd64 runner (or the other way round), set `sysroot` to a
+To pack an arm64 binary on an amd64 runner (or the other way round), set `sysroot` to a
 root of the binary's architecture, such as the one the `gcc-aarch64-linux-gnu` package
 installs:
 
@@ -223,7 +223,8 @@ installs:
 With `smoke`, the runner also needs an emulator for that architecture, which
 `docker/setup-qemu-action` registers. See
 [Pack for another architecture](platforms.md#pack-for-another-architecture).
-`sysroot` needs scratchsmith v2.4.0 or later.
+`sysroot` needs scratchsmith v2.4.0 or later, and for a musl binary v2.12.0 or later. The root is then
+a musl one, such as [an unpacked Alpine image](platforms.md#a-root-from-a-distro-image).
 
 ## Run pack go in a workflow
 
@@ -340,7 +341,7 @@ the `packages` input to `none`.
 | `locale` | | Compiled glibc locales to stage, one name per line, such as `en_US.UTF-8`. Also set `LANG` through `env`. glibc only. See [Configure the image](configure-image.md#stage-a-locale). |
 | `symlinks` | `copy-all` | What a symlink you name becomes in the image: `copy-all`, `preserve`, `copy-unsafe`, or `skip-unsafe`. See [Configure the image](configure-image.md#keep-a-symlink-as-a-symlink). |
 | `include` | | Extra libraries to force-stage, one soname or path per line. See [Configure the image](configure-image.md#add-a-library-loaded-with-dlopen). A relative path with a directory in it needs scratchsmith v2.6.5 or later, and one that starts with `$ORIGIN/` needs v2.7.0 or later. |
-| `sysroot` | | Read the libraries, the loader and the NSS modules under this directory instead of the runner's `/`. The path can hold spaces. See [Platforms](platforms.md#pack-against-a-sysroot). Needs scratchsmith v2.4.0 or later. |
+| `sysroot` | | Read the libraries, the loader and the NSS modules under this directory instead of the runner's `/`. The path can hold spaces. See [Platforms](platforms.md#pack-against-a-sysroot). Needs scratchsmith v2.4.0 or later, and v2.12.0 or later for a dynamic musl program. |
 | `nss` | `files,dns` | NSS modules to stage for glibc lookups, comma-separated: `files`, `dns`, or `none`. glibc only. See [Configure the image](configure-image.md#trim-the-nss-modules). |
 | `packages` | `report,sbom` | Where to record the distribution packages that own the bundled files, comma-separated: `report`, `sbom`, `image`, or `none`. See [Check the image](check-image.md#name-the-packages-behind-the-bundled-files). With a 1.x `version`, the default is `report`. |
 | `packages-confine` | `off` | With `sysroot`, let the tools that read the root's package database write only in a private directory: `off`, `auto`, or `on`. If the runner cannot do that, `on` fails the pack, and `auto` warns and goes on without the limit. Both fail the pack without a `sysroot` other than `/`. See [Platforms](platforms.md#limit-where-the-package-tools-can-write). Needs scratchsmith v2.8.0 or later. |
