@@ -860,7 +860,9 @@ thread_local!(static LINKS: RefCell<Option<Remembered>> = const { RefCell::new(N
 
 /// While it lives, each walk of links in the root on this thread uses what the ones before it met. It lives
 /// no longer than one search for libraries. The root can change meanwhile, so `Links::is_same` reads each
-/// link again that a walk meets, and `is_real` checks the end of each walk in the root.
+/// link again that a walk meets. But a walk that goes on at the remembered end of a link meets none of the
+/// links behind it, so it does not see a change of those while the old end is there. `try_walk_links`, and
+/// so `canonical_in`, still checks with `is_real` that the end is in the root.
 // The marker is as in `HeldRoot`.
 pub(super) struct RememberedLinks(Option<Remembered>, std::marker::PhantomData<*const ()>);
 
@@ -1111,6 +1113,8 @@ impl Walk<'_> {
         self.at = at;
         let why = match self.links.0[at].kind {
             Kind::File if slash_follows(&self.todo) => Some(Errno::NOTDIR),
+            // The `realpath` of glibc passes such a folder, and `canonical_outside` gives what that gives.
+            Kind::Dir(_) if is_host(root) && cfg!(not(target_env = "musl")) => None,
             Kind::Dir(_) if self.way.refused.is_none() && up_follows(&self.todo) => {
                 self.links.refuses(at, &root.join(&self.done))
             }

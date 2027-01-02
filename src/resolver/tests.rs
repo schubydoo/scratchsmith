@@ -2958,19 +2958,9 @@ fn the_links_that_entries_share_are_walked_once() {
     });
 }
 
-// What `plain_walk` met.
-#[derive(Default)]
-struct Plain {
-    // Whether it went on in the root, and the end there.
-    in_root: bool,
-    real: Option<PathBuf>,
-    // Whether a `..` followed a file, or a folder that this user has no right to search.
-    through_file: bool,
-    refused: bool,
-}
-
-// The walk of `path` in `root`. A path outside the root is the host's up to the first link in the root.
-fn plain_walk(root: &Path, path: &Path) -> Plain {
+// Where `path` ends in `root`, and whether a `..` follows a file on its way. A path outside the root is the
+// host's up to the first link in the root.
+fn plain_walk(root: &Path, path: &Path) -> (Option<PathBuf>, bool) {
     let parts = |path: &Path| -> Vec<std::ffi::OsString> {
         let parts = path.as_os_str().as_bytes().split(|&b| b == b'/').rev();
         parts
@@ -2978,36 +2968,31 @@ fn plain_walk(root: &Path, path: &Path) -> Plain {
             .collect()
     };
     let inside = path.strip_prefix(root);
-    let mut met = Plain {
-        in_root: inside.is_ok(),
-        ..Plain::default()
-    };
-    let mut base = if met.in_root { root } else { Path::new("/") };
+    let mut in_root = inside.is_ok();
+    let mut base = if in_root { root } else { Path::new("/") };
     let mut todo = parts(inside.unwrap_or(path));
     let (mut done, mut links) = (PathBuf::new(), 0);
-    let mut is_file = false;
+    let (mut is_file, mut through_file) = (false, false);
     while let Some(part) = todo.pop() {
         if part == ".." {
-            met.through_file |= is_file;
-            let dir = base.join(&done).join(".").symlink_metadata();
-            met.refused |= dir.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+            through_file |= is_file;
             is_file = false;
             done.pop();
         } else if !part.is_empty() && part != "." {
             done.push(part);
             let at = base.join(&done);
             let Ok(meta) = at.symlink_metadata() else {
-                return met;
+                return (None, through_file);
             };
             is_file = meta.is_file();
             if meta.is_symlink() {
-                if !met.in_root && at.starts_with(root) {
-                    (base, met.in_root, links) = (root, true, 0);
+                if !in_root && at.starts_with(root) {
+                    (base, in_root, links) = (root, true, 0);
                     done = at.strip_prefix(root).unwrap().to_path_buf();
                 }
                 links += 1;
                 if links > 40 {
-                    return met;
+                    return (None, through_file);
                 }
                 let to = std::fs::read_link(&at).unwrap();
                 done.pop();
@@ -3018,8 +3003,7 @@ fn plain_walk(root: &Path, path: &Path) -> Plain {
             }
         }
     }
-    met.real = Some(base.join(done));
-    met
+    (Some(base.join(done)), through_file)
 }
 
 // `root` and `out` in `base`, with links of both that can lead to the other one and through files, loops, a
@@ -3031,7 +3015,7 @@ fn linked_folders(base: &Path, path: &dyn Fn(&str) -> String, pick: usize) -> Ve
     }
     let mut closed = Vec::new();
     for dir in [&root, &root.join("a"), &out] {
-        // Without root's rights, no walk goes through the first one, and nothing lists the second one.
+        // Without root's rights, nothing in the first one can be reached, and nothing lists the second one.
         for (mode, name) in [(0o000, "closed"), (0o111, "passes")] {
             let dir = dir.join(name);
             std::fs::create_dir(&dir).unwrap();
@@ -3069,12 +3053,22 @@ fn linked_folders(base: &Path, path: &dyn Fn(&str) -> String, pick: usize) -> Ve
         };
         link(&to, root.join("b").join(i.to_string()));
     }
+    // 39 links, with a `..` after a file before the others, and three links to that.
+    for (name, to) in [
+        ("s", "../f/../b/37"),
+        ("t0", "s"),
+        ("t1", "t0"),
+        ("t2", "t1"),
+    ] {
+        link(to, root.join("b").join(name));
+    }
     closed
 }
 
 // What the walks before it met changes no walk and no open.
 #[test]
 fn remembered_links_change_no_walk() {
+    use rustix::io::Errno;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     const NAMES: [&str; 17] = [
         "a", "b", "c", "f", "l0", "l1", "l2", "l3", "l4", "closed", "passes", "root", "out", "..",
@@ -3107,12 +3101,20 @@ fn remembered_links_change_no_walk() {
             paths.extend((0..20).map(|_| base.join("out/../root").join(path(""))));
             paths.extend((0..60).map(|_| base.join(path("out/"))));
             // A walk that starts in the chain meets its end before the limit.
-            paths.extend([44, 43, 39, 40, 20, 41].map(|i| root.join(format!("b/{i}/c/f"))));
+            let chain = ["44", "43", "39", "40", "20", "41", "s", "t0", "t2"];
+            paths.extend(chain.map(|name| root.join(format!("b/{name}/c/f"))));
             let outside = |i| base.join(format!("out/a/../../root/b/{i}/c/f"));
             paths.extend([38, 44, 39, 40, 41].map(outside));
             set_modes(&|mode| mode);
             let walk = |path: &PathBuf| {
-                let opened = open_in(&root, path, true).and_then(|file| file.metadata());
+                // If files are renamed meanwhile, the kernel can count the links of one open twice. So its
+                // ELOOP can be wrong, also for 40 links or fewer.
+                let is_loop =
+                    |e: &std::io::Error| e.raw_os_error() == Some(Errno::LOOP.raw_os_error());
+                let mut opens = (0..10).map(|_| open_in(&root, path, true));
+                let opened = opens.find(|opened| !opened.as_ref().is_err_and(is_loop));
+                let opened = opened.unwrap_or_else(|| Err(Errno::LOOP.into()));
+                let opened = opened.and_then(|file| file.metadata());
                 let opened = opened.map(|meta| (meta.dev(), meta.ino()));
                 (
                     canonical_in(&root, path),
@@ -3121,30 +3123,18 @@ fn remembered_links_change_no_walk() {
                     opened.map_err(|e| e.raw_os_error()),
                 )
             };
-            let mut fresh: Vec<_> = paths.iter().map(walk).collect();
-            // The `realpath` of glibc passes a folder that the kernel and musl refuse. So for such a path, only
-            // what does not depend on it is compared.
-            let mut skips = Vec::new();
-            for (path, fresh) in paths.iter().zip(&mut fresh) {
-                let met = plain_walk(&root, path);
-                assert_eq!(fresh.1, met.through_file, "{how} {}", path.display());
-                let inside = path.starts_with(&root);
-                let refused = !inside && plain_walk(Path::new("/"), path).refused;
-                if inside {
-                    assert_eq!(fresh.0, met.real, "{how} {}", path.display());
-                } else if refused && !met.in_root {
-                    (fresh.0, fresh.2) = (Some(path.clone()), false);
+            let fresh: Vec<_> = paths.iter().map(walk).collect();
+            for (path, fresh) in paths.iter().zip(&fresh) {
+                let (real, through_file) = plain_walk(&root, path);
+                assert_eq!(fresh.1, through_file, "{how} {}", path.display());
+                if path.starts_with(&root) {
+                    assert_eq!(fresh.0, real, "{how} {}", path.display());
                 }
-                skips.push(refused && met.in_root);
             }
             let _links = remember_links(&root);
             for _ in 0..2 {
-                for ((path, fresh), &skips) in paths.iter().zip(&fresh).zip(&skips) {
-                    let mut met = walk(path);
-                    if skips {
-                        (met.0, met.2) = (fresh.0.clone(), fresh.2);
-                    }
-                    assert_eq!(met, *fresh, "{how} {}", path.display());
+                for (path, fresh) in paths.iter().zip(&fresh) {
+                    assert_eq!(walk(path), *fresh, "{how} {}", path.display());
                 }
             }
             // So that `tmp` can go.
