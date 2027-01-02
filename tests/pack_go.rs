@@ -760,9 +760,14 @@ fn the_provenance_record_names_the_module_and_nothing_of_the_host() {
             },
         })
     );
-    for secret in ["s3cret", "localhost", "127.0.0.1", dir.to_str().unwrap()] {
-        assert!(!record.contains(secret), "{secret}: {record}");
+    for unwanted in ["s3cret", "localhost", "127.0.0.1", dir.to_str().unwrap()] {
+        assert!(!record.contains(unwanted), "{unwanted}: {record}");
     }
+
+    let (out, _) = pack("cyclonedx", &["--sign", "--provenance"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let said = "its SBOM attestation failed, so it has no provenance record either. cosign";
+    assert!(stderr(&out).contains(said), "{}", stderr(&out));
 
     let (out, _) = pack("slsaprovenance1", &["--sign", "--provenance"]);
     // Go keeps its module cache read-only; clear it so the temporary directory can go.

@@ -2474,8 +2474,13 @@ fn sign_pushed(
         supplychain::cosign_attest(&digest_ref, &sbom, req.format.cosign_predicate_type())
             .with_context(|| {
                 let temp = output::shown_temp_dir();
+                let also = if provenance.is_some() {
+                    ", so it has no provenance record either"
+                } else {
+                    ""
+                };
                 format!(
-                    "{reference} was pushed and signed, but its SBOM attestation failed. cosign \
+                    "{reference} was pushed and signed, but its SBOM attestation failed{also}. cosign \
                      reads the SBOM from a private folder in $TMPDIR ({temp}), so a cosign in a \
                      container must see that folder"
                 )
