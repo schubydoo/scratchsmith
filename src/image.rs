@@ -238,11 +238,12 @@ pub fn write_oci_archive(
         .filter(|m| m.is_file())
         .map(|m| OldAccess::of(out, m));
     let open_mode = if replaced.is_some() { 0o600 } else { 0o666 };
-    let tmp = tempfile::Builder::new()
+    let mut names = tempfile::Builder::new();
+    let names = names
         .prefix(".scratchsmith-oci-")
         .suffix(".tmp")
-        .permissions(std::fs::Permissions::from_mode(open_mode))
-        .tempfile_in(dir)
+        .permissions(std::fs::Permissions::from_mode(open_mode));
+    let tmp = crate::stager::make_sibling(out, names, |names, dir| names.tempfile_in(dir))
         .with_context(|| format!("creating a temporary file in {}", printable(dir)))?;
     #[cfg(test)]
     tests::OPENED_MODE.set(Some(
@@ -262,7 +263,8 @@ pub fn write_oci_archive(
     }
     write(&mut tmp.as_file())?;
     // On any error above or here, dropping `tmp` removes the sibling. A signal does not: an
-    // interrupted pack can leave one `.scratchsmith-oci-*.tmp` beside the archive.
+    // interrupted pack can leave one `.scratchsmith-oci-*.tmp` beside the archive, or a short random
+    // name at the longest path.
     tmp.persist(out)
         .with_context(|| format!("moving the OCI archive into place at {}", printable(out)))?;
     if let Some((old, new)) = narrowed {
@@ -1322,6 +1324,55 @@ mod tests {
     fn mode_of(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    // The name of the sibling is longer than each of these.
+    #[test]
+    fn an_oci_archive_at_the_longest_path_is_written() {
+        let (_tmp, staged, mut dir) = archive_dir();
+        while dir.as_os_str().len() < 3800 {
+            dir.push("d".repeat(200));
+        }
+        for name in ["a", "abc", "image-1.tar"] {
+            let rest = 4095 - dir.as_os_str().len() - name.len() - 2;
+            let at = dir
+                .join("e".repeat(rest / 2))
+                .join("e".repeat(rest - rest / 2 - 1));
+            std::fs::create_dir_all(&at).unwrap();
+            let out = at.join(name);
+            assert_eq!(out.as_os_str().len(), 4095);
+            // A new one, and one in place of it.
+            for _ in 0..2 {
+                write_archive(&staged, &out).unwrap();
+                assert_eq!(names(&at), [name]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_oci_archive_at_a_relative_path_is_written_up_to_the_longest_one() {
+        const CHILD: &str = "SCRATCHSMITH_TEST_RELATIVE_ARCHIVE";
+        if std::env::var_os(CHILD).is_none() {
+            let test =
+                "image::tests::an_oci_archive_at_a_relative_path_is_written_up_to_the_longest_one";
+            crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+            return;
+        }
+        let (_tmp, staged, mut dir) = archive_dir();
+        while dir.as_os_str().len() < 3840 {
+            dir.push("d".repeat(200));
+        }
+        for len in 4093..=4095 {
+            let at = dir.join("e".repeat(len - dir.as_os_str().len() - "//o.tar".len()));
+            std::fs::create_dir_all(&at).unwrap();
+            assert_eq!(at.join("o.tar").as_os_str().len(), len);
+            std::env::set_current_dir(&at).unwrap();
+            for out in ["o.tar", "./o.tar"] {
+                write_archive(&staged, Path::new(out)).unwrap();
+                assert_eq!(names(&at), ["o.tar"]);
+            }
+        }
+        std::env::set_current_dir("/").unwrap();
     }
 
     #[test]
