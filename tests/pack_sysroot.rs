@@ -3261,7 +3261,7 @@ fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
     }
 }
 
-// A root with a musl program at `/app/prog`, for the five tests below.
+// A root with a musl program at `/app/prog`, for the `a_musl_` and `a_link_` tests below.
 struct MuslRoot {
     _tmp: tempfile::TempDir,
     base: PathBuf,
@@ -3567,8 +3567,12 @@ fn a_musl_image_finds_the_libraries_of_the_program_and_of_tini() {
             std::fs::hard_link(root.at(of), root.at(copy)).unwrap();
         }
         let (out, warnings) = root.pack(&["--init".into()]);
-        assert_eq!(warnings, serde_json::json!([]), "{of}");
-        assert!(out.join("lib/libg.so").is_symlink(), "{of}");
+        // The program finds the library of tini, as with 2.11.0.
+        assert!(
+            warnings.to_string().contains(ANOTHER_OF_THAT_NAME),
+            "{of} {warnings}"
+        );
+        assert!(!out.join("lib/libg.so").exists(), "{of}");
         for (program, code) in [("/app/prog", 7), ("/tini", 9)] {
             let ran = in_rootfs(&out, Path::new(program)).output().unwrap();
             assert_eq!(ran.status.code(), Some(code), "{of} {program}");
@@ -3576,10 +3580,12 @@ fn a_musl_image_finds_the_libraries_of_the_program_and_of_tini() {
     }
 }
 
-// TASK-1225. With the path file of the user, the program would open a link that only tini needs in place of
-// its own library of that name. As with 2.11.0, the image has no such link, and both start.
+const ANOTHER_OF_THAT_NAME: &str = "it has another file of that name, at ";
+
+// TASK-1225. The program could open a link that only another program needs in place of its own library of
+// that name. As with 2.11.0, the image has no such link, and both start.
 #[test]
-fn a_link_for_a_musl_tini_hides_no_library_of_the_program() {
+fn a_link_for_a_musl_libc_copy_hides_no_library_of_another_program() {
     let Some(root) = MuslRoot::new() else {
         return;
     };
@@ -3595,16 +3601,56 @@ fn a_link_for_a_musl_tini_hides_no_library_of_the_program() {
     let lib = root.library("/usr/lib/libf.so", "libf.so", "f", 7);
     root.program("int f(void);int main(void){return f();}", &[&lib]);
     let theirs = format!("{}:{list}", root.source("list", "/opt/b:/usr/lib"));
-    let theirs = ["--add-file".to_string(), theirs];
-    for (args, has_link) in [(&theirs[..], false), (&[], true)] {
-        let (out, warnings) = root.pack(&[&["--init".into()], args].concat());
-        assert_eq!(warnings, serde_json::json!([]), "{args:?}");
-        let link = out.join("opt/b/libf.so");
-        assert_eq!(link.is_symlink(), has_link, "{args:?}");
+    let added = format!("{}:/tini", root.at("usr/bin/tini").display());
+    let (init, binary) = (vec!["--init"], vec!["--add-binary", &added]);
+    let (file, env) = (["--add-file", &theirs], ["--env", "LD_LIBRARY_PATH=/opt/b"]);
+    for args in [
+        [&init[..], &file].concat(),
+        [&binary[..], &file].concat(),
+        [&init[..], &env].concat(),
+        [&binary[..], &env].concat(),
+    ] {
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
+        let (out, warnings) = root.pack(&args);
+        assert!(
+            warnings.to_string().contains(ANOTHER_OF_THAT_NAME),
+            "{args:?} {warnings}"
+        );
+        assert!(!out.join("opt/b").exists(), "{args:?}");
         for (program, code) in [("/app/prog", 7), ("/tini", 9)] {
-            let ran = in_rootfs(&out, Path::new(program)).output().unwrap();
+            let mut run = in_rootfs(&out, Path::new(program));
+            if args.contains(&env[1].to_string()) {
+                run.env("LD_LIBRARY_PATH", "/opt/b");
+            }
+            let ran = run.output().unwrap();
             assert_eq!(ran.status.code(), Some(code), "{args:?} {program}");
         }
+    }
+}
+
+// TASK-1225. The second name of the program's library is a library of tini too, so it comes as that file.
+#[test]
+fn a_musl_tini_brings_the_second_name_of_a_library_of_the_program() {
+    let Some(root) = MuslRoot::new() else {
+        return;
+    };
+    std::fs::create_dir_all(root.at("usr/local/lib")).unwrap();
+    std::fs::create_dir(root.at("usr/bin")).unwrap();
+    let second = root.library("/lib/libg.so", "libg.so", "g", 0);
+    let own = root.library("/usr/lib/liby.so", "liby.so", "y", 9);
+    root.program("int y(void);int main(void){return y();}", &[&second, &own]);
+    std::fs::rename(root.at("app/prog"), root.at("usr/bin/tini")).unwrap();
+    let lib = root.library("/usr/local/lib/libf.so", "libf.so", "f", 7);
+    root.program("int f(void);int main(void){return f();}", &[&lib, &second]);
+    // With the DT_SONAME `libf.so`, `pack` adds nothing for tini, because the image has another file of that name.
+    root.library("/usr/local/lib/libf.so", "libg.so", "f", 7);
+    std::fs::remove_file(&second).unwrap();
+    std::fs::hard_link(&lib, &second).unwrap();
+    let (out, warnings) = root.pack(&["--init".into()]);
+    assert_eq!(warnings, serde_json::json!([]));
+    for (program, code) in [("/app/prog", 7), ("/tini", 9)] {
+        let ran = in_rootfs(&out, Path::new(program)).output().unwrap();
+        assert_eq!(ran.status.code(), Some(code), "{program}");
     }
 }
 

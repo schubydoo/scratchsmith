@@ -27,7 +27,7 @@ pub(super) struct Packed {
     pub(super) info: ElfInfo,
     /// The strip program of `--strip`.
     pub(super) strip: Option<String>,
-    /// What `finish_staging` staged of it.
+    /// What `add_init_libs` stages of it, after the files of tini.
     pub(super) musl: stager::MuslLate,
 }
 
@@ -35,7 +35,8 @@ pub(super) struct Packed {
 /// one, also a static one, that `resolver::init_misfit` or `resolver::init_loader_fault` finds.
 /// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets the one
 /// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell, or else those on the loader
-/// configuration that came with tini. Returns the sizes of the new files.
+/// configuration that came with tini. `packed.musl` is staged too, with any tini and without one. Returns the
+/// sizes of the new files.
 pub(super) fn add_init_libs(
     dest: &Path,
     opts: &PackOptions,
@@ -47,7 +48,9 @@ pub(super) fn add_init_libs(
     if extras.tini_image_path.is_some() {
         warn_of_misfit(dest, opts, packed)?;
     }
+    let stage_late = || packed.musl.stage(dest, &mut stager::Made::default());
     let Some(warning) = &extras.dynamic_tini else {
+        warnings.extend(stage_late());
         return Ok(Vec::new());
     };
     let mut tried = Tried::default();
@@ -75,6 +78,7 @@ pub(super) fn add_init_libs(
                 "did not add them:"
             };
             warnings.push(format!("{warning}. `pack` {did} {why}"));
+            warnings.extend(stage_late());
             Ok(Vec::new())
         }
     }
@@ -115,7 +119,7 @@ fn add(
     tried: &mut Tried,
 ) -> Result<(Resolution, Vec<String>, Vec<SizeEntry>)> {
     let (tini, walk) = resolve_tini(dest, opts, packed)?;
-    let (absent, other) = absent_from(dest, &walk, bundled, &packed.musl)?;
+    let (absent, other) = absent_from(dest, &walk, bundled)?;
     tried.has_all = absent.interpreter.is_none() && absent.libs.is_empty();
     if let Some((name, at)) = other {
         let (name, at) = (printable(Path::new(&name)), printable(&at));
@@ -137,7 +141,7 @@ fn add(
         stager::stage_absent(work.path(), dest, interp, &config, &mut tried.made)?;
     }
     // Of the whole walk, because the image can have the loader that a link leads to.
-    let mut late = packed.musl.with_tini(&walk, dest);
+    let late = packed.musl.with_tini(&walk);
     tried.warnings.extend(late.stage(dest, &mut tried.made));
     check_starts(dest, opts, &tini, &walk, lost)?;
     crate::verbose::line(|| {
@@ -197,12 +201,12 @@ fn resolve_tini(
 }
 
 // The part of `walk` that the image lacks. Then the name and the path of something else in the image with
-// the name of a library: that stays, and tini or a program could load it in place of the right one.
+// the name of a library: that stays, and tini or a program could load it in place of the right one. A link of
+// `pack` for a musl loader does not count: `MuslLate` adds it after this.
 fn absent_from(
     dest: &Path,
     walk: &Resolution,
     bundled: &[(PathBuf, PathBuf)],
-    late: &stager::MuslLate,
 ) -> Result<(Resolution, Option<(OsString, PathBuf)>)> {
     let mut absent = walk.clone();
     // Whether the image opens a copy of `real` at `at`.
@@ -236,7 +240,7 @@ fn absent_from(
         let asked = edges.filter_map(|edge| Path::new(&edge.soname).file_name());
         let find_other = |name: &OsStr| {
             let mut found = entries.get(name).into_iter().flatten();
-            let at = found.find(|at| !late.has_made(at) && !is_copy(at, &lib.path))?;
+            let at = found.find(|at| !is_copy(at, &lib.path))?;
             Some((name.to_os_string(), at.clone()))
         };
         other = other.or_else(|| {

@@ -3108,11 +3108,15 @@ fn lines(dirs: &[PathBuf]) -> Vec<u8> {
 /// `MuslSearch::image_lists`. A file of the user stays. A path file that `pack` wrote, also an early one that
 /// `image_lists` flags, is replaced if tini adds directories: the loader reads that one file for the program
 /// and for tini. A failure is only a warning, so that no pack fails that did not with 2.11.0.
+///
+/// A link whose name another file of the image has is left out. The loader could open the link in place of
+/// that file, by a path file of the user, `LD_LIBRARY_PATH` or the search path of another program. So this
+/// comes after all other files, also those of tini.
 #[derive(Default)]
 pub(crate) struct MuslLate {
     links: Vec<(PathBuf, PathBuf)>,
     search: Option<MuslSearch>,
-    // The path files and links in the image that are not the user's: `configure_loader` and `stage` made them.
+    // The path files in the image that are not the user's, because `configure_loader` wrote them.
     own: HashSet<PathBuf>,
 }
 
@@ -3141,45 +3145,23 @@ impl MuslLate {
         }
     }
 
-    /// The links of `tini`, and one value for each path file from its search and this one. The loader reads
-    /// that file for the program and for tini. With a path file of the user in the image `dest`, a program can
-    /// open such a link in place of its own library of that name, so that link is left out.
-    pub(crate) fn with_tini(&self, tini: &Resolution, dest: &Path) -> Self {
+    /// The links of both, and one value for each path file from both searches. The loader reads that file for
+    /// the program and for tini.
+    pub(crate) fn with_tini(&self, tini: &Resolution) -> Self {
         let mut both = Resolution {
             musl: self.search.clone().or_else(|| tini.musl.clone()),
             ..Resolution::default()
         };
         both.merge(tini.clone());
-        let mut links = Self::of(tini).links;
-        let is_users = |(file, _): (&Path, _)| is_staged(dest, file) && !self.own.contains(file);
-        let search = both.musl.iter();
-        if search.flat_map(MuslSearch::path_files).any(is_users) {
-            links.retain(|(at, to)| {
-                let to = opened_file(dest, to);
-                let mut named = crate::walk(dest)
-                    .into_iter()
-                    .flatten()
-                    .filter(|entry| Some(entry.file_name()) == at.file_name());
-                !named.any(|entry| {
-                    let image = Path::new("/").join(entry.path().strip_prefix(dest).unwrap_or(at));
-                    !self.has_made(&image) && opened_file(dest, &image) != to
-                })
-            });
-        }
         Self {
-            links,
+            links: [self.links.clone(), Self::of(tini).links].concat(),
             search: both.musl,
             own: self.own.clone(),
         }
     }
 
-    /// Whether `stage` made the link at `image`. 2.11.0 did not, so it must not keep a library of tini out.
-    pub(crate) fn has_made(&self, image: &Path) -> bool {
-        self.own.contains(image)
-    }
-
     /// `made` gets what this makes. Returns the warnings.
-    pub(crate) fn stage(&mut self, dest: &Path, made: &mut Made) -> Vec<String> {
+    pub(crate) fn stage(&self, dest: &Path, made: &mut Made) -> Vec<String> {
         let lacks = |at: &Path, is_own: bool, error: &anyhow::Error| {
             let (at, error) = (printable(at), format!("{error:#}"));
             let what = if is_own {
@@ -3197,10 +3179,12 @@ impl MuslLate {
             if is_staged(dest, at) || !is_staged(dest, to) {
                 continue;
             }
-            let linked = make_way(dest, at, made).and_then(|link| {
+            let linked = other_of_that_name(dest, at, to).and_then(|other| {
+                if let Some(other) = other {
+                    bail!("it has another file of that name, at {}", printable(&other));
+                }
+                let link = make_way(dest, at, made)?;
                 if link_found_path(dest, at, to)? {
-                    self.own
-                        .insert(Path::new("/").join(link.strip_prefix(dest)?));
                     made.note(link);
                 }
                 Ok(())
@@ -3224,13 +3208,28 @@ impl MuslLate {
                 }
                 let warnings = write_musl_path_file(dest, file, dirs)?;
                 made.note_replaced(at, before);
-                self.own.insert(file.into());
                 Ok(warnings)
             });
             warnings.extend(written.unwrap_or_else(|error| vec![lacks(file, is_own, &error)]));
         }
         warnings
     }
+}
+
+// A path in the image with the file name of `at` that opens another file than `to` does.
+fn other_of_that_name(dest: &Path, at: &Path, to: &Path) -> Result<Option<PathBuf>> {
+    let to = opened_file(dest, to);
+    for entry in crate::walk(dest).sort_by_file_name() {
+        let entry = entry.map_err(crate::walk_error)?;
+        if Some(entry.file_name()) == at.file_name() {
+            let image = Path::new("/").join(entry.path().strip_prefix(dest)?);
+            let opened = opened_file(dest, &image);
+            if opened.is_some() && opened != to {
+                return Ok(Some(image));
+            }
+        }
+    }
+    Ok(None)
 }
 
 // Write musl's search path file with `dirs`, one per line. A library found through the
