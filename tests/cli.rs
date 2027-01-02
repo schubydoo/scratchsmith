@@ -4668,6 +4668,20 @@ echo "{\"spdxVersion\":\"x\",\"documentNamespace\":\"$folder\"}" > "${3#*=}""#;
         assert_eq!(out.status.code(), Some(code), "{deliver:?}: {said}");
         let says = "error: the SBOM names the private directory of this pack";
         assert_eq!(said.contains(says), code == 1, "{deliver:?}: {said}");
+        // Not the output directory, which is the user's.
+        let private = said
+            .split_once(says)
+            .map(|(_, rest)| rest.trim_start_matches(", "));
+        let private = private.map(|path| {
+            std::path::Path::new(path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+        });
+        assert!(
+            private.is_none_or(|name| name.starts_with(".tmp")),
+            "{said}"
+        );
         let asked = std::fs::read_to_string(&asked).unwrap();
         assert_eq!(asked.lines().count(), runs, "{deliver:?}");
         let sbom = std::fs::read_to_string(tmp.path().join("s.json")).unwrap();

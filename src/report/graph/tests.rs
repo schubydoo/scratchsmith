@@ -79,6 +79,40 @@ fn dep_graph_text_renders_diamond_and_missing() {
     );
 }
 
+// The temporary directory of the image's root is gone after the run. The JSON keeps it (contract).
+#[test]
+fn dep_graph_text_names_a_library_of_an_image_by_its_path_there() {
+    let mut report = DepGraphReport {
+        sysroot: "/tmp/root-1".into(),
+        sysroot_image: Some("debian@sha256:0".into()),
+        root: "/work/app".into(),
+        interpreter: None,
+        libc: None,
+        nodes: vec![
+            node(
+                "/work/app",
+                "app",
+                &["/tmp/root-1/lib/a.so", "/tmp/root-12/b.so"],
+                &[],
+            ),
+            node("/tmp/root-1/lib/a.so", "a.so", &[], &[]),
+            node("/tmp/root-12/b.so", "b.so", &[], &[]),
+        ],
+        missing: vec![],
+        warnings: vec![],
+        notes: vec![],
+        missing_shown: String::new(),
+    };
+    let text =
+        |a: &str| format!("binary: app (/work/app)\n├── a.so ({a})\n└── b.so (/tmp/root-12/b.so)");
+    assert_eq!(report.to_text(), text("/lib/a.so"));
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["nodes"][1]["id"], "/tmp/root-1/lib/a.so");
+    // The directory of `--sysroot` is the user's.
+    report.sysroot_image = None;
+    assert_eq!(report.to_text(), text("/tmp/root-1/lib/a.so"));
+}
+
 #[test]
 fn dep_graph_text_escapes_resolved_names_ids_and_the_interpreter() {
     // A resolved soname, its on-disk path and PT_INTERP are all raw strings out of the

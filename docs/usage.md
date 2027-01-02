@@ -342,7 +342,7 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
   `Docker-Content-Digest` header of its answer, `--sign` refuses to sign. Without `--sign`, a
   different digest does not fail the push. The report gets a warning that names both digests.
 - A digest of another algorithm there, such as a `sha512:` one, counts as not reported.
-- If signing fails after the push, the error says that the image was pushed but is not signed.
+- If signing fails after the push, the error says that the image was pushed and that this pack did not sign it.
 - cosign attests a private copy of the SBOM that `pack` made, so a later change to the file at the
   SBOM path does not change the attestation. The copy is in a
   [private folder](reference.md#temporary-directories) in `$TMPDIR`, which cosign must be able to read.

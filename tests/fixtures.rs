@@ -2042,9 +2042,12 @@ fn a_truncated_library_fails_both_graph_and_pack() {
         assert_eq!(out.status.code(), Some(1), "{args:?} must fail: {stderr}");
         assert!(
             stderr.contains("libfoo.so.1.2.3 starts like an ELF and cannot be parsed")
-                && stderr.contains("Replace it with an intact copy")
+                && stderr.contains(": not a valid ELF binary: ")
+                && stderr.ends_with(
+                    ". Replace it with an intact copy: reinstall the package that owns it, or rebuild it\n"
+                )
                 && !stderr.contains("warning: "),
-            "{args:?}: the error must name the file and the fix: {stderr}"
+            "{args:?}: the error must name the file, the cause and then the fix: {stderr}"
         );
         assert!(out.stdout.is_empty(), "{args:?}: no report on a failure");
     }
@@ -2190,8 +2193,8 @@ fn a_truncated_top_level_binary_gives_graph_and_pack_the_same_error() {
         assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
         assert!(
             stderr.contains("starts like an ELF and cannot be parsed")
-                && stderr.contains("Rebuild the binary")
-                && stderr.contains("not a valid ELF binary:")
+                && stderr.contains(": not a valid ELF binary: ")
+                && stderr.ends_with(". Rebuild the binary or replace it with an intact copy\n")
                 && !stderr.contains("reinstall"),
             "{args:?}: {stderr}"
         );
@@ -2900,8 +2903,8 @@ fn a_truncated_program_interpreter_gives_graph_and_pack_the_same_error() {
         assert!(
             stderr.contains("the program interpreter (PT_INTERP)")
                 && stderr.contains("ld-damaged.so.2 starts like an ELF and cannot be parsed")
-                && stderr.contains("Replace it with an intact copy")
-                && stderr.contains("not a valid ELF binary:")
+                && stderr.contains(": not a valid ELF binary: ")
+                && stderr.contains(". Replace it with an intact copy")
                 && !stderr.contains("warning: "),
             "{args:?}: the error must name the file, the fix and the cause: {stderr}"
         );

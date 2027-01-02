@@ -919,8 +919,9 @@ fn run_command(command: Command) -> Result<()> {
             }
             let outcome = crate::registry::push_index(&target, &sources)?;
             let pushed = target.clone();
-            let report = index_report(target, outcome, sign)
-                .with_context(|| format!("the index {pushed} was pushed, but it is not signed"))?;
+            let report = index_report(target, outcome, sign).with_context(|| {
+                format!("the index {pushed} was pushed, but this run did not sign it")
+            })?;
             emit(&report, format)?;
             Ok(())
         }

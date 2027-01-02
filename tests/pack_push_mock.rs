@@ -1214,7 +1214,7 @@ fn an_untagged_push_is_signed_by_its_digest() {
 }
 
 #[test]
-fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
+fn a_signing_that_fails_after_the_push_says_that_this_pack_did_not_sign() {
     // TASK-232. cosign answers `version`, then fails to sign the pushed image. With --sbom, a
     // sign that works and an attest that fails says the image is signed but not attested.
     let Some(bin) = small_fixture() else {
@@ -1238,7 +1238,7 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
         (
             "sign",
             &[][..],
-            "app:1 was pushed, but it is not signed",
+            "app:1 was pushed, but this pack did not sign it: ",
             private,
         ),
         ("attest", with_sbom, &not_attested, private),
@@ -1510,6 +1510,9 @@ fn what_cosign_prints_stays_behind_the_bar() {
                 stderr.ends_with("cosign failed (exit status: 1); its messages are above\n"),
                 "{args:?} {actions}: {stderr:?}"
             );
+            // An earlier run can have signed the same index.
+            let index = format!("the index {target} was pushed, but this run did not sign it: ");
+            assert_eq!(stderr.contains(&index), args[0] == "index", "{stderr:?}");
         }
     }
 }
