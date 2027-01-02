@@ -180,6 +180,8 @@ pub(super) struct Image<'a> {
     pub(super) dest: &'a Path,
     pub(super) workdir: Option<&'a str>,
     pub(super) env: &'a [String],
+    /// See `stager::RuntimeResult::lost_libs`.
+    pub(super) lost: &'a HashSet<PathBuf>,
 }
 
 impl Image<'_> {
@@ -791,11 +793,14 @@ impl<'a> Search<'a> {
                 prose(&dst),
             ),
         };
+        let place = prose(staged);
+        let why = if self.image.lost.contains(&to) {
+            format!("In the image, another file replaced it at {place}")
+        } else {
+            format!("The image has it at {place}, where the loader does not look for it")
+        };
         self.warn_of(
-            format!(
-                "{needs}. The image has it at {}, where the loader does not look for it, so ",
-                prose(staged)
-            ),
+            format!("{needs}. {why}, so "),
             effect,
             &format!(". Put it where the loader looks: {fix}"),
             known,
@@ -1059,7 +1064,9 @@ impl<'a> Search<'a> {
         let of = printable(&edge.from);
         // If its own place opens `file` too, the image can have the library only at a `DST`.
         let moved = there.as_ref() == Some(file);
-        let (found, why) = if by_cache && !moved {
+        let to = edge.to.as_ref()?;
+        let lost = self.image.lost.contains(to);
+        let (found, why) = if by_cache && !moved && !lost {
             let why = format!(
                 "because the programs there share one loader cache. To change that, list {} in the \
                  RPATH of {of}, or in its RUNPATH if it has one.",
@@ -1068,15 +1075,18 @@ impl<'a> Search<'a> {
             (printable(&beside), why)
         } else {
             let mut cause = "the links to libraries there are not all those of the host";
-            let found = if moved {
-                let to = edge.to.as_ref()?;
+            let found = if moved || lost {
                 let mut added = self.loads.added_at(to, dest);
                 let added = added.find(|(_, opened)| opened != file);
-                // The image does not have it if another library was copied over it. `to` can be a path of the
-                // host or one in the root.
+                // The image does not have it if another file took its path. `to` can be a path of the host or
+                // one in the root.
                 added.map_or_else(
                     || {
-                        cause = "the image has the other library at the path of that one";
+                        cause = if moved {
+                            "the image has the other library at the path of that one"
+                        } else {
+                            "another file replaced that one in the image"
+                        };
                         format!("{} on this machine", printable(to))
                     },
                     |(at, _)| printable(at),
