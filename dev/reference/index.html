@@ -2476,6 +2476,9 @@ one that is silent from the start gets a warning first, and the pull ends after 
 or image config can have up to 4 MiB.</p>
 <p><code>index</code> and <code>verify</code> read a manifest of up to 16 MiB (16777216 bytes) from a registry, and <code>index</code> an image
 config of up to 16 MiB. For a larger one, the command exits <code>1</code>, and the error names which one and the limit.
+A <a href="../platforms/#multi-arch-images">source of <code>index</code> that is an index of one image</a> can have up to 64 KiB and
+list up to 16 attestation manifests. Each of those and the manifest of the image can have up to 4 MiB. Past
+that, it is refused as any other index.
 The answer to an upload or to the push of a manifest can have any size. <code>unpack</code> has a
 <a href="../inspect/#the-limits-of-unpack">lower limit</a> of 4 MiB for these files in an archive. See
 <a href="../security-changes/#a-manifest-or-image-config-over-16-mib-from-a-registry">Security changes</a>.</p>

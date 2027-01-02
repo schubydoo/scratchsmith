@@ -2600,8 +2600,8 @@ exits <code>1</code> if only one tree has it. 3.0 still exits <code>1</code>, bu
 <summary>
 <h3 id="an-index-sign-source-named-by-a-tag-the-signature-may-vouch-for-a-swapped-image">An <code>index --sign</code> source named by a tag: the signature may vouch for a swapped image<a class="headerlink" href="#an-index-sign-source-named-by-a-tag-the-signature-may-vouch-for-a-swapped-image" title="Permanent link">&para;</a></h3>
 </summary>
-<p><code>index</code> reads each source's digest from the registry once, and the index lists that digest. For a
-tag source, that is whatever image the tag named at that moment, so <code>index --sign</code> vouches for an
+<p><code>index</code> reads each source's digest from the registry once, and the index lists that digest, or for
+<a href="../platforms/#multi-arch-images">an index of one image</a> what that index lists. For a tag source, that is whatever image the tag named at that moment, so <code>index --sign</code> vouches for an
 image that someone with push access to the tag may have swapped in after you pushed it. A source by
 digest names the image itself. The warning names the digest each tag resolved to, so you can
 compare it with the one your <code>pack --push</code> reported.</p>
