@@ -4412,9 +4412,51 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_the_musl_path_file() {
     );
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     // As with a static program, when only tini brings that file.
-    let (dest, image) = (tmp.path().join("tini"), tmp.path().join("image"));
-    let (_, of_tini) = stage_without_program(&res, 62, &dest, &image, None).unwrap();
+    let dest = tmp.path().join("tini");
+    let of_tini = MuslLate::default()
+        .with_tini(&res)
+        .stage(&dest, &mut Made::default());
     assert_eq!(of_tini, warnings);
+}
+
+// TASK-1225. The loader reads one path file for the program and for tini, so it lists the directories of
+// both. Without what tini loads, the program's own list is back.
+#[test]
+fn the_musl_path_file_lists_the_directories_of_the_program_and_of_tini() {
+    let tmp = tempfile::tempdir().unwrap();
+    let search = |used: &[&str]| {
+        let mut res = musl_res(tmp.path(), used);
+        let search = res.musl.as_mut().unwrap();
+        let source = ["/opt/b", "/usr/lib", "/opt/a", "/lib"];
+        let source = source.map(PathBuf::from).into();
+        search.source_dirs = vec![(search.path_file.clone(), source)];
+        res
+    };
+    let tini = search(&["/opt/b"]);
+    for (used, own) in [
+        ("/usr/lib", "/usr/lib\n/lib\n/usr/local/lib\n"),
+        ("/opt/a", "/usr/lib\n/opt/a\n/lib\n/usr/local/lib\n"),
+        ("/lib", ""),
+    ] {
+        let dest = tmp.path().join(used.replace('/', "-"));
+        let res = search(&[used]);
+        configure_loader(&dest, &res).unwrap();
+        let mut program = MuslLate::of(&res);
+        let none = Vec::<String>::new();
+        assert_eq!(program.stage(&dest, &mut Made::default()), none);
+        let listed =
+            || fs::read_to_string(dest.join("etc/ld-musl-x86_64.path")).unwrap_or_default();
+        assert_eq!(listed(), own, "{used}");
+        let mut made = Made::default();
+        assert_eq!(program.with_tini(&tini).stage(&dest, &mut made), none);
+        let both = match used {
+            "/opt/a" => "/opt/b\n/usr/lib\n/opt/a\n/lib\n/usr/local/lib\n",
+            _ => "/opt/b\n/usr/lib\n/lib\n/usr/local/lib\n",
+        };
+        assert_eq!(listed(), both, "{used}");
+        made.undo().unwrap();
+        assert_eq!(listed(), own, "{used}");
+    }
 }
 
 // TASK-856: an ldconfig that does not end is stopped, and the pack does not try it again.

@@ -403,7 +403,6 @@ struct Added {
     packed: Packed,
     /// What a file of `--ca-certs`, `--tz` or `--init` can replace.
     starts: stager::Starts,
-    musl: stager::MuslLate,
 }
 
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
@@ -880,9 +879,9 @@ fn added_files(
             path: start.path.clone(),
             info: start.object.info.clone(),
             strip,
+            musl: stager::MuslLate::of(resolution),
         },
         starts: stager::Starts::default(),
-        musl: stager::MuslLate::of(resolution),
     }
 }
 
@@ -1466,7 +1465,8 @@ fn finish_staging(
     };
     let (extras, said) = stage_requested_files(dest, opts, &mut added, from)?;
     warnings.extend(said);
-    warnings.extend(std::mem::take(&mut added.musl).stage(dest, &mut stager::Made::default()));
+    let late = &mut added.packed.musl;
+    warnings.extend(late.stage(dest, &mut stager::Made::default()));
     // Each refusal of the command line comes before this, and syft and grype have not run yet.
     if let Some(why) = &opts.project_error {
         bail!("{why}");

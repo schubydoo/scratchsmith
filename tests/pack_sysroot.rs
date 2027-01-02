@@ -3502,6 +3502,52 @@ fn a_musl_tini_that_needs_a_copy_of_the_libc_starts() {
     }
 }
 
+// TASK-1225. The loader reads one path file for the program and for tini.
+#[test]
+fn a_musl_image_finds_the_libraries_of_the_program_and_of_tini() {
+    let Some(root) = MuslRoot::new() else {
+        return;
+    };
+    let list = root.loader.replace("/lib/", "/etc/");
+    let list = list.replace(".so.1", ".path");
+    std::fs::create_dir_all(root.at("usr/local/lib")).unwrap();
+    std::fs::create_dir(root.at("usr/bin")).unwrap();
+    let tini = root.library("/opt/a/libt.so", "libt.so", "t", 9);
+    root.program("int t(void);int main(void){return t();}", &[&tini]);
+    std::fs::rename(root.at("app/prog"), root.at("usr/bin/tini")).unwrap();
+    // The list of the root, the folder of the program's library, and if that is a copy of the libc.
+    for (dirs, dir, is_copy) in [
+        (
+            "/usr/local/lib:/lib:/usr/lib:/opt/a",
+            "/usr/local/lib",
+            false,
+        ),
+        ("/opt/a:/usr/lib:/lib", "/usr/lib", false),
+        ("/opt/a:/lib:/opt/b", "/opt/b", false),
+        ("/usr/lib:/lib:/opt/a", "/usr/lib", true),
+    ] {
+        std::fs::write(root.at(&list), dirs).unwrap();
+        let at = format!("{dir}/libf.so");
+        let lib = root.library(&at, "libf.so", "f", 7);
+        let mut args = vec!["--init".to_string()];
+        if is_copy {
+            root.program("int main(void){return 7;}", &[&lib]);
+            std::fs::copy(root.at(&root.loader), &lib).unwrap();
+            args.extend(["--add-file".into(), format!("{lib}:{at}")]);
+        } else {
+            root.program("int f(void);int main(void){return f();}", &[&lib]);
+        }
+        let (out, warnings) = root.pack(&args);
+        assert_eq!(warnings, serde_json::json!([]), "{dirs}");
+        let ran = ["/app/prog", "/tini"].map(|program| {
+            let ran = in_rootfs(&out, Path::new(program)).output().unwrap();
+            ran.status.code()
+        });
+        assert_eq!(ran, [Some(7), Some(9)], "{dirs}");
+        std::fs::remove_file(lib).unwrap();
+    }
+}
+
 // A copy of the library `lib` for another machine, at `to`.
 fn for_another_machine(lib: &Path, to: &Path) {
     let mut bytes = std::fs::read(lib).unwrap();

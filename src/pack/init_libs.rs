@@ -27,6 +27,8 @@ pub(super) struct Packed {
     pub(super) info: ElfInfo,
     /// The strip program of `--strip`.
     pub(super) strip: Option<String>,
+    /// What `finish_staging` staged of it.
+    pub(super) musl: stager::MuslLate,
 }
 
 /// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. A line on standard error tells of
@@ -58,6 +60,8 @@ pub(super) fn add_init_libs(
             };
             check_lib_policy(&absent, &[], &loader_names, deny)?;
             bundled.extend(sources(&absent));
+            // The path file of both can leave out a directory that the program's left out.
+            tried.warnings.retain(|warning| !warnings.contains(warning));
             warnings.append(&mut tried.warnings);
             Ok(sizes)
         }
@@ -127,17 +131,14 @@ fn add(
         let (strip, machine) = (packed.strip.as_deref(), tini.object.info.machine);
         (sizes, tried.warnings) =
             stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
-        let mut config = vec![Path::new("/etc/ld.so.conf"), Path::new("/etc/ld.so.cache")];
-        if let Some(search) = &absent.musl {
-            config.extend(search.path_files().map(|(file, _)| file));
-        }
+        let config = [Path::new("/etc/ld.so.conf"), Path::new("/etc/ld.so.cache")];
         let interp = absent.interpreter.as_ref();
         let interp = interp.map(|loader| loader.image_path.as_path());
         stager::stage_absent(work.path(), dest, interp, &config, &mut tried.made)?;
     }
     // Of the whole walk, because the image can have the loader that a link leads to.
-    let late = stager::MuslLate::of(&walk).stage(dest, &mut tried.made);
-    tried.warnings.extend(late);
+    let mut late = packed.musl.with_tini(&walk);
+    tried.warnings.extend(late.stage(dest, &mut tried.made));
     check_starts(dest, opts, &tini, &walk, lost)?;
     crate::verbose::line(|| {
         let added = sources(&absent).map(|(_, at)| at.display().to_string());
@@ -375,6 +376,7 @@ mod tests {
                     ..resolver::read_elf_info(&tini).unwrap()
                 },
                 strip: None,
+                musl: stager::MuslLate::default(),
             };
             let (opts, lost) = (PackOptions::default(), HashSet::new());
             let mut tried = Tried {
