@@ -1712,7 +1712,9 @@ other differences in the image.</p>
 <li><strong>A glibc libc is not loaded.</strong> musl takes a library that defines <code>__libc_start_main</code> and
    <code>stdin</code> for its own libc. Scratchsmith fails the pack on a glibc libc in a musl graph, and
    maps a copy of musl's libc to the loader. musl opens the copy first, so the image gets a link to the
-   loader at the path of the copy, unless another file in the image has the name of the copy.</li>
+   loader at the path of the copy, unless another file in the image has the name of the copy. A symlink
+   to the loader gets such a link too. That exception applies to it only if the image has the loader at another
+   path than its real one, or if only tini needs the link.</li>
 <li><strong>No skip on class, machine or byte order.</strong> musl opens the first file of the needed name. It misreads one of
    another ELF class or byte order, and so refuses it. It does not check the machine, so there the program can fail
    to start, or crash. Scratchsmith takes that file too, and <code>pack</code> and <code>graph</code> warn.
