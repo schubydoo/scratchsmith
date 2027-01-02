@@ -9,7 +9,7 @@
 #[cfg(test)]
 use super::tests;
 use super::{cut_for_display, is_host, starts_elf, Held, ReadStamp};
-use crate::display::{escape_for_display, printable};
+use crate::display::printable;
 use anyhow::{bail, Context, Result};
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
@@ -207,10 +207,14 @@ pub(crate) fn lstat_in(
 thread_local! {
     // The root `hold_root` opened for this `pack` or `graph`.
     static HELD_ROOT: std::cell::RefCell<Option<OpenRoot>> = const { std::cell::RefCell::new(None) };
+    // The last root that `--sysroot-image` unpacked, and its image. It outlives the hold, because an
+    // error is printed after it, and another root can be held meanwhile.
+    static IMAGE_ROOT: std::cell::RefCell<Option<(PathBuf, String)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-// The path of a held root, its directory, and the image that `--sysroot-image` unpacked there.
-type OpenRoot = (PathBuf, rustix::fd::OwnedFd, Option<String>);
+// The path of a held root and its directory.
+type OpenRoot = (PathBuf, rustix::fd::OwnedFd);
 
 /// Holds the `--sysroot` root open while it lives, so each [`open_in`] and [`lstat_in`] in the
 /// root during one `pack` or `graph` starts from this directory, not a second lookup of the path
@@ -228,7 +232,8 @@ impl Drop for HeldRoot {
 }
 
 /// Hold `root` open for the opens in it on this thread. A root that does not open is not held:
-/// each open then tries it again and fails there, with its own error. `image` is for `root_option`.
+/// each open then tries it again and fails there, with its own error. `image` is what
+/// `--sysroot-image` unpacked there, for the messages.
 pub(crate) fn hold_root(root: &Path, image: Option<&str>) -> HeldRoot {
     use rustix::fs::{Mode, OFlags};
     let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
@@ -237,19 +242,58 @@ pub(crate) fn hold_root(root: &Path, image: Option<&str>) -> HeldRoot {
     } else {
         None
     };
-    let held = opened.map(|fd| (root.to_path_buf(), fd, image.map(ToOwned::to_owned)));
+    if let Some(image) = image {
+        IMAGE_ROOT.set(Some((root.to_path_buf(), image.to_owned())));
+    }
+    let held = opened.map(|fd| (root.to_path_buf(), fd));
     HeldRoot(
         HELD_ROOT.with(|cell| cell.replace(held)),
         std::marker::PhantomData,
     )
 }
 
-/// The image that `--sysroot-image` unpacked into `root`, while that root is held.
+/// The image that `--sysroot-image` unpacked into `root`, once `hold_root` was told.
 pub(crate) fn held_image(root: &Path) -> Option<String> {
-    HELD_ROOT.with(|held| match &*held.borrow() {
-        Some((path, _, image)) if path == root => image.clone(),
-        _ => None,
+    IMAGE_ROOT.with_borrow(|held| {
+        let (path, image) = held.as_ref()?;
+        (path == root).then(|| image.clone())
     })
+}
+
+/// The path that `path` has in the image of `--sysroot-image`, and the option that names the image.
+/// `None` for a path that is not in such a root.
+pub(crate) fn path_in_image(path: &Path) -> Option<(PathBuf, String)> {
+    let root = IMAGE_ROOT.with_borrow(|held| Some(held.as_ref()?.0.clone()))?;
+    let inside = Path::new("/").join(path.strip_prefix(&root).ok()?);
+    Some((inside, root_option(&root)))
+}
+
+/// `text`, a `--verbose` line, with each path in the image as `IMAGE:/path`.
+pub(crate) fn with_image_paths(text: String) -> String {
+    IMAGE_ROOT.with_borrow(|held| match held {
+        Some((root, image)) => text.replace(&*root.to_string_lossy(), &format!("{image}:")),
+        None => text,
+    })
+}
+
+/// `text`, which ends with advice on `path`. If that is in the root of an image, the user cannot
+/// follow the advice there.
+pub(crate) fn advice_on(path: &Path, text: String) -> String {
+    if path_in_image(path).is_none() {
+        return text;
+    }
+    format!(
+        "{}. To change or add a file of an image, unpack it once and name that root with --sysroot",
+        text.trim_end_matches('.')
+    )
+}
+
+/// `root`, which is not the host's, in the words of a message that names no path in it.
+pub(crate) fn the_root(root: &Path) -> &'static str {
+    match held_image(root) {
+        Some(_) => "the --sysroot-image root",
+        None => "the --sysroot root",
+    }
 }
 
 /// The option that gave `root`, for a message: the temporary directory of an image says nothing to
@@ -268,7 +312,7 @@ pub(crate) fn root_option(root: &Path) -> String {
 fn root_dir(root: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
     use rustix::fs::{Mode, OFlags};
     let held = HELD_ROOT.with(|held| match &*held.borrow() {
-        Some((path, fd, _)) if path == root => Some(fd.try_clone()),
+        Some((path, fd)) if path == root => Some(fd.try_clone()),
         _ => None,
     });
     if let Some(fd) = held {
@@ -510,7 +554,7 @@ pub(crate) struct Unread {
 
 impl std::fmt::Display for Unread {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let shown = escape_for_display(&cut_for_display(&self.path));
+        let shown = printable(Path::new(&cut_for_display(&self.path)));
         write!(f, "{shown} cannot be read ({})", self.error)
     }
 }
@@ -534,7 +578,7 @@ pub(crate) fn tell_unread(path: &Path, error: &std::io::Error) {
     let Some(errno) = hiding_errno(error) else {
         return;
     };
-    let shown = escape_for_display(&cut_for_display(path));
+    let shown = printable(Path::new(&cut_for_display(path)));
     UNREAD.with_borrow_mut(|unread| {
         unread.get_or_insert_with(|| Unread {
             path: path.to_path_buf(),
@@ -842,9 +886,11 @@ pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Why a path under the `--sysroot` root names no file, for an error.
-pub(crate) const NOT_IN_ROOT: &str =
-    "it is not in the --sysroot root, or a link in the root leads outside it";
+/// Why a path under `root` names no file, for an error.
+pub(crate) fn not_in_root(root: &Path) -> String {
+    let root = the_root(root);
+    format!("it is not in {root}, or a link in the root leads outside it")
+}
 
 /// [`locate_in`] for a file that must exist, with the error that names it.
 ///
@@ -856,8 +902,9 @@ pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
     match under_root(root, path) {
         Some(abs) => canonical_in(root, &abs).ok_or_else(|| {
             anyhow::anyhow!(
-                "locating {}: {NOT_IN_ROOT}. If it is a link, give the path of the file itself",
-                printable(path)
+                "locating {}: {}. If it is a link, give the path of the file itself",
+                printable(path),
+                not_in_root(root)
             )
         }),
         None => {

@@ -9325,10 +9325,10 @@ fn a_database_that_is_not_read_beside_an_apk_one() {
         ),
         (
             "rpm",
-            "--sysroot ROOT has a rpm database beside the apk one, but no `rpm` here reads it, so \
+            "--sysroot ROOT has an rpm database beside the apk one, but no `rpm` here reads it, so \
              the report, the SBOM and the scan can miss its packages. With rpm, scratchsmith reads \
              the rpm database in place of the apk one",
-            "--sysroot ROOT has a rpm database beside the apk one, but no `rpm` here reads it. \
+            "--sysroot ROOT has an rpm database beside the apk one, but no `rpm` here reads it. \
              Install rpm on this host, or remove OUTPUT from --packages to pack without it",
         ),
         (

@@ -268,4 +268,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$bundle_seed" "$attestations_seed" "$text_seed" "$trace_seed" "$config_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$apk_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$bundle_seed" "$attestations_seed" "$text_seed" "$trace_seed" "$config_seed"

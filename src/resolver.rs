@@ -28,13 +28,13 @@ pub use self::musl::{
 pub(crate) use self::musl::{
     musl_entry_dirs, musl_image_dirs, musl_lists, musl_reserved, other_token, MuslOpener,
 };
+pub(crate) use self::root::{
+    advice_on, entry_under_root, forget_unread, held_image, hold_root, lstat_in, meta_of,
+    not_in_root, note_unread, open_dir, open_in, own_meta_of, path_in_image, real_of, root_option,
+    tell_unread, the_root, try_canonical_in, under_root, with_image_paths, Unread,
+};
 pub use self::root::{
     canonical_in, locate, locate_in, named_in, only_on_host, open_both_ways, OpenedAt,
-};
-pub(crate) use self::root::{
-    entry_under_root, forget_unread, held_image, hold_root, lstat_in, meta_of, note_unread,
-    open_dir, open_in, own_meta_of, real_of, root_option, tell_unread, try_canonical_in,
-    under_root, Unread, NOT_IN_ROOT,
 };
 #[cfg(test)]
 pub(crate) use self::root::{FORCE_WALK, META_FAILS_AT, ROOT_OPENS, WALK_FAILS_AT};
@@ -55,7 +55,7 @@ use self::root::{
     canonical, canonical_by, goes_through_file, is_there, open_flags_in, read_bounded_open,
     walk_links, Way, DEVICE_READ_CAP,
 };
-use crate::display::{escape_for_display, printable, quoted};
+use crate::display::{escape_for_display, printable, printable_all, quoted};
 use crate::elf::LoaderFault;
 use crate::ldcache::cached_name;
 use anyhow::{bail, Context, Result};
@@ -1431,12 +1431,12 @@ pub struct UnparsableElf(pub PathBuf);
 
 impl std::fmt::Display for UnparsableElf {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
+        let text = format!(
             "{} starts like an ELF and cannot be parsed (truncated or corrupt). Replace it with \
              an intact copy: reinstall the package that owns it, or rebuild it.",
             printable(&self.0)
-        )
+        );
+        f.write_str(&advice_on(&self.0, text))
     }
 }
 
@@ -1928,14 +1928,16 @@ fn opens_only_files_of(resolution: &Resolution, merged: &Resolution) -> bool {
 // The warning for a name that the walk in the loader's order did not find, when that walk found a
 // file that the image does not hold.
 fn lost_in_order(miss: &DepEdge) -> String {
-    let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
-    format!(
+    let name = escape_for_display(&miss.soname);
+    let [from, again] = printable_all([&miss.from, &miss.from]);
+    let text = format!(
         "{from} needs `{name}`, which the loader's search can fail to find. So the image holds the \
          libraries that a search for the program and all --include libraries together finds. The \
          program can load another copy of a library than the loader's search leads to, or fail to \
          start or to open an --include library. {NO_START} Put a copy of `{name}` in a directory \
-         that the loader searches for what {from} needs"
-    )
+         that the loader searches for what {again} needs"
+    );
+    advice_on(&miss.from, text)
 }
 
 // A warning for each name that the walk in the loader's order did not find, with what that costs in
@@ -1951,7 +1953,8 @@ fn missing_in_order(
     let at_start = loaded_at_start(&resolution.edges, root_path);
     let missed = resolution.edges.iter().filter(|e| e.to.is_none());
     let warn = |miss: &DepEdge| {
-        let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
+        let name = escape_for_display(&miss.soname);
+        let [from, again] = printable_all([&miss.from, &miss.from]);
         let cached = cached(&miss.soname);
         let starts = miss.from != root_path && !at_start.contains(miss.from.as_path());
         let deprecated = !cached && !starts;
@@ -1962,8 +1965,8 @@ fn missing_in_order(
                 "start. This is deprecated, and 3.0 will refuse such a pack".to_owned()
             } else {
                 format!(
-                    "open an --include library that loads {from}, unless another one has loaded \
-                     {from} before"
+                    "open an --include library that loads {again}, unless another one has loaded \
+                     {again} before"
                 )
             };
             format!(
@@ -1973,9 +1976,9 @@ fn missing_in_order(
         };
         let warning = format!(
             "{from} needs `{name}`, which only an --include library leads to. {effect}. \
-             Put a copy in a directory that the loader searches for what {from} needs"
+             Put a copy in a directory that the loader searches for what {again} needs"
         );
-        (warning, deprecated)
+        (advice_on(&miss.from, warning), deprecated)
     };
     missed.map(warn).collect()
 }
@@ -2917,11 +2920,9 @@ fn from_build(build_includes: &[(String, PathBuf)], name: &str, declared: bool) 
 // The hint for one of `build_includes` that names no file.
 fn build_include_hint(name: &str, root: &Path) -> Line {
     let place = if is_host(root) {
-        ""
-    } else if held_image(root).is_some() {
-        " in the --sysroot-image root"
+        String::new()
     } else {
-        " in the --sysroot root"
+        format!(" in {}", the_root(root))
     };
     let hint = format!(
         "the --include (or `include` key) path {} is relative, so it is read from the temporary \
@@ -3163,7 +3164,7 @@ impl Gap {
                     format!(
                         "{tag} entry `{}` of {owner}, with `$ORIGIN` as `{}`",
                         escape_for_display(&self.entry),
-                        escape_for_display(&host)
+                        printable(Path::new(&host))
                     ),
                     format!(
                         "it expands `$ORIGIN` to `{}`, the directory in the image",
@@ -3278,16 +3279,16 @@ fn cpu_copy_hints(soname: &str, object: &GlibcObject, by: Expand, outside: &Outs
             });
             copies
                 .map(|(name, alt)| {
+                    let [alt, to] = printable_all([alt, &dir]);
                     let hint = format!(
                         "`{s}` is in {}, which {} names only on an Intel CPU that glibc names \
                          `{name}`. Scratchsmith reads `$PLATFORM` as `x86_64`, as glibc does on \
                          every other x86_64 CPU, so it does not use that copy. Put an `x86_64` \
-                         build of `{s}` in {}.",
-                        printable(alt),
+                         build of `{s}` in {to}.",
+                        alt,
                         entry.describe(),
-                        printable(&dir)
                     );
-                    Line::new("a copy for some CPUs", hint)
+                    Line::new("a copy for some CPUs", advice_on(&dir, hint))
                 })
                 .collect::<Vec<_>>()
         })
@@ -3454,14 +3455,13 @@ fn hwcaps_note(
                 .collect();
             (!copies.is_empty()).then_some((dir, copies))
         })?;
+    let [found, levels] = printable_all([found, &dir.join(GLIBC_HWCAPS)]);
     Some(format!(
-        "`{}` ships from {}, its baseline build. On a CPU that supports {}, the host's ld.so \
-         loads the copy under {} instead. Scratchsmith takes the baseline build here, which runs on \
+        "`{}` ships from {found}, its baseline build. On a CPU that supports {}, the host's ld.so \
+         loads the copy under {levels} instead. Scratchsmith takes the baseline build here, which runs on \
          every CPU of its arch, without the speedup of that copy",
         escape_for_display(soname),
-        printable(found),
         hwcaps_levels(&copies),
-        printable(&dir.join(GLIBC_HWCAPS)),
     ))
 }
 
@@ -3488,15 +3488,15 @@ fn hwcaps_hints(
         if copies.is_empty() {
             continue;
         }
+        let [levels, to] = printable_all([&dir.join(GLIBC_HWCAPS), &dir]);
         let hint = format!(
-            "`{s}` is in {} only as a copy built for {}, which ld.so loads only on a CPU \
+            "`{s}` is in {levels} only as a copy built for {}, which ld.so loads only on a CPU \
              that supports it. Scratchsmith stages only a baseline build, so the image runs \
-             on every CPU of its arch. Put a baseline build of `{s}` in {}.",
-            printable(&dir.join(GLIBC_HWCAPS)),
+             on every CPU of its arch. Put a baseline build of `{s}` in {to}.",
             hwcaps_levels(&copies),
-            printable(&dir)
         );
-        push_unique(&mut hints, Line::new("a glibc-hwcaps copy", hint));
+        let hint = Line::new("a glibc-hwcaps copy", advice_on(&dir, hint));
+        push_unique(&mut hints, hint);
     }
     hints
 }
@@ -4319,13 +4319,12 @@ pub(crate) fn elf_type_name(e_type: u16) -> String {
 // writer blocks the open. An unreadable path is left to the read.
 fn refuse_unless_regular(obj: &Path, name: &str, real: &Path, declared: bool) -> Result<()> {
     if declared && std::fs::metadata(real).is_ok_and(|meta| !meta.is_file()) {
+        let [obj, real] = printable_all([obj, real]);
         bail!(
-            "{} needs `{}`, which resolved to {}, and that is not a regular file. Refusing it, \
+            "{obj} needs `{}`, which resolved to {real}, and that is not a regular file. Refusing it, \
              because that name can point at any host file. Rebuild the binary so it names a \
              real library.",
-            printable(obj),
             escape_for_display(name),
-            printable(real)
         );
     }
     Ok(())
@@ -4345,23 +4344,20 @@ fn refuse_unless_library(
     if !declared {
         return Ok(());
     }
+    let [obj, real] = printable_all([obj, real]);
     match elf {
         Some(info) if info.e_type != goblin::elf::header::ET_DYN => bail!(
-            "{} needs `{}`, which resolved to {}, and that file is {}, not a shared object. \
+            "{obj} needs `{}`, which resolved to {real}, and that file is {}, not a shared object. \
              Refusing it, because that name can point at any host file. Rebuild the binary so \
              it names a real library.",
-            printable(obj),
             escape_for_display(name),
-            printable(real),
             elf_type_name(info.e_type)
         ),
         None => bail!(
-            "{} needs `{}`, which resolved to {}, and that file is not an ELF. Refusing it, \
+            "{obj} needs `{}`, which resolved to {real}, and that file is not an ELF. Refusing it, \
              because that name can point at any host file. Rebuild the binary so it names a \
              real library.",
-            printable(obj),
             escape_for_display(name),
-            printable(real)
         ),
         Some(_) => Ok(()),
     }
@@ -4576,11 +4572,16 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     };
     // `$ORIGIN` is the directory the object was found in, which can hold only a link to `from`.
     if name.is_relative() && edge.opened.is_none() {
-        let _ = write!(read, ", from the directory of {}", show(&edge.from));
+        let from = match path_in_image(&edge.from) {
+            Some((from, _)) if at.starts_with(root) => format!("{} in that image", show(&from)),
+            Some((from, image)) => format!("{} in {image}", show(&from)),
+            None => show(&edge.from),
+        };
+        let _ = write!(read, ", from the directory of {from}");
     }
     // The host shows a file there, so say why it does not count.
     if !at.starts_with(root) && at.exists() && !exists_in(root, &at) {
-        let _ = write!(read, ": {NOT_IN_ROOT}");
+        let _ = write!(read, ": {}", not_in_root(root));
     }
     Some(read)
 }

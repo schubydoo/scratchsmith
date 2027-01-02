@@ -1048,8 +1048,9 @@ fn a_host_link_to_a_link_in_the_sysroot_is_followed_in_the_root() {
             assert_eq!(
                 err,
                 format!(
-                    "locating {}: {NOT_IN_ROOT}. If it is a link, give the path of the file itself",
-                    typed.display()
+                    "locating {}: {}. If it is a link, give the path of the file itself",
+                    typed.display(),
+                    not_in_root(&root)
                 ),
                 "{to}"
             );
@@ -3320,6 +3321,50 @@ fn a_chain_of_folders_outside_the_root_takes_two_rounds() {
     assert_eq!(ROUNDS.get(), 2);
 }
 
+// The same hint for a root on disk and for that of an image.
+#[test]
+fn a_hint_about_a_file_outside_the_root_names_the_image() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let (real, host) = (root.join("opt/libs.so"), base.join("host/libh.so"));
+    for file in [&exe, &real, &host] {
+        touch(file);
+    }
+    std::os::unix::fs::symlink(&real, base.join("work/libs.so")).unwrap();
+    let hint = || {
+        let infos = HashMap::from([
+            (exe.clone(), elf(&["libs.so"], &[], &["$ORIGIN"], None)),
+            (
+                real.clone(),
+                elf(&["libh.so"], &[], &["$ORIGIN/../host"], None),
+            ),
+            (host.clone(), elf(&[], &[], &[], None)),
+        ]);
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.hints.len(), 1);
+        res.hints[0].to_string()
+    };
+    let lib = real.display().to_string();
+    let plain = hint();
+    assert!(
+        plain.contains("outside the --sysroot root. A library"),
+        "{plain}"
+    );
+    assert!(
+        plain.ends_with(&format!("in the root that {lib} searches.")),
+        "{plain}"
+    );
+    let _held = hold_root(&root, Some("debian@sha256:0"));
+    let named = plain
+        .replacen(&lib, "/opt/libs.so in --sysroot-image debian@sha256:0", 1)
+        .replace(&lib, "/opt/libs.so in that image")
+        .replace("the --sysroot root", "the --sysroot-image root");
+    let unpack =
+        " To change or add a file of an image, unpack it once and name that root with --sysroot";
+    assert_eq!(hint(), named + unpack);
+}
+
 // A crafted root can name any number of files outside it.
 #[test]
 fn a_walk_warns_of_a_few_refused_files_only() {
@@ -3855,12 +3900,11 @@ fn lstat_in_reads_the_entry_in_the_root_not_through_a_host_link() {
     });
 }
 
-// The image is known only while its root is held, and only for that root.
+// Only for that root. An error can be printed after the hold, or while another root is held.
 #[test]
 fn a_message_names_the_image_of_a_held_root() {
     let tmp = tempfile::tempdir().unwrap();
     let root = canonical(tmp.path());
-    let option = format!("--sysroot {}", root.display());
     let hint = || format!("{:?}", build_include_hint("lib/x.so", &root));
     assert!(
         hint().contains("path in the --sysroot root instead"),
@@ -3875,8 +3919,44 @@ fn a_message_names_the_image_of_a_held_root() {
         "{}",
         hint()
     );
+    assert!(not_in_root(&root).starts_with("it is not in the --sysroot-image root, "));
+    assert!(not_in_root(Path::new("/srv/r")).starts_with("it is not in the --sysroot root, "));
+    let (lib, odd) = (root.join("lib/x.so"), root.join("a\nb"));
+    let named = "/lib/x.so in --sysroot-image debian@sha256:0";
+    for _ in ["held", "another held"] {
+        assert_eq!(printable(&lib), named);
+        let _other = hold_root(Path::new("/"), None);
+    }
     drop(held);
-    assert_eq!(root_option(&root), option);
+    assert_eq!(printable(&lib), named);
+    assert_eq!(printable(&root), "--sysroot-image debian@sha256:0");
+    assert_eq!(
+        printable_all([Path::new("/lib/x.so"), &odd, &lib, &root]),
+        [
+            "/lib/x.so",
+            "/a\\nb in --sysroot-image debian@sha256:0",
+            "/lib/x.so in that image",
+            "that image"
+        ]
+    );
+    assert_eq!(
+        with_image_paths(format!("found {} (no)", lib.display())),
+        "found debian@sha256:0:/lib/x.so (no)"
+    );
+    let advice = |path| advice_on(path, "Replace it.".into());
+    assert_eq!(advice(Path::new("/lib/x.so")), "Replace it.");
+    assert_eq!(
+        advice(&lib),
+        "Replace it. To change or add a file of an image, unpack it once and name that root with \
+         --sysroot"
+    );
+    assert_eq!(
+        UnparsableElf(lib).to_string(),
+        "/lib/x.so in --sysroot-image debian@sha256:0 starts like an ELF and cannot be parsed \
+         (truncated or corrupt). Replace it with an intact copy: reinstall the package that owns \
+         it, or rebuild it. To change or add a file of an image, unpack it once and name that root \
+         with --sysroot"
+    );
 }
 
 // TASK-563. While a root is held, its opens start from the held directory: a directory

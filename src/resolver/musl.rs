@@ -4,6 +4,7 @@
 
 use super::elf_info::{two_readings, TwoReadings};
 use super::glibc::not_all_found;
+use super::{advice_on, the_root};
 use super::{
     arch_label, build_include_hint, canonical_in, dirs_for_display, exists_in, expand_tokens_as,
     find_lib, from_build, host_machine, is_bare, is_host, is_kept, keep_new, last_list,
@@ -14,7 +15,7 @@ use super::{
     OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
     Way, REFUSED_LIBRARY,
 };
-use crate::display::{escape_for_display, printable};
+use crate::display::{escape_for_display, printable, printable_all};
 use anyhow::{bail, Result};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
@@ -189,12 +190,14 @@ fn listed_dirs(root: &Path, path_file: &Path, max: usize) -> Result<Option<Vec<P
         _ => return Ok(Some(Vec::new())),
     };
     let Some(dirs) = read.unwrap_or_else(|_| Some(Vec::new())) else {
-        bail!(
+        let kind = the_root(root).trim_start_matches("the ");
+        let text = format!(
             "{} holds more than 1 MiB before its first NUL byte. It is the search path file of \
-             musl's loader, and that is the limit for one under a --sysroot root. Remove the \
+             musl's loader, and that is the limit for one under a {kind}. Remove the \
              entries that the program does not need",
             printable(&host)
         );
+        bail!(advice_on(&host, text));
     };
     Ok(Some(dirs))
 }
@@ -1197,9 +1200,10 @@ pub(super) fn resolve_musl(
     if let Ok((resolution, _)) = &mut again {
         let warning = format!(
             "in the order in which musl's loader searches, {}. So Scratchsmith searches the `$ORIGIN` \
-             directories of a file outside the --sysroot root last, and the program can load another \
+             directories of a file outside {} last, and the program can load another \
              copy of a library than this one, or fail",
-            not_all_found(&walked, root_path)
+            not_all_found(&walked, root_path),
+            the_root(sysroot.root.path())
         );
         let warning = Line::new("the search beside a program outside the root", warning);
         resolution.arch_warnings.push(warning);
@@ -1749,14 +1753,14 @@ impl<'a> MuslWalk<'a> {
             let fix = "Write an absolute directory in place of `$ORIGIN`";
             (" through `$ORIGIN`", reads, fix, limit)
         };
+        let [object_path, found] = printable_all([&object.obj_path, dir]);
         let warning = format!(
-            "{} needs `{}`, found in {}{how}, but musl's loader {reads}. So the program can fail to \
+            "{object_path} needs `{}`, found in {found}{how}, but musl's loader {reads}. So the program can fail to \
              load it. This is deprecated, and 3.0 will fail if musl's own search finds no copy. \
              {fix} in the search path that has it.{limit}",
-            printable(&object.obj_path),
             escape_for_display(name),
-            printable(dir),
         );
+        let warning = advice_on(&object.obj_path, warning);
         let opened = system.first().map(|dir| (*dir).clone()).or(long);
         if !self.misread.iter().any(|held| held.warning == warning) {
             self.misread.push(Misread {
@@ -1936,7 +1940,7 @@ impl<'a> MuslWalk<'a> {
                 printable(self.root_path),
                 other.ours,
             ),
-            advice: format!("Put a {} copy {place}.", other.fitting),
+            advice: advice_on(&hit.found, format!("Put a {} copy {place}.", other.fitting)),
         });
     }
 

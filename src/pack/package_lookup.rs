@@ -38,7 +38,7 @@ pub(super) fn database_root(opts: &PackOptions) -> Result<PathBuf> {
     }
 }
 
-// Who the database belongs to, in the messages: this host, or the `--sysroot` root.
+// Who the database belongs to, in the messages: this host, the `--sysroot` root or the image.
 fn database_owner(root: &Path) -> String {
     if resolver::is_host(root) {
         "this host".to_string()
@@ -143,46 +143,56 @@ fn names_none(selection: PackagesSelection, owners: &Owners) -> bool {
     selection.needs_records() && names.all(|name| crate::rpm::is_nameless(name))
 }
 
-// Why a lookup in `root` leaves out a database path that only this host has.
-fn link_to_host(db: Option<&packages::Database>, root: &Path) -> Option<String> {
-    let (path, host) = packages::link_to_host(db, root)?;
+fn a_database(kind: &str) -> String {
+    let article = if kind == "rpm" { "an" } else { "a" };
+    format!("{article} {kind} database")
+}
+
+// Why a lookup in `root` leaves out a database path that only this host has, from
+// `packages::link_to_host`.
+fn only_here((path, host): (PathBuf, PathBuf), root: &Path) -> String {
     // A link can spell a place in the root by its path on this host.
     let why = if host.starts_with(root) {
         "names nothing when it is read inside the root"
     } else {
         "is on this host and not in the root"
     };
-    Some(format!(
-        "{} leads through a link to {}, which {why}",
-        display::printable(&path),
-        display::printable(&host)
-    ))
+    let [path, host] = display::printable_all([&path, &host]);
+    format!("{path} leads through a link to {host}, which {why}")
 }
 
 // The warning, or the error of an explicit `sbom` or `image`, when the root has no database.
 // `link` says why, if the one database of a root is behind a link.
 fn nothing_to_read(
     selection: PackagesSelection,
-    whose: &str,
+    root: &Path,
     link: Option<String>,
     readers: &mut Readers,
 ) -> Result<Option<String>> {
     let asked = selection.records_label();
+    let whose = &database_owner(root);
+    let has_link = link.is_some();
+    // No failure of an apk lookup is a deprecation (decision-243).
+    let link = link.or_else(|| Some(only_here(packages::apk_link_to_host(root)?, root)));
     match link {
-        Some(why) if selection.requires_records() => bail!(
-            "{} {why}. Put the real file or directory in its place, or remove {asked} from \
-             --packages to pack without it",
-            needs_database(asked)
-        ),
+        Some(why) if selection.requires_records() => {
+            let text = format!(
+                "{} {why}. Put the real file or directory in its place, or remove {asked} from \
+                 --packages to pack without it",
+                needs_database(asked)
+            );
+            bail!(resolver::advice_on(root, text))
+        }
         Some(why) => {
             // decision-293
-            if selection.needs_records() {
+            if selection.needs_records() && has_link {
                 readers.warn_of_blind_gate(&why);
             }
-            Ok(Some(format!(
+            let text = format!(
                 "--packages: {why}, so the report, the SBOM and the scan see no packages. Put the \
                  real file or directory in its place, or pack with --packages none"
-            )))
+            );
+            Ok(Some(resolver::advice_on(root, text)))
         }
         None if selection.requires_records() => {
             bail!("{}", no_records_error(asked, whose))
@@ -255,12 +265,15 @@ fn no_database(
     let whose = database_owner(root);
     let Some((db, tool)) = no_tool else {
         // With one that cannot be read, "no database" can be wrong.
-        if unread && link.is_none() {
+        if unread && link.is_none() && packages::apk_link_to_host(root).is_none() {
             return Ok(None);
         }
-        return nothing_to_read(selection, &whose, link, readers);
+        return nothing_to_read(selection, root, link, readers);
     };
-    let why = format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
+    let why = format!(
+        "{whose} has {}, but this host has no `{tool}` to read it",
+        a_database(db)
+    );
     if selection.requires_records() {
         let asked = selection.records_label();
         bail!("{}", missing_tool_error(asked, &why, tool));
@@ -290,7 +303,7 @@ fn dpkg_beside(database: &packages::Database, root: &Path) -> Option<String> {
 
 // What a lookup does not see, each a warning: the dpkg database that `dpkg` names, and what is behind the
 // link that `link` names.
-fn left_out(dpkg: Option<&str>, link: Option<&str>) -> Vec<String> {
+fn left_out(dpkg: Option<&str>, link: Option<&str>, root: &Path) -> Vec<String> {
     let dpkg = dpkg.map(|why| {
         format!(
             "--packages: {why}, so the report, the SBOM and the scan can miss its packages. With \
@@ -298,10 +311,11 @@ fn left_out(dpkg: Option<&str>, link: Option<&str>) -> Vec<String> {
         )
     });
     let link = link.map(|why| {
-        format!(
+        let text = format!(
             "--packages: {why}, so the report, the SBOM and the scan can miss packages. Put the real \
              file or directory in its place, or pack with --packages none"
-        )
+        );
+        resolver::advice_on(root, text)
     });
     dpkg.into_iter().chain(link).collect()
 }
@@ -321,8 +335,9 @@ fn beside_apk(
     let no_tool = no_tool.filter(|_| packages::holds_database(root));
     let no_tool = no_tool.map(|(db, tool)| {
         let why = format!(
-            "{} has a {db} database beside the apk one, but no `{tool}` here reads it",
-            database_owner(root)
+            "{} has {} beside the apk one, but no `{tool}` here reads it",
+            database_owner(root),
+            a_database(db)
         );
         (why, db, tool)
     });
@@ -333,13 +348,14 @@ fn beside_apk(
             bail!("--packages {asked}: {why}. Install {tool} on this host, {without}");
         }
         if let Some(why) = link {
-            bail!(
+            let text = format!(
                 "--packages {asked}: {why}. Put the real file or directory in its place, {without}"
             );
+            bail!(resolver::advice_on(root, text));
         }
         return Ok(Vec::new());
     }
-    let mut warnings = left_out(None, link.as_deref());
+    let mut warnings = left_out(None, link.as_deref(), root);
     warnings.extend(no_tool.map(|(why, db, tool)| {
         format!(
             "--packages: {why}, so the report, the SBOM and the scan can miss its packages. With \
@@ -431,7 +447,7 @@ pub(super) fn lookup_owners(
     if let Some(unread) = &unread {
         warnings.push(hidden(selection, unread, readers)?);
     }
-    let link = link_to_host(database.as_ref(), root);
+    let link = packages::link_to_host(database.as_ref(), root).map(|link| only_here(link, root));
     let Some(database) = database else {
         if apk {
             warnings.extend(beside_apk(selection, root, (no_tool, link))?);
@@ -451,7 +467,7 @@ pub(super) fn lookup_owners(
     let damaged = database.damaged.as_deref();
     warnings.extend(damaged.map(|why| format!("--packages: {why}")));
     let dpkg = dpkg_beside(&database, root);
-    warnings.extend(left_out(dpkg.as_deref(), link.as_deref()));
+    warnings.extend(left_out(dpkg.as_deref(), link.as_deref(), root));
     let owners = |records| packages::owners_in(&database, root, files, conventions, records);
     let found = owners(selection.needs_records());
     let missed = without_records(readers);
@@ -1007,11 +1023,11 @@ esac"#;
         assert_eq!(
             missing_tool_error(
                 "sbom",
-                "this host has a rpm database, but this host has no `rpm` to read it",
+                "this host has an rpm database, but this host has no `rpm` to read it",
                 "rpm"
             ),
             "--packages sbom needs a dpkg, rpm or apk database to name the packages, and this host has \
-             a rpm database, but this host has no `rpm` to read it. Install rpm on this host, or \
+             an rpm database, but this host has no `rpm` to read it. Install rpm on this host, or \
              remove sbom from --packages to pack without it"
         );
     }
@@ -1132,30 +1148,45 @@ esac"#;
     // TASK-563. An apk database is looked for inside the root.
     #[test]
     fn the_apk_database_is_looked_for_in_the_root() {
-        use crate::packages::PackagesOutput::Report;
+        use crate::packages::PackagesOutput::{Report, Sbom};
         let (_tmp, root, host) = crate::resolver::tests::climbing_root();
         let db = host.join("apk/db/installed");
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         std::fs::write(&db, b"").unwrap();
         std::fs::create_dir_all(root.join("lib")).unwrap();
         std::os::unix::fs::symlink("../d/apk", root.join("lib/apk")).unwrap();
-        let mut warnings = Vec::new();
         let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(
-            &[],
-            &[],
-            report,
-            &root,
-            || None,
-            &mut readers(false, false),
-            &mut warnings,
-        )
-        .unwrap();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0].contains("no dpkg, rpm or apk database"),
-            "{warnings:?}"
+        // TASK-1235. The link is named, and a gate gets no deprecation (decision-243).
+        let why = format!(
+            "{} leads through a link to {}, which is on this host and not in the root",
+            root.join("lib/apk/db/installed").display(),
+            db.display()
         );
+        let warning = format!(
+            "--packages: {why}, so the report, the SBOM and the scan see no packages. Put the real \
+             file or directory in its place, or pack with --packages none"
+        );
+        for selection in [report, PackagesSelection::default()] {
+            let mut warnings = Vec::new();
+            let mut gate = readers(false, true);
+            lookup_owners(
+                &[],
+                &[],
+                selection,
+                &root,
+                || None,
+                &mut gate,
+                &mut warnings,
+            )
+            .unwrap();
+            assert_eq!(warnings, [&*warning]);
+            assert!(gate.blind.is_empty(), "{:?}", gate.blind);
+        }
+        let sbom = PackagesSelection::from_outputs(&[Sbom]).unwrap();
+        let mut gate = readers(false, true);
+        let err = lookup_owners(&[], &[], sbom, &root, || None, &mut gate, &mut Vec::new());
+        let err = err.unwrap_err().to_string();
+        assert!(err.contains(&why), "{err}");
         // The control: the same database really in the root is found.
         std::fs::remove_file(root.join("lib/apk")).unwrap();
         std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
