@@ -801,7 +801,7 @@ jobs:
           # Pinned by digest, like every action here: `registry:2` is a tag that moves. The pin
           # lives here and not in `run:` so that the Renovate regex manager for `REGISTRY` in
           # tests/pack.rs reads it too and moves both pins together.
-          REGISTRY_IMAGE: "docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+          REGISTRY_IMAGE: "docker.io/library/registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586"
         run: docker run -d --rm -p 127.0.0.1:5000:5000 --name ss-selftest-registry "$REGISTRY_IMAGE"
       - name: Pack and push → local registry
         id: push

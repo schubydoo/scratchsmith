@@ -3657,7 +3657,7 @@ fn registry_digest(port: u16, repo: &str, tag: &str) -> String {
 // tag that moves. The digest is the multi-arch index, so the pin pulls on any host arch. Same
 // pin as `action-selftest.yml`, and the same Renovate regex manager moves it.
 const REGISTRY: &str =
-    "docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
+    "docker.io/library/registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586";
 
 // Starts the throwaway registry `name` on a loopback port and waits until it serves. Returns its
 // guard and the port. The container's name is unique and Docker picks the port, so the tests of
