@@ -17,7 +17,7 @@
 //! A program can be marked as a PIE, which makes it no library. A packed image holds each name of
 //! `--require` and none of `--deny`, which does not judge a file of `--add-file`. It can lack a required
 //! name that is only the `DT_SONAME` of a library that the loader finds under another name, or that is
-//! added under one. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER`
+//! added under one. For musl it can also lack `libc.so.6`, which the loader answers to. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER`
 //! and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
 //!
 //! The program can lie in a host tree beside the root, with links into the root and libraries of its own.
@@ -65,7 +65,7 @@ const SHARED_CACHE: &str = "share one loader cache";
 const MUSL_DIRS: &str = "the directories that musl's loader searches in the image";
 // In the warning on an added library that the image has at two places.
 const SECOND_TIME: &str = " a second time at ";
-// After the path of a library that the image does not have, in the same warning.
+// After the path of a library that the image does not have, in the warning on another copy.
 const HERE: &str = " on this machine";
 // In the warning on a dynamic tini that may not start: the image lacks a file of it, or has them all.
 const NOT_ADDED: &str = "`pack` did not add them";
@@ -1116,6 +1116,16 @@ fn check_tini(without: &Path, image: &Path, warnings: &[String]) -> std::io::Res
     Ok(())
 }
 
+// Whether a file of the image needs the library `name`.
+fn is_needed(files: &[PathBuf], name: &str) -> bool {
+    files.iter().any(|file| {
+        let is_file = file.symlink_metadata().is_ok_and(|meta| meta.is_file());
+        let bytes = is_file.then(|| std::fs::read(file)).and_then(Result::ok);
+        let info = bytes.and_then(|bytes| parse_elf_info(&bytes).ok());
+        info.is_some_and(|info| info.needed.iter().any(|need| need == name))
+    })
+}
+
 // Whether `name` is the `DT_SONAME` of a library that the image holds under another name that a file
 // needs, or under one of `named`. `--require` counts it, but no loader has to open a file of that name.
 fn is_only_soname(image: &Path, files: &[PathBuf], name: &str, named: &[&str]) -> bool {
@@ -1316,8 +1326,8 @@ fn run_in(
     let added = opts.add_binaries.iter();
     named.extend(added.filter_map(|add| add.dst.file_name()?.to_str()));
     for name in &opts.require {
-        // musl's loader answers to this name, so it counts as one of the loader.
-        let of_loader = input.musl().is_some() && name == "libc.so.6";
+        // musl's loader answers to this name, so it counts as one of the loader if a file needs it.
+        let of_loader = input.musl().is_some() && name == "libc.so.6" && is_needed(&files, name);
         let right = holds(name) || of_loader || is_only_soname(&image, &files, name, &named);
         assert!(right, "the image lacks the required {name:?}");
     }

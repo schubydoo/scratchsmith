@@ -54,8 +54,9 @@ refuses to write a `..` entry, so this target writes such a name into the header
 reaches the refusal of an entry that escapes the target. Keep both targets.
 
 In a fuzz build a layer can have 1024 entries (`MAX_LAYER_RECORDS`), and `unpack_structured` checks at
-its start that one more is refused. It knows the whole text of each warning that starts with
-`some container runtimes `, but not if the path or the mode in it is right, and it does not notice a missing one.
+its start that one more is refused. It knows the whole text of each warning that an input can cause and
+that starts with `some container runtimes `, but not if the path or the mode in it is right, and it does
+not notice a missing one.
 
 `registry_parse` gives its input to `unpack::checked_json` as a manifest, an image config and a
 `docker save` manifest.json. The result must be that of a parse of the whole JSON.

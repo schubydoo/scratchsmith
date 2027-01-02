@@ -1824,7 +1824,8 @@ fn unquoted(warning: &str) -> String {
 }
 
 // Whether a warning is one of those on what only some runtimes do. No input here has as many directories of
-// another mode as the limit of their list, so the warnings about that are wrong.
+// another mode, or as many origin attributes, as the limit of their list, so the warnings about that are
+// wrong.
 fn about_other_runtimes(warning: &str) -> bool {
     let text = unquoted(warning);
     let Some(text) = text.strip_prefix("some container runtimes ") else {

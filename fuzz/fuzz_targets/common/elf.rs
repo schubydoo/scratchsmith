@@ -1,6 +1,6 @@
 //! A small valid ELF, for the targets that craft a tree of libraries.
 
-/// What the header says of the machine.
+/// What the header says of the machine, and whether the file needs `dlopen`.
 #[derive(Clone, Copy, Default)]
 pub struct Abi {
     pub wide: bool,
@@ -17,7 +17,8 @@ const HASH: [u64; 6] = [1, 2, 1, 0, 0, 0];
 
 /// An `ET_DYN` file: one `PT_LOAD` over all of it, `PT_INTERP` if `interp` is set, and a
 /// dynamic table with a string for each of `strings`, a tag and its text, and with the plain numbers
-/// of `values`. No text holds a NUL. The text of `interp` and its NUL are the end of the file.
+/// of `values`. No text holds a NUL. With `abi.dlopen`, a hash table and a symbol
+/// table follow. The text of `interp` and its NUL are the end of the file.
 pub fn dynamic(
     abi: Abi,
     interp: Option<&str>,
