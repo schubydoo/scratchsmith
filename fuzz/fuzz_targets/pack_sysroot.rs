@@ -17,7 +17,7 @@
 //! A program can be marked as a PIE, which makes it no library. A packed image holds each name of
 //! `--require` and none of `--deny`, which does not judge a file of `--add-file`. It can lack a required
 //! name that is only the `DT_SONAME` of a library that the loader finds under another name, or that is
-//! added under one. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER`
+//! added under one. For musl it can also lack `libc.so.6`, which the loader answers to. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER`
 //! and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
 //!
 //! The program can lie in a host tree beside the root, with links into the root and libraries of its own.
@@ -38,6 +38,10 @@
 //! can be of 32-bit ARM, with a static program and a float type for each file. `pack` prints its warnings about
 //! these, and no such line may hold a character that breaks a line either.
 //!
+//! A case can be one of musl, with a search path file in some roots. Its image has no loader cache, and its
+//! loader searches by other rules. A program can need `dlopen`, so that it can load both copies of an added
+//! library.
+//!
 //! No pack changes the root or the host tree, and the first one of an input reports no write that the host
 //! refused: a link of the image can lead to a real folder of the host.
 use arbitrary::Arbitrary;
@@ -57,7 +61,11 @@ mod elf;
 
 // In the warning on another copy that the cache leads to.
 const SHARED_CACHE: &str = "share one loader cache";
-// After the path of a library that the image does not have, in the same warning.
+// In the same warning for a musl program, which reads no cache.
+const MUSL_DIRS: &str = "the directories that musl's loader searches in the image";
+// In the warning on an added library that the image has at two places.
+const SECOND_TIME: &str = " a second time at ";
+// After the path of a library that the image does not have, in the warning on another copy.
 const HERE: &str = " on this machine";
 // In the warning on a dynamic tini that may not start: the image lacks a file of it, or has them all.
 const NOT_ADDED: &str = "`pack` did not add them";
@@ -221,6 +229,7 @@ impl Object {
         let abi = elf::Abi {
             big_endian: more.big_endian,
             flags: more.float.unwrap_or(abi.flags),
+            dlopen: more.dlopen,
             machine: match more.foreign {
                 // That of this host, as `target` gives none of it.
                 Some(Foreign::Machine) if abi.machine == 183 => 62,
@@ -248,6 +257,7 @@ impl Object {
 #[derive(Default)]
 struct More {
     pie: bool,
+    dlopen: bool,
     // An index of `OTHER_TAGS`, and the text.
     loads: Vec<(usize, String)>,
     big_endian: bool,
@@ -281,6 +291,7 @@ impl More {
             let of = usize::from(extra.of);
             match extra.what() {
                 What::Pie => more.pie |= of % 2 == file,
+                What::Dlopen => more.dlopen |= of % 2 == file,
                 What::Load(tag) if of % files == file => more.loads.push((tag, extra.list())),
                 What::Odd(odd) if of % (files + 1) == file => match odd {
                     Odd::BigEndian => more.big_endian = true,
@@ -350,6 +361,11 @@ enum What {
     AddFile,
     // In the file `of`, which can be tini.
     Odd(Odd),
+    // Each program loads through musl, unless the case is one of ARM. `write_path_file` reads the rest of
+    // the extra.
+    Musl,
+    // The packed program, or the added one, needs the symbol.
+    Dlopen,
 }
 
 #[derive(Clone, Copy)]
@@ -385,6 +401,9 @@ impl Extra {
             // `DT_FILTER` too before, as 7 below 128 still is.
             3 => self.more(),
             7 if self.what >= 128 => What::Odd(self.odd()),
+            // `DT_AUDIT` and `DT_DEPAUDIT` before, as the lower values still are.
+            4 if self.what >= 128 => What::Musl,
+            5 if self.what >= 192 => What::Dlopen,
             tag => What::Load(usize::from(tag) % OTHER_TAGS.len()),
         }
     }
@@ -498,6 +517,8 @@ impl Input {
         let (wide, (machine, loader), flags) = if self.is_arm() {
             let flags = EF_ARM_EABI_VER5 | EF_ARM_ABI_FLOAT_HARD;
             (false, (40, "/lib/ld-linux-armhf.so.3"), flags)
+        } else if self.musl().is_some() {
+            (true, (target().0, MUSL_LOADER), 0)
         } else {
             (true, target(), 0)
         };
@@ -505,7 +526,7 @@ impl Input {
             wide,
             machine,
             flags,
-            big_endian: false,
+            ..elf::Abi::default()
         };
         (abi, loader)
     }
@@ -535,6 +556,12 @@ impl Input {
     fn tini(&self) -> Option<Extra> {
         self.extras()
             .find(|extra| matches!(extra.what(), What::Tini))
+    }
+
+    fn musl(&self) -> Option<Extra> {
+        self.extras()
+            .find(|extra| matches!(extra.what(), What::Musl))
+            .filter(|_| !self.is_arm())
     }
 
     // Whether the packed program is static.
@@ -635,6 +662,36 @@ const fn target() -> (u16, &'static str) {
     } else {
         (62, "/lib64/ld-linux-x86-64.so.2")
     }
+}
+
+// For the machine of `target`.
+const MUSL_LOADER: &str = if cfg!(target_arch = "x86_64") {
+    "/lib/ld-musl-aarch64.so.1"
+} else {
+    "/lib/ld-musl-x86_64.so.1"
+};
+const MUSL_PATH_FILE: &str = if cfg!(target_arch = "x86_64") {
+    "etc/ld-musl-aarch64.path"
+} else {
+    "etc/ld-musl-x86_64.path"
+};
+
+// Writes the search path file of musl's loader, which replaces `/lib:/usr/local/lib:/usr/lib`, if the case has
+// one.
+fn write_path_file(input: &Input, root: &Path) -> std::io::Result<()> {
+    let Some(extra) = input.musl() else {
+        return Ok(());
+    };
+    let [first, second] = extra.names.map(dir_of);
+    let text = match extra.of % 4 {
+        0 => return Ok(()),
+        1 => format!("/{first}\n/{second}\n"),
+        2 => format!("/{}:/{second}", link_to(first)),
+        // The loader reads the first one from the working directory.
+        _ => format!("{first}\n\n/{second}\0/usr/lib"),
+    };
+    std::fs::create_dir_all(root.join("etc"))?;
+    std::fs::write(root.join(MUSL_PATH_FILE), text)
 }
 
 // Writes the files of the host tree.
@@ -862,6 +919,7 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         &root.join(file),
         plain.bytes(root, abi, None, own_name, &More::default()),
     )?;
+    write_path_file(input, root)?;
     for (i, library) in case.libraries.iter().take(LIBRARIES).enumerate() {
         let soname = library.soname.map(name_of);
         let bytes = library
@@ -1056,6 +1114,16 @@ fn check_tini(without: &Path, image: &Path, warnings: &[String]) -> std::io::Res
         assert!(left.is_empty(), "{left:?} stays: {why}");
     }
     Ok(())
+}
+
+// Whether a file of the image needs the library `name`.
+fn is_needed(files: &[PathBuf], name: &str) -> bool {
+    files.iter().any(|file| {
+        let is_file = file.symlink_metadata().is_ok_and(|meta| meta.is_file());
+        let bytes = is_file.then(|| std::fs::read(file)).and_then(Result::ok);
+        let info = bytes.and_then(|bytes| parse_elf_info(&bytes).ok());
+        info.is_some_and(|info| info.needed.iter().any(|need| need == name))
+    })
 }
 
 // Whether `name` is the `DT_SONAME` of a library that the image holds under another name that a file
@@ -1258,7 +1326,9 @@ fn run_in(
     let added = opts.add_binaries.iter();
     named.extend(added.filter_map(|add| add.dst.file_name()?.to_str()));
     for name in &opts.require {
-        let right = holds(name) || is_only_soname(&image, &files, name, &named);
+        // musl's loader answers to this name, so it counts as one of the loader if a file needs it.
+        let of_loader = input.musl().is_some() && name == "libc.so.6" && is_needed(&files, name);
+        let right = holds(name) || of_loader || is_only_soname(&image, &files, name, &named);
         assert!(right, "the image lacks the required {name:?}");
     }
     // `--deny` does not judge a file of `--add-file`.
@@ -1839,6 +1909,143 @@ fn check_level_cases(name: u8) {
     assert!(ran.iter().any(|w| w.contains(NO_BASELINE)), "{ran:?}");
 }
 
+// The extra that makes a case one of musl.
+fn musl(of: u8, names: [u8; 2]) -> Extra {
+    let what = 196;
+    Extra { what, of, names }
+}
+
+// What musl's loader misses in the image, or takes from another file. `name` is that of the library.
+fn check_musl_cases(name: u8) {
+    let library = |dir| Library {
+        at: Place { dir, name },
+        soname: None,
+        object: Object::default(),
+    };
+    let program = |need, search| Object {
+        needed: vec![need],
+        search,
+        runpath: true,
+    };
+    let own = || Need::Name(name);
+    let ran = |case, extras: Vec<Extra>, file| {
+        let extras = [vec![file], extras].concat();
+        run_plain(case, extras).expect("a plain case packs")
+    };
+    // Of `/opt/b`, or of a directory that breaks a line.
+    let odd = if name == 0 { 2 } else { 6 };
+    // By a path, and by a search entry, with the root's prefix.
+    let prefixed = Need::Prefixed(Place { dir: odd, name });
+    for program in [
+        program(prefixed, Vec::new()),
+        program(own(), vec![Entry::Prefixed(odd)]),
+    ] {
+        let case = Case {
+            program,
+            libraries: vec![library(odd)],
+            ..Case::default()
+        };
+        let missed = ran(case, Vec::new(), musl(0, [0, 0]));
+        let why = "where the loader does not look for it";
+        assert!(matches!(&missed[..], [w] if w.contains(why)), "{missed:?}");
+        if name == 0 {
+            assert!(advised(&missed[0]).is_some(), "{missed:?}");
+        }
+    }
+    // The other library is in the last directory of the loader, or of its path file.
+    for (dir, file) in [(0, musl(0, [0, 0])), (1, musl(1, [3, 1]))] {
+        let case = Case {
+            program: program(own(), vec![Entry::Prefixed(odd)]),
+            libraries: vec![library(odd), library(dir)],
+            added: Some((program(own(), Vec::new()), false)),
+            ..Case::default()
+        };
+        let copies = ran(case, Vec::new(), file);
+        assert!(
+            matches!(&copies[..], [w] if w.contains(MUSL_DIRS)),
+            "{copies:?}"
+        );
+        if name == 0 {
+            let want = format!("/{}", library(dir).at.path().display());
+            let copy = other_copy(&copies[0]);
+            assert_eq!(copy, Some((&*want, "liba.so.1", "/opt/b/liba.so.1")));
+        }
+    }
+    // Only the path file names the directory, or a link to it.
+    for of in [1, 2, 3] {
+        let case = Case {
+            program: program(own(), Vec::new()),
+            libraries: vec![library(2)],
+            ..Case::default()
+        };
+        assert_eq!(ran(case, Vec::new(), musl(of, [2, 2])), [""; 0]);
+    }
+    let case = Case {
+        program: program(Need::Name(2), Vec::new()),
+        ..Case::default()
+    };
+    let require = Extra {
+        what: 1,
+        of: 0,
+        names: [2, 0],
+    };
+    assert_eq!(ran(case, vec![require], musl(0, [0, 0])), [""; 0]);
+    check_musl_tini(name);
+}
+
+// A static program, and a tini of musl that needs the library.
+fn check_musl_tini(name: u8) {
+    let case = Case {
+        libraries: vec![Library {
+            at: Place { dir: 2, name },
+            soname: None,
+            object: Object::default(),
+        }],
+        ..Case::default()
+    };
+    let tini = Extra {
+        what: 128,
+        of: 129,
+        names: [0, 1],
+    };
+    let ran = run_plain(case, vec![musl(0, [0, 0]), tini]);
+    assert_eq!(ran, Some(Vec::new()));
+}
+
+// A program needs the library, and can open the added one by its other path, which is a link in the root.
+fn check_second_copy(extras: &[Extra]) {
+    let place = |dir| Place { dir, name: 0 };
+    for opens in [false, true] {
+        let case = Case {
+            program: Object {
+                needed: vec![Need::Name(0)],
+                search: vec![Entry::Dir(1)],
+                runpath: true,
+            },
+            libraries: vec![Library {
+                at: place(1),
+                soname: None,
+                object: Object::default(),
+            }],
+            links: vec![(place(2), place(1))],
+            ..Case::default()
+        };
+        let dlopen = Extra {
+            what: 197,
+            of: 0,
+            names: [0, 0],
+        };
+        let mut extras = [extras, &[more(2, 3, [2, 0])]].concat();
+        extras.extend(opens.then_some(dlopen));
+        let ran = run_plain(case, extras).expect("a plain case packs");
+        assert_eq!(
+            ran.iter().any(|w| w.contains(SECOND_TIME)),
+            opens,
+            "{ran:?}"
+        );
+    }
+}
+
 fn before_the_first_run() {
     // An odd `$TMPDIR` is part of the paths, and gives other warnings.
     let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
@@ -1878,6 +2085,10 @@ fn before_the_first_run() {
     check_odd_files(6);
     check_equal_names(8, "2147483647");
     check_equal_names(252, "differ only in zeros");
+    check_musl_cases(0);
+    check_musl_cases(6);
+    check_second_copy(&[]);
+    check_second_copy(&[musl(0, [0, 0])]);
 }
 
 fuzz_target!(init: before_the_first_run(), |input: Input| {
