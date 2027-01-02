@@ -1998,6 +1998,16 @@ code.</p>
 <td>Update a digest that you pinned, or raise the limit</td>
 </tr>
 <tr>
+<td>2.12.0</td>
+<td>A musl image can have a new digest, because it now searches its library directories in the order of musl's <a href="../platforms/#pack-a-musl-binary">search path file</a> on the host. 2.11.0 sorted them, or used the default order if it found no library outside the default directories. If your order differs from that, the program can also load the other one of two libraries with one name: the one that it loads on the host</td>
+<td>Update a digest that you pinned, and test the image</td>
+</tr>
+<tr>
+<td>2.12.0</td>
+<td>With a dynamic tini built with musl, such as on Alpine, <a href="../configure-image/#add-an-init"><code>--init</code></a> also stages the loader and libraries in three more cases: tini finds a library by its own RUNPATH or RPATH, or in a directory that the program's search path file in the image did not list, or it needs one library file under two names in two directories. So <code>--max-size</code>, <code>--deny</code> or <code>--scan-fail-on</code> can fail</td>
+<td>Install <code>tini-static</code>, or change the gate</td>
+</tr>
+<tr>
 <td>2.11.0</td>
 <td>With <code>--sysroot</code> on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest, because <code>pack</code> writes its <code>ld.so.cache</code> itself, <a href="../platforms/#pack-against-a-sysroot">with one exception</a>. The image can be a few KB larger, so a tight <code>--max-size</code> can fail</td>
 <td>Update a digest that you pinned, or raise the limit</td>

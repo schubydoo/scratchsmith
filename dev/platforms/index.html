@@ -1296,9 +1296,10 @@ that you name with <a href="#pack-against-a-sysroot"><code>--sysroot</code></a> 
 <p>What changes for a dynamic musl binary:</p>
 <ul>
 <li><strong>No loader cache.</strong> musl reads no <code>ld.so.cache</code>, so <code>pack</code> writes none and does not need
-  <code>ldconfig</code>. An Alpine host has no glibc <code>ldconfig</code>, and that is fine. When musl's system path
-  finds a library outside its defaults (<code>/lib</code>, <code>/usr/local/lib</code>, <code>/usr/lib</code>), the image gets a
-  path file that lists the directory: <code>/etc/ld-musl-&lt;arch&gt;.path</code>, or
+  <code>ldconfig</code>. An Alpine host has no glibc <code>ldconfig</code>, and that is fine. By default, musl's system path
+  is <code>/lib</code>, <code>/usr/local/lib</code>, <code>/usr/lib</code>. If the path on your host finds a library outside these, or in
+  one of them that it searches before one that comes earlier here, the image gets a path file that keeps
+  the order: <code>/etc/ld-musl-&lt;arch&gt;.path</code>, or
   <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> for a loader in <code>&lt;prefix&gt;/lib</code>. <code>&lt;arch&gt;</code> is <code>x86_64</code> or <code>aarch64</code>.</li>
 <li><strong>No NSS.</strong> musl reads <code>/etc/passwd</code> and <code>/etc/group</code> itself, so the image always gets the
   minimal pair and no NSS module. <code>--nss</code>, or an <code>nss</code> key in <code>scratchsmith.toml</code>, exits <code>2</code>.</li>

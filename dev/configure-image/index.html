@@ -1587,7 +1587,8 @@ image, tini replaces it, and <code>pack</code> warns if the two differ.
 <code>/sbin/tini</code> and <code>/bin/tini</code>, in this order, and not on your <code>PATH</code>. It takes the first static one, or
 else the first one that it finds. For a dynamic <code>tini</code>, <code>pack</code> also stages its loader and libraries if
 the image lacks them, and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. This loader
-and these libraries change no file that the image already has. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason. The warning
+and these libraries change no file that the image already has, with one exception. If <code>pack</code> wrote musl's
+<a href="../platforms/#pack-a-musl-binary">search path file</a> for the program, it adds the directories of tini to it. If <code>pack</code> cannot complete the set, it adds none of it, and a warning gives the reason. The warning
 also comes if the image has another file with the name of one of the libraries, and gives its path.
 That tini may not start. <code>pack</code> also warns of a tini that does not fit the program in
 <a href="../deprecations/#library-of-another-byte-order">byte order or, if both are dynamic, ARM float type</a>, and of
