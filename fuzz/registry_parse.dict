@@ -17,3 +17,13 @@
 "type"
 "https://sigstore.dev/cosign/sign/v1"
 "cosign container image signature"
+# What unpack reads of an image's JSON, two of them in another case, which Go reads as the same key.
+"layers"
+"platform"
+"annotations"
+"rootfs"
+"diff_ids"
+"Config"
+"Layers"
+"Digest"
+"o\xc5\xbf"

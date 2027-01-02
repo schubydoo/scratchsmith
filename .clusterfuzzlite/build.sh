@@ -196,7 +196,7 @@ printf 'owner/repo@v1.2.3\000tool\000\000\000^https://github\\.com/owner/repo/\0
 # JSON seeds for github_release: a release with the file `tool` that the target asks for, and one
 # with other files, which reaches the error that lists them.
 release_seed="$(mktemp -d)"
-printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"tool","size":1}]}' > "$release_seed/tool.json"
+printf '{"tag_name":"v1.2.3","html_url":"https://github.com/owner/repo/releases/tag/v1.2.3","assets":[{"id":7,"name":"tool","size":1}]}' > "$release_seed/tool.json"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"a.tar.gz","size":1,"digest":"sha256:%s"},{"id":8,"name":"b.txt","size":2,"digest":null}]}' "$zero" > "$release_seed/others.json"
 
 # JSON seeds for github_bundle: a signature of a file, an attestation, and cosign's older form.

@@ -16,6 +16,9 @@ use scratchsmith::supplychain::require_signature;
 #[path = "../../tests/common/registry_oracle.rs"]
 mod registry_oracle;
 
+#[path = "../../tests/common/image_json_oracle.rs"]
+mod image_json_oracle;
+
 const TOKEN: &str = "S3cr3tS3cr3t";
 const SIGNATURES: [&str; 2] = [
     "https://sigstore.dev/cosign/sign/v1",
@@ -36,8 +39,45 @@ fn lists_a_signature(json: &[u8]) -> bool {
     })
 }
 
-fuzz_target!(|data: &[u8]| {
+// Without this, a `checked_json` that refuses each text, and an oracle that does too, would pass.
+fn before_the_first_run() {
+    let descriptor = r#"{"digest":"a","size":7,"platform":{"os":"b"},"annotations":{"io.containerd.image.name":1,"io.containerd.image.name":2}}"#;
+    for (json, taken) in [
+        (
+            format!(r#"{{"layers":[{descriptor}],"config":{descriptor}}}"#),
+            [true; 3],
+        ),
+        (
+            r#"{"os":"a","rootfs":{"diff_ids":["b",[1]]}}"#.into(),
+            [true; 3],
+        ),
+        (
+            r#"[{"Config":"a","Layers":["b"],"x":{"y":1,"y":2}}]"#.into(),
+            [true; 3],
+        ),
+        (
+            r#"{"rootfs":{"diff_ids":[],"Diff_IDs":[]}}"#.into(),
+            [true, false, true],
+        ),
+        (
+            r#"{"manifests":[{"platform":{"oſ":1}}]}"#.into(),
+            [false, true, true],
+        ),
+        (r#"[{"Layers":[],"Layers":[]}]"#.into(), [true, true, false]),
+        // Two refusals, of which the one of the outer object counts.
+        (
+            r#"{"config":{"digest":1,"digest":2},"config":3}"#.into(),
+            [false, false, true],
+        ),
+        (r#"{"OS":1e999}"#.into(), [false; 3]),
+    ] {
+        assert_eq!(image_json_oracle::compare(json.as_bytes()), taken, "{json}");
+    }
+}
+
+fuzz_target!(init: before_the_first_run(), |data: &[u8]| {
     registry_oracle::compare(data);
+    image_json_oracle::compare(data);
 
     let text = String::from_utf8_lossy(data);
     for body in [

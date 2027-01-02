@@ -101,6 +101,16 @@ const DIRS: [&str; 7] = [
 ];
 // A folder that no entry of a list can spell, except where the resolver reads a whole string as one.
 const COLON_DIR: &str = "opt/x:y";
+// For copies of a library that need a newer CPU. The first one sorts before `usr/lib`.
+const LEVEL_DIRS: [&str; 2] = [
+    "lib/aarch64-linux-gnu/glibc-hwcaps/x86-64-v3",
+    "usr/lib/glibc-hwcaps/x86-64-v3",
+];
+const LEVEL_END: &str = "glibc-hwcaps/x86-64-v3";
+// A byte that means the first one.
+const LEVEL: u8 = 248;
+// In the warning on a name that has only such a copy.
+const NO_BASELINE: &str = "on a CPU without the level of a `glibc-hwcaps` directory";
 // The last six cannot be pasted, or only in quotes. The loader reads the numbers of the last three as 1.
 const NAMES: [&str; 10] = [
     "liba.so.1",
@@ -211,7 +221,13 @@ impl Object {
         let abi = elf::Abi {
             big_endian: more.big_endian,
             flags: more.float.unwrap_or(abi.flags),
-            ..abi
+            machine: match more.foreign {
+                // That of this host, as `target` gives none of it.
+                Some(Foreign::Machine) if abi.machine == 183 => 62,
+                Some(Foreign::Machine) => 183,
+                _ => abi.machine,
+            },
+            wide: abi.wide != matches!(more.foreign, Some(Foreign::Class)),
         };
         let mut bytes = elf::dynamic(abi, interp, &strings, pie.as_slice());
         more.check(&bytes, interp.is_some());
@@ -238,6 +254,15 @@ struct More {
     // The `e_flags`, in a case of ARM.
     float: Option<u32>,
     fault: Option<Fault>,
+    foreign: Option<Foreign>,
+}
+
+// A file that the loader passes over.
+#[derive(Clone, Copy)]
+enum Foreign {
+    Machine,
+    // 32-bit in place of 64-bit, or the other way.
+    Class,
 }
 
 #[derive(Clone, Copy)]
@@ -261,6 +286,7 @@ impl More {
                     Odd::BigEndian => more.big_endian = true,
                     Odd::Float(flags) => more.float = Some(EF_ARM_EABI_VER5 | flags),
                     Odd::Fault(fault) => more.fault = Some(fault),
+                    Odd::Foreign(foreign) => more.foreign = Some(foreign),
                     Odd::Slash(_) => {}
                 },
                 _ => {}
@@ -332,6 +358,7 @@ enum Odd {
     // Makes each file of the case one of ARM, the others with hard float.
     Float(u32),
     Fault(Fault),
+    Foreign(Foreign),
     // The end of the loader path. In tini, or else in every program, because `pack` takes only one loader.
     Slash(&'static str),
 }
@@ -371,6 +398,8 @@ impl Extra {
             EF_ARM_ABI_FLOAT_SOFT | EF_ARM_ABI_FLOAT_HARD,
         ];
         match self.what / 8 % 4 {
+            // One of the four below before, as the values below 224 still are.
+            _ if self.what >= 224 => Odd::Foreign(pick(&[Foreign::Machine, Foreign::Class], which)),
             0 => Odd::BigEndian,
             1 => Odd::Float(pick(&floats, which)),
             2 => Odd::Fault(pick(&[Fault::NoNul, Fault::NotUtf8], which)),
@@ -581,14 +610,18 @@ fn link_to(dir: &str) -> String {
     format!("ssfz-{}", dir.replace(['/', ':'], "-"))
 }
 
-// The four values after the last full round of `DIRS` mean `COLON_DIR`, so the others mean what they did
-// before it.
+// The four values after the last full round of `DIRS` mean `COLON_DIR`, and the four before them
+// `LEVEL_DIRS`. The others mean what they did before both.
 fn dir_of(i: u8) -> &'static str {
-    if i >= 252 {
-        COLON_DIR
-    } else {
-        pick(&DIRS, i)
+    match i {
+        252.. => COLON_DIR,
+        LEVEL.. => pick(&LEVEL_DIRS, i),
+        _ => pick(&DIRS, i),
     }
+}
+
+fn dirs() -> impl Iterator<Item = &'static str> {
+    DIRS.into_iter().chain([COLON_DIR]).chain(LEVEL_DIRS)
 }
 
 fn pick<T: Copy>(of: &[T], i: u8) -> T {
@@ -608,7 +641,7 @@ const fn target() -> (u16, &'static str) {
 fn write_host(input: &Input, root: &Path, host: &Path) -> std::io::Result<()> {
     let libraries = &input.case.libraries;
     let libraries = &libraries[..libraries.len().min(LIBRARIES)];
-    for dir in DIRS.iter().chain([&COLON_DIR]) {
+    for dir in dirs() {
         std::fs::create_dir_all(host.join(dir))?;
     }
     for (at, file) in input.hosted() {
@@ -652,7 +685,7 @@ fn write_shared(
         let What::Shared(at) = extra.what() else {
             continue;
         };
-        for dir in DIRS.iter().chain([&COLON_DIR]) {
+        for dir in dirs() {
             std::fs::create_dir_all(in_root.join(dir))?;
         }
         // Without `HOST_MARK`, so not the bytes of the other one.
@@ -818,7 +851,7 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         std::fs::create_dir_all(at.parent().unwrap_or(root))?;
         std::fs::write(at, bytes)
     };
-    for dir in DIRS.into_iter().chain([COLON_DIR]) {
+    for dir in dirs() {
         std::fs::create_dir_all(root.join(dir))?;
         symlink(Path::new("/").join(dir), root.join(link_to(dir)))?;
     }
@@ -1060,11 +1093,11 @@ fn check_hosted(input: &Input, files: &[PathBuf]) {
         let Some(bytes) = is_file.then(|| std::fs::read(file)).and_then(Result::ok) else {
             continue;
         };
-        let is_from = |dir: &&&str| {
+        let is_from = |dir: &&'static str| {
             let rest = bytes.strip_suffix(dir.as_bytes());
             rest.is_some_and(|rest| rest.ends_with(HOST_MARK))
         };
-        if let Some(dir) = DIRS.iter().chain([&COLON_DIR]).find(is_from) {
+        if let Some(dir) = dirs().find(is_from) {
             let is_named = named.contains(dir);
             assert!(is_named, "{} ships from the host tree", file.display());
         }
@@ -1112,6 +1145,39 @@ fn check_places(
             let no_dir = at.ancestors().skip(1).any(Path::is_file);
             assert!(there || no_dir, "{} needs {name:?}", file.display());
         }
+    }
+}
+
+// A CPU without the level gets the first library of a name in the image's cache, as no entry has a mark. If
+// that is a file of a level directory, one warning names both.
+fn check_levels(image: &Path, warnings: &[String]) {
+    let about = warnings.iter().filter(|w| w.contains(NO_BASELINE));
+    let about: Vec<_> = about.collect();
+    let Ok(cache) = std::fs::read(image.join("etc/ld.so.cache")) else {
+        assert!(about.is_empty(), "{about:?}");
+        return;
+    };
+    let own = if target().0 == 183 { 0x0a03 } else { 0x0303 };
+    let (mut seen, mut want) = (HashSet::new(), Vec::new());
+    for entry in scratchsmith::ldcache::parse(&cache).expect("the cache reads back") {
+        if entry.flags != own || !seen.insert(entry.soname.clone()) {
+            continue;
+        }
+        let path = String::from_utf8_lossy(&entry.path).into_owned();
+        let file = opened(image, Path::new(&path));
+        if file.is_some_and(|file| file.parent().is_some_and(|dir| dir.ends_with(LEVEL_END))) {
+            want.push(String::from_utf8_lossy(&entry.soname).into_owned());
+        }
+    }
+    let Some(name) = want.first() else { return };
+    let [about] = about[..] else {
+        panic!("no one warning for {name:?}: {warnings:?}");
+    };
+    // It names ten at most, and escapes a name.
+    let plain = |name: &&String| !name.contains(['\n', '`', '"']);
+    for name in want.iter().filter(plain).filter(|_| want.len() <= 10) {
+        let named = format!("\" for \"{name}\"");
+        assert!(about.contains(&named), "no {name:?}: {about}");
     }
 }
 
@@ -1200,6 +1266,7 @@ fn run_in(
     for name in opts.deny.iter().filter(|name| !added(name)) {
         assert!(!holds(name), "the image holds the denied {name:?}");
     }
+    check_levels(&image, &report.warnings);
     for warning in &report.warnings {
         check_line(warning);
         check_other_copy(&image, warning);
@@ -1698,6 +1765,68 @@ fn check_odd_files(name: u8) {
     }
 }
 
+// Two programs load a library `name` each from its own folder, and both search `/usr/lib` first. The copy
+// there is foreign, so it changes nothing.
+fn check_foreign(name: u8) {
+    let library = |dir| Library {
+        at: Place { dir, name },
+        soname: Some(name),
+        object: Object::default(),
+    };
+    let program = |dir| Object {
+        needed: vec![Need::Name(name)],
+        search: vec![Entry::Dir(0), Entry::Linked(dir)],
+        runpath: true,
+    };
+    for which in [0, 1] {
+        let case = Case {
+            program: program(1),
+            libraries: vec![library(0), library(1), library(2)],
+            added: Some((program(2), false)),
+            ..Case::default()
+        };
+        let extra = |what, of, names| Extra { what, of, names };
+        let shipped = extra(136, 3, [0, 0]);
+        let ran = run_plain(case, vec![extra(231, 2, [which, 0]), shipped]);
+        let ran = ran.expect("a plain case packs");
+        let copies: Vec<_> = ran.iter().filter_map(|w| other_copy(w)).collect();
+        let (loaded, _, found) = copies.first().unwrap_or_else(|| panic!("{ran:?}"));
+        assert_eq!((*loaded, *found), ("/opt/a/liba.so.1", "/opt/b/liba.so.1"));
+    }
+}
+
+// A copy of a library for a CPU level: alone, as the end of a link in the level directory, and with a
+// baseline that another program loads. Its directory sorts before that of the baseline.
+fn check_level_cases(name: u8) {
+    let library = |dir, name| Library {
+        at: Place { dir, name },
+        soname: None,
+        object: Object::default(),
+    };
+    let program = |dir| Object {
+        needed: vec![Need::Name(name)],
+        search: vec![Entry::Dir(dir)],
+        runpath: true,
+    };
+    let case = |libraries, links| Case {
+        program: program(LEVEL),
+        libraries,
+        links,
+        ..Case::default()
+    };
+    let warns = |case| {
+        let ran = run_plain(case, Vec::new()).expect("a plain case packs");
+        ran.iter().any(|w| w.contains(NO_BASELINE))
+    };
+    assert!(warns(case(vec![library(LEVEL, name)], Vec::new())));
+    let place = |dir, name| Place { dir, name };
+    let link = vec![(place(LEVEL, name), place(2, name + 1))];
+    assert!(warns(case(vec![library(2, name + 1)], link)));
+    let mut both = case(vec![library(LEVEL, name), library(0, name)], Vec::new());
+    both.added = Some((program(0), false));
+    assert!(!warns(both));
+}
+
 fn before_the_first_run() {
     // An odd `$TMPDIR` is part of the paths, and gives other warnings.
     let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
@@ -1730,6 +1859,9 @@ fn before_the_first_run() {
     check_tini_cases(0);
     check_tini_cases(6);
     check_linked_folder();
+    check_foreign(0);
+    check_level_cases(0);
+    check_level_cases(6);
     check_odd_files(0);
     check_odd_files(6);
     check_equal_names(8, "2147483647");

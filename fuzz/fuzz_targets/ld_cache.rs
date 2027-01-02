@@ -294,6 +294,49 @@ fn check_missed(cache: &[u8], entries: &[Entry], machine: u16) {
     assert_eq!(missed(true), want, "{entries:?}");
 }
 
+// What ldconfig can write in the `hwcap` field of an entry: nothing, a level as it writes it from glibc
+// 2.33 on, with the number of its name, and with an ISA level. The others are no level: an old bit for a
+// directory such as `tls`, that bit beside bit 62, and two more high bits beside it.
+const MARKS: [u64; 7] = [
+    0,
+    1 << 62,
+    1 << 62 | 1,
+    1 << 62 | 0x3ff << 32 | 2,
+    1 << 63,
+    1 << 63 | 1 << 62,
+    1 << 62 | 1 << 42,
+];
+
+// `dl_cache_hwcap_extension` in glibc's dl-cache.h.
+fn is_level(mark: u64) -> bool {
+    const ISA_LEVEL_MASK: u64 = (1 << 10) - 1;
+    (mark >> 32) & !ISA_LEVEL_MASK == (1 << 62) >> 32
+}
+
+// `without_level` gives the first entry of each name that has no level, or else the first one.
+fn check_levels(mut cache: Vec<u8>, before: &[u8], marks: &[u8], machine: u16) {
+    let entries = ldcache::parse(&cache).expect("the cache reads back");
+    let mut want: BTreeMap<Vec<u8>, (Vec<u8>, bool)> = BTreeMap::new();
+    for (at, entry) in entries.into_iter().enumerate() {
+        let i = marks.get(at % marks.len().max(1)).copied().unwrap_or(0);
+        let mark = pick(&MARKS, i);
+        // The last field of a row of 24 bytes, after a header of 48.
+        let field = 48 + 24 * at + 16;
+        cache[field..field + 8].copy_from_slice(&mark.to_le_bytes());
+        if entry.flags != own_type(machine) {
+            continue;
+        }
+        let held = want.get(&entry.soname);
+        if held.is_none_or(|(_, only_level)| *only_level && !is_level(mark)) {
+            want.insert(entry.soname, (entry.path, is_level(mark)));
+        }
+    }
+    // The first magic starts the cache.
+    let before = before.iter().copied().filter(|b| *b != b'g');
+    let shifted: Vec<u8> = before.chain(cache).collect();
+    assert_eq!(ldcache::without_level(&shifted, machine), want);
+}
+
 // `cache` with the extension that ldconfig writes from glibc 2.33 on.
 fn with_extension(mut cache: Vec<u8>) -> Vec<u8> {
     let offset = |cache: &Vec<u8>| u32::try_from(cache.len()).expect("a small cache");
@@ -632,7 +675,46 @@ fn check_long_numbers(host: bool, aarch64: bool, before: &[u8]) {
     assert!(zeros.values().any(Option::is_some), "{zeros:?}");
 }
 
+// One name in three directories, with these marks.
+fn check_marks(host: bool, aarch64: bool, marks: [u8; 3]) {
+    let files = [0, 1, 2].map(|dir| File {
+        dir,
+        name: Name::Known(0),
+        content: Content::Library {
+            wide: true,
+            machine: u8::from(aarch64),
+            soname: None,
+        },
+    });
+    let cache = check(&Tree {
+        host,
+        aarch64,
+        files: files.into(),
+        numbers: Vec::new(),
+        links: Vec::new(),
+        conf: vec![0, 1, 2],
+        wishes: Vec::new(),
+        types: Vec::new(),
+        before: b"x".to_vec(),
+        cache: marks.to_vec(),
+    });
+    let entries = ldcache::parse(&cache.expect("a plain tree has a cache"));
+    assert_eq!(entries.expect("the cache reads back").len(), 3);
+}
+
 fn before_the_first_run() {
+    for (host, aarch64) in [(false, false), (false, true), (true, false), (true, true)] {
+        for marks in [
+            [1, 3, 0],
+            [2, 4, 0],
+            [1, 5, 0],
+            [3, 6, 0],
+            [1, 2, 3],
+            [0, 1, 0],
+        ] {
+            check_marks(host, aarch64, marks);
+        }
+    }
     for (host, before) in [(false, &b""[..]), (true, b""), (true, b"x")] {
         check_long_numbers(host, false, before);
         check_long_numbers(host, true, before);
@@ -714,6 +796,9 @@ fn check(tree: &Tree) -> Option<Vec<u8>> {
             check_reads_back(cache, &entries, &tree.before, machine);
         })
     };
+    if let Some(cache) = &cache {
+        check_levels(cache.clone(), &tree.before, &tree.cache, machine);
+    }
     // Nothing was made beside the root.
     let beside: Vec<_> = std::fs::read_dir(&base)
         .into_iter()

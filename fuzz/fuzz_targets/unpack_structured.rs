@@ -2690,6 +2690,8 @@ fn layers_that_unpack() {
     whiteouts_over_a_lower_layer_unpack();
     a_whiteout_beneath_a_replaced_link_unpacks();
     a_whiteout_of_the_name_of_another_unpacks();
+    #[cfg(fuzzing)]
+    a_layer_of_too_many_entries_is_refused();
     a_lower_directory_that_is_back_refuses_the_layer();
     a_long_path_unpacks();
     an_empty_long_name_refuses_the_layer();
@@ -3089,6 +3091,26 @@ fn capabilities_across_layers_match() {
         let unsure = report.warnings.iter().any(|w| w.starts_with(UNSURE));
         assert_eq!(unsure, i >= 6, "case {i}: {:?}", report.warnings);
     }
+}
+
+// As many entries as a layer can have, which the real limit keeps out of reach, and one more.
+#[cfg(fuzzing)]
+fn a_layer_of_too_many_entries_is_refused() {
+    let unpack = |entries: usize| {
+        let mut ar = tar::Builder::new(Vec::new());
+        (0..entries).for_each(|_| put_file(&mut ar, "a", b""));
+        let tmp = tempfile::tempdir().expect("a folder");
+        let archive = tmp.path().join("img.tar");
+        let layer = ar.into_inner().expect("a layer in memory");
+        std::fs::write(&archive, one_layer(layer)).expect("the archive");
+        let unpacked = scratchsmith::unpack::run(&archive, &tmp.path().join("out"));
+        unpacked
+            .map(|report| report.files)
+            .map_err(|e| format!("{e:#}"))
+    };
+    assert!(unpack(1024).is_ok());
+    let err = unpack(1025).expect_err("one entry too many");
+    assert!(err.contains("more than 1024 entries"), "{err}");
 }
 
 fn report_of(spec: &Spec) -> std::io::Result<UnpackReport> {

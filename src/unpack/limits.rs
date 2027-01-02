@@ -50,6 +50,11 @@ pub(super) const MAX_LAYER_PATHS: u64 = 256 * 1024 * 1024;
 // repeat. The scan keeps a record of each in memory, and a short name costs MAX_LAYER_PATHS little. Each
 // takes a block of 512 bytes or more, so a layer of 2050 MiB, the most that 2.10.0 took, holds no more
 // (TASK-930).
+//
+// Small for the fuzz targets, as `MAX_TOTAL_BYTES`, so that `unpack_structured` can go past it.
+#[cfg(fuzzing)]
+pub(super) const MAX_LAYER_RECORDS: u64 = 1024;
+#[cfg(not(fuzzing))]
 pub(super) const MAX_LAYER_RECORDS: u64 = 4_198_400;
 
 // The most files, directories and links all of an image's layers may make together, counting
