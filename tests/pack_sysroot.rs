@@ -4689,7 +4689,7 @@ fn a_second_search_for_ld_so_conf_that_fails_changes_nothing() {
     assert!(said.contains("libm1.so (missing)"), "{said}");
 }
 
-// Nor the FIFO that is the program of `graph`.
+// The FIFO that is the program of `graph` is read once too.
 #[test]
 fn a_second_search_for_ld_so_conf_reads_a_fifo_program_once() {
     let Some((bin, _)) = glibc_fixture() else {

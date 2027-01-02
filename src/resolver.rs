@@ -1702,8 +1702,9 @@ fn with_start(mut resolution: Resolution, start: &StartFile, once: &OnceSource) 
 // of another arch it skipped for another copy, of a glibc-hwcaps copy that is not the picked file,
 // and of a whole-string-dir copy ldconfig would not cache, so each pin closes then. Any other pin of a
 // file the walk did not take, such as the libc.so.6 read for `$LIB` when no object loads it,
-// closes with this source: after both searches of `Sysroot::complete`, and in `pack` also after the
-// walks of the `--add-binary` files. Until then it takes a slot under `MAX_PINS`.
+// closes with this source. That of the program lives through both searches of `Sysroot::complete`,
+// and in `pack` also through the walks of the `--add-binary` files. Until then the pin takes a slot
+// under `MAX_PINS`.
 pub(crate) struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
     // Each read by real path, with whether it was regular-only. Shared, so a hit clones no read.
@@ -2995,7 +2996,7 @@ fn build_include_hint(name: &str, root: &Path) -> Line {
     Line::new("a relative --include path", hint)
 }
 
-// `walk` from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`,
+// The walk from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`,
 // and a `quiet` walk prints no `--verbose` line.
 fn walk_from(
     root_path: &Path,
