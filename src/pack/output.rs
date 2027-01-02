@@ -1701,7 +1701,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let mut dir = std::fs::canonicalize(tmp.path()).unwrap();
-        while dir.as_os_str().len() < 3800 {
+        while dir.as_os_str().len() < 3840 {
             dir.push("d".repeat(200));
         }
         for len in 4083..=4085 {

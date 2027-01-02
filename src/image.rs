@@ -1359,7 +1359,7 @@ mod tests {
             return;
         }
         let (_tmp, staged, mut dir) = archive_dir();
-        while dir.as_os_str().len() < 3800 {
+        while dir.as_os_str().len() < 3840 {
             dir.push("d".repeat(200));
         }
         for len in 4093..=4095 {
