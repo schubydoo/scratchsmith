@@ -27,7 +27,7 @@ jobs:
     name: batch fuzzing
     runs-on: ubuntu-latest
     environment: fuzz-corpus
-    # 130 min of fuzzing, plus about 11 min for the build, the image pulls, and the corpus pull and
+    # 135 min of fuzzing, plus about 11 min for the build, the image pulls, and the corpus pull and
     # push (111 min in all for 100 min of fuzzing, 2026-12-23).
     timeout-minutes: 160
     permissions:

@@ -517,7 +517,8 @@ for a dpkg or rpm database if:
 - `rpm` finds a package in a damaged database but names none for the bundled files, also with an
   explicit `sbom` or `image`. Restore the database, or pack on another host.
   [Other damage](check-image.md#hosts-with-no-package-database) can give no such warning.
-- An I/O error, such as one of the disk, hides the database. Check the disk or the network share.
+- An I/O error, such as one of the disk, hides the database, with [one exception](check-image.md#what-the-scan-gate-can-miss)
+  beside an apk database. Check the disk or the network share.
 - A link in a `--sysroot` root leads to the database on this host, and `pack` reads no other one. Put the real
   file or directory in place of the link. If `pack`
   [refuses the link](platforms.md#packages-from-the-database-of-the-root), such as `var/lib/dpkg`, a directory

@@ -226,7 +226,8 @@ fn probe(database: impl FnOnce() -> Option<packages::Database>, root: &Path) -> 
 
 // The warning, or the error of an explicit `sbom` or `image`, for a path that an I/O error hides. It is
 // no deprecation (`plain`) for an apk database, or beside one for an rpm database with no tool here
-// (decision-243). A hidden dpkg `status` is one in each case, because it is read before the tool is looked for.
+// (decision-243). A hidden dpkg `status` is one in each case, because it is read before the tool is
+// looked for.
 fn hidden(
     selection: PackagesSelection,
     (unread, plain): &(resolver::Unread, bool),
@@ -383,9 +384,9 @@ fn lookup_apk(
 //   missing tool, a failed lookup, failed records, a file at their path or, for some `--sysroot`
 //   roots, on the way to it, no package from a damaged rpm database, and a database that an I/O error
 //   hides print a deprecation. A failure of an apk lookup, or of its records, gives a plain warning
-//   (decision-243), and so do the two hidden databases that `hidden` names. A dpkg database that is not read beside an rpm one gives a
-//   plain warning for each selection, and so does a database path that a link leads out of the root. A
-//   gate gets the deprecation too if no database is read, or if rpm names no package, not even for the
+//   (decision-243), and so do the two hidden databases that `hidden` names. A dpkg database that is
+//   not read beside an rpm one gives a plain warning for each selection, and so does a database path
+//   that a link leads out of the root. A gate gets the deprecation too if no database is read, or if rpm names no package, not even for the
 //   C library (decision-293). With no database to read, an explicit `sbom` or `image` fails as below,
 //   and the error names the link;
 // - an explicit `report` gets a warning, and the report says `null`;
