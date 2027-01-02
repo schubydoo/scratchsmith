@@ -205,10 +205,12 @@ pub(crate) fn lstat_in(
 }
 
 thread_local! {
-    // The root `hold_root` opened for this `pack` or `graph`, and that path.
-    static HELD_ROOT: std::cell::RefCell<Option<(PathBuf, rustix::fd::OwnedFd)>> =
-        const { std::cell::RefCell::new(None) };
+    // The root `hold_root` opened for this `pack` or `graph`.
+    static HELD_ROOT: std::cell::RefCell<Option<OpenRoot>> = const { std::cell::RefCell::new(None) };
 }
+
+// The path of a held root, its directory, and the image that `--sysroot-image` unpacked there.
+type OpenRoot = (PathBuf, rustix::fd::OwnedFd, Option<String>);
 
 /// Holds the `--sysroot` root open while it lives, so each [`open_in`] and [`lstat_in`] in the
 /// root during one `pack` or `graph` starts from this directory, not a second lookup of the path
@@ -217,10 +219,7 @@ thread_local! {
 /// the root by its exact path, so an open on another thread, or under another spelling of the
 /// root, opens the path again. Dropping it ends the hold.
 // The raw-pointer marker keeps it on the thread whose slot it fills, as its drop restores it.
-pub(crate) struct HeldRoot(
-    Option<(PathBuf, rustix::fd::OwnedFd)>,
-    std::marker::PhantomData<*const ()>,
-);
+pub(crate) struct HeldRoot(Option<OpenRoot>, std::marker::PhantomData<*const ()>);
 
 impl Drop for HeldRoot {
     fn drop(&mut self) {
@@ -229,8 +228,8 @@ impl Drop for HeldRoot {
 }
 
 /// Hold `root` open for the opens in it on this thread. A root that does not open is not held:
-/// each open then tries it again and fails there, with its own error.
-pub(crate) fn hold_root(root: &Path) -> HeldRoot {
+/// each open then tries it again and fails there, with its own error. `image` is for `root_option`.
+pub(crate) fn hold_root(root: &Path, image: Option<&str>) -> HeldRoot {
     use rustix::fs::{Mode, OFlags};
     let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let opened = if root.is_absolute() && !is_host(root) {
@@ -238,18 +237,38 @@ pub(crate) fn hold_root(root: &Path) -> HeldRoot {
     } else {
         None
     };
-    let held = opened.map(|fd| (root.to_path_buf(), fd));
+    let held = opened.map(|fd| (root.to_path_buf(), fd, image.map(ToOwned::to_owned)));
     HeldRoot(
         HELD_ROOT.with(|cell| cell.replace(held)),
         std::marker::PhantomData,
     )
 }
 
+/// The image that `--sysroot-image` unpacked into `root`, while that root is held.
+pub(crate) fn held_image(root: &Path) -> Option<String> {
+    HELD_ROOT.with(|held| match &*held.borrow() {
+        Some((path, _, image)) if path == root => image.clone(),
+        _ => None,
+    })
+}
+
+/// The option that gave `root`, for a message: the temporary directory of an image says nothing to
+/// the user.
+pub(crate) fn root_option(root: &Path) -> String {
+    match held_image(root) {
+        Some(image) => format!(
+            "--sysroot-image {}",
+            crate::display::escape_if_line_breaking(&image)
+        ),
+        None => format!("--sysroot {}", crate::display::printable(root)),
+    }
+}
+
 // The fd of `root`: a copy of the held one, or a new open when another root, or none, is held.
 fn root_dir(root: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
     use rustix::fs::{Mode, OFlags};
     let held = HELD_ROOT.with(|held| match &*held.borrow() {
-        Some((path, fd)) if path == root => Some(fd.try_clone()),
+        Some((path, fd, _)) if path == root => Some(fd.try_clone()),
         _ => None,
     });
     if let Some(fd) = held {

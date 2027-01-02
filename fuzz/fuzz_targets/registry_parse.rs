@@ -11,10 +11,13 @@
 //!
 //! The input is also the output of `cosign verify`, which lists attestations from the registry
 //! (`supplychain::require_signature`). Only an image signature may pass.
+//!
+//! It is also the image index and the manifest that `--sysroot-image` pulls (`registry::image_for`,
+//! `registry::image_blobs`). The digest of a blob goes into a URL and into the path of a file.
 
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
-use scratchsmith::registry::select_token;
+use scratchsmith::registry::{image_blobs, image_for, select_token, Blob};
 use scratchsmith::supplychain::require_signature;
 
 #[path = "../../tests/common/registry_oracle.rs"]
@@ -41,6 +44,36 @@ fn lists_a_signature(json: &[u8]) -> bool {
         let kind = critical.and_then(|c| c.get("type").or(c.get(0))?.as_str());
         kind.is_some_and(|kind| SIGNATURES.contains(&kind))
     })
+}
+
+fn check_blob(blob: &Blob) {
+    let digest = blob.digest();
+    let hex = digest.strip_prefix("sha256:").expect("a sha256 digest");
+    let lower = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    assert!(hex.len() == 64 && hex.bytes().all(lower), "{digest}");
+}
+
+fn check_pull(data: &[u8]) {
+    for platform in ["linux/amd64", "linux/arm64"] {
+        let platform = platform.parse().expect("a platform");
+        match image_for(data, &platform) {
+            Ok(blob) => {
+                check_blob(&blob);
+                assert!(blob.size <= 4 << 20, "{}", blob.size);
+            }
+            Err(e) => assert!(!format!("{e:#}").contains(breaks_a_line), "{e:?}"),
+        }
+    }
+    match image_blobs(data) {
+        Ok((layers, config)) => {
+            layers.iter().chain([&config]).for_each(check_blob);
+            assert!(layers.len() <= 500, "{}", layers.len());
+            let total: u64 = layers.iter().map(|layer| layer.size).sum();
+            assert!(total <= 16 << 30, "{total}");
+            assert!(config.size <= 4 << 20, "{}", config.size);
+        }
+        Err(e) => assert!(!format!("{e:#}").contains(breaks_a_line), "{e:?}"),
+    }
 }
 
 // Without this, a `checked_json` that refuses each text, and an oracle that does too, would pass.
@@ -82,6 +115,7 @@ fn before_the_first_run() {
 fuzz_target!(init: before_the_first_run(), |data: &[u8]| {
     registry_oracle::compare(data);
     image_json_oracle::compare(data);
+    check_pull(data);
 
     let text = String::from_utf8_lossy(data);
     for body in [

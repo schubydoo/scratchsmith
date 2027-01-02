@@ -79,6 +79,12 @@
     "sysroot": {
       "type": "string"
     },
+    "sysroot_image": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "warnings": {
       "items": {
         "type": "string"
@@ -94,6 +100,7 @@
     "notes",
     "root",
     "sysroot",
+    "sysroot_image",
     "warnings"
   ],
   "type": "object"

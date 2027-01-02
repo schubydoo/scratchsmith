@@ -21,10 +21,14 @@ fn descriptor(blob: &[u8]) -> Value {
 
 // A layer with a directory that its owner cannot write to, as Fedora's /usr/bin, and `who` in it.
 fn layer(who: &str) -> Vec<u8> {
+    layer_with_root(0o755, who)
+}
+
+fn layer_with_root(mode: u32, who: &str) -> Vec<u8> {
     let mut tar = tar::Builder::new(Vec::new());
     let dir = tar::EntryType::Directory;
     for (name, kind, mode, data) in [
-        ("./", dir, 0o755, ""),
+        ("./", dir, mode, ""),
         ("usr/", dir, 0o755, ""),
         ("usr/bin/", dir, 0o555, ""),
         ("usr/bin/who", tar::EntryType::Regular, 0o755, who),
@@ -146,6 +150,20 @@ fn an_image_is_pulled_by_its_digest_into_a_private_root() {
     let at = root.path().to_path_buf();
     drop(root);
     assert!(!at.exists(), "the root stayed behind");
+}
+
+// TASK-1194: unpack's warning about such a mode is for who runs the image.
+#[test]
+fn the_mode_of_the_image_root_gives_no_warning() {
+    let registry = Registry::new();
+    let layer = layer_with_root(0o700, "who");
+    let config = registry.blob(&config("amd64", &[&layer]));
+    let image = json!({ "config": config, "layers": [registry.blob(&layer)] });
+    let (root, warnings) = registry
+        .pull(&registry.manifest(&image), EM_X86_64)
+        .unwrap();
+    assert_eq!(who(&root), "who");
+    assert_eq!(warnings, Vec::<String>::new());
 }
 
 #[test]

@@ -72,10 +72,12 @@ pub fn run_for(archive: &Path, dest: &Path, platform: Option<&Platform>) -> Resu
 /// its owner, as `/usr/bin` with 0555 in Fedora, stays open to them. A user who is not root could
 /// not remove what it holds.
 pub(crate) fn run_open_to_owner(archive: &Path, dest: &Path) -> Result<UnpackReport> {
-    let max = MaxSize {
-        bytes: MAX_TOTAL_BYTES,
-        flag: false,
-    };
+    open_to_owner_within(archive, dest, MAX_TOTAL_BYTES)
+}
+
+// As `run_open_to_owner`, with the limit as a parameter, so a test can reach it without 16 GiB of layers.
+fn open_to_owner_within(archive: &Path, dest: &Path, bytes: u64) -> Result<UnpackReport> {
+    let max = MaxSize { bytes, flag: false };
     apply_image(archive, dest, None, max).map(|(report, ..)| report)
 }
 

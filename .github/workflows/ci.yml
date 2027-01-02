@@ -1205,6 +1205,34 @@ jobs:
             -c "select sum(range) from range(1000000)")
           echo "$out"
           [ "$out" = "499999500000" ]
+      # The mock registry tests cover the rules. Here the images come from Docker Hub, with an anonymous
+      # token, an index of many platforms and gzip layers.
+      # arbitre ignore=unpinned-images
+      - name: "--sysroot-image: a Debian and an Alpine image"
+        env:
+          # renovate: datasource=docker depName=debian
+          DEBIAN: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+          # renovate: datasource=docker depName=alpine
+          ALPINE: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/sysroot-image"
+          mkdir -p "$dir/tmp" && cd "$dir"
+          printf '#include <stdio.h>\nint main(void){puts("hello");return 0;}\n' > hello.c
+          cc -o hello hello.c
+          pack() { TMPDIR="$dir/tmp" "$GITHUB_WORKSPACE/target/debug/scratchsmith" pack --format json "$@"; }
+          pack --sysroot-image "$DEBIAN" ./hello > debian.json
+          jq -e --arg image "$DEBIAN" '.sysroot_image == $image' debian.json
+          # From the image's dpkg database, and not from the runner's.
+          jq -e '.packages[] | select(.name == "libc6") | .version | contains("deb12")' debian.json
+          [ "$(docker run --rm scratchsmith/hello:packed)" = "hello" ]
+          id=$(docker create "$ALPINE")
+          docker cp "$id:/bin/busybox" busybox
+          docker rm "$id"
+          pack --sysroot-image "$ALPINE" ./busybox > alpine.json
+          jq -e '.libc == "musl" and .warnings == []' alpine.json
+          [ "$(docker run --rm scratchsmith/busybox:packed echo hello)" = "hello" ]
+          [ -z "$(ls -A tmp)" ] || { echo "::error::a pack left files in TMPDIR"; ls -lA tmp; exit 1; }
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
