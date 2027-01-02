@@ -4219,7 +4219,7 @@ fn graph_shows_the_copy_that_musl_takes_for_a_program_outside_the_root() {
     let at = |path: &str| base.join(path).display().to_string();
     let copy = |from: &Path, to: &Path| {
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(from, to).unwrap();
+        write_program(to, std::fs::read(from).unwrap());
     };
     let (beside, system) = (host.join("lib/libone.so"), root.join("usr/lib/libone.so"));
     for (lib, code) in [(&beside, 5), (&system, 3)] {
@@ -5694,8 +5694,8 @@ fn a_soname_link_to_another_file_than_the_included_library_is_named() {
         let [link, got, lib] = [link, got, lib].map(p);
         format!(
             "in the image, {link} is {got}, not {lib}, to which the link of that name leads on this \
-             machine. A program that opens `libv.so.1` there with dlopen gets the other one. To load \
-             the first one, open {lib}"
+             machine. A program that opens `libv.so.1` there with dlopen gets {got}. To load {lib}, \
+             open {lib}"
         )
     };
     let old = named("old/libv.so.1", "old/libv.so.1.2", "old/libv.so.1.0");

@@ -3349,6 +3349,7 @@ fn a_sysroot_pack_warns_of_an_included_library_that_lost_its_soname_link() {
         library(&app.join("lib/libv.so.1.0"), 10);
         link(&app.join("lib/libv.so.1"));
         library(&in_root.join("lib/libv.so.1"), 12);
+        library(&in_root.join("lib/libv.so.1.0"), 11);
         // All in the root.
         program(&root.join("opt/bin/open"));
         library(&root.join("opt/lib/libv.so.1.0"), 10);
@@ -3363,14 +3364,20 @@ fn a_sysroot_pack_warns_of_an_included_library_that_lost_its_soname_link() {
         let warning = |link: &str, got: &str, lib: &str, own: &str| {
             format!(
                 "in the image, {link} is {got}, not {lib}, to which the link of that name leads on this \
-                 machine. A program that opens `libv.so.1` there with dlopen gets the other one. To \
-                 load the first one, open {own}"
+                 machine. A program that opens `libv.so.1` there with dlopen gets {got}. To load \
+                 {lib}, open {own}"
             )
         };
         let own = p(&app.join("lib/libv.so.1.0"));
         let place = p(&app.join("lib/libv.so.1"));
         let other = p(&in_root.join("lib/libv.so.1"));
         let replaced = warning(&place, &other, &own, &own);
+        // The library itself is not in the image, so only the older warning comes.
+        let same_path = format!("{other}.0");
+        let gone = format!(
+            "the image does not have {own}: {same_path} has the same path there, {own}, and replaced it. A \
+             program that needs the first one gets the other one"
+        );
         let [old, new] = ["0", "2"].map(|n| format!("/opt/lib/libv.so.1.{n}"));
         let [real_old, real_new] = [&old, &new].map(|lib| format!("{}{lib}", root.display()));
         let newer = warning("/opt/lib/libv.so.1", &real_new, &real_old, &old);
@@ -3386,32 +3393,41 @@ fn a_sysroot_pack_warns_of_an_included_library_that_lost_its_soname_link() {
             (
                 &outside,
                 &*outside,
-                [relative, &other],
+                &[relative, &*other][..],
                 (12, Some(&replaced)),
             ),
             (
                 &outside,
                 &*outside,
-                [&other, relative],
+                &[&*other, relative],
                 (12, Some(&replaced)),
             ),
-            (&inside, "/opt/bin/open", [&*old, &new], by_ldconfig),
-            (&inside, "/opt/bin/open", [in_both, &old], (10, None)),
+            (
+                &outside,
+                &*outside,
+                &[relative, &*same_path, &*other],
+                (12, Some(&gone)),
+            ),
+            (&inside, "/opt/bin/open", &[&*old, &*new], by_ldconfig),
+            (&inside, "/opt/bin/open", &[in_both, &*old], (10, None)),
         ] {
             let out = base.join("out");
             let _ = std::fs::remove_dir_all(&out);
             let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
                 .args(["pack", "-n", "--packages", "none", "--format", "json"])
                 .args(["--sysroot", &p(&root), "-o", &p(&out)])
-                .args(["--include", includes[0], "--include", includes[1], packed])
+                .args(includes.iter().flat_map(|lib| ["--include", lib]))
+                .arg(packed)
                 .output()
                 .unwrap();
             assert_eq!(run.status.code(), Some(0), "{}", text(&run));
             let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
             let all = report["warnings"].as_array().unwrap().iter();
             let all: Vec<_> = all.map(|w| w.as_str().unwrap()).collect();
-            let ours = all.iter().filter(|w| w.starts_with("in the image, "));
-            let ours: Vec<_> = ours.map(ToString::to_string).collect();
+            let about = |w: &&&str| {
+                w.starts_with("in the image, ") || w.starts_with("the image does not have ")
+            };
+            let ours: Vec<_> = all.iter().filter(about).map(ToString::to_string).collect();
             let want: Vec<_> = want.into_iter().cloned().collect();
             assert_eq!(ours, want, "{is_musl} {includes:?}: {all:#?}");
             std::fs::create_dir_all(out.join("proc")).unwrap();

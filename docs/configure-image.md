@@ -418,7 +418,8 @@ scratchsmith pack \
       searches. That is a search path of the program, or a default directory such as `/usr/lib`.
 - The image can give a soname to another file than the host does. In a glibc image, it leads to the newest
   version in the directory, as after `ldconfig`. With `--sysroot`, a library of the root can have the path
-  of that name. `pack` warns if the soname link of an `--include` library led to that library on the host.
+  of that name. `pack` warns if that link led to an `--include` library on the host and is in the directory of
+  the library or of the path that you gave. It does not look at a link in another directory.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
 

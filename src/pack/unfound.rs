@@ -72,8 +72,8 @@ fn file_id(real: &Path) -> Option<(u64, u64)> {
 
 // The soname links to each library that only an `--include` names, and not by its soname: beside the
 // library, and beside the path that the user gave. `Search::other_library` covers a name that a file
-// needs or the user gave. If the link of the source leads to another version, ldconfig or the user chose
-// that one, and the image is no different.
+// needs or the user gave. Not a link that leads to another file on the source: there a program did not get
+// this library by that name either. The image can still differ, if that other file is not included.
 fn include_links(
     program: &Path,
     resolution: &resolver::Resolution,
@@ -1110,7 +1110,7 @@ impl<'a> Search<'a> {
         let here = resolver::path_in_image(lib).map_or(" on this machine", |_| "");
         self.warn(Some(format!(
             "in the image, {} is {got}, not {}, to which the link of that name leads{here}. A program \
-             that opens `{}` there with dlopen gets the other one. To load the first one, open {}",
+             that opens `{}` there with dlopen gets {got}. To load {1}, open {}",
             printable(&at),
             printable(lib),
             escape_for_display(&name),
