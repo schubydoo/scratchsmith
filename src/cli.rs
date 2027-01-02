@@ -720,7 +720,7 @@ pub enum Command {
         platform: Option<Platform>,
         /// The most that all layers of the image may hold together once decompressed, e.g. `40GiB`.
         /// A larger image is refused. It also limits an archive read from a pipe. The disk space
-        /// needed is about twice the size of the image, or three times from a pipe.
+        /// needed can be up to about twice the size of the image, or three times from a pipe.
         #[arg(long = "max-size", value_name = "SIZE", default_value = "16GiB", value_parser = unpack_max_size)]
         max_size: u64,
         /// Report format.
@@ -1352,7 +1352,7 @@ fn merge_pack_options(
     Ok(opts)
 }
 
-// The `--max-size` limit in bytes. A bad one is a usage refusal.
+// The `pack --max-size` limit in bytes. A bad one is a usage refusal.
 fn max_size(limit: Option<String>) -> Result<Option<u64>> {
     limit
         .map(|s| crate::report::parse_size(&s).map_err(usage))

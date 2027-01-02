@@ -1136,10 +1136,10 @@ A realm is the token server that a registry names for logins.
 - **Also hits:** a valid image with a larger layer, and a larger archive from a pipe. No working image
   needs a name or header over 1 MiB.
 - **What to do:** since 2.12.0, set a higher [`--max-size`](inspect.md#unpack-an-image) for an archive
-  that you trust. It raises the limits for a blob, a layer and a pipe. Or write an archive over 16 GiB to
-  a file, whose only total limit is its own size. There is no way around the limit for a name or
-  header. Unpack an archive that you do not trust
-  on a file system of its own or under a quota: since 2.11.0, it can take
+  that you trust. It raises the limits for a blob, a layer, all layers together and a pipe. Or write an
+  archive over 16 GiB to a file, whose only total limit is its own size. There is no way around the
+  limit for a name or header. Unpack an archive that you do not trust on a file system of its own or
+  under a quota: since 2.11.0, it can take
   [about 32 GiB](inspect.md#temporary-files-and-the-disk-space-that-unpack-needs) for a short time, or
   48 GiB from a pipe. That is about 14 GiB more than up to 2.10.0, and many small files take even more.
 
