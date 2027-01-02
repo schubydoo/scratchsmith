@@ -3429,8 +3429,8 @@ fn hwcaps_note(
         })?;
     Some(format!(
         "`{}` ships from {}, its baseline build. On a CPU that supports {}, the host's ld.so \
-         loads the copy under {} instead. The image leaves the glibc-hwcaps copies out, so it \
-         runs on every CPU of its arch, without their speedup",
+         loads the copy under {} instead. Unless you add one, the image has no glibc-hwcaps copy, so \
+         it runs on every CPU of its arch, without the speedup",
         escape_for_display(soname),
         printable(found),
         hwcaps_levels(&copies),
