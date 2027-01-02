@@ -496,7 +496,7 @@ fn check_own_name(resolution: &Resolution, own: Option<&OsStr>, arch: &str) {
     }
 }
 
-fn write_ld_conf(root: &Path, bytes: &[u8]) {
+fn check_ld_conf_parser(bytes: &[u8]) {
     for line in parse_ld_conf(bytes) {
         let names = match line {
             LdConfLine::Folder(folder) => vec![folder],
@@ -507,6 +507,10 @@ fn write_ld_conf(root: &Path, bytes: &[u8]) {
             assert!(!name.is_empty() && !name.iter().any(ends), "{name:?}");
         }
     }
+}
+
+fn write_ld_conf(root: &Path, bytes: &[u8]) {
+    check_ld_conf_parser(bytes);
     for at in ["etc/ld.so.conf", "etc/ld.so.conf.d/a.conf"] {
         let _ = write(&root.join(at), bytes);
     }
@@ -745,6 +749,7 @@ fn check(scn: Scenario) -> Vec<String> {
         _ => None,
     });
     if let Some(words) = conf {
+        check_ld_conf_parser(words);
         let mut bytes = Vec::new();
         for byte in words.iter().take(1024) {
             match byte {

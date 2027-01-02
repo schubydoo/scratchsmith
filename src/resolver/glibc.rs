@@ -7,10 +7,10 @@
 //! own `DT_RUNPATH`, then in the sysroot default dirs. A `DT_NEEDED` name that a loaded library answers
 //! to is not searched. The program's own `DT_SONAME` counts only after the search (`OwnName`). After all
 //! split entries miss, a string that holds ':' is also tried whole as one directory, before the default
-//! dirs, or after them if a later string of the same object replaces it. ld.so finds a library there
+//! dirs, or after them if a later string of the same object replaces it or the root is an image's. ld.so finds a library there
 //! only through the image's ld.so.cache, so `find_cached` asks for a `DT_NEEDED` name what ldconfig
 //! would cache. An `--include` file there counts as in 1.x. Some entries that ld.so does not search count
-//! too (`GapKind`). In a needed name with a slash, only a leading `$ORIGIN/` is expanded, when no file
+//! too (`GapKind`), for an image's root after the default dirs. In a needed name with a slash, only a leading `$ORIGIN/` is expanded, when no file
 //! has the name as written.
 //!
 //! The folders of a root's `/etc/ld.so.conf` come where the loader has them for the root of an image: before
@@ -752,9 +752,10 @@ impl GlibcObject {
     }
 
     // The line for `--verbose`.
-    fn describe_search(&self, by: Expand) -> String {
+    fn describe_search(&self, by: Expand, how: &How, has_conf: bool) -> String {
         // The most directories that the line shows.
         const SHOWN_DIRS: usize = 64;
+        const CONF_DIRS: &str = "the dirs of /etc/ld.so.conf";
         let hidden = !self.obj.rpaths.is_empty()
             || self
                 .inherited
@@ -765,41 +766,57 @@ impl GlibcObject {
         } else {
             ""
         };
-        // Whole-string dirs (a `:` inside one entry) are searched after the
-        // split ones, so list them in that order.
-        let split = self.dirs(by).map(|dir| (false, dir.path));
-        let whole = self
-            .lists()
-            .flat_map(|list| list.whole_dirs(&list.last_whole, by, false));
-        let mut dirs = split.chain(whole.map(|(_, dir)| (true, dir)));
-        let (whole, split): (Vec<_>, Vec<_>) = dirs
-            .by_ref()
-            .take(SHOWN_DIRS)
-            .map(|(whole, dir)| (whole, cut_for_display(&dir)))
-            .partition(|(whole, _)| *whole);
-        let join = |dirs: Vec<(bool, String)>| {
-            let dirs: Vec<_> = dirs.into_iter().map(|(_, dir)| dir).collect();
-            dirs.join(", ")
+        // In the order of `search`, each with whether it comes after the default dirs, and whether it is a
+        // whole string.
+        let as_loader = how.conf == Some(Conf::First);
+        let through_file =
+            |dir: &SearchDir| how.rules < Rules::Of276 && dir.gap == Some(GapKind::ThroughFile);
+        let split = |after: bool| {
+            let dirs = self.dirs(by).filter(move |dir| !through_file(dir));
+            let dirs = dirs.filter(move |dir| (as_loader && dir.gap.is_some()) == after);
+            dirs.map(move |dir| (after, false, dir.path))
         };
-        let mut shown = join(split);
-        if !whole.is_empty() {
-            let then = if shown.is_empty() { "" } else { ", then " };
-            shown = format!("{shown}{then}the whole-string dirs {}", join(whole));
+        let whole = self.whole_dirs(|list| &list.last_whole, by);
+        let whole = whole.map(|(_, dir)| (as_loader, true, dir));
+        let last = self.dirs(by).filter(through_file);
+        let last = last.map(|dir| (true, false, dir.path));
+        let mut dirs = split(false).chain(split(true)).chain(whole).chain(last);
+        let mut shown = [String::new(), String::new()];
+        let mut in_whole = false;
+        for (after, whole, dir) in dirs.by_ref().take(SHOWN_DIRS) {
+            let shown = &mut shown[usize::from(after)];
+            if !shown.is_empty() {
+                shown.push_str(if whole == in_whole { ", " } else { ", then " });
+            }
+            if whole && !in_whole {
+                shown.push_str("the whole-string dirs ");
+            }
+            in_whole = whole;
+            shown.push_str(&cut_for_display(&dir));
         }
-        if dirs.next().is_some() {
-            shown.push_str(" and more");
+        if let Some((after, ..)) = dirs.next() {
+            let shown = &mut shown[usize::from(after)];
+            shown.push_str(if shown.is_empty() {
+                "more"
+            } else {
+                " and more"
+            });
         }
-        if shown.is_empty() {
-            format!(
-                "{} searches only the default dirs{skipped}",
-                self.obj_path.display()
-            )
-        } else {
-            format!(
-                "{} searches {shown} before the default dirs{skipped}",
-                self.obj_path.display()
-            )
+        let [before, mut after] = shown;
+        let mut default = "the default dirs".to_owned();
+        if has_conf && as_loader {
+            default = format!("{CONF_DIRS} and {default}");
+        } else if has_conf && how.conf == Some(Conf::Last) {
+            let then = if after.is_empty() { "" } else { ", then " };
+            after = format!("{after}{then}{CONF_DIRS}");
         }
+        let dirs = match (before.as_str(), after.as_str()) {
+            ("", "") => format!("only {default}"),
+            ("", _) => format!("{default}, then {after}"),
+            (_, "") => format!("{before} before {default}"),
+            _ => format!("{before} before {default}, then {after}"),
+        };
+        format!("{} searches {dirs}{skipped}", self.obj_path.display())
     }
 }
 
@@ -868,7 +885,7 @@ impl<'a> GlibcWalk<'a> {
                 dirs_for_display(&self.sysroot.default_dirs)
             )
         });
-        if !is_host(self.root()) && !self.root_info.needed.is_empty() {
+        if !self.root_info.needed.is_empty() && !self.sysroot.ld_conf().folders().is_empty() {
             self.log(|| {
                 format!(
                     "the library dirs of /etc/ld.so.conf are {}",
@@ -966,7 +983,10 @@ impl<'a> GlibcWalk<'a> {
             memo.borrow_mut().objects.insert(key, object.clone());
         }
         if !object.obj.needed.is_empty() {
-            self.log(|| object.describe_search(self.expand(Which::Every)));
+            self.log(|| {
+                let has_conf = !self.sysroot.ld_conf().folders().is_empty();
+                object.describe_search(self.expand(Which::Every), &self.how, has_conf)
+            });
         }
         let folders = object.folders.get_or_init(|| self.folders_of(&object));
         self.outside.folders.extend(folders.iter().cloned());

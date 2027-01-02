@@ -698,4 +698,37 @@ fn a_library_comes_from_the_folder_that_ld_so_conf_names_first() {
             .unwrap();
         assert_eq!(ran.status.code(), Some(want), "{flag}: {ran:?}");
     }
+
+    // `--verbose` says what comes before the default directories, and what after them.
+    cc(&[
+        "-o",
+        &program,
+        &at("main.c"),
+        &local,
+        "-Wl,--enable-new-dtags,-rpath,/opt:rel",
+    ]);
+    std::fs::remove_file(distro.root.join("usr/lib/libv.so.1")).unwrap();
+    let root = distro.root.to_str().unwrap();
+    let searches = |args: &[&str]| {
+        let run = distro.run(&[&["graph", "--verbose"][..], args, &[&program]].concat());
+        report_lines(&run, &format!("verbose: {program} searches "))
+    };
+    let rel = at("rel");
+    let own = format!("{image}:/opt before the dirs of /etc/ld.so.conf and the default dirs");
+    let then = format!("then {rel}, then the whole-string dirs {image}:/opt:rel");
+    assert_eq!(
+        searches(&["--sysroot-image", &image]),
+        [format!("{own}, {then}")]
+    );
+    let own = format!("{root}/opt, {rel}, then the whole-string dirs {root}/opt:rel");
+    let then = "before the default dirs, then the dirs of /etc/ld.so.conf";
+    assert_eq!(searches(&["--sysroot", root]), [format!("{own} {then}")]);
+}
+
+// What follows `start` in the lines on standard error that begin with it.
+fn report_lines(run: &Output, start: &str) -> Vec<String> {
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(run));
+    let said = stderr(run);
+    let lines = said.lines().filter_map(|line| line.strip_prefix(start));
+    lines.map(str::to_owned).collect()
 }

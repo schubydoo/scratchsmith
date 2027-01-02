@@ -367,9 +367,11 @@ pub struct Resolution {
     /// that ld.so takes (`Rules::Of293`, `Rules::Of292`). With a `--sysroot` root, also each needed name
     /// that ends in `/` or `/.` after a file. Also a loader path that the kernel cannot, or may not, start
     /// the program through (`note_loader_path`). A library of another byte order or ARM float
-    /// type gets a line as one of another machine does.
+    /// type gets a line as one of another machine does. With a `--sysroot` root, also each library that
+    /// the root's loader takes from a folder of `ld.so.conf`, if the walk takes another file.
     pub arch_warnings: Vec<Line>,
-    /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
+    /// Those of `arch_warnings` that 3.0 makes an error, or, for a folder of `ld.so.conf`, for which it
+    /// takes the file of the loader. Only `graph` reads them, to print them on
     /// standard error too.
     pub deprecated: Vec<Line>,
     /// Whether one of `deprecated` is of `walk_in_order`: 3.0 refuses the pack if the program cannot

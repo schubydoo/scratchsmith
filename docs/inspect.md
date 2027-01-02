@@ -66,6 +66,8 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
   copy is found. Only the first 16 such files get a line.
 - For a glibc program with `--sysroot`: a search path entry
   [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by.
+- For a glibc program with `--sysroot`, from 2.12: a library that the root's loader takes from
+  [a folder of `ld.so.conf`](platforms.md#the-folders-of-ld-so-conf), while `graph` takes another file.
 - For a glibc program: the copies that the loader skips because they are for another CPU, byte order or ARM float
   type, all in one line that names at most 16 of them and what is missing or refused. This comes only if a library
   of the program is missing or refused with the copies that the loader takes. A line of the same kind says that
@@ -86,7 +88,8 @@ standard error too.
 
 Some lines are only on standard error, and in no field: the `note:` lines that are only about a
 missing library, the warning that a relative loader path was read from the current directory, the warning
-about a path that cannot be read, and the warnings about libraries that a file names in a `DT_AUDIT`,
+about a path that cannot be read, the warnings about an `ld.so.conf` file or folder of a root that cannot be
+read or is past a limit, and the warnings about libraries that a file names in a `DT_AUDIT`,
 `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
 
 Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
@@ -120,6 +123,7 @@ The command then prints one line on standard error for each decision, each start
 `verbose: `. Each line says one of these:
 
 - the loader that the program names, and the default directories that it searches
+- for a glibc program with a root: the folders that its `ld.so.conf` names, if there are any
 - the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes. For a musl program outside the `--sysroot` root, also the paths under the
   root that the search tries last for its `$ORIGIN` entries, or those beside the program if the search

@@ -203,20 +203,31 @@ impl LdConf {
         };
         // Past a limit, those found before it count.
         let _ = reader.file(Path::new(CONF));
+        Self::list(root, reader.found, LIBRARIES_MAX)
+    }
+
+    // With the names in `folders`, at most `left`.
+    fn list(root: &Path, folders: Vec<PathBuf>, mut left: usize) -> Self {
         let mut conf = LdConf {
-            folders: reader.found,
+            folders,
             names: HashMap::new(),
         };
-        let mut left = LIBRARIES_MAX;
         for (i, folder) in conf.folders.iter().enumerate() {
             let listed = names_in(root, folder, &mut left);
             let Ok(Some(names)) = listed else {
+                let full = listed.is_ok();
                 let why = match listed {
                     Err(e) => format!("cannot be read ({e})"),
-                    Ok(_) => format!("has too many files (more than {LIBRARIES_MAX} in all)"),
+                    Ok(_) => format!(
+                        "has too many files (more than {LIBRARIES_MAX} in all), and Scratchsmith reads \
+                         no more"
+                    ),
                 };
                 let shown = printable(&in_image(root, folder));
                 warn(root, &format!("{shown}, a folder that {CONF} names,"), &why);
+                if full {
+                    break;
+                }
                 continue;
             };
             for name in names {
@@ -381,7 +392,7 @@ impl Reader<'_> {
             return Err(self.full(from, &format!("{FOLDERS_MAX} folders")));
         };
         self.folders = folders;
-        // glibc took a `=TYPE` off up to 2.35. Since then it is a part of the name.
+        // glibc took a `=TYPE` off up to 2.36. Since 2.37 it is a part of the name.
         let named = text.iter().position(|&b| b == b'=');
         let named = named.map(|end| trim_end(&text[..end]));
         for text in [Some(text), named].into_iter().flatten() {
@@ -525,7 +536,7 @@ mod tests {
         );
     }
 
-    // What ldconfig of glibc 2.17 to 2.41 reads, but for a `=TYPE`, which it takes off only up to 2.35.
+    // What ldconfig of glibc 2.17 to 2.41 reads, but for a `=TYPE`, which it takes off only up to 2.36.
     #[test]
     fn the_lines_are_those_of_ldconfig() {
         use LdConfLine::{Folder, Include};
@@ -711,6 +722,24 @@ mod tests {
         )
         .unwrap();
         warns(&tree, &["/d/a"], CONF, "10000 names for its patterns");
+    }
+
+    #[test]
+    fn too_many_libraries_end_the_read_with_one_warning() {
+        let tree = Tree::new(&[("/d/a/x", ""), ("/d/b/x", ""), ("/d/c/x", "")]);
+        crate::stderr::new_run();
+        let conf = LdConf::list(
+            &tree.1,
+            ["/d/a", "/d/b", "/d/c"].map(|d| tree.at(d)).into(),
+            1,
+        );
+        let found: Vec<_> = conf.with(&["x"]).collect();
+        assert_eq!(found, [tree.at("/d/a")]);
+        let said = crate::stderr::said();
+        assert_eq!(said.len(), 1, "{said:?}");
+        let why = "/d/b, a folder that /etc/ld.so.conf names, has too many files (more than 200000 in all), \
+                   and Scratchsmith reads no more. ";
+        assert!(said[0].contains(why), "{said:?}");
     }
 
     #[test]
