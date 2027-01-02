@@ -624,7 +624,6 @@ impl Leak<'_> {
 
 // TASK-349, 365, 366: a link in the root that leads out of it brings no hint, note or warning
 // about the host file it names. The same link to the same file inside the root does bring it.
-// `pack` refuses a musl program with `--sysroot`, so musl's arch warning has no route here.
 #[test]
 fn a_link_out_of_the_root_brings_no_hint_note_or_warning() {
     let lib = plain(X86_64);

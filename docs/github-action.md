@@ -202,13 +202,13 @@ entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short 
 
 ## Pack a musl or an arm64 program
 
-A dynamic musl binary (x86_64 or arm64) packs the same way as a glibc one, on a runner of its own
-architecture. `pack` reads its libraries from the runner too, so the runner needs musl's loader at
+A dynamic musl binary (x86_64 or arm64) packs the same way as a glibc one. Without
+`sysroot`, `pack` reads its libraries from the runner too, so the runner needs musl's loader at
 `/lib/ld-musl-x86_64.so.1`, or `/lib/ld-musl-aarch64.so.1` on arm64. On an Ubuntu runner, install
 the `musl` package in an earlier step. See [Pack a musl binary](platforms.md#pack-a-musl-binary).
 musl needs scratchsmith v2.3.0 or later, and v2.11.0 or later on arm64.
 
-To pack an arm64 glibc binary on an amd64 runner (or the other way round), set `sysroot` to a
+To pack an arm64 binary on an amd64 runner (or the other way round), set `sysroot` to a
 root of the binary's architecture, such as the one the `gcc-aarch64-linux-gnu` package
 installs:
 
@@ -223,7 +223,8 @@ installs:
 With `smoke`, the runner also needs an emulator for that architecture, which
 `docker/setup-qemu-action` registers. See
 [Pack for another architecture](platforms.md#pack-for-another-architecture).
-`sysroot` needs scratchsmith v2.4.0 or later.
+`sysroot` needs scratchsmith v2.4.0 or later, and for a musl binary v2.12.0 or later. The root is then
+a musl one, such as [an unpacked Alpine image](platforms.md#a-root-from-a-distro-image).
 
 ## Run pack go in a workflow
 

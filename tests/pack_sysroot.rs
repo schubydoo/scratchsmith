@@ -2126,6 +2126,10 @@ fn a_sysroot_add_binary_is_read_from_the_root_not_the_host() {
 
 // Build `lib` with the DT_SONAME `soname`, and `prog`, which needs it and exits with its 7.
 fn link_with(prog: &Path, lib: &Path, soname: &str, search_path: &str) {
+    link_by(|args| cc(args), prog, lib, soname, &[search_path]);
+}
+
+fn link_by(cc: fn(&[&str]), prog: &Path, lib: &Path, soname: &str, args: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let source = |name: &str, code: &str| {
         let path = dir.path().join(name);
@@ -2139,7 +2143,7 @@ fn link_with(prog: &Path, lib: &Path, soname: &str, search_path: &str) {
     let (lib, prog) = (lib.to_str().unwrap(), prog.to_str().unwrap());
     let soname = format!("-Wl,-soname,{soname}");
     cc(&["-shared", "-fPIC", &soname, "-o", lib, &f]);
-    cc(&["-o", prog, &main, lib, search_path]);
+    cc(&[&["-o", prog, &main, lib], args].concat());
 }
 
 // TASK-955: a program outside the root, and beside it a link of the user to a link in the root that
@@ -2576,8 +2580,7 @@ fn a_path_from_outside_the_root_names_its_folder_for_a_library_in_the_root() {
 // `--add-binary` program under the root runs at its place without the root's prefix. With `$ORIGIN`
 // after the start of an entry, a library can be only under the host's name of that directory. Then
 // the program runs only at the place with the prefix (`old`), or at both if ld.so.cache finds the
-// library, as it does no other here (`cached`). There is no musl case, because `--sysroot` refuses a
-// musl binary.
+// library, as it does no other here (`cached`). musl has no such cache.
 #[test]
 fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     let Some((bin, _)) = glibc_fixture() else {
@@ -2893,6 +2896,156 @@ fn a_sysroot_pack_warns_of_a_library_that_the_images_loader_does_not_find() {
     let env = "LD_LIBRARY_PATH=/none:/opt/entry".to_string();
     let args = ["--env".into(), env, format!("{entry}/prog")];
     assert_eq!(unfound(&base, &args, bin).0, Vec::<String>::new());
+}
+
+// TASK-1172, TASK-1030. A musl program packs from a root and runs. Its loader answers to some names
+// itself and expands `$ORIGINx`, which glibc's does not, so a warning must come only where the program
+// does not start.
+#[test]
+fn a_musl_program_packs_from_a_root_and_runs() {
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let r = root.display().to_string();
+    // Names of glibc's libraries that musl's loader holds itself.
+    let reserved = ["libpthread.so.0", "libm.so"].map(|name| {
+        let (source, lib) = (base.join("empty.c"), base.join(name));
+        std::fs::write(&source, "").unwrap();
+        let soname = format!("-Wl,-soname,{name}");
+        let (source, lib) = (source.to_str().unwrap(), lib.to_str().unwrap().to_owned());
+        musl_gcc(&["-shared", "-fPIC", &soname, "-o", &lib, source]);
+        lib
+    });
+    std::fs::create_dir_all(root.join("opt")).unwrap();
+    let (source, plain) = (base.join("plain.c"), format!("{r}/opt/plain"));
+    std::fs::write(&source, "int main(void){return 0;}").unwrap();
+    musl_gcc(&["-o", &plain, source.to_str().unwrap()]);
+    let entry = format!("{r}/opt/entry");
+    // The program, its library, the search path, and whether the loader misses the library.
+    for (prog, lib, search, missed) in [
+        (
+            "/opt/origin/prog",
+            "/opt/origin/lib/libf.so",
+            "$ORIGIN/lib",
+            false,
+        ),
+        ("/opt/glued/prog", "/opt/gluedx/libf.so", "$ORIGINx", false),
+        (
+            "/opt/default/prog",
+            "/usr/lib/libdefault.so",
+            "/none",
+            false,
+        ),
+        ("/opt/listed/prog", "/opt/sys/liblisted.so", "/none", false),
+        ("/opt/entry/prog", "/opt/entry/libf.so", &entry, true),
+    ] {
+        let (host, host_lib) = (format!("{r}{prog}"), format!("{r}{lib}"));
+        let soname = Path::new(lib).file_name().unwrap().to_str().unwrap();
+        let search = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        let args = ["-Wl,--no-as-needed", &reserved[0], &reserved[1], &search];
+        link_by(
+            |args| musl_gcc(args),
+            Path::new(&host),
+            Path::new(&host_lib),
+            soname,
+            &args,
+        );
+        let loader = scratchsmith::resolver::read_elf_info(Path::new(&host)).unwrap();
+        let loader = loader.interpreter.unwrap();
+        mirror(Path::new(&loader), &root);
+        let list = loader.replace("/lib/", "etc/").replace(".so.1", ".path");
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join(list), "/lib\n/usr/lib\n/opt/sys\n").unwrap();
+
+        let advised = format!("{host_lib}:{host_lib}");
+        let effect = format!("{prog} cannot start");
+        let warning = unfound_warning(prog, soname, lib, &effect, &advised);
+        let want = if missed {
+            (vec![warning], Some(127))
+        } else {
+            (vec![], Some(7))
+        };
+        assert_eq!(
+            unfound(&base, std::slice::from_ref(&host), prog),
+            want,
+            "{prog}"
+        );
+        for absent in ["etc/ld.so.cache", "etc/nsswitch.conf"] {
+            assert!(!base.join("out").join(absent).exists(), "{absent}");
+        }
+        let add = [
+            "--add-binary".into(),
+            format!("{host}:{prog}"),
+            plain.clone(),
+        ];
+        assert_eq!(unfound(&base, &add, prog), want, "{prog}");
+        let args = [host, "--add-file".into(), advised];
+        assert_eq!(unfound(&base, &args, prog), (vec![], Some(7)), "{prog}");
+    }
+}
+
+// TASK-1172. The program and its loader are of this host, marked as of the other machine, so only the
+// staging shows. `--nss` and `--locale` are glibc's.
+#[test]
+fn a_musl_program_of_the_other_architecture_packs_from_a_root() {
+    use goblin::elf::header::{EM_AARCH64, EM_X86_64};
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let (ours, name, machine, arch) = if host_machine() == EM_X86_64 {
+        ("x86_64", "aarch64", EM_AARCH64, "arm64")
+    } else {
+        ("aarch64", "x86_64", EM_X86_64, "amd64")
+    };
+    let loader = format!("/lib/ld-musl-{name}.so.1");
+    let (root, app) = (base.join("root"), base.join("root/app/prog"));
+    for dir in ["app", "lib"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let source = base.join("main.c");
+    std::fs::write(&source, "int main(void){return 0;}").unwrap();
+    musl_gcc(&[
+        &format!("-Wl,--dynamic-linker={loader},-z,max-page-size=65536"),
+        "-o",
+        app.to_str().unwrap(),
+        source.to_str().unwrap(),
+    ]);
+    let own = std::fs::canonicalize(format!("/lib/ld-musl-{ours}.so.1")).unwrap();
+    for (from, to) in [(&app, app.clone()), (&own, root.join(&loader[1..]))] {
+        let mut bytes = std::fs::read(from).unwrap();
+        bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+        std::fs::write(to, bytes).unwrap();
+    }
+    let archive = base.join("app.tar");
+    let pack = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(&base)
+            .args(["pack", "--packages", "none", "--sysroot"])
+            .args([&root, Path::new("--oci-archive"), &archive])
+            .args(args)
+            .arg(&app)
+            .output()
+            .unwrap()
+    };
+    let out = pack(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(!text(&out).contains("warning"), "{}", text(&out));
+    let (blobs, manifest) = common::read_oci_archive(&archive);
+    let config = common::oci_blob(&blobs, &manifest["config"]["digest"]);
+    assert_eq!(config["architecture"], arch);
+    for args in [["--nss", "dns"], ["--locale", "en_US.UTF-8"]] {
+        let out = pack(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("musl"), "{args:?}: {}", text(&out));
+    }
 }
 
 // Two programs, each with its own copy of a library in the directory that `search` names. If the

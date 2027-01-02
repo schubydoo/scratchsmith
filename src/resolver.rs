@@ -25,7 +25,9 @@ pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,
 };
-pub(crate) use self::musl::{musl_image_dirs, musl_lists, other_token, MuslOpener};
+pub(crate) use self::musl::{
+    musl_entry_dirs, musl_image_dirs, musl_lists, musl_reserved, other_token, MuslOpener,
+};
 pub use self::root::{
     canonical_in, locate, locate_in, named_in, only_on_host, open_both_ways, OpenedAt,
 };

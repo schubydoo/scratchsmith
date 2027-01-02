@@ -360,8 +360,8 @@ The binary's program interpreter (`PT_INTERP`) picks the rules. A loader whose f
 ends in `/` or `/.`, has no NUL at its end or takes more than 4096 bytes, a folder with such a name
 does too. Any other loader selects the glibc rules above. The musl backend supports two loaders only:
 `ld-musl-x86_64.so.1` on an x86_64 binary, and `ld-musl-aarch64.so.1` on a little-endian arm64 one.
-`pack` and `graph` refuse any other musl loader name or architecture with exit `1`.
-Platforms says what [`--sysroot`](platforms.md#pack-against-a-sysroot) refuses.
+`pack` and `graph` refuse any other musl loader name or architecture with exit `1`, and `pack` with
+[`--sysroot`](platforms.md#pack-against-a-sysroot) with exit `2`.
 
 musl has no NSS: it reads `/etc/passwd`, `/etc/group`, `/etc/hosts` and `/etc/resolv.conf` directly.
 So a musl image gets no `nsswitch.conf`. [Pack a musl binary](platforms.md#pack-a-musl-binary) has the
@@ -399,8 +399,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    If the program's own path is over 511 bytes and its search path holds `$ORIGIN`, musl skips that
    whole search path, and `pack` and `graph` warn. [3.0 follows musl](deprecations.md#deprecated-input-shapes)
    in all three cases.
-6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root (for `graph`,
-   the `--sysroot` root), split on `:` and on newlines. The prefix is that same name (rule 2) less
+6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root or
+   the `--sysroot` root, split on `:` and on newlines. The prefix is that same name (rule 2) less
    its last two parts. Under a `--sysroot` root, the file has
    [a limit of 1 MiB](security-changes.md#sysroot-musl-path-file-past-its-limit). With no such file, it
    is `/lib:/usr/local/lib:/usr/lib`. When the system path finds a library outside those defaults, the

@@ -11,8 +11,8 @@ A dynamic musl program, such as one built on Alpine or with `musl-gcc`, packs th
 glibc one. Scratchsmith sees musl in the binary's loader (`/lib/ld-musl-x86_64.so.1`, or
 `/lib/ld-musl-aarch64.so.1` on arm64) and resolves the libraries by musl's rules, which
 [Architecture](architecture.md#the-musl-backend) lists. Only x86_64 and arm64 are supported, and arm64
-needs scratchsmith v2.11.0 or later. The libraries come from the host, so pack an arm64 program on an
-arm64 host, such as arm64 Alpine.
+needs scratchsmith v2.11.0 or later. The libraries come from the host, such as Alpine, or from a root that you
+name with [`--sysroot`](#pack-against-a-sysroot) (from 2.12).
 
 ```sh
 scratchsmith pack ./app                      # on Alpine, or with musl's libraries in the host root
@@ -40,14 +40,15 @@ What changes for a dynamic musl binary:
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
   no `--cacert` flag.
-- **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
+- **`--packages`.** An Alpine host or root keeps an apk database, which `--packages` does not read yet.
   The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the default warns.
 
 ## Pack against a sysroot
 
 By default the libraries, the loader and the NSS modules come from the host's `/`. With
-`--sysroot DIR`, or the `sysroot` key, they come from under `DIR` instead, for example a glibc
-root you keep pinned for your builds. If `DIR` is not a directory, the command exits `2`.
+`--sysroot DIR`, or the `sysroot` key, they come from under `DIR` instead, for example a
+root you keep pinned for your builds. From 2.12, that can be a musl root too, such as Alpine's. If `DIR`
+is not a directory, the command exits `2`.
 
 ```sh
 scratchsmith pack --sysroot /srv/glibc-2.39 ./app
@@ -93,10 +94,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `ldconfig` for each glibc image of the host's architecture.
 - **Another architecture.** [Pack for another architecture](#pack-for-another-architecture) shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.
-- **Not yet covered.** With `pack` and a root other than `/`, a dynamic musl binary exits `2`, and so does
-  a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64.
-  `graph` reads them, except a musl binary that is neither x86_64 nor arm64, or whose loader is not
-  `ld-musl-x86_64.so.1` or `ld-musl-aarch64.so.1`. `graph` refuses that one with exit `1`.
+- **Not yet covered.** With `pack` and a root other than `/`, a dynamic binary of another architecture than
+  the host's that is neither x86_64 nor aarch64 exits `2`. So does a musl binary that is neither x86_64 nor
+  arm64, or whose loader is not `ld-musl-x86_64.so.1` or `ld-musl-aarch64.so.1`. `graph` refuses that musl
+  binary with exit `1`, and reads the others. Up to 2.11.0, `pack` exited `2` for each dynamic musl binary.
 
 <details markdown="1">
 <summary markdown="block">
@@ -123,17 +124,17 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `--deny` can fail for it.
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
-  as a file in `DIR/usr/local/bin`. For a musl program outside `DIR`, `graph` also searches that
+  as a file in `DIR/usr/local/bin`. For a musl program outside `DIR`, `pack` and `graph` also search that
   path under `DIR`, after the system directories. If a library is missing or refused in this order,
-  `graph` tries the order of 2.9.4: under `DIR` first, and beside the program last. It keeps that
+  they try the order of 2.9.4: under `DIR` first, and beside the program last. They keep that
   result, with a warning, only if it is better. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So for a glibc program, a file at the top of
   `DIR` reads `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a musl program at the
   top of `DIR`, or a library there that is needed as `/liba.so`, `$ORIGIN` is empty. So `$ORIGIN-x`
-  is a relative path, and `graph` does not search `DIR/-x`. For a bare `$ORIGIN` there, `graph`
-  still searches `DIR`, which the loader does not. An entry such as `/x/$ORIGIN/lib` is read the
+  is a relative path, and they do not search `DIR/-x`. For a bare `$ORIGIN` there, they
+  still search `DIR`, which the loader does not. An entry such as `/x/$ORIGIN/lib` is read the
   same way first, and then with the `DIR` prefix. The loader does not do that second read. For a musl
-  program, `graph` warns if no other entry, no default system directory and no other system directory
+  program, `pack` and `graph` warn if no other entry, no default system directory and no other system directory
   that the program's libraries come from leads to a library found there.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency. Until 3.0, one that is not UTF-8 only gets
@@ -282,8 +283,8 @@ scratchsmith pack --sysroot ./debian-arm64 --oci-archive app-arm64.tar ./app
 
 Scratchsmith resolves against the host's libraries, so without `--sysroot` it packs a dynamic
 binary for the architecture it runs on. With [`--sysroot`](#pack-against-a-sysroot), a
-dynamic x86_64 or aarch64 glibc binary packs on a host of the other one, from a root of the binary's
-own architecture. A dynamic musl binary cannot be packed this way: `pack` exits `2`.
+dynamic x86_64 or aarch64 binary packs on a host of the other one, from a root of the binary's
+own architecture and libc. Up to 2.11.0, that was for glibc only.
 
 On Debian or Ubuntu, the `gcc-aarch64-linux-gnu` package installs an arm64 root at
 `/usr/aarch64-linux-gnu`, which is enough for a program built with that compiler:
@@ -293,7 +294,7 @@ aarch64-linux-gnu-gcc -o app app.c
 scratchsmith pack --sysroot /usr/aarch64-linux-gnu --oci-archive app-arm64.tar ./app
 ```
 
-Scratchsmith writes the loader cache itself, in the target's format, since the host's `ldconfig`
+For glibc, scratchsmith writes the loader cache itself, in the target's format, since the host's `ldconfig`
 cannot read the target's libraries. The other steps that run a program take it from the root or
 name what to install:
 
@@ -363,7 +364,7 @@ scratchsmith index ghcr.io/you/app:1.0 \
   ghcr.io/you/app:1.0-arm64
 ```
 
-With an arm64 root, `--sysroot` packs a dynamic arm64 glibc binary on an amd64 host, and the other
+With an arm64 root, `--sysroot` packs a dynamic arm64 binary on an amd64 host, and the other
 way round, so one runner can pack both halves of an index. See
 [Pack for another architecture](#pack-for-another-architecture).
 

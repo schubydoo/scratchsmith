@@ -105,6 +105,7 @@ struct Dirs<'a> {
     present: OnceCell<Vec<usize>>,
     at: PathBuf,
     info: &'a ElfInfo,
+    is_musl: bool,
 }
 
 impl<'a> Dirs<'a> {
@@ -118,6 +119,7 @@ impl<'a> Dirs<'a> {
             present: OnceCell::new(),
             at: at.to_path_buf(),
             info,
+            is_musl: true,
         }
     }
 
@@ -131,10 +133,14 @@ impl<'a> Dirs<'a> {
             present: OnceCell::new(),
             at: at.to_path_buf(),
             info,
+            is_musl: false,
         }
     }
 
     fn read(&self, entry: &str, lib: &str) -> Vec<PathBuf> {
+        if self.is_musl {
+            return resolver::musl_entry_dirs(entry, &self.at);
+        }
         resolver::loader_paths(entry, &self.at, self.info, lib)
     }
 
@@ -663,6 +669,9 @@ impl<'a> Search<'a> {
             let runpath = Dirs::new(&info.runpaths, &object.at, info);
             let library_path = process.library_path.clone();
             for name in &info.needed {
+                if self.loads.is_musl && resolver::musl_reserved(name) {
+                    continue;
+                }
                 let names = self.expand(name, &object.at, info);
                 // The usual one, if `$PLATFORM` gives it more.
                 if !names
