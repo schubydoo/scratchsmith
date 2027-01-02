@@ -1254,7 +1254,7 @@ enum Delivered {
     },
     /// `smoked` is true when the smoke-run passed. A failed smoke-run is an error, so the
     /// report's `smoke_ok` is never `Some(false)`. `start_unproven`: it passed with a warning
-    /// that the program may not have run or probably crashed.
+    /// that the program did not start, may not have run or probably crashed.
     EngineLoad {
         tag: String,
         smoked: bool,

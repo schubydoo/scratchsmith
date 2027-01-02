@@ -1545,7 +1545,8 @@ pub struct IncludeReport {
     pub staged: Vec<PathBuf>,
     /// Best-effort items that were absent on the host — surfaced, never silently skipped.
     pub warnings: Vec<String>,
-    /// How many of `warnings` say nothing about the start of a program.
+    /// How many of `warnings` are the line of every static program (`no NSS modules staged`). Only
+    /// that one does not keep a refused smoke run at exit 0.
     pub(crate) routine: usize,
     /// For the warnings of [`stage_runtime_extras_over`], from [`stage_with_includes`] only.
     pub(crate) starts: Starts,
