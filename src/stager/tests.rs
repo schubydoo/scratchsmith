@@ -23,6 +23,35 @@ fn stage_tmp_names_a_failed_create() {
     assert!(format!("{err:#}").starts_with("creating "), "{err:#}");
 }
 
+// TASK-1218. The name of the sibling is longer than each of these.
+#[test]
+fn a_file_or_link_at_the_longest_path_is_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("rootfs");
+    let src = tmp.path().join("src");
+    fs::write(&src, "x").unwrap();
+    for name in ["a", "abc", "app.conf"] {
+        let mut dir = PathBuf::from("/");
+        let left = |dir: &Path| 4095 - under(&dest, dir).as_os_str().len() - name.len() - 1;
+        while left(&dir) > 400 {
+            dir.push("d".repeat(200));
+        }
+        let rest = left(&dir) - 2;
+        dir.push("d".repeat(rest / 2));
+        dir.push("d".repeat(rest - rest / 2));
+        let (image, staged) = (dir.join(name), under(&dest, &dir.join(name)));
+        assert_eq!(staged.as_os_str().len(), 4095);
+        copy_into(&src, Path::new("/"), &dest, &image).unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"x");
+        write_into(&dest, &image, b"y").unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"y");
+        replace_with_link(&dest, &image, Path::new("z")).unwrap();
+        assert_eq!(fs::read_link(&staged).unwrap(), Path::new("z"));
+        let left = fs::read_dir(staged.parent().unwrap()).unwrap();
+        assert_eq!(left.count(), 1, "{name}");
+    }
+}
+
 // `files` under `dest` that hold the host's secret.
 fn host_secret_in(dest: &Path) -> Vec<PathBuf> {
     if dest.exists() {
