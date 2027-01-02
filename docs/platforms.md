@@ -209,7 +209,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       a target only through another link in `DIR`, to which an absolute link leads. The warning or error
       names the link, unless the root has another database whose tool this host does not
       have. If the pack reads an rpm database, it warns only about a link of the dpkg one. If it reads an apk
-      database, an explicit `sbom` or `image` fails for a link of either. It also warns if
+      database, the warning names the link in each case, and an explicit `sbom` or `image` fails for a link of
+      either. It also warns if
       another part of the dpkg database is behind such a chain. If only relative links lead to that other
       link, such as `status` to `../st` and that one to `/opt/st`, the database is refused.
       A link to a file in `DIR` is fine, also an absolute one since 2.8.0. If the database directory, or a

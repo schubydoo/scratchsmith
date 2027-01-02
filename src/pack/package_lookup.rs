@@ -225,7 +225,8 @@ fn probe(database: impl FnOnce() -> Option<packages::Database>, root: &Path) -> 
 }
 
 // The warning, or the error of an explicit `sbom` or `image`, for a path that an I/O error hides. It is
-// no deprecation for an apk database, or for one that has no tool beside an apk one (decision-243).
+// no deprecation (`plain`) for an apk database, or beside one for an rpm database with no tool here
+// (decision-243). A hidden dpkg `status` is one in each case, because it is read before the tool is looked for.
 fn hidden(
     selection: PackagesSelection,
     (unread, plain): &(resolver::Unread, bool),
@@ -382,7 +383,7 @@ fn lookup_apk(
 //   missing tool, a failed lookup, failed records, a file at their path or, for some `--sysroot`
 //   roots, on the way to it, no package from a damaged rpm database, and a database that an I/O error
 //   hides print a deprecation. A failure of an apk lookup, or of its records, gives a plain warning
-//   (decision-243). A dpkg database that is not read beside an rpm one gives a
+//   (decision-243), and so do the two hidden databases that `hidden` names. A dpkg database that is not read beside an rpm one gives a
 //   plain warning for each selection, and so does a database path that a link leads out of the root. A
 //   gate gets the deprecation too if no database is read, or if rpm names no package, not even for the
 //   C library (decision-293). With no database to read, an explicit `sbom` or `image` fails as below,
@@ -391,8 +392,9 @@ fn lookup_apk(
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside. That
 //   includes a database that an I/O error hides, also a dpkg one beside an rpm one that is read
-//   (decision-285), and any dpkg or rpm one that is not read beside an apk one. Beside a dpkg one that is read, a hidden rpm one changes nothing. A damaged rpm
-//   database that names no package only warns, with the same deprecation under a gate;
+//   (decision-285), and any dpkg or rpm one that is not read beside an apk one. Beside a dpkg one that
+//   is read, a hidden rpm one changes nothing. A damaged rpm database that names no package only
+//   warns, with the same deprecation under a gate;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
 //   rpm 4.11 goes quietly, if there is no scan gate and no limit of grype's own; any other cause

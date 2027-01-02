@@ -243,7 +243,8 @@ scratchsmith step. For the gates alone, leave out the `args` line:
     - The tool fails, or `pack` cannot make the package records, for example because an `--add-file` is at
       their path.
     - `rpm` names no package, because [the database is damaged](#hosts-with-no-package-database).
-    - An I/O error, such as one of the disk, hides the database.
+    - An I/O error, such as one of the disk, hides the database. Beside an apk database, this does not count
+      for an rpm one that has no tool here.
     - The database is behind a link that leads out of the `--sysroot` root, and `pack` reads no apk database.
     - `pack` reads only the rpm one of two databases, and `rpm` names no package, not even for the C library.
 
@@ -663,7 +664,7 @@ explicit `sbom` or `image` fails as above. This also holds for a hidden dpkg dat
 the rpm one. If it reads the dpkg one, a hidden rpm database changes nothing.
 
 With a scan gate, some of these cases are [deprecated](#what-the-scan-gate-can-miss), but not an I/O error that hides
-an apk database, or beside one a database that has no tool here.
+an apk database, or beside one an rpm database that has no tool here.
 
 An apk lookup fails if the database is empty, damaged or larger than 64 MiB. The default and `report` then
 warn, also with a scan gate, and an explicit `sbom` or `image` fails as above.

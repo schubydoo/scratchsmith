@@ -521,7 +521,8 @@ for a dpkg or rpm database if:
 - A link in a `--sysroot` root leads to the database on this host, and `pack` reads no other one. Put the real
   file or directory in place of the link. If `pack`
   [refuses the link](platforms.md#packages-from-the-database-of-the-root), such as `var/lib/dpkg`, a directory
-  above it, or `status` in it, it does not read an apk database in the root either.
+  above it, or `status` in it, it does not read an apk database in the root either. Without a `dpkg-query`
+  that works here, `pack` does not refuse such a link, and it reads the apk database.
 - `pack` reads an rpm database and leaves out a dpkg one, which needs `dpkg-query` or is behind such a link,
   and `rpm` names no package, not even for the C library. This also counts with an explicit `sbom` or
   `image`. Install `dpkg-query`, or replace the link. If `rpm` names a package, 3.0 does not fail the pack
