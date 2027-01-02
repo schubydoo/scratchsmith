@@ -16,7 +16,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 mod common;
 use common::differential::{chroot_available, in_rootfs};
 use common::{
-    cc, cc_available, glibc_fixture, mock_server, musl_gcc, sha256_hex, skip_required,
+    cc, cc_available, fake_tools, glibc_fixture, mock_server, musl_gcc, sha256_hex, skip_required,
     tool_available,
 };
 
@@ -51,13 +51,15 @@ impl Distro {
             skip_required("no dynamic glibc /usr/bin/id to pack");
             return None;
         };
-        Some(Self::of(bin.to_owned(), &[], change, private))
+        Some(Self::of(bin.to_owned(), &[], &[], change, private))
     }
 
-    // `add` is for the pack that makes the image.
+    // `files` are added to the image: what each holds, and its path there. `args` are more options of
+    // the pack that makes the image.
     fn of(
         bin: String,
-        add: &[String],
+        files: &[(&str, &str)],
+        args: &[String],
         change: fn(ResponseTemplate) -> ResponseTemplate,
         private: bool,
     ) -> Self {
@@ -71,14 +73,16 @@ impl Distro {
             let out = scratchsmith(tmp.path()).args(args).output().unwrap();
             assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
         };
-        let pack: [&OsStr; 5] = [
-            "pack".as_ref(),
-            "--packages=none".as_ref(),
-            "--oci-archive".as_ref(),
-            archive.as_ref(),
-            bin.as_ref(),
-        ];
-        run(&[&pack[..], &add.iter().map(OsStr::new).collect::<Vec<_>>()].concat());
+        let mut pack: Vec<std::ffi::OsString> =
+            vec!["pack".into(), "--packages=none".into(), bin.clone().into()];
+        pack.extend(["--oci-archive".into(), archive.clone().into()]);
+        pack.extend(args.iter().map(Into::into));
+        for (n, (text, at)) in files.iter().enumerate() {
+            let file = tmp.path().join(format!("added-{n}"));
+            std::fs::write(&file, text).unwrap();
+            pack.push(format!("--add-file={}:{at}", file.display()).into());
+        }
+        run(&pack.iter().map(AsRef::as_ref).collect::<Vec<_>>());
         run(&["unpack".as_ref(), archive.as_ref(), root.as_ref()]);
         tar::Archive::new(std::fs::File::open(&archive).unwrap())
             .unpack(&layout)
@@ -247,7 +251,15 @@ fn a_graph_reads_the_libraries_of_the_image() {
 // The temporary directory of the root means nothing to the user.
 #[test]
 fn a_message_about_the_root_names_the_image() {
-    let Some(distro) = Distro::new() else { return };
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no dynamic glibc /usr/bin/id to pack");
+    };
+    let files = [
+        ("no database", "/usr/lib/apk/db/installed"),
+        ("no database", "/lib/apk/db/installed"),
+        ("\x7fELF", "/bad.so"),
+    ];
+    let distro = Distro::of(bin.to_owned(), &files, &[], |answer| answer, false);
     let image = distro.image(&distro.manifest);
     let out = distro.at("out");
     let image_root = ["--format=json", "--sysroot-image", &image];
@@ -258,8 +270,14 @@ fn a_message_about_the_root_names_the_image() {
         (
             &pack[..],
             &["--packages=report"][..],
-            format!("--packages: --sysroot-image {image} has no dpkg or rpm database"),
+            format!("/apk/db/installed in --sysroot-image {image}"),
         ),
+        (
+            &pack,
+            &["--include=/bad.so", "--packages=none"],
+            format!("/bad.so in --sysroot-image {image} starts like an ELF"),
+        ),
+        (&graph, &["--verbose"], format!("{image}:/")),
         (
             &pack,
             &["--ca-certs", "--packages=none"],
@@ -277,7 +295,96 @@ fn a_message_about_the_root_names_the_image() {
         // A warning is in the report, and an error is not.
         let said = stderr(&run) + &String::from_utf8_lossy(&run.stdout).replace("\\\"", "\"");
         assert!(said.contains(&want), "{want}: {said}");
+        let report: Value = serde_json::from_slice(&run.stdout).unwrap_or_default();
+        let said = stderr(&run) + &report["warnings"].to_string();
+        assert!(!said.contains("scratchsmith-root-"), "{said}");
         let _ = std::fs::remove_dir_all(&out);
+    }
+}
+
+#[test]
+fn a_root_with_no_package_database_is_named_by_its_image() {
+    let Some(distro) = Distro::new() else { return };
+    let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
+    let args = [
+        "pack",
+        "-n",
+        "-o",
+        &out,
+        "--packages=report",
+        "--sysroot-image",
+    ];
+    let run = distro.run(&[&args[..], &[&image, &distro.bin]].concat());
+    let want = format!("--packages: --sysroot-image {image} has no dpkg, rpm or apk database");
+    let said = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert!(said.contains(&want), "{said}");
+}
+
+// The staged glibc is that of the root, so another host changes nothing.
+#[test]
+fn a_version_gap_names_where_a_newer_glibc_would_come_from() {
+    let Some(distro) = Distro::new() else { return };
+    let (image, out, new) = (
+        distro.image(&distro.manifest),
+        distro.at("out"),
+        distro.at("new"),
+    );
+    // One needed version becomes GLIBC_2.99, at the same length.
+    let mut bytes = std::fs::read(&distro.bin).unwrap();
+    let two_digits = |w: &[u8]| {
+        w.starts_with(b"GLIBC_2.") && w[8..10].iter().all(u8::is_ascii_digit) && w[10] == 0
+    };
+    let at = bytes.windows(11).position(two_digits).unwrap();
+    bytes[at + 8..at + 10].copy_from_slice(b"99");
+    std::fs::write(&new, bytes).unwrap();
+    for (from, want) in [
+        (&["--sysroot-image", &image][..], "Pack against an image"),
+        (
+            &["--sysroot", distro.root.to_str().unwrap()],
+            "Pack against a root",
+        ),
+        (&[], "Pack on a host"),
+    ] {
+        let args = ["pack", "-n", "-o", &out, "--format=json", "--packages=none"];
+        let run = distro.run(&[&args[..], from, &[&new]].concat());
+        let warnings = report(&run)["warnings"].to_string();
+        let want = format!("so it will not start. {want} whose glibc is 2.99 or newer\"");
+        assert!(warnings.contains(&want), "{want}: {warnings}");
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+}
+
+// A warning of the pull counts as one of the pack, so in 2.x a program that the kernel refused passes.
+#[test]
+fn a_warning_of_the_pull_keeps_a_refused_smoke_run_at_exit_0() {
+    let Some(distro) = Distro::new() else { return };
+    let image = distro.image(&distro.manifest);
+    let name = Path::new(&distro.bin)
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let engine = format!(
+        r#"case "$1" in
+run) echo 'exec container process `/usr/bin/{name}`: Exec format error' >&2; exit 1 ;;
+inspect) echo '2026-12-22 01:13:17.789920954 -0800 PST' ;;
+esac"#
+    );
+    let tools = fake_tools(distro.tmp.path(), &[("podman", &engine)]);
+    for (login, code) in [("{}", 1), ("no JSON", 0)] {
+        std::fs::write(distro.at("login/config.json"), login).unwrap();
+        let run = scratchsmith(distro.tmp.path())
+            .args(["pack", "--smoke", "--packages=none", "--runtime=podman"])
+            .args(["--entrypoint", name, "--sysroot-image", &image, &distro.bin])
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let said = stderr(&run);
+        assert_eq!(run.status.code(), Some(code), "{said}");
+        let warned = said.contains("cannot be read or parsed");
+        assert_eq!(warned, code == 0, "{said}");
+        let passes = said.contains("the kernel refused the program, so it did not start");
+        assert_eq!(passes, code == 0, "{said}");
     }
 }
 
@@ -409,6 +516,23 @@ fn a_pack_that_fails_without_the_image_does_not_pull_it() {
         assert_eq!(run.status.code(), Some(1), "{args:?}: {}", stderr(&run));
         assert!(stderr(&run).contains(want), "{args:?}: {}", stderr(&run));
     }
+    // The root would be in the way of the copy, also through a link.
+    std::fs::create_dir(&out).unwrap_or_default();
+    std::os::unix::fs::symlink(&out, distro.at("link")).unwrap();
+    for tmp in ["out", "link"] {
+        let run = scratchsmith(distro.tmp.path())
+            .args(["pack", "-n", "-o", &out, "--sysroot-image", &image])
+            .arg(&distro.bin)
+            .env("TMPDIR", distro.at(tmp))
+            .output()
+            .unwrap();
+        let want = format!(
+            "error: the output directory {out} is also TMPDIR, where --sysroot-image {image} is \
+             unpacked, so it would not be empty. Set TMPDIR to another directory\n"
+        );
+        assert_eq!(stderr(&run), want);
+        assert_eq!(run.status.code(), Some(1));
+    }
     assert_eq!(distro.requests(), 0);
 }
 
@@ -511,7 +635,7 @@ fn a_musl_program_reads_the_image() {
     std::fs::write(&source, "int main(void) { return 0; }\n").unwrap();
     musl_gcc(&[&source, Path::new("-o"), &program]);
     let program = program.to_str().unwrap().to_owned();
-    let distro = Distro::of(program, &[], |answer| answer, false);
+    let distro = Distro::of(program, &[], &[], |answer| answer, false);
     let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
     let args = ["pack", "-n", "--nss=files", "-o", &out, "--sysroot-image"];
     let run = distro.run(&[&args[..], &[&image, &distro.bin]].concat());
@@ -556,7 +680,7 @@ fn a_library_comes_from_the_folder_that_ld_so_conf_names_first() {
         format!("--sysroot={}", base.root.display()),
         format!("--add-file={system}:/usr/lib/libv.so.1"),
     ];
-    let distro = Distro::of(program.clone(), &add, |answer| answer, false);
+    let distro = Distro::of(program.clone(), &[], &add, |answer| answer, false);
     let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
     let pack = ["pack", "-n", "--format=json", "--packages=none", "-o", &out];
     for (flag, root, want) in [

@@ -513,6 +513,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_warning_names_the_image_of_the_root() {
+        let tree = Tree::new(&[("/etc/ld.so.conf", "include /etc/ld.so.conf\n/d/a\n")]);
+        let _held = crate::resolver::hold_root(&tree.1, Some("img@sha256:0"));
+        let want = "warning: in the root of --sysroot-image img@sha256:0, /etc/ld.so.conf includes itself. \
+                    So a library that only ld.so.conf leads to can be missing";
+        assert_eq!(
+            tree.read(),
+            (vec!["/d/a".to_owned()], vec![want.to_owned()])
+        );
+    }
+
     // What ldconfig of glibc 2.17 to 2.41 reads, but for a `=TYPE`, which it takes off only up to 2.35.
     #[test]
     fn the_lines_are_those_of_ldconfig() {

@@ -10,7 +10,7 @@
 //! file keeps its shape there, and the tool fails on it only if it needs it.
 
 use super::Manager;
-use crate::display::printable;
+use crate::display::{printable, printable_all};
 use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -285,11 +285,11 @@ impl Copier<'_> {
         use std::io::{Read, Seek, Write};
         use std::os::unix::fs::OpenOptionsExt;
         let refusal = |why: &str| {
-            format!(
-                "refusing the package database under {}: {} {why}, or pack with --packages none",
-                printable(self.root),
-                printable(from)
-            )
+            let [under, from_shown] = printable_all([self.root, from]);
+            let text = format!(
+                "refusing the package database under {under}: {from_shown} {why}, or pack with --packages none"
+            );
+            crate::resolver::advice_on(from, text)
         };
         let too_big = || anyhow::anyhow!(refusal("takes the database past 4 GiB. Make it smaller"));
         let reading = || format!("reading {}", printable(from));

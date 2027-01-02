@@ -23,6 +23,7 @@ use self::output::{Output, Subject};
 pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
     database_root, drop_unread_sbom, limits_tool_writes, lookup_owners, report_packages, Readers,
+    Reported,
 };
 use self::readable::Readable;
 use self::tag::image_tag;
@@ -31,7 +32,7 @@ use self::unfound::{Image, Loads};
 use self::view::View;
 use crate::display;
 use crate::image::{self, ImageConfig};
-use crate::packages::{self, Owners, Package, PackagesSelection};
+use crate::packages::{self, Owners, PackagesSelection};
 use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::smoke;
@@ -163,7 +164,7 @@ fn maybe_scan(
     }
     // Not for a grype that does not report its limit: most users of one have none.
     if own_limit == OwnLimit::Set {
-        readers.warn_of_own_limit(warnings);
+        readers.warn_of_own_limit();
         // What fails `--scan-fail-on` above (decision-294).
         let missed = missed.or_else(|| databases.without_copy().map(|database| no_copy(&database)));
         for why in unread.into_iter().chain(missed) {
@@ -830,10 +831,8 @@ fn only_the_program(source: &crate::fetch::PackedSource, sysroot: &Root) -> Stri
     };
     let root = if sysroot.is_host() {
         "this host"
-    } else if sysroot.image().is_some() {
-        "the --sysroot-image root"
     } else {
-        "the --sysroot root"
+        resolver::the_root(sysroot.path())
     };
     format!(
         "only the program comes from {origin}. Its libraries come from {root}, where its `$ORIGIN` \
@@ -1254,7 +1253,9 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
             // What would fail after the pull for a reason known now.
             let ready = match (&opts.project_error, &sink) {
                 (Some(why), _) => Err(anyhow::anyhow!("{why}")),
-                (None, Sink::Rootfs(dir)) => Output::open(dir).map(drop),
+                (None, Sink::Rootfs(dir)) => {
+                    Output::open(dir).and_then(|_| output::refuse_temp_dir(dir, &image))
+                }
                 _ => Ok(()),
             };
             let pulled = ready.and_then(|()| pull_sysroot(binary, &image, &opts));
@@ -1325,7 +1326,7 @@ struct Common {
     warnings: Vec<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
-    packages: Option<Vec<Package>>,
+    packages: Reported,
     clock: Clock,
 }
 
@@ -1386,7 +1387,8 @@ fn report(
             }
             timings
         },
-        packages: c.packages,
+        packages: c.packages.packages,
+        apk_packages: c.packages.apk,
         source: source.map(|s| s.report.clone()),
     }
 }
@@ -1510,7 +1512,8 @@ fn finish_staging(
     // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
     let _records = match owners {
         Some(owners) if selection.sbom && !selection.image => {
-            let (records, warning) = sbom_records(stage_records(owners), selection, &mut readers)?;
+            let staged = stage_records(owners);
+            let (records, warning) = sbom_records(staged, selection, owners, &mut readers)?;
             warnings.extend(warning);
             records
         }
@@ -1625,7 +1628,11 @@ fn stage_requested_files(
     let records = opts.packages.image || opts.packages.sbom && reads_tree;
     // This can run the host's rpm.
     let dirs = std::cell::LazyCell::new(|| packages::record_dirs(dest, from.root));
-    let taken = |at: &Path| records && packages::blocks_records(dest, &dirs, at);
+    let taken = |at: &Path| {
+        records
+            && (packages::blocks_records(dest, &dirs, at)
+                || packages::apk::blocks_record(dest, from.root, at))
+    };
     warnings.extend(stager::correct_links(dest, mode, flag, &misjudged, taken));
     Ok((extras, warnings))
 }
@@ -1798,6 +1805,7 @@ fn keep_image_records(
 fn sbom_records(
     staged: Result<packages::StagedRecords>,
     selection: PackagesSelection,
+    owners: &Owners,
     readers: &mut Readers,
 ) -> Result<(Option<packages::StagedRecords>, Option<String>)> {
     match staged {
@@ -1808,7 +1816,10 @@ fn sbom_records(
         Err(err) if !selection.explicit && is_without_records(&err) => {
             let cause = display::escape_for_display(&format!("{err:#}"));
             if !err.is::<packages::RecordsBlocked>() {
-                readers.warn_of_blind_gate(&cause);
+                // Whether 3.0 fails a gate without the apk records is open (decision-243).
+                if !owners.is_apk() {
+                    readers.warn_of_blind_gate(&cause);
+                }
             } else if readers.gate {
                 bail!(
                     "--scan-fail-on cannot pass this pack: the scan would not see the packages. \
@@ -1994,8 +2005,8 @@ struct StagedImage {
     /// The loader's image path, carried through to every image sink's report.
     interpreter: Option<String>,
     libc: Option<Libc>,
-    /// The report's `packages` field, ready to move into it.
-    packages: Option<Vec<Package>>,
+    /// The report's `packages` and `apk_packages` fields, ready to move into it.
+    packages: Reported,
     clock: Clock,
 }
 
@@ -2237,7 +2248,8 @@ fn to_engine(binary: &Path, opts: &PackOptions, warned: bool) -> Result<(Deliver
 // only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an --add-binary
 // file the program never runs leaves a working image, so failing either in a minor would break a
 // pack that works. The last deprecation is for a program that the kernel refused in a way that 2.11.0
-// missed (`start_refused`, TASK-1207): the run passes only if the pack `warned` before it (decision-316).
+// missed (`start_refused`, TASK-1207, TASK-1206): the run passes only if the pack `warned` before it
+// (decision-316, decision-320).
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
@@ -2247,19 +2259,28 @@ fn smoke_verdict(
     warned: bool,
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
+    let refused = outcome.start_refused(entrypoint, behind_init);
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
     let emulated = platform.filter(|platform| !smoke::host_cpu_runs(platform));
-    if let (Some(platform), true) = (emulated, outcome.exec_format_failed()) {
-        bail!(
-            "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
+    let messages = format!(
+        "Its messages:{}",
+        crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+    );
+    let no_emulator = |platform: &str| {
+        format!(
+            "{} cannot run a {platform} image on this host: it has no \
              emulator registered for that architecture. Register a static qemu-user \
              emulator for it with binfmt_misc, such as the qemu-user-static package \
-             installs, or drop --smoke. Its messages:{}",
+             installs, or drop --smoke. {messages}",
             runtime.binary(),
-            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
-        );
+        )
+    };
+    if let (Some(platform), true) = (
+        emulated,
+        outcome.exec_format_failed() || (refused && !warned),
+    ) {
+        bail!("smoke-run failed: {}", no_emulator(platform));
     }
-    let refused = outcome.start_refused(entrypoint, behind_init);
     if outcome.loader_failed() || outcome.exec_refused(entrypoint) || (refused && !warned) {
         // Only the end of the messages is quoted, so say what an earlier one was.
         let why = if outcome.version_refused() {
@@ -2280,12 +2301,21 @@ fn smoke_verdict(
         );
     }
     let mut warnings = Vec::new();
-    if refused {
-        warnings.push(format!(
-            "the kernel refused the program, so it did not start. The smoke-run passes only because this \
-             pack gave a warning before the run. That is deprecated, and 3.0 will fail the pack. Its messages:{}",
-            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
-        ));
+    let refused_at_limit = outcome.refused_at_limit(entrypoint, behind_init);
+    if refused || refused_at_limit {
+        let why = emulated.map_or_else(|| messages.clone(), no_emulator);
+        warnings.push(if refused {
+            format!(
+                "the kernel refused the program, so it did not start. The smoke-run passes only because this \
+                 pack gave a warning before the run. That is deprecated, and 3.0 will fail the pack. {why}"
+            )
+        } else {
+            // 2.11.0 warned of such a run too, so it can fail only in 3.0.
+            format!(
+                "the kernel refused the program, so it did not start, but the smoke-run did not end within \
+                 its time limit. {why}"
+            )
+        });
     } else if outcome.runtime_failed() {
         warnings.push(format!(
             "the smoke-run exited 125, and {} does not say that the container started, so the \
@@ -2309,7 +2339,10 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
     }
-    if outcome.timed_out && outcome.engine_says_started == Some(smoke::Started::Never) {
+    if !refused_at_limit
+        && outcome.timed_out
+        && outcome.engine_says_started == Some(smoke::Started::Never)
+    {
         warnings.push(format!(
             "{} had not started the smoke-run's container at the time limit, so the program did \
              not run. Its messages:{}",
@@ -2839,6 +2872,56 @@ mod tests {
         );
     }
 
+    // TASK-1206: the runtime's refusal came, but its CLI had not ended at the limit.
+    #[test]
+    fn a_refusal_at_the_time_limit_names_a_missing_emulator_and_fails_only_with_proof() {
+        let refused = "exec /app: exec format error";
+        for (platform, hint) in [
+            (None, "its time limit. Its messages:"),
+            (Some("linux/arm64"), "cannot run a linux/arm64 image"),
+        ] {
+            let verdict = |outcome: &smoke::SmokeOutcome, gaps: &[String], warned| {
+                let runtime = image::Runtime::Docker;
+                smoke_verdict(outcome, platform, "/app", None, gaps, warned, runtime)
+            };
+            for says in [smoke::Started::Never, smoke::Started::Unclear] {
+                let mut slow = smoke::SmokeOutcome::of(None, refused);
+                slow.timed_out = true;
+                slow.engine_says_started = Some(says);
+                for warned in [false, true] {
+                    let lines = verdict(&slow, &[], warned).unwrap();
+                    assert_eq!(lines.len(), 1, "{lines:?}");
+                    assert!(
+                        lines[0].contains("did not end within its time limit"),
+                        "{lines:?}"
+                    );
+                    assert!(lines[0].contains(hint), "{lines:?}");
+                    assert!(lines[0].contains(refused), "{lines:?}");
+                }
+            }
+            // The engine says that the program ended. Only a pack that gave no warning fails.
+            let mut ended = smoke::SmokeOutcome::of(None, refused);
+            ended.timed_out = true;
+            ended.engine_says_started = Some(smoke::Started::Yes);
+            ended.code_at_limit = Some(255);
+            let error = verdict(&ended, &[], false).unwrap_err().to_string();
+            let hint = platform.map_or("the image could not start the binary", |_| hint);
+            assert!(error.starts_with("smoke-run failed: "), "{error}");
+            assert!(error.contains(hint), "{error}");
+            let gap = ["/x needs `liby.so`, so it will not start".to_string()];
+            let lines = verdict(&ended, &gap, true).unwrap();
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            let passes = "only because this pack gave a warning before the run";
+            assert!(lines[0].contains(passes), "{lines:?}");
+            assert_eq!(lines[0].contains(hint), platform.is_some(), "{lines:?}");
+            assert!(lines[1].contains("This will not start: /x"), "{lines:?}");
+            for code in [Some(0), None] {
+                ended.code_at_limit = code;
+                assert!(verdict(&ended, &[], false).unwrap().is_empty(), "{code:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_smoke_run_fails_on_a_version_error_and_warns_on_125_or_a_known_gap() {
         // TASK-346 (F27): 125 and a known gap warn until 3.0.
@@ -2898,7 +2981,8 @@ mod tests {
         } else {
             assert!(small.unwrap_err().contains("cannot run a linux/386 image"));
         }
-        // At the time limit, nothing fails, and only a running container gives no warning.
+        // At the time limit, a run with no message of a refusal passes, and only a running container gives no
+        // warning.
         for (says, warning) in [
             (smoke::Started::Yes, None),
             (smoke::Started::Never, Some("at the time limit")),
@@ -2967,7 +3051,7 @@ mod tests {
         assert!(err.contains(says), "{err}");
         let refused = |lines: &[String]| {
             let says_so =
-                lines[0].starts_with("the kernel refused the program, so it did not start.");
+                lines[0].starts_with("the kernel refused the program, so it did not start");
             assert!(says_so && lines[0].contains(says), "{lines:?}");
         };
         let lines = verdict(&run, &[], true).unwrap();
@@ -2981,10 +3065,17 @@ mod tests {
             lines[1].contains("This will not start: /opt/tool"),
             "{lines:?}"
         );
-        // At the time limit there is no exit code.
+        // TASK-1206: at the time limit too, if the container had ended with tini's exit code.
         (run.code, run.timed_out) = (None, true);
         run.engine_says_started = Some(smoke::Started::Yes);
         assert_eq!(verdict(&run, &[], false), Ok(Vec::new()));
+        run.code_at_limit = Some(1);
+        let err = verdict(&run, &[], false).unwrap_err();
+        assert!(err.contains("could not start the binary"), "{err}");
+        refused(&verdict(&run, &[], true).unwrap());
+        // With no clear answer, only a warning.
+        (run.code_at_limit, run.engine_says_started) = (None, Some(smoke::Started::Unclear));
+        refused(&verdict(&run, &[], false).unwrap());
     }
 
     // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.
@@ -3131,7 +3222,7 @@ mod tests {
             warnings: Vec::new(),
             sbom: None,
             scan: None,
-            packages: None,
+            packages: Reported::default(),
             clock: Clock {
                 started: Instant::now(),
                 timings: Timings::default(),
@@ -4507,7 +4598,7 @@ mod tests {
                     Ok(vec![inside("libthere.so")])
                 );
                 let err = packed("tool", "../../../root/usr/lib/libhost.so", go()).unwrap_err();
-                assert!(err.contains(resolver::NOT_IN_ROOT), "{err}");
+                assert!(err.contains("it is not in the --sysroot root"), "{err}");
             }
             for (program, include, missing) in [
                 ("tool", "../../lib/libinherits.so", "libbar.so"),

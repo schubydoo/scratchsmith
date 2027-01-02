@@ -41,8 +41,8 @@ What changes for a dynamic musl binary:
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
   no `--cacert` flag.
-- **`--packages`.** An Alpine host or root keeps an apk database, which `--packages` does not read yet.
-  The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the default warns.
+- **`--packages`.** From 2.12, it reads Alpine's apk database. The JSON report lists the packages in
+  [`apk_packages`](check-image.md#apk-packages), and `packages` is null.
 
 ## Pack against a sysroot
 
@@ -88,7 +88,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   in the end, and the two differ, `pack` warns and names both. The program can then fail to start.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
-- **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
+- **Packages.** `--packages` reads the dpkg, rpm or (from 2.12) apk database under `DIR`, and the os-release
   there names the distribution.
   [Packages from the database of the root](#packages-from-the-database-of-the-root) has the rules.
 - **Extras.** With any `--sysroot`, `--ca-certs`, `--tz`, `--locale` and `--init` take their files
@@ -124,6 +124,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     - the value of an `--add-file` link that `--symlinks` keeps
     - the os-release that `--packages` copies
     - the copy of the package database that `dpkg-query` and `rpm` read
+    - the apk database
 
     So a link swapped into `DIR` during the pack does not lead those reads out of it.
 
@@ -183,12 +184,14 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 </summary>
 
-- The database is read with this host's `dpkg-query` or `rpm`. If that tool is missing, the
+- A dpkg or rpm database is read with this host's `dpkg-query` or `rpm`. If that tool is missing, the
   message names the one to install.
+- An apk database, `/lib/apk/db/installed` under `DIR`, is read in place, up to 64 MiB. The rules below about
+  the tool and the copy are not for it.
 - An rpm database is read from the path that this host's `rpm` uses (in your home on Ubuntu), or
   else from `/var/lib/rpm` or `/usr/lib/sysimage/rpm` under `DIR`.
 - A root with no database names no packages. An explicit `report` warns, and an explicit
-  `sbom` or `image` fails the pack. With a scan gate, the default warns about an apk root.
+  `sbom` or `image` fails the pack.
 - The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
   to a private directory in `$TMPDIR`, and the tool reads that copy. So the lookup does not change
   `DIR`. The copy has no link that leads out of it and no `DB_CONFIG` file of Berkeley DB, so neither
@@ -213,8 +216,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       host and not in `DIR`. Put the real file or directory in its place. An rpm database directory behind
       such a link counts as no database, and so does a dpkg `status` or a main rpm file that gets to such
       a target only through another link in `DIR`, to which an absolute link leads. The warning or error
-      names the link, unless the root has an apk database, or another database whose tool this host does not
-      have. If the pack reads another database, it warns only about a link of the dpkg one. It also warns if
+      names the link, unless the root has another database whose tool this host does not
+      have. If the pack reads an rpm database, it warns only about a link of the dpkg one. If it reads an apk
+      database, the warning names the link in each case, and an explicit `sbom` or `image` fails for a link of
+      either. With no other database, it names such a link of the apk database too. It also warns if
       another part of the dpkg database is behind such a chain. If only relative links lead to that other
       link, such as `status` to `../st` and that one to `/opt/st`, the database is refused.
       A link to a file in `DIR` is fine, also an absolute one since 2.8.0. If the database directory, or a
@@ -290,7 +295,8 @@ hold here too, but for the order of the search.
 - **The pull.** It comes after the read of the binary and the `pre-pack` hook, and uses the
   [login for a push](usage.md#push-to-a-registry). If it fails, the command exits `1`.
 - **Disk use.** `$TMPDIR` holds the packed layers and the unpacked image: about 112 MiB for `debian:13-slim`,
-  about 1.2 GiB for `rust:1-slim-trixie`, and never more than about 48 GiB.
+  about 1.2 GiB for `rust:1-slim-trixie`, and never more than about 48 GiB. With `--no-build`, it cannot be the
+  output directory.
 - **Refused images.** An image with a zstd layer, or of more than 16 GiB. For a larger one,
   [unpack it once](#unpack-the-image-once), with [`unpack --max-size`](inspect.md#unpack-an-image).
 - **Files of the image.** `--add-file` and `--add-binary` cannot name one. A program copied out of the
@@ -322,7 +328,7 @@ scratchsmith pack --sysroot ./debian-arm64 --oci-archive app-arm64.tar ./app
   index. Then name the image to extract with `unpack --platform linux/arm64`.
 - **The root's own programs.** A program inside the root packs at its path in the root, such
   as `scratchsmith pack --sysroot ./debian-arm64 ./debian-arm64/usr/bin/id`.
-- **Packages.** The image's dpkg or rpm database comes with it, so `--packages` reads it as
+- **Packages.** The image's package database comes with it, so `--packages` reads it as
   [Packages from the database of the root](#packages-from-the-database-of-the-root) says.
 
 ## Pack for another architecture
@@ -355,7 +361,8 @@ name what to install:
   architecture with binfmt_misc, such as the `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
   sets up. A `FROM scratch` image holds no emulator, so a dynamic one (as some
   `qemu-user-binfmt` packages register) cannot start in it. With none, the smoke run fails
-  with exit code `1` and names the platform.
+  with exit code `1` and names the platform. On a busy host, if the
+  engine does not say that the container started, it [only warns](check-image.md#smoke-run-the-image).
 
 With cgo off, `pack go` builds a static program, so it needs no root:
 [`--platform`](pack-go.md#build-for-another-platform) names the other architecture.
@@ -431,11 +438,19 @@ this is typically the same repo with a different tag, as above. Add `--sign` to 
 index.
 
 If a source is in another registry or repository than the target, `index` exits `2` before it
-pushes anything. If a source is itself a multi-arch index, `index` exits `1`. If two sources have
-the same platform (os, architecture and variant), `index` exits `1` too.
+pushes anything. If two sources have the same platform (os, architecture and variant), `index` exits
+`1`.
+
+A source can also be an index of exactly one image and its attestation manifests (from 2.12).
+`docker buildx build --push` makes one for a single platform if it adds an SBOM (`--sbom=true`) or a
+build record, which are in those manifests. The new index lists them too, so
+`docker buildx imagetools inspect` still shows them. Name such a source by its tag or by the digest of
+its index: with the digest of the image alone, they are left out. Scratchsmith does not check what they
+say. For any other index as a source, `index` exits `1`.
 
 With `--sign`, name each source by digest. `index` lists the digest the registry serves for each
-source. A tag can move, so for a tag that is the image the tag names at that moment. Someone
+source, and for [an index of one image](#multi-arch-images) what that index lists. A tag can move, so
+for a tag that is the image the tag names at that moment. Someone
 with push access can swap in another image, and the signature then vouches for it. `pack --push`
 reports the digest it pushed in `--format json` only with one of two flags. With `--sign`, the
 `signed` field holds it. With `--push-untagged`, the `pushed` field holds it. A plain
@@ -497,7 +512,8 @@ that you release from, such as `@refs/heads/main$`.
 - `pushed`: the target reference, as you gave it.
 - `manifests`: one entry per source, in the order you gave them. Each entry has `source` (the
   reference as you gave it), `platform` (such as `linux/amd64`, read from the source's image
-  configuration) and `digest` (the child manifest's `sha256:` digest).
+  configuration) and `digest` (the `sha256:` digest of the image's manifest, also if the source is an
+  index of that image).
 - `signed`: the by-digest reference that `--sign` signed, or `null` without `--sign`.
 - `warnings`: a list of warnings about the push, such as a registry that answered with another
   digest. It is empty when there are none. With `--sign`, a digest mismatch fails the command

@@ -71,6 +71,7 @@ fn replay_registry_parse() {
     for b in corpus("registry_parse") {
         registry_oracle::compare(&b);
         image_json_oracle::compare(&b);
+        let _ = scratchsmith::registry::one_image_index(&b);
         let _ = scratchsmith::registry::select_token(&b, "fuzz");
         let _ = scratchsmith::registry::image_for(&b, &"linux/amd64".parse().unwrap());
         let _ = scratchsmith::registry::image_blobs(&b);
@@ -128,6 +129,16 @@ fn replay_rpm_rows() {
 fn replay_dpkg_output() {
     for b in corpus("dpkg_output") {
         let _ = scratchsmith::packages::parse_dpkg_output(&String::from_utf8_lossy(&b));
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_apk_installed() {
+    for b in corpus("apk_installed") {
+        // Any path does: the target asks for files of the text itself.
+        let asked = [&b"/lib/a"[..]];
+        let _ = scratchsmith::packages::apk::parse_installed(&b, &asked, &["a"]);
     }
 }
 

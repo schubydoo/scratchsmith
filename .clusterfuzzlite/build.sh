@@ -124,8 +124,8 @@ printf '{"imageLayoutVersion":"1.0.0"}' > "$oci/oci-layout"
 rm -f "$layer_tar"
 
 # JSON seeds for registry_parse: a valid child manifest, config blob, token response, an
-# index with no mediaType (the manifest-kind reader's other branch), an index and a manifest that
-# `--sysroot-image` can pull, and cosign's list with an
+# index with no mediaType (the manifest-kind reader's other branch), an index of one image and its
+# attestation manifest, an index and a manifest that `--sysroot-image` can pull, and cosign's list with an
 # attestation and a signature, so mutation reaches each field (mediaType/config.digest,
 # architecture/os/variant, token/access_token, manifests, critical.type) from valid JSON
 # instead of bouncing off the outer serde parse.
@@ -135,6 +135,10 @@ printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"dig
 printf '{"architecture":"amd64","os":"linux","variant":"v8"}' > "$json_seed/config.json"
 printf '{"token":"t","access_token":"a"}' > "$json_seed/token.json"
 printf '{"schemaVersion":2,"manifests":[]}' > "$json_seed/index.json"
+one="$(printf '1%.0s' $(seq 64))"
+oci_type='"mediaType":"application/vnd.oci.image'
+printf '{%s.index.v1+json","manifests":[{%s.manifest.v1+json","digest":"sha256:%s","size":1,"platform":{"architecture":"amd64","os":"linux"}},{%s.manifest.v1+json","digest":"sha256:%s","size":1,"annotations":{"vnd.docker.reference.digest":"sha256:%s","vnd.docker.reference.type":"attestation-manifest"},"platform":{"architecture":"unknown","os":"unknown"}}]}' \
+  "$oci_type" "$oci_type" "$zero" "$oci_type" "$one" "$zero" > "$json_seed/one-image.json"
 printf '{"manifests":[{"digest":"sha256:%s","size":9,"platform":{"os":"linux","architecture":"amd64"}}]}' "$zero" > "$json_seed/pull-index.json"
 printf '{"config":{"digest":"sha256:%s","size":9},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"sha256:%s","size":9}]}' "$zero" "$zero" > "$json_seed/pull-manifest.json"
 printf '[{"critical":{"type":"https://slsa.dev/provenance/v1"}},{"critical":{"type":"cosign container image signature"}}]' > "$json_seed/cosign.json"
@@ -165,6 +169,10 @@ dpkg_seed="$(mktemp -d)"
 printf 'diversion by dash from: /bin/sh\ndiversion by dash to: /bin/sh.distrib\ndash: /bin/sh\nlibc6:amd64, libc6:i386: /usr/lib/os-release\n' > "$dpkg_seed/search.txt"
 printf 'libc6:amd64\tlibc6\t2.41-12\tamd64\tglibc\nlibc6:amd64\tinstalled\n' > "$dpkg_seed/show.txt"
 printf 'Package: libc6\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.41-12\n\nPackage: libc6\nArchitecture: i386\n' > "$dpkg_seed/status.txt"
+
+# Text seed for apk_installed: two packages as apk writes them, one with no file.
+apk_seed="$(mktemp -d)"
+printf 'C:Q1VPLhJlEs16glt3PVwsn8AmZb1OI=\nP:musl\nV:1.2.6-r7\nA:x86_64\nT:the musl c library\no:musl\np:so:libc.musl-x86_64.so.1=1\nF:lib\nM:0:0:755\nR:ld-musl-x86_64.so.1\na:0:0:755\nZ:Q1tmzMaXvIXZYwekoH7SBdBqOeLdQ=\n\nP:a\nV:1\nA:noarch\n\n' > "$apk_seed/installed.txt"
 
 # Text seeds for source_spec: a module root at a tag, a major-version package at a pre-release,
 # and a pseudo-version, so the engine starts past the package checks and into the version rule.
@@ -242,6 +250,7 @@ seed_dir_for() {
   rpm_headers) printf '%s' "$rpm_seed" ;;
   rpm_rows) printf '%s' "$rows_seed" ;;
   dpkg_output) printf '%s' "$dpkg_seed" ;;
+  apk_installed) printf '%s' "$apk_seed" ;;
   source_spec) printf '%s' "$spec_seed" ;;
   go_build_info) printf '%s' "$go_seed" ;;
   bearer_realm) printf '%s' "$auth_seed" ;;
@@ -263,4 +272,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$bundle_seed" "$attestations_seed" "$text_seed" "$trace_seed" "$config_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$apk_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$bundle_seed" "$attestations_seed" "$text_seed" "$trace_seed" "$config_seed"

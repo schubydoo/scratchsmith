@@ -366,6 +366,15 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "apk_packages": {
+      "items": {
+        "$ref": "#/$defs/Package"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "archive": {
       "type": [
         "string",
@@ -479,6 +488,7 @@
     }
   },
   "required": [
+    "apk_packages",
     "archive",
     "entrypoint",
     "interpreter",

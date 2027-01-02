@@ -59,7 +59,15 @@ pub(super) fn symbol_version_warnings(
             provided.by_name.insert(name, vec![copy]);
         }
     }
-    symbol_version_gaps(&objects, &provided)
+    let root = &resolution.sysroot;
+    let pack_on = if root.is_host() {
+        "Pack on a host"
+    } else if root.image().is_some() {
+        "Pack against an image"
+    } else {
+        "Pack against a root"
+    };
+    symbol_version_gaps(&objects, &provided, pack_on)
 }
 
 // An object as a message names it, its real path, and the versions it needs, each with its file.
@@ -100,7 +108,8 @@ const FAMILIES: [&str; 4] = [GLIBC, "GLIBCXX_", "CXXABI_", "GCC_"];
 // the resolver already failed the pack on it, or it is a loader this pack did not resolve. So
 // is one that defines no versions (no DT_VERDEF, or none in what the resolver read): ld.so
 // accepts any version from it.
-fn symbol_version_gaps(objects: &[Needer], provided: &Provided) -> Vec<String> {
+// `pack_on` starts the advice: where the staged libraries would come from.
+fn symbol_version_gaps(objects: &[Needer], provided: &Provided, pack_on: &str) -> Vec<String> {
     let newest = |(_, defined): Copy, family: &str| {
         let releases = defined.iter().filter_map(|v| release_after(family, v));
         releases.max()
@@ -146,8 +155,9 @@ fn symbol_version_gaps(objects: &[Needer], provided: &Provided) -> Vec<String> {
             .by_name
             .get(file.as_str())
             .is_some_and(|copies| copies.len() > 1);
+        let [shown, place] = display::printable_all([object.shown, copy.0]);
         let place = if two {
-            format!(" ({})", display::printable(copy.0))
+            format!(" ({place})")
         } else {
             String::new()
         };
@@ -163,14 +173,13 @@ fn symbol_version_gaps(objects: &[Needer], provided: &Provided) -> Vec<String> {
             })
             .unwrap_or_default();
         let fix = match number {
-            _ if family != GLIBC => format!("Pack on a host whose {file} defines {version}"),
-            Some(r) => format!("Pack on a host whose glibc is {} or newer", dotted(&r)),
-            None => "Pack on a host with a newer glibc".to_string(),
+            _ if family != GLIBC => format!("{pack_on} whose {file} defines {version}"),
+            Some(r) => format!("{pack_on} whose glibc is {} or newer", dotted(&r)),
+            None => format!("{pack_on} with a newer glibc"),
         };
         warnings.push(format!(
-            "{} needs {version} from {file}, which the staged {file}{place} does not \
-             define{staged_note}, so it will not start. {fix}",
-            display::printable(object.shown),
+            "{shown} needs {version} from {file}, which the staged {file}{place} does not \
+             define{staged_note}, so it will not start. {fix}"
         ));
     }
     warnings
@@ -184,7 +193,7 @@ pub(super) mod tests {
     use super::*;
     use crate::pack::add_binary::tests::start;
     use crate::pack::tests::{glibc_id, read_object, with_read_libs, NO_GLIBC_ID};
-    use crate::resolver::Sysroot;
+    use crate::resolver::{Root, Sysroot};
     use crate::test_support::required;
     use std::path::PathBuf;
 
@@ -261,7 +270,7 @@ pub(super) mod tests {
             by_name: copies.collect(),
             found: HashMap::new(),
         };
-        let warnings = symbol_version_gaps(&objects, &provided);
+        let warnings = symbol_version_gaps(&objects, &provided, "Pack on a host");
         assert_eq!(
             warnings,
             [
@@ -280,7 +289,7 @@ pub(super) mod tests {
             real: Path::new("/app/a\nb"),
             needed: &odd_versions.needed,
         };
-        let warnings = symbol_version_gaps(&[odd], &provided);
+        let warnings = symbol_version_gaps(&[odd], &provided, "Pack on a host");
         assert!(warnings[0].starts_with("/app/a\\nb needs"), "{warnings:?}");
     }
 
@@ -325,6 +334,22 @@ pub(super) mod tests {
                  defines CXXABI_1.3.15",
             ]
         );
+        // The staged copy is that of the root, so another host changes nothing.
+        let roots = [
+            (Root::new("/srv/root"), "a root"),
+            (
+                Root::of_image("/srv/root".into(), "debian@sha256:0"),
+                "an image",
+            ),
+        ];
+        for (root, place) in roots {
+            let mut res = res.clone();
+            res.sysroot = root;
+            let read = read_object(None, &[(cxx, "GLIBCXX_3.4.32")], &[]);
+            let warnings = symbol_version_warnings(&[(Path::new("/app"), &start(read))], &res);
+            let fix = format!(". Pack against {place} whose libstdc++.so.6 defines GLIBCXX_3.4.32");
+            assert!(warnings[0].ends_with(&fix), "{warnings:?}");
+        }
         // A missing name with no number still stops the start.
         let float = warn(&["CXXABI_1.3", "CXXABI_FLOAT128"]);
         assert_eq!(float.len(), 1, "{float:?}");

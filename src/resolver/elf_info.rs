@@ -4,7 +4,7 @@
 //! `read_in_root`, which read a file from disk, are here too.
 
 use super::{is_host, read_bounded_open, Object, DEVICE_READ_CAP};
-use crate::display::{escape_for_display, printable};
+use crate::display::{escape_for_display, printable, printable_all};
 use crate::elf::{Elf, LoaderFault};
 use anyhow::{bail, Context, Result};
 use std::ffi::{OsStr, OsString};
@@ -604,10 +604,10 @@ impl OtherLoads {
     #[must_use]
     pub fn warning(&self, from: &Path, kind: &str, name: &str) -> String {
         const ADD: &str = "If the image needs it, add it with --include";
-        let from = printable(from);
+        let [from, again] = printable_all([from, from]);
         let effect = match (kind, self.program) {
             ("DT_FILTER", false) => {
-                format!("The loader cannot load {from} without that library. {ADD}")
+                format!("The loader cannot load {again} without that library. {ADD}")
             }
             ("DT_AUXILIARY", false) => {
                 format!("The loader loads that library too, if it finds it. {ADD}")
@@ -615,15 +615,15 @@ impl OtherLoads {
             // The crash was seen with glibc 2.41, 2.43 and 2.44. Linkers write such an entry only in
             // a library.
             ("DT_FILTER", true) => format!(
-                "{from} does not start without that library, and the loader can crash if it finds \
+                "{again} does not start without that library, and the loader can crash if it finds \
                  it. Link the program without the entry"
             ),
             ("DT_AUXILIARY", true) => format!(
-                "The loader can crash at the start of {from} if it finds that library. Link the \
+                "The loader can crash at the start of {again} if it finds that library. Link the \
                  program without the entry"
             ),
             _ => format!(
-                "At the start of {from}, the loader of glibc 2.32 or later loads that as an audit \
+                "At the start of {again}, the loader of glibc 2.32 or later loads that as an audit \
                  module. If it does not find it, it prints an error and goes on. {ADD}"
             ),
         };

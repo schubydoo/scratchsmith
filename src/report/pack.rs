@@ -91,9 +91,12 @@ pub struct PackReport {
     pub timings: Timings,
     /// The distribution packages that own the bundled files (`--packages report`, on by
     /// default). `None` is "not reported": the output is off, the host has no dpkg or rpm
-    /// database, or the lookup failed. An empty list is an answer: the package manager was
-    /// asked and owns none of them. Not shown in the text report.
+    /// database (see `apk_packages`), or the lookup failed. An empty list is an answer: the
+    /// package manager was asked and owns none of them. Not shown in the text report.
     pub packages: Option<Vec<crate::packages::Package>>,
+    /// The same for a host, a `--sysroot` root or an image with an apk database, where `packages` is
+    /// `None`. `None` for any other.
+    pub apk_packages: Option<Vec<crate::packages::Package>>,
     /// Where a fetched program came from (`pack go`, `pack github`). `None` for a binary on disk.
     pub source: Option<crate::fetch::SourceReport>,
 }
@@ -210,7 +213,7 @@ impl TextReport for PackReport {
         }
         if self.smoke_ok == Some(true) {
             out.push_str(if self.smoke_start_unproven {
-                "smoke-run: the program may not have started or probably crashed, see the warning on standard error\n"
+                "smoke-run: the program did not start, may not have started or probably crashed, see the warning on standard error\n"
             } else {
                 "smoke-run ok: the binary starts inside the image\n"
             });

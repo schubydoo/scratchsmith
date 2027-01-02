@@ -55,8 +55,8 @@ the same between releases. Five of its rules matter for a script:
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
-  (`verify`), `source.ecosystem` and `source.verified` (`pack`), and `field` in `escaped_paths` and `kind` in
-  `special_files` (`diff`).
+  (`verify`), `source.ecosystem`, `source.verified` and `type` in `apk_packages` (`pack`), and `field` in
+  `escaped_paths` and `kind` in `special_files` (`diff`).
 - A new value of a flag, such as a new `--fail-on` gate, can appear in the report, as in `violations`, but only
   if you use that value.
 
@@ -108,6 +108,8 @@ the same between releases. Five of its rules matter for a script:
 - `packages`: the packages that own the bundled files. It is an empty list if no package owns one, and null if it
   is not reported, for example on a host with no dpkg or rpm database. See
   [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).
+- `apk_packages` (from 2.12): [the same list](check-image.md#apk-packages) for an apk database, such as Alpine's.
+  `packages` is null there. Otherwise null. Its `type` is `"apk"`, **[open to new values](#for-scripts)**.
 - `source` (from 2.5): with `pack go`, `pack github` or `[fetch]`, an object that says where the program came
   from. Otherwise null. [Its fields](#source-fields) are below.
 - `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
@@ -402,7 +404,7 @@ never started. From 2.7.7, they exit `1`:
 
 - docker or podman says that the container never started, before the 15 second limit, and its command
   did not end with code `125`
-- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture. Two
+- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture. Some
   cases exit `1` only [from 2.12.0](#up-to-2110-a-smoke-run-whose-program-the-kernel-refused)
 - glibc's loader refused a library version, and more than 64 KiB of other messages followed
 
@@ -468,18 +470,21 @@ This shipped as a fix under the wrong-exit-`0` rule.
 </summary>
 
 Up to 2.11.0, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the kernel
-refused the program with `Exec format error`, in an image for the host's architecture. From 2.12.0, they
-exit `1`:
+refused the program with `Exec format error`. From 2.12.0, they exit `1`:
 
-- podman with crun, and an `--entrypoint` that is a bare name or a relative path
-- `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
+- for the host's architecture, podman with crun, and an `--entrypoint` that is a bare name or a relative path
+- for the host's architecture, `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
+- on a busy host, for any architecture, the engine's command still runs after the 15 seconds, but the engine says
+  that the container has ended with an error
 
 Such a run still exits `0` in 2.x in these cases, each with a warning:
 
 - The pack gave any warning before the run, other than `no NSS modules staged` for a static program.
-- The engine gives no clear answer whether the container started.
+- The engine gives no clear answer whether the container started, or says after the 15 seconds that it has not.
 - The run exits `125`, and the engine does not say that the container started.
 
+If the engine still reports the container as running after the 15 seconds, the run passes as `smoke-run ok`,
+with no warning, because a program that runs can print such a line itself.
 With any other exit code, a container that never started exits `1`.
 This shipped as a fix under the wrong-exit-`0` rule.
 
@@ -541,7 +546,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | `--upx` | upx |
 | `--init` | [tini](configure-image.md#add-an-init) |
 | `--locale` | `localedef` and the glibc locale sources, only if the host has no [directory for the locale](configure-image.md#stage-a-locale) |
-| `--packages` | `dpkg-query` or `rpm`. On an rpm host, [the package records](check-image.md#the-package-records-for-the-sbom-and-the-image) also need `rpmdb` |
+| `--packages` | `dpkg-query` or `rpm`. On an rpm host, [the package records](check-image.md#the-package-records-for-the-sbom-and-the-image) also need `rpmdb`. An apk host needs no tool |
 | `--packages-confine` | Also Linux 6.7 or later with Landlock on. Without it, `on` fails, and `auto` warns and goes on |
 | `pack go` | Go |
 | `pack go --cgo` | Also a C compiler: `gcc`, or the one that `CC` names |
@@ -740,6 +745,9 @@ or image config can have up to 4 MiB.
 
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
 config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.
+A [source of `index` that is an index of one image](platforms.md#multi-arch-images) can have up to 64 KiB and
+list up to 16 attestation manifests. Each of those and the manifest of the image can have up to 4 MiB. Past
+that, it is refused as any other index.
 The answer to an upload or to the push of a manifest can have any size. `unpack` has a
 [lower limit](inspect.md#the-limits-of-unpack) of 4 MiB for these files in an archive. See
 [Security changes](security-changes.md#a-manifest-or-image-config-over-16-mib-from-a-registry).

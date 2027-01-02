@@ -2738,6 +2738,83 @@ esac"#;
     }
 }
 
+// TASK-1206. On a busy host, docker prints the kernel's refusal, but its command has not ended at the
+// time limit. Here it ends when the container is removed.
+#[test]
+fn a_refused_program_at_the_time_limit_is_never_reported_as_started() {
+    const DOCKER: &str = r#"case "$1 $CASE" in
+"run other-file") echo "exec /helper: exec format error" >&2; echo $$ > "$PID"; exec sleep 60 ;;
+run*) echo "exec /app: exec format error" >&2; echo $$ > "$PID"; exec sleep 60 ;;
+"inspect unclear") echo "the daemon is busy" >&2; exit 1 ;;
+"inspect never") echo "0001-01-01T00:00:00Z|created|0" ;;
+"inspect running") echo "2026-12-22T09:13:10.379108087Z|running|255" ;;
+"inspect exit-0") echo "2026-12-22T09:13:10.379108087Z|exited|0" ;;
+inspect*) echo "2026-12-22T09:13:10.379108087Z|exited|255" ;;
+"rm not-removed") kill "$(cat "$PID")" 2>/dev/null; echo "the daemon is busy" >&2; exit 1 ;;
+rm*) kill "$(cat "$PID")"; echo "$3" ;;
+esac"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
+    };
+    let tools = fake_tools_dir(tmp.path(), &[("docker", DOCKER)]);
+    let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    let refused =
+        "warning: the kernel refused the program, so it did not start, but the smoke-run did not \
+                   end within its time limit. Its messages: exec /app";
+    let passes = "warning: the kernel refused the program, so it did not start. The smoke-run passes only \
+                  because this pack gave a warning before the run. That is deprecated, and 3.0 will fail \
+                  the pack. Its messages: exec /app";
+    let failed =
+        "error: smoke-run failed: the image could not start the binary. Its messages: exec /app";
+    let cases = [
+        ("exited", "65532", 1, failed),
+        // A warning of the run itself does not count.
+        ("not-removed", "65532", 1, failed),
+        ("unclear", "65532", 0, refused),
+        ("never", "65532", 0, refused),
+        // The pack warns of this user.
+        ("warned", "root", 0, passes),
+        ("exit-0", "65532", 0, ""),
+        ("running", "65532", 0, ""),
+        ("other-file", "65532", 0, ""),
+    ];
+    // Side by side, because each one waits for the limit.
+    let packs = cases.map(|(case, user, code, says)| {
+        let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--smoke", "--entrypoint", "/app", "--user", user])
+            .arg(&bin)
+            .env("PATH", &path)
+            .env("PID", tmp.path().join(case))
+            .env("CASE", case)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        (case, code, says, pack)
+    });
+    for (case, code, says, pack) in packs {
+        let out = pack.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
+        assert!(stderr.contains(says), "{case}: {stderr}");
+        assert_eq!(
+            stderr.contains("exec /"),
+            !says.is_empty(),
+            "{case}: {stderr}"
+        );
+        let removal = stderr.contains("did not remove the smoke-run's container");
+        assert_eq!(removal, case == "not-removed", "{case}: {stderr}");
+        let line = match (code, says) {
+            (1, _) => "",
+            (_, "") => "smoke-run ok: ",
+            _ => "smoke-run: the program did not start, may not have started or probably crashed",
+        };
+        assert!(stdout.contains(line), "{case}: {stdout}");
+    }
+}
+
 // A fake docker logs what it is asked to do, so this test needs no daemon.
 #[test]
 fn a_killed_test_leaves_no_image() {
@@ -3955,13 +4032,13 @@ fn index_assembles_a_pushed_image_into_an_index() {
 
     index_signs_by_digest_and_reports_it(port, cli_target, child);
 
-    // Passing an index as a source is rejected — the pushed `:multi` is an index, so feeding
-    // it back in must fail with a clear message (covers the media-type guard).
+    // An index with no attestation manifest is rejected as a source — the pushed `:multi` is one,
+    // so feeding it back in must fail with a clear message (covers the media-type guard).
     let err = scratchsmith::registry::push_index(
         &format!("localhost:{port}/scratchsmith/idx:nested"),
         &[target.to_string()],
     )
-    .expect_err("an index passed as a source must be rejected");
+    .expect_err("an index with no attestation manifest must be rejected");
     assert!(
         format!("{err:#}").contains("multi-arch index"),
         "got: {err}"
