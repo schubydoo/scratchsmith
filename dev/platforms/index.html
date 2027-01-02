@@ -1238,8 +1238,8 @@ pack for another architecture, and how to publish one image for several architec
 glibc one. Scratchsmith sees musl in the binary's loader (<code>/lib/ld-musl-x86_64.so.1</code>, or
 <code>/lib/ld-musl-aarch64.so.1</code> on arm64) and resolves the libraries by musl's rules, which
 <a href="../architecture/#the-musl-backend">Architecture</a> lists. Only x86_64 and arm64 are supported, and arm64
-needs scratchsmith v2.11.0 or later. The libraries come from the host, so pack an arm64 program on an
-arm64 host, such as arm64 Alpine.</p>
+needs scratchsmith v2.11.0 or later. The libraries come from the host, such as Alpine, or from a root that you
+name with <a href="#pack-against-a-sysroot"><code>--sysroot</code></a> (from 2.12).</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app<span class="w">                      </span><span class="c1"># on Alpine, or with musl's libraries in the host root</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.libc == "musl"'</span>
 </code></pre></div>
@@ -1264,13 +1264,14 @@ arm64 host, such as arm64 Alpine.</p>
   <code>/etc/ssl/certs/ca-certificates.crt</code>. <code>--ca-certs</code> stages the bundle at the second path and
   <a href="../configure-image/#add-ca-certificates-or-the-time-zone">links the first to it</a>, as Alpine does, so TLS works with
   no <code>--cacert</code> flag.</li>
-<li><strong><code>--packages</code>.</strong> An Alpine host keeps an apk database, which <code>--packages</code> does not read yet.
+<li><strong><code>--packages</code>.</strong> An Alpine host or root keeps an apk database, which <code>--packages</code> does not read yet.
   The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the default warns.</li>
 </ul>
 <h2 id="pack-against-a-sysroot">Pack against a sysroot<a class="headerlink" href="#pack-against-a-sysroot" title="Permanent link">&para;</a></h2>
 <p>By default the libraries, the loader and the NSS modules come from the host's <code>/</code>. With
-<code>--sysroot DIR</code>, or the <code>sysroot</code> key, they come from under <code>DIR</code> instead, for example a glibc
-root you keep pinned for your builds. If <code>DIR</code> is not a directory, the command exits <code>2</code>.</p>
+<code>--sysroot DIR</code>, or the <code>sysroot</code> key, they come from under <code>DIR</code> instead, for example a
+root you keep pinned for your builds. From 2.12, that can be a musl root too, such as Alpine's. If <code>DIR</code>
+is not a directory, the command exits <code>2</code>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/srv/glibc-2.39<span class="w"> </span>./app
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--sysroot<span class="w"> </span>/srv/glibc-2.39<span class="w"> </span>./app
 </code></pre></div>
@@ -1315,10 +1316,10 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   architecture.</li>
 <li><strong>Another architecture.</strong> <a href="#pack-for-another-architecture">Pack for another architecture</a> shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.</li>
-<li><strong>Not yet covered.</strong> With <code>pack</code> and a root other than <code>/</code>, a dynamic musl binary exits <code>2</code>, and so does
-  a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64.
-  <code>graph</code> reads them, except a musl binary that is neither x86_64 nor arm64, or whose loader is not
-  <code>ld-musl-x86_64.so.1</code> or <code>ld-musl-aarch64.so.1</code>. <code>graph</code> refuses that one with exit <code>1</code>.</li>
+<li><strong>Not yet covered.</strong> With <code>pack</code> and a root other than <code>/</code>, a dynamic binary of another architecture than
+  the host's that is neither x86_64 nor aarch64 exits <code>2</code>. So does a musl binary that is neither x86_64 nor
+  arm64, or whose loader is not <code>ld-musl-x86_64.so.1</code> or <code>ld-musl-aarch64.so.1</code>. <code>graph</code> refuses that musl
+  binary with exit <code>1</code>, and reads the others. Up to 2.11.0, <code>pack</code> exited <code>2</code> for each dynamic musl binary.</li>
 </ul>
 <details>
 <summary>
@@ -1347,17 +1348,17 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 </li>
 <li>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it, but a program from a source is read
-  as a file in <code>DIR/usr/local/bin</code>. For a musl program outside <code>DIR</code>, <code>graph</code> also searches that
+  as a file in <code>DIR/usr/local/bin</code>. For a musl program outside <code>DIR</code>, <code>pack</code> and <code>graph</code> also search that
   path under <code>DIR</code>, after the system directories. If a library is missing or refused in this order,
-  <code>graph</code> tries the order of 2.9.4: under <code>DIR</code> first, and beside the program last. It keeps that
+  they try the order of 2.9.4: under <code>DIR</code> first, and beside the program last. They keep that
   result, with a warning, only if it is better. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So for a glibc program, a file at the top of
   <code>DIR</code> reads <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a musl program at the
   top of <code>DIR</code>, or a library there that is needed as <code>/liba.so</code>, <code>$ORIGIN</code> is empty. So <code>$ORIGIN-x</code>
-  is a relative path, and <code>graph</code> does not search <code>DIR/-x</code>. For a bare <code>$ORIGIN</code> there, <code>graph</code>
-  still searches <code>DIR</code>, which the loader does not. An entry such as <code>/x/$ORIGIN/lib</code> is read the
+  is a relative path, and they do not search <code>DIR/-x</code>. For a bare <code>$ORIGIN</code> there, they
+  still search <code>DIR</code>, which the loader does not. An entry such as <code>/x/$ORIGIN/lib</code> is read the
   same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read. For a musl
-  program, <code>graph</code> warns if no other entry, no default system directory and no other system directory
+  program, <code>pack</code> and <code>graph</code> warn if no other entry, no default system directory and no other system directory
   that the program's libraries come from leads to a library found there.</li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency. Until 3.0, one that is not UTF-8 only gets
@@ -1515,14 +1516,14 @@ to an OCI archive with <a href="https://github.com/containers/skopeo">skopeo</a>
 <h2 id="pack-for-another-architecture">Pack for another architecture<a class="headerlink" href="#pack-for-another-architecture" title="Permanent link">&para;</a></h2>
 <p>Scratchsmith resolves against the host's libraries, so without <code>--sysroot</code> it packs a dynamic
 binary for the architecture it runs on. With <a href="#pack-against-a-sysroot"><code>--sysroot</code></a>, a
-dynamic x86_64 or aarch64 glibc binary packs on a host of the other one, from a root of the binary's
-own architecture. A dynamic musl binary cannot be packed this way: <code>pack</code> exits <code>2</code>.</p>
+dynamic x86_64 or aarch64 binary packs on a host of the other one, from a root of the binary's
+own architecture and libc. Up to 2.11.0, that was for glibc only.</p>
 <p>On Debian or Ubuntu, the <code>gcc-aarch64-linux-gnu</code> package installs an arm64 root at
 <code>/usr/aarch64-linux-gnu</code>, which is enough for a program built with that compiler:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>aarch64-linux-gnu-gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>app.c
 <a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/usr/aarch64-linux-gnu<span class="w"> </span>--oci-archive<span class="w"> </span>app-arm64.tar<span class="w"> </span>./app
 </code></pre></div>
-<p>Scratchsmith writes the loader cache itself, in the target's format, since the host's <code>ldconfig</code>
+<p>For glibc, scratchsmith writes the loader cache itself, in the target's format, since the host's <code>ldconfig</code>
 cannot read the target's libraries. The other steps that run a program take it from the root or
 name what to install:</p>
 <ul>
@@ -1611,7 +1612,7 @@ the daemonless equivalent of <code>docker manifest create</code>, with no Docker
 <a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="w">  </span>ghcr.io/you/app:1.0-amd64<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="w">  </span>ghcr.io/you/app:1.0-arm64
 </code></pre></div>
-<p>With an arm64 root, <code>--sysroot</code> packs a dynamic arm64 glibc binary on an amd64 host, and the other
+<p>With an arm64 root, <code>--sysroot</code> packs a dynamic arm64 binary on an amd64 host, and the other
 way round, so one runner can pack both halves of an index. See
 <a href="#pack-for-another-architecture">Pack for another architecture</a>.</p>
 <p>For a published Go program, one runner can also build both halves, with

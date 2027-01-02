@@ -1240,7 +1240,7 @@ also does the static build, with cgo off.</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>A dynamic musl program packs on x86_64 and arm64 only</strong>, from the host's libraries. On another architecture, <code>pack</code> stops with a clear error before it stages anything.</td>
+<td><strong>A dynamic musl program packs on x86_64 and arm64 only</strong>, from the host's libraries or a <code>--sysroot</code> root. On another architecture, <code>pack</code> stops with a clear error before it stages anything.</td>
 <td>Build it static. A static program of either libc packs.</td>
 </tr>
 <tr>
@@ -1248,7 +1248,7 @@ also does the static build, with cgo off.</p>
 <td>Leave them out. See <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a>.</td>
 </tr>
 <tr>
-<td><strong>A dynamic glibc program needs libraries of its own architecture.</strong></td>
+<td><strong>A dynamic program needs libraries of its own architecture.</strong></td>
 <td>For x86_64 or aarch64 on a host of the other one, <a href="../platforms/#pack-for-another-architecture">name a root with <code>--sysroot</code></a>.</td>
 </tr>
 <tr>

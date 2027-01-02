@@ -1369,7 +1369,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 <li>From 2.10: a loader path that leads to a file that names a loader itself, so that is probably no loader.</li>
 <li>For a musl program: a library that its loader can miss. The loader reads <code>$ORIGIN</code> as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.</li>
-<li>For a musl program outside the <code>--sysroot</code> root: that <code>graph</code> searched
+<li>For a musl program outside the <code>--sysroot</code> root: that <code>pack</code> or <code>graph</code> searched
   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">beside the program last</a>. This comes only if a
   library of the program is missing or refused in the order in which the loader searches.</li>
 </ul>
@@ -1423,7 +1423,7 @@ or after the subcommand:</p>
 <li>the loader that the program names, and the default directories that it searches</li>
 <li>the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes. For a musl program outside the <code>--sysroot</code> root, also the paths under the
-  root that <code>graph</code> searches last for its <code>$ORIGIN</code> entries, or those beside the program if the search
+  root that the search tries last for its <code>$ORIGIN</code> entries, or those beside the program if the search
   starts again, again at most 64</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded</li>

@@ -1293,12 +1293,12 @@ step. See <a href="../check-image/#the-configuration-of-syft-and-grype">The conf
 <p>The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or <code>entrypoint</code> has to name that path, not a short one like <code>/app</code>.</p>
 <h2 id="pack-a-musl-or-an-arm64-program">Pack a musl or an arm64 program<a class="headerlink" href="#pack-a-musl-or-an-arm64-program" title="Permanent link">&para;</a></h2>
-<p>A dynamic musl binary (x86_64 or arm64) packs the same way as a glibc one, on a runner of its own
-architecture. <code>pack</code> reads its libraries from the runner too, so the runner needs musl's loader at
+<p>A dynamic musl binary (x86_64 or arm64) packs the same way as a glibc one. Without
+<code>sysroot</code>, <code>pack</code> reads its libraries from the runner too, so the runner needs musl's loader at
 <code>/lib/ld-musl-x86_64.so.1</code>, or <code>/lib/ld-musl-aarch64.so.1</code> on arm64. On an Ubuntu runner, install
 the <code>musl</code> package in an earlier step. See <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a>.
 musl needs scratchsmith v2.3.0 or later, and v2.11.0 or later on arm64.</p>
-<p>To pack an arm64 glibc binary on an amd64 runner (or the other way round), set <code>sysroot</code> to a
+<p>To pack an arm64 binary on an amd64 runner (or the other way round), set <code>sysroot</code> to a
 root of the binary's architecture, such as the one the <code>gcc-aarch64-linux-gnu</code> package
 installs:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross</span>
@@ -1310,7 +1310,8 @@ installs:</p>
 <p>With <code>smoke</code>, the runner also needs an emulator for that architecture, which
 <code>docker/setup-qemu-action</code> registers. See
 <a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a>.
-<code>sysroot</code> needs scratchsmith v2.4.0 or later.</p>
+<code>sysroot</code> needs scratchsmith v2.4.0 or later, and for a musl binary v2.12.0 or later. The root is then
+a musl one, such as <a href="../platforms/#a-root-from-a-distro-image">an unpacked Alpine image</a>.</p>
 <h2 id="run-pack-go-in-a-workflow">Run pack go in a workflow<a class="headerlink" href="#run-pack-go-in-a-workflow" title="Permanent link">&para;</a></h2>
 <p>The action packs a file. It has no input for a source, so it does not run <code>pack go</code> or
 <code>pack github</code>. To pack a Go program from its module in a workflow, set up Go, install the CLI (see
@@ -1531,7 +1532,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>sysroot</code></td>
 <td></td>
-<td>Read the libraries, the loader and the NSS modules under this directory instead of the runner's <code>/</code>. The path can hold spaces. See <a href="../platforms/#pack-against-a-sysroot">Platforms</a>. Needs scratchsmith v2.4.0 or later.</td>
+<td>Read the libraries, the loader and the NSS modules under this directory instead of the runner's <code>/</code>. The path can hold spaces. See <a href="../platforms/#pack-against-a-sysroot">Platforms</a>. Needs scratchsmith v2.4.0 or later, and v2.12.0 or later for a dynamic musl program.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>

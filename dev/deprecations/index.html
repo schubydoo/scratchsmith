@@ -2265,6 +2265,8 @@ code.</p>
 <p>The main new features, newest first. The <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a>
 has all of them.</p>
 <ul>
+<li><strong>2.12:</strong> <code>pack --sysroot</code> takes <a href="../platforms/#pack-against-a-sysroot">musl programs</a> too, also on a host of the
+  other architecture.</li>
 <li><strong>2.11:</strong> <code>pack</code> takes <a href="../platforms/#pack-a-musl-binary">musl programs</a> on arm64 too. <code>post-pack</code>
   <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> run with <code>pack go</code> and <code>pack github</code>.
   <a href="../pack-go/#confine-the-build"><code>--cgo-confine</code></a> also confines a <code>pack go</code> build with cgo off.

@@ -1959,8 +1959,8 @@ taken from there. Use that directory if the program needs its own copy.</p>
 </ol>
 </li>
 <li>
-<p><strong>You have a root directory with the library.</strong> Pack a glibc program against it, with
-  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>.</p>
+<p><strong>You have a root directory with the library.</strong> Pack the program against it, with
+  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> (for a musl program, from 2.12).</p>
 </li>
 </ul>
 <p>To see where <code>pack</code> looked, run <code>graph</code> with the same <code>--include</code> and <code>--sysroot</code> as the pack. It

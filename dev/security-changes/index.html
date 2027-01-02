@@ -3695,8 +3695,8 @@ default and <code>report</code> warn, and the exit code stays <code>0</code>.</p
 <li><strong>Before:</strong> through 2.9.2, <code>graph</code> read the root's <code>/etc/ld-musl-&lt;arch&gt;.path</code> whole, whatever its size,
   so a very large file could use a lot of memory.</li>
 <li><strong>Now:</strong> for a musl program, <code>graph</code> exits <code>1</code> and names the file if it holds more than 1 MiB before its
-  first NUL byte, where musl stops reading. The host's own file has no limit. <code>pack</code> takes no dynamic
-  musl program with <code>--sysroot</code>.</li>
+  first NUL byte, where musl stops reading. The host's own file has no limit. <code>pack --sysroot</code>, which takes
+  dynamic musl programs from 2.12, does the same.</li>
 <li><strong>Also hits:</strong> a valid file with more than 1 MiB of directories, which musl's loader reads. No normal
   root has one.</li>
 <li><strong>What to do:</strong> remove the directories that the program does not need, or repeats, from the file.</li>
