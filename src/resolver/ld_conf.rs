@@ -420,10 +420,10 @@ impl Reader<'_> {
         };
         self.patterns = patterns;
         let parts = pattern.split(|&b| b == b'/').filter(|p| !p.is_empty());
-        // No name is longer.
-        let parts = parts.map(|part| tokens(part).ok().filter(|_| part.len() <= 255));
-        let parts: Option<Vec<_>> = parts.collect();
-        let Some(parts) = parts.filter(|_| pattern.len() < PATH_MAX) else {
+        // No name is longer. The lengths come first, because many `[` with no end take `tokens` quadratic time.
+        let parts = parts.map(|part| (part.len() <= 255).then(|| tokens(part).ok()).flatten());
+        let parts = (pattern.len() < PATH_MAX).then(|| parts.collect::<Option<Vec<_>>>());
+        let Some(parts) = parts.flatten() else {
             let shown = String::from_utf8_lossy(pattern);
             let shown = escape_for_display(&shown[..shown.floor_char_boundary(200)]);
             let why = format!("has an include pattern that Scratchsmith cannot read (`{shown}`)");
@@ -683,6 +683,14 @@ mod tests {
             "/root, /etc/ld.so.conf has an include pattern that Scratchsmith cannot read (`c/";
         assert!(said.iter().all(|line| line.contains(why)), "{said:?}");
         assert!(!said.concat().contains('\x1b'), "{said:?}");
+        // Read before its length is checked, each of these would take minutes.
+        for sep in ["", "/"] {
+            let text = format!("/d/a\ninclude {sep}{}\n/d/b\n", "[".repeat(1_000_000));
+            fs::write(tree.at(CONF), text).unwrap();
+            let (found, said) = tree.read();
+            assert_eq!((found.len(), said.len()), (2, 1), "{said:?}");
+            assert!(said[0].contains(why.trim_end_matches("c/")), "{said:?}");
+        }
     }
 
     #[test]
