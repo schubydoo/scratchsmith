@@ -1384,8 +1384,8 @@ An OCI archive <a href="../ci/#an-archive-on-a-stream-in-github-actions">on a st
 v2.6.5. With a <code>version</code> older than v2.6.0, nothing is rewritten.
 <a href="../ci/#in-ci">Workflow commands in GitHub Actions</a> has the rules, and what a hook can still do.</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
-<code>report</code> output holds a <code>packages</code> list and a <code>timings</code> object. To turn the lookup off, set
-the <code>packages</code> input to <code>none</code>.</p>
+<code>report</code> output holds a <code>packages</code> list (or <code>apk_packages</code>) and a <code>timings</code> object. To turn the lookup
+off, set the <code>packages</code> input to <code>none</code>.</p>
 <table>
 <thead>
 <tr>

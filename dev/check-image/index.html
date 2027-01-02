@@ -1471,8 +1471,9 @@ or on the size:</p>
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--max-size<span class="w"> </span>8MB<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail the build if the staged image exceeds 8 MB</span>
 </code></pre></div>
 <p>To set up all gates for a CI job, see <a href="#security-gates-in-ci">Security gates in CI</a>. In the scan recipe,
-<code>--packages sbom</code> needs a dpkg or rpm database, on the host or in the <code>--sysroot</code> root. Without this flag, the
-gate can pass <a href="#what-the-scan-gate-can-miss">without a check of the libc</a>.
+<code>--packages sbom</code> needs a <a href="#hosts-with-no-package-database">package database</a> on the host or in the
+<code>--sysroot</code> root. Without this flag, the gate can pass
+<a href="#what-the-scan-gate-can-miss">without a check of the libc</a>.
 <a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a> has the units of <code>--max-size</code>.</p>
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
 <p>Other sections hold the related rules:</p>
@@ -1501,7 +1502,7 @@ gate can pass <a href="#what-the-scan-gate-can-miss">without a check of the libc
 </ul>
 <p>The SBOM can leave out a file that no package owns, such as your own C or Rust program. No option adds
 it. A Go program is listed with its modules, but not with <code>--upx</code>. On a host with no
-dpkg or rpm database, or with <code>--packages report</code> or <code>none</code>, it names
+<a href="#hosts-with-no-package-database">package database</a>, or with <code>--packages report</code> or <code>none</code>, it names
 <a href="#name-the-packages-behind-the-bundled-files">almost none of the libraries</a>.</p>
 <p>The subject of the SBOM is the file name of the program in the image, such as <code>app</code>. For <code>pack go</code> and
 <code>pack github</code>, it is the module or repository with its version. To give your own program another
@@ -1571,11 +1572,12 @@ try the gates with no registry, replace the whole <code>--push ... --sign \</cod
 </tbody>
 </table>
 <ul>
-<li><strong>Keep <code>--packages sbom</code>.</strong> With it, the pack fails if the host has no dpkg or rpm database, such as Alpine,
-  or if the lookup fails. Without it, the scan gate can pass without a check of the libc. The flag does not
-  catch every damaged rpm database. See <a href="#what-the-scan-gate-can-miss">What the scan gate can miss</a>. With
-  <code>--format json</code>, write <code>--packages report,sbom</code> to keep the list <code>packages</code> in the report.</li>
-<li><strong>The exception is a static program on a host with no dpkg or rpm database.</strong> Leave out <code>--packages sbom</code>
+<li><strong>Keep <code>--packages sbom</code>.</strong> With it, the pack fails if the host has no package database, or if the lookup fails.
+  Up to 2.11.0, it failed on each apk host, such as Alpine. Without it, the scan gate can pass without a check
+  of the libc. The flag does not catch every damaged rpm database. See
+  <a href="#what-the-scan-gate-can-miss">What the scan gate can miss</a>. With <code>--format json</code>, write
+  <code>--packages report,sbom</code> to keep the list <code>packages</code> (or <code>apk_packages</code>) in the report.</li>
+<li><strong>The exception is a static program on a host with no package database.</strong> Leave out <code>--packages sbom</code>
   there. The image has no library to look up, but the pack would still fail.</li>
 <li><strong><code>no-relro</code> accepts partial RELRO.</strong> To require full RELRO, use <code>--fail-on partial-relro</code>.</li>
 </ul>
@@ -1643,7 +1645,8 @@ scan it:</p>
 <a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>grype<span class="w"> </span>dir:./rootfs
 </code></pre></div>
 <p><code>--packages image</code> puts the package records into the directory, so that grype can name the packages. It
-needs a host with a dpkg or an rpm database, and fails on another one. A grype that you run by hand reads
+needs a host with a <a href="#hosts-with-no-package-database">package database</a>, and fails on another one. A grype
+that you run by hand reads
 the <code>.grype.yaml</code> of the directory where you run it, and
 <a href="#the-configuration-of-syft-and-grype">the gate does not</a>. So the two lists can differ.</p>
 <h3 id="accept-a-finding-that-has-no-fix">Accept a finding that has no fix<a class="headerlink" href="#accept-a-finding-that-has-no-fix" title="Permanent link">&para;</a></h3>
@@ -1702,20 +1705,19 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 </ul>
 <h3 id="what-the-scan-gate-can-miss">What the scan gate can miss<a class="headerlink" href="#what-the-scan-gate-can-miss" title="Permanent link">&para;</a></h3>
 <ul>
-<li>All packages of the distribution, on a host with no dpkg or rpm database, such as Alpine or the
-  <code>:toolbox</code> image, or with <code>--packages report</code> or <code>none</code>. The scan does not see glibc or OpenSSL as
-  packages then, so the gate can pass. With an apk database, a pack with a gate warns, except
-  with <code>--packages none</code>. See
+<li>All packages of the distribution, on a host with no package database, or with <code>--packages report</code> or <code>none</code>.
+  The scan does not see the libc or OpenSSL as packages then, so the gate can pass. See
   <a href="#name-the-packages-behind-the-bundled-files">Name the packages behind the bundled files</a>.</li>
 <li>
 <p>The same packages, if the host has a dpkg or rpm database but <code>pack</code> cannot use it:</p>
 <ul>
-<li>The host has no tool that reads it.</li>
+<li>The host has no tool that reads it, and <code>pack</code> reads no apk database.</li>
 <li>The tool fails, or <code>pack</code> cannot make the package records, for example because an <code>--add-file</code> is at
   their path.</li>
 <li><code>rpm</code> names no package, because <a href="#hosts-with-no-package-database">the database is damaged</a>.</li>
-<li>An I/O error, such as one of the disk, hides the database.</li>
-<li>The database is behind a link that leads out of the <code>--sysroot</code> root.</li>
+<li>An I/O error, such as one of the disk, hides the database. Beside an apk database, this does not count
+  for an rpm one that has no tool here.</li>
+<li>The database is behind a link that leads out of the <code>--sysroot</code> root, and <code>pack</code> reads no apk database.</li>
 <li><code>pack</code> reads only the rpm one of two databases, and <code>rpm</code> names no package, not even for the C library.</li>
 </ul>
 <p>This is <a href="../deprecations/#gate-without-package-records">deprecated</a>: 3.0 fails a pack with a gate.</p>
@@ -1724,10 +1726,13 @@ cases and on a host with no database. Two cases still pass with a warning: an rp
 name no package, and the rpm one of two databases.</p>
 </li>
 <li>
-<p>The packages of a dpkg database, if there is an rpm database too and <code>pack</code> can read only that one, because
-  <code>dpkg-query</code> is missing or a link leads the dpkg database out of the <code>--sysroot</code> root. If <code>rpm</code> names a package,
-  the pack only warns, also in 3.0.</p>
+<p>The packages of an apk database, as on Alpine, if <code>pack</code> cannot read it or make its records, and
+  those of a dpkg or rpm database beside it that has no tool here or is behind such a link. The pack only
+  warns, unless you set <code>--packages sbom</code>.</p>
 </li>
+<li>The packages of a dpkg database, if there is an rpm database too and <code>pack</code> can read only that one, because
+  <code>dpkg-query</code> is missing or a link leads the dpkg database out of the <code>--sysroot</code> root. If <code>rpm</code> names a package,
+  the pack only warns, also in 3.0.</li>
 <li>A library that no package of the host owns, if grype does not know its file.</li>
 <li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
   <a href="../configure-image/#compress-with-upx">deprecated</a>.</li>
@@ -1901,7 +1906,8 @@ tools start in the private folder, some other things change:</p>
 <h2 id="name-the-packages-behind-the-bundled-files">Name the packages behind the bundled files<a class="headerlink" href="#name-the-packages-behind-the-bundled-files" title="Permanent link">&para;</a></h2>
 <p>Scratchsmith copies libraries from the build host into the image. The host knows which package owns each of them,
 and <code>--packages</code> records that. By default, on a host with a dpkg or rpm database and the tool that reads it,
-<code>--sbom</code> and <code>--scan</code> see these packages. With rpm 4.11, as on CentOS 7 and Amazon Linux 2,
+<code>--sbom</code> and <code>--scan</code> see these packages. From 2.12, they also do on a host with an apk database, such as
+Alpine or the <code>:toolbox</code> image, which needs no tool. With rpm 4.11, as on CentOS 7 and Amazon Linux 2,
 <a href="#when-the-package-records-cannot-be-written">they do not</a>. The image itself gets no package records by default. So a scanner that
 reads only the finished image sees almost none of them, unless you pack with <code>--packages report,sbom,image</code>.</p>
 <p><code>--packages</code> takes a comma-separated list of the places the data goes:</p>
@@ -1915,7 +1921,7 @@ reads only the finished image sees almost none of them, unless you pack with <co
 <tbody>
 <tr>
 <td><code>report</code></td>
-<td>A <code>packages</code> list in the <code>--format json</code> report</td>
+<td>A <code>packages</code> list in the <code>--format json</code> report, or <code>apk_packages</code> on an apk host</td>
 </tr>
 <tr>
 <td><code>sbom</code></td>
@@ -1971,6 +1977,9 @@ before. The scan did not see them.</p>
 <li><code>source</code> is the source package, which is the name that security advisories use. (It is not
   the report's top-level <code>source</code>.)</li>
 <li><code>type</code> is <code>deb</code> on a dpkg host and <code>rpm</code> on an rpm host.</li>
+<li><a id="apk-packages"></a>On an apk host, the list is in <code>apk_packages</code> (from 2.12), and <code>packages</code> is <code>null</code>.
+  <code>type</code> is <code>apk</code> there, <strong><a href="../reference/#for-scripts">open to new values</a></strong>, and <code>arch</code> can be empty. To read
+  the list on any host, use <code>jq '.packages // .apk_packages'</code>.</li>
 <li>On an rpm host, <code>version</code> is the version and the release with a hyphen between them, such as
   <code>2.34-83.el9.7</code>. If the package has an epoch, the epoch and a colon come first.</li>
 <li><code>files</code> are paths in the image. The loader is listed at two paths in this example. The
@@ -1982,6 +1991,7 @@ before. The scan did not see them.</p>
 <li>The <code>--ca-certs</code> bundle is a special case. A Debian host generates that file, so no package
   owns its path there. Scratchsmith names the <code>ca-certificates</code> package for it, on an rpm host
   too, because the bundle comes from that package. This one entry is a convention and not a lookup.
+  On an apk host, it is used only if no package owns the bundle. On Alpine, <code>ca-certificates-bundle</code> does.
   With <code>--sysroot</code>, only a bundle read from the root gets this entry.</li>
 <li>A locale from <code>--locale</code> is not in the list.</li>
 <li>A file that no package owns, such as a binary that you built, is not in the list.</li>
@@ -1993,7 +2003,8 @@ before. The scan did not see them.</p>
 <li>Scratchsmith asks which package owns the path. It does not compare the file's contents with
   the package's. If a file on the host was replaced by hand, the report still names the package.</li>
 </ul>
-<p>The <code>packages</code> field is always in the JSON report. Its value tells you what scratchsmith knows:</p>
+<p>The <code>packages</code> and <code>apk_packages</code> fields are always in the JSON report. At most one is a list. The value tells
+you what scratchsmith knows:</p>
 <table>
 <thead>
 <tr>
@@ -2012,7 +2023,7 @@ before. The scan did not see them.</p>
 </tr>
 <tr>
 <td><code>null</code></td>
-<td>Not reported: the <code>report</code> output is off, the host has no dpkg or rpm database, or the lookup failed</td>
+<td>Not reported: the <code>report</code> output is off, the host has no database for this field, or the lookup failed</td>
 </tr>
 </tbody>
 </table>
@@ -2042,6 +2053,10 @@ Without it, a scanner cannot match a package to an advisory.</p>
 <td>rpm (Fedora, RHEL and their relatives)</td>
 <td>One rpm database that holds only the owning packages, at the path that this host's <code>rpm</code> uses. With <code>--sysroot</code>, it is at <code>/var/lib/rpm</code> unless that path is <code>/usr/lib/sysimage/rpm</code></td>
 </tr>
+<tr>
+<td>apk (Alpine, Wolfi), from 2.12</td>
+<td>One text file, <code>/lib/apk/db/installed</code>, with the owning packages and no list of their files. If <code>/lib</code> is a link in the image, it is under <code>/usr/lib</code></td>
+</tr>
 </tbody>
 </table>
 <ul>
@@ -2053,8 +2068,8 @@ Without it, a scanner cannot match a package to an advisory.</p>
   <code>/etc/os-release</code> that names the build host's distribution. If you add your own
   <code>/etc/os-release</code> with <code>--add-file</code>, scratchsmith keeps yours. An SBOM of that image names
   the packages too, because the records are in the tree that syft reads.</li>
-<li>On an rpm host, the database is about half a megabyte for a small program. The dpkg records
-  are a few kilobytes.</li>
+<li>On an rpm host, the database is about half a megabyte for a small program. The dpkg and
+  apk records are a few kilobytes.</li>
 <li>On an rpm host that keeps its database in the Berkeley DB format, an image with the records
   is not reproducible. Rocky Linux 8 and the rest of the RHEL 8 family are such hosts. rpm
   writes different bytes each time it builds that database, so two packs of the same program
@@ -2090,6 +2105,8 @@ Without it, a scanner cannot match a package to an advisory.</p>
   <code>sbom</code> or <code>image</code> that you set then fails the pack, and the error says which output to
   remove. The default <code>sbom</code> leaves the records out and prints a warning, and the pack goes
   on. The SBOM and the scan then see no package records.</li>
+<li>On an apk host, the default only warns, whatever is in the way of the records, also with a scan gate. The
+  next two points are for dpkg and rpm.</li>
 <li>For a link or a file in place of <code>/etc</code> or of a directory that leads to the records, the default gives the
   same warning. But if the scan has a <a href="#the-configuration-of-syft-and-grype">limit</a>, also one of grype's own,
   the pack exits <code>1</code>. It also does if grype does not report whether it has a limit. To scan without the
@@ -2104,24 +2121,24 @@ Without it, a scanner cannot match a package to an advisory.</p>
 <summary>
 <h3 id="hosts-with-no-package-database">Hosts with no package database<a class="headerlink" href="#hosts-with-no-package-database" title="Permanent link">&para;</a></h3>
 </summary>
-<p><code>--packages</code> works on a host with a dpkg or an rpm database. With
+<p><code>--packages</code> works on a host with a dpkg, rpm or (from 2.12) apk database. With
 <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>, it reads the database under the root instead. What
 happens without one depends on what you asked for:</p>
 <table>
 <thead>
 <tr>
 <th>You set</th>
-<th>Result on a host with neither database</th>
+<th>Result on a host with none of them</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>Nothing (the default)</td>
-<td><code>packages</code> is <code>null</code>, and the SBOM and the scan see no packages. No warning, with two exceptions: a scan gate and an apk database on the host or in the root, which 3.0 fails only for <a href="../deprecations/#gate-without-package-records">a link that <code>pack</code> refuses</a>, and a link in a <code>--sysroot</code> root that leads to <a href="../platforms/#packages-from-the-database-of-the-root">a database that only this host has</a></td>
+<td><code>packages</code> is <code>null</code>, and the SBOM and the scan see no packages. No warning, with one exception: a link in a <code>--sysroot</code> root that leads to <a href="../platforms/#packages-from-the-database-of-the-root">a database that only this host has</a></td>
 </tr>
 <tr>
 <td><code>--packages report</code></td>
-<td><code>packages</code> is <code>null</code>, with a warning</td>
+<td><code>packages</code> and <code>apk_packages</code> are <code>null</code>, with a warning</td>
 </tr>
 <tr>
 <td><code>--packages</code> with <code>image</code></td>
@@ -2137,14 +2154,18 @@ happens without one depends on what you asked for:</p>
 </tr>
 </tbody>
 </table>
-<p>A host or a root can have both databases. If this host has no <code>dpkg-query</code>, scratchsmith reads only the rpm
+<p>A host or a root can have a dpkg and an rpm database. If this host has no <code>dpkg-query</code>, scratchsmith reads only the rpm
 one. The pack then warns, with the same exit code, because the report, the SBOM and the scan can miss the
 dpkg packages. With <code>dpkg-query</code>, it reads the dpkg database in place of the rpm one.</p>
+<p>It reads an apk database only if it can read neither of these. If a dpkg or rpm one is there too, the default
+and <code>report</code> warn in the same way, and an explicit <code>sbom</code> or <code>image</code> fails.</p>
 <p>An I/O error, such as one of the disk, can hide a database. The default and <code>report</code> then warn, and an
 explicit <code>sbom</code> or <code>image</code> fails as above. This also holds for a hidden dpkg database if scratchsmith reads
 the rpm one. If it reads the dpkg one, a hidden rpm database changes nothing.</p>
-<p>With a scan gate, some of these cases are <a href="#what-the-scan-gate-can-miss">deprecated</a>, but not an I/O error that can
-hide only an apk database.</p>
+<p>With a scan gate, some of these cases are <a href="#what-the-scan-gate-can-miss">deprecated</a>, but not an I/O error that hides
+an apk database, or beside one an rpm database that has no tool here.</p>
+<p>An apk lookup fails if the database is empty, damaged or larger than 64 MiB. The default and <code>report</code> then
+warn, also with a scan gate, and an explicit <code>sbom</code> or <code>image</code> fails as above.</p>
 <p>A dpkg lookup can fail too. The default and <code>report</code> then warn, and <code>packages</code> is <code>null</code>. With a scan
 gate, the default also prints a <a href="../deprecations/#gate-without-package-records">deprecation</a>. An explicit
 <code>sbom</code> or <code>image</code> fails as above. <code>dpkg-query</code> exits with code 1 if no package owns one of the files, and

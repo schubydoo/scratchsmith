@@ -1957,6 +1957,11 @@ code.</p>
 <tbody>
 <tr>
 <td>2.12.0</td>
+<td>On a host or <code>--sysroot</code> root with an apk database, such as Alpine or the <code>:toolbox</code> image, <a href="../check-image/#name-the-packages-behind-the-bundled-files"><code>--packages</code></a> names the packages. The scan sees them by default, so <code>--scan-fail-on</code>, or a limit of grype's own, can find more vulnerabilities, and then the pack exits <code>1</code></td>
+<td>Update the packages on that host or in that root. To scan as before, set <code>--packages report</code></td>
+</tr>
+<tr>
+<td>2.12.0</td>
 <td><a href="../check-image/#smoke-run-the-image"><code>--smoke</code></a> fails in two more cases if the kernel <a href="../reference/#up-to-2110-a-smoke-run-whose-program-the-kernel-refused">refused the program</a>: with podman and crun for a bare or relative <code>--entrypoint</code>, and with <code>--init</code> and a tini built with musl</td>
 <td>Build the program for the host's architecture, or replace the damaged file. A script needs a <code>#!</code> line, and its interpreter in the image</td>
 </tr>
@@ -2292,6 +2297,7 @@ code.</p>
 <p>The main new features, newest first. The <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a>
 has all of them.</p>
 <ul>
+<li><strong>2.12:</strong> <code>--packages</code> also names <a href="../check-image/#apk-packages">the packages of an apk host</a>, such as Alpine.</li>
 <li><strong>2.12:</strong> <code>pack --sysroot</code> takes <a href="../platforms/#pack-against-a-sysroot">musl programs</a> too, also on a host of the
   other architecture. <code>pack</code> and <code>graph</code> can take the root from
   <a href="../platforms/#a-root-from-a-distro-image">a distro image</a> with <code>--sysroot-image</code>. <code>verify</code> can check
@@ -2784,11 +2790,13 @@ for a dpkg or rpm database if:</p>
 <li><code>rpm</code> finds a package in a damaged database but names none for the bundled files, also with an
   explicit <code>sbom</code> or <code>image</code>. Restore the database, or pack on another host.
   <a href="../check-image/#hosts-with-no-package-database">Other damage</a> can give no such warning.</li>
-<li>An I/O error, such as one of the disk, hides the database. Check the disk or the network share.</li>
+<li>An I/O error, such as one of the disk, hides the database, with <a href="../check-image/#what-the-scan-gate-can-miss">one exception</a>
+  beside an apk database. Check the disk or the network share.</li>
 <li>A link in a <code>--sysroot</code> root leads to the database on this host, and <code>pack</code> reads no other one. Put the real
-  file or directory in place of the link. If the root also has an apk database, this warning comes only if <code>pack</code>
+  file or directory in place of the link. If <code>pack</code>
   <a href="../platforms/#packages-from-the-database-of-the-root">refuses the link</a>, such as <code>var/lib/dpkg</code>, a directory
-  above it, or <code>status</code> in it.</li>
+  above it, or <code>status</code> in it, it does not read an apk database in the root either. Without a <code>dpkg-query</code>
+  that works here, <code>pack</code> does not refuse such a link, and it reads the apk database.</li>
 <li><code>pack</code> reads an rpm database and leaves out a dpkg one, which needs <code>dpkg-query</code> or is behind such a link,
   and <code>rpm</code> names no package, not even for the C library. This also counts with an explicit <code>sbom</code> or
   <code>image</code>. Install <code>dpkg-query</code>, or replace the link. If <code>rpm</code> names a package, 3.0 does not fail the pack

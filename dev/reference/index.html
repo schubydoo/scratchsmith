@@ -1772,8 +1772,8 @@ the same between releases. Five of its rules matter for a script:</p>
 <li>A minor release can add a field to a report. Ignore a field that you do not know.</li>
 <li>A minor release can add a new value to a field that these pages mark as <strong>open to new values</strong>. There,
   expect a value that you do not know. The marked fields are <code>libc</code> (<code>pack</code>, <code>graph</code> and <code>lint</code>), <code>kind</code>
-  (<code>verify</code>), <code>source.ecosystem</code> and <code>source.verified</code> (<code>pack</code>), and <code>field</code> in <code>escaped_paths</code> and <code>kind</code> in
-  <code>special_files</code> (<code>diff</code>).</li>
+  (<code>verify</code>), <code>source.ecosystem</code>, <code>source.verified</code> and <code>type</code> in <code>apk_packages</code> (<code>pack</code>), and <code>field</code> in
+  <code>escaped_paths</code> and <code>kind</code> in <code>special_files</code> (<code>diff</code>).</li>
 <li>A new value of a flag, such as a new <code>--fail-on</code> gate, can appear in the report, as in <code>violations</code>, but only
   if you use that value.</li>
 </ul>
@@ -1828,6 +1828,8 @@ cannot forge a line or change the terminal.</p>
 <li><code>packages</code>: the packages that own the bundled files. It is an empty list if no package owns one, and null if it
   is not reported, for example on a host with no dpkg or rpm database. See
   <a href="../check-image/#the-packages-list-in-the-json-report">The <code>packages</code> list in the JSON report</a>.</li>
+<li><code>apk_packages</code> (from 2.12): <a href="../check-image/#apk-packages">the same list</a> for an apk database, such as Alpine's.
+  <code>packages</code> is null there. Otherwise null. Its <code>type</code> is <code>"apk"</code>, <strong><a href="#for-scripts">open to new values</a></strong>.</li>
 <li><code>source</code> (from 2.5): with <code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>, an object that says where the program came
   from. Otherwise null. <a href="#source-fields">Its fields</a> are below.</li>
 <li><code>timings</code>: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
@@ -2293,7 +2295,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 </tr>
 <tr>
 <td><code>--packages</code></td>
-<td><code>dpkg-query</code> or <code>rpm</code>. On an rpm host, <a href="../check-image/#the-package-records-for-the-sbom-and-the-image">the package records</a> also need <code>rpmdb</code></td>
+<td><code>dpkg-query</code> or <code>rpm</code>. On an rpm host, <a href="../check-image/#the-package-records-for-the-sbom-and-the-image">the package records</a> also need <code>rpmdb</code>. An apk host needs no tool</td>
 </tr>
 <tr>
 <td><code>--packages-confine</code></td>

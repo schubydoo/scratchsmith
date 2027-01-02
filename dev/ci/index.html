@@ -1675,8 +1675,8 @@ the archive, the signature and the smoke run.</p>
   field.</li>
 <li>The report file is removed when the <code>post-pack</code> hooks finish, so copy it to keep it. If
   scratchsmith is killed while a <code>post-pack</code> hook runs, the file stays behind.</li>
-<li>With the text report, the <code>packages</code> field of that file is <code>null</code>, unless <code>--packages</code> or the
-  <code>packages</code> key names <code>report</code>. The text report leaves <code>report</code> out unless you name it.</li>
+<li>With the text report, the <code>packages</code> and <code>apk_packages</code> fields of that file are <code>null</code>, unless
+  <code>--packages</code> or the <code>packages</code> key names <code>report</code>. The text report leaves <code>report</code> out unless you name it.</li>
 <li>A later minor release can add a variable. Its name starts with <code>SCRATCHSMITH_</code>.</li>
 </ul>
 <p><a id="in-ci"></a></p>
@@ -1799,11 +1799,11 @@ variable.</p>
 upx, tini, the docker CLI) on a Wolfi base. With it, <code>pack</code> itself runs inside a container.
 Wolfi is glibc-based and has no musl loader, so without <code>--sysroot</code> or <code>--sysroot-image</code> the toolbox packs no
 dynamic musl program. From 2.12, it can with a <a href="../platforms/#pack-against-a-sysroot">musl root</a> or a
-<a href="../platforms/#a-root-from-a-distro-image">musl image</a>. The toolbox
-has no dpkg and no rpm database, so <code>--packages</code> has no data there. The <code>packages</code> field is <code>null</code>.
-An <code>image</code> output that you set fails. If <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> output that you set fails
-too. With a scan gate, the default warns about the apk database of
-the toolbox or of a <code>--sysroot</code>. For a <code>--sysroot</code> with a dpkg or rpm database, it gives a
+<a href="../platforms/#a-root-from-a-distro-image">musl image</a>. Also from 2.12, <code>--packages</code> reads the apk database of
+the toolbox, or of another root such as Alpine's, and the report lists the packages in
+<a href="../check-image/#apk-packages"><code>apk_packages</code></a>. The toolbox has no tool for a root with a dpkg or rpm
+database, from either option. An <code>image</code> output that you set fails there. If <code>--sbom</code> or <code>--scan</code> is on, a
+<code>sbom</code> output that you set fails too. With a scan gate, the default gives a
 <a href="../deprecations/#gate-without-package-records">deprecation</a>. A <code>--sysroot</code> with no database stays quiet.
 The toolbox has no Go either, so <code>pack go</code> exits <code>1</code> there and names the missing <code>go</code>. Build the program
 on a host with Go and pack its path, or run <code>pack go</code> on that host.</p>
@@ -1825,8 +1825,8 @@ read-only and pack against it with <a href="../platforms/#pack-against-a-sysroot
 <a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
 </code></pre></div>
 <p>The image then gets the host's loader and libraries. To pack a program that is on the host but
-not under <code>/w</code>, name it under the mount, such as <code>/host/usr/bin/curl</code>. <code>--packages</code> still names no
-packages here, because the toolbox has no <code>dpkg-query</code> or <code>rpm</code> to read the host's database. With a scan
+not under <code>/w</code>, name it under the mount, such as <code>/host/usr/bin/curl</code>. If the host has a dpkg or
+rpm database, <code>--packages</code> names no packages here, because the toolbox has no tool to read it. With a scan
 gate, that is <a href="../deprecations/#gate-without-package-records">deprecated</a>, so set <code>--packages report</code>. The
 mount lets the container read every file on the host, so run only an image that you trust this way, or
 mount less, as in <a href="#run-it-with-as-few-rights-as-possible">Run it with as few rights as possible</a>.</p>
@@ -1914,8 +1914,8 @@ the first line, and read the notes on libraries below.</p>
   toolbox. If a library is a link through <code>/etc/alternatives</code>, mount that folder too.
   A static program needs no <code>/host</code> mount and no <code>--sysroot</code>.</li>
 <li><code>cache/</code> keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.</li>
-<li>The toolbox has no <code>dpkg-query</code> or <code>rpm</code>, so the SBOM and the scan name only what syft and grype find in
-  the files themselves. For <code>id</code> that is nothing on Debian. Read
+<li>The toolbox has no <code>dpkg-query</code> or <code>rpm</code>, so on a dpkg or rpm host, the SBOM and the scan name only what
+  syft and grype find in the files themselves. For <code>id</code> that is nothing on Debian. Read
   <a href="../check-image/#what-the-scan-gate-can-miss">what the scan gate can miss</a> before you trust the gate. If the
   host keeps an rpm database in <code>/usr/lib/sysimage/rpm</code>, as Fedora does, add <code>--packages report</code>, because
   such a gate is <a href="../deprecations/#gate-without-package-records">deprecated</a>.</li>

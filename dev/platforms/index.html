@@ -1287,8 +1287,8 @@ that you name with <a href="#pack-against-a-sysroot"><code>--sysroot</code></a> 
   <code>/etc/ssl/certs/ca-certificates.crt</code>. <code>--ca-certs</code> stages the bundle at the second path and
   <a href="../configure-image/#add-ca-certificates-or-the-time-zone">links the first to it</a>, as Alpine does, so TLS works with
   no <code>--cacert</code> flag.</li>
-<li><strong><code>--packages</code>.</strong> An Alpine host or root keeps an apk database, which <code>--packages</code> does not read yet.
-  The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the default warns.</li>
+<li><strong><code>--packages</code>.</strong> From 2.12, it reads Alpine's apk database. The JSON report lists the packages in
+  <a href="../check-image/#apk-packages"><code>apk_packages</code></a>, and <code>packages</code> is null.</li>
 </ul>
 <h2 id="pack-against-a-sysroot">Pack against a sysroot<a class="headerlink" href="#pack-against-a-sysroot" title="Permanent link">&para;</a></h2>
 <p>By default the libraries, the loader and the NSS modules come from the host's <code>/</code>. With
@@ -1323,7 +1323,7 @@ is not a directory, the command exits <code>2</code>.</p>
   in the end, and the two differ, <code>pack</code> warns and names both. The program can then fail to start.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
-<li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
+<li><strong>Packages.</strong> <code>--packages</code> reads the dpkg, rpm or (from 2.12) apk database under <code>DIR</code>, and the os-release
   there names the distribution.
   <a href="#packages-from-the-database-of-the-root">Packages from the database of the root</a> has the rules.</li>
 <li><strong>Extras.</strong> With any <code>--sysroot</code>, <code>--ca-certs</code>, <code>--tz</code>, <code>--locale</code> and <code>--init</code> take their files
@@ -1359,6 +1359,7 @@ is not a directory, the command exits <code>2</code>.</p>
 <li>the value of an <code>--add-file</code> link that <code>--symlinks</code> keeps</li>
 <li>the os-release that <code>--packages</code> copies</li>
 <li>the copy of the package database that <code>dpkg-query</code> and <code>rpm</code> read</li>
+<li>the apk database</li>
 </ul>
 <p>So a link swapped into <code>DIR</code> during the pack does not lead those reads out of it.</p>
 </li>
@@ -1417,12 +1418,14 @@ is not a directory, the command exits <code>2</code>.</p>
 <h3 id="packages-from-the-database-of-the-root">Packages from the database of the root<a class="headerlink" href="#packages-from-the-database-of-the-root" title="Permanent link">&para;</a></h3>
 </summary>
 <ul>
-<li>The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>. If that tool is missing, the
+<li>A dpkg or rpm database is read with this host's <code>dpkg-query</code> or <code>rpm</code>. If that tool is missing, the
   message names the one to install.</li>
+<li>An apk database, <code>/lib/apk/db/installed</code> under <code>DIR</code>, is read in place, up to 64 MiB. The rules below about
+  the tool and the copy are not for it.</li>
 <li>An rpm database is read from the path that this host's <code>rpm</code> uses (in your home on Ubuntu), or
   else from <code>/var/lib/rpm</code> or <code>/usr/lib/sysimage/rpm</code> under <code>DIR</code>.</li>
 <li>A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
-  <code>sbom</code> or <code>image</code> fails the pack. With a scan gate, the default warns about an apk root.</li>
+  <code>sbom</code> or <code>image</code> fails the pack.</li>
 <li>The tool never opens the database under <code>DIR</code>. Scratchsmith copies the files that the tool needs
   to a private directory in <code>$TMPDIR</code>, and the tool reads that copy. So the lookup does not change
   <code>DIR</code>. The copy has no link that leads out of it and no <code>DB_CONFIG</code> file of Berkeley DB, so neither
@@ -1447,8 +1450,10 @@ is not a directory, the command exits <code>2</code>.</p>
   host and not in <code>DIR</code>. Put the real file or directory in its place. An rpm database directory behind
   such a link counts as no database, and so does a dpkg <code>status</code> or a main rpm file that gets to such
   a target only through another link in <code>DIR</code>, to which an absolute link leads. The warning or error
-  names the link, unless the root has an apk database, or another database whose tool this host does not
-  have. If the pack reads another database, it warns only about a link of the dpkg one. It also warns if
+  names the link, unless the root has another database whose tool this host does not
+  have. If the pack reads an rpm database, it warns only about a link of the dpkg one. If it reads an apk
+  database, the warning names the link in each case, and an explicit <code>sbom</code> or <code>image</code> fails for a link of
+  either. It also warns if
   another part of the dpkg database is behind such a chain. If only relative links lead to that other
   link, such as <code>status</code> to <code>../st</code> and that one to <code>/opt/st</code>, the database is refused.
   A link to a file in <code>DIR</code> is fine, also an absolute one since 2.8.0. If the database directory, or a
@@ -1561,7 +1566,7 @@ to an OCI archive with <a href="https://github.com/containers/skopeo">skopeo</a>
   index. Then name the image to extract with <code>unpack --platform linux/arm64</code>.</li>
 <li><strong>The root's own programs.</strong> A program inside the root packs at its path in the root, such
   as <code>scratchsmith pack --sysroot ./debian-arm64 ./debian-arm64/usr/bin/id</code>.</li>
-<li><strong>Packages.</strong> The image's dpkg or rpm database comes with it, so <code>--packages</code> reads it as
+<li><strong>Packages.</strong> The image's package database comes with it, so <code>--packages</code> reads it as
   <a href="#packages-from-the-database-of-the-root">Packages from the database of the root</a> says.</li>
 </ul>
 <h2 id="pack-for-another-architecture">Pack for another architecture<a class="headerlink" href="#pack-for-another-architecture" title="Permanent link">&para;</a></h2>
