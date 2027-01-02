@@ -9843,12 +9843,24 @@ fn a_folder_of_ld_so_conf_gives_only_what_the_loader_takes_from_the_cache() {
                 "in /usr/local/lib in --sysroot-image img@sha256:0, which /etc/ld.so.conf names";
             assert!(hint.contains(named), "{hint}");
         }
-        // For another architecture, and no ELF.
-        let tree = ConfRoot::new(app(), &[(LOCAL, elf_32())]);
-        assert_eq!(tree.walk(image, &[]).missing, ["libfoo.so.1"]);
-        let mut tree = ConfRoot::new(app(), &[(LOCAL, needs(&[]))]);
-        tree.infos.remove(&tree.root.join(LOCAL));
-        assert_eq!(tree.walk(image, &[]).missing, ["libfoo.so.1"]);
+        let big = ElfInfo {
+            big_endian: true,
+            ..needs(&[])
+        };
+        for (library, why) in [
+            (Some(elf_32()), "it is for another architecture"),
+            (Some(big), "it is for another byte order or ARM float type"),
+            (None, "it is no ELF file"),
+        ] {
+            let mut tree = ConfRoot::new(app(), &[(LOCAL, needs(&[]))]);
+            tree.infos.remove(&tree.root.join(LOCAL));
+            tree.infos
+                .extend(library.map(|lib| (tree.root.join(LOCAL), lib)));
+            let walk = tree.walk(image, &[]);
+            assert_eq!(walk.missing, ["libfoo.so.1"]);
+            let hint = "`libfoo.so.1` is in /usr/local/lib, which /etc/ld.so.conf names, but";
+            assert_eq!(walk.hints, [format!("{hint} {why}.")]);
+        }
         // musl reads no such file.
         let musl = ElfInfo {
             interpreter: Some("/lib/ld-musl-x86_64.so.1".into()),

@@ -3,8 +3,9 @@
 //! is untrusted: each file and folder is opened inside it, and all that is read has a limit. What cannot be
 //! read gives a warning, and the walk goes on without it.
 
-use super::{canonical_in, is_host, open_dir, open_in, root_option, PATH_MAX};
+use super::{canonical_by, is_host, open_dir, open_in, root_option, Way, PATH_MAX};
 use crate::display::{escape_for_display, printable};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
@@ -16,12 +17,20 @@ const CONF: &str = "/etc/ld.so.conf";
 
 // A normal root has a handful of files and folders, and some thousand libraries.
 const BYTES_MAX: u64 = 1 << 20;
-const FILES_MAX: usize = 100;
+const FILES_MAX: usize = 1000;
+// Each one that another includes takes more of the stack.
+const NESTED_MAX: usize = 100;
 const PATTERNS_MAX: usize = 1000;
 const FOLDERS_MAX: usize = 1000;
 // The names that the patterns look at, and those in the library folders.
 const LISTED_MAX: usize = 10_000;
 const LIBRARIES_MAX: usize = 200_000;
+// The parts of all paths, as `Way` counts them. A line costs about 10, but each of 40 links can add
+// 2,000.
+const PARTS_MAX: usize = 100_000;
+// Past it, a folder gets its real path.
+const WAY_MAX: usize = 1000;
+const WARNINGS_MAX: usize = 10;
 
 /// What one line of an `ld.so.conf` file asks ldconfig for.
 #[derive(Debug, PartialEq, Eq)]
@@ -189,8 +198,11 @@ impl LdConf {
         if is_host(root) {
             return Self::default();
         }
+        let warnings = Warnings::new(root);
         let mut reader = Reader {
             root,
+            warnings: &warnings,
+            way: Way::with_limit(PARTS_MAX),
             bytes: BYTES_MAX,
             files: FILES_MAX,
             patterns: PATTERNS_MAX,
@@ -203,11 +215,12 @@ impl LdConf {
         };
         // Past a limit, those found before it count.
         let _ = reader.file(Path::new(CONF));
-        Self::list(root, reader.found, LIBRARIES_MAX)
+        Self::list(&warnings, reader.found, LIBRARIES_MAX)
     }
 
     // With the names in `folders`, at most `left`.
-    fn list(root: &Path, folders: Vec<PathBuf>, mut left: usize) -> Self {
+    fn list(warnings: &Warnings, folders: Vec<PathBuf>, mut left: usize) -> Self {
+        let root = warnings.root;
         let mut conf = LdConf {
             folders,
             names: HashMap::new(),
@@ -215,19 +228,17 @@ impl LdConf {
         for (i, folder) in conf.folders.iter().enumerate() {
             let listed = names_in(root, folder, &mut left);
             let Ok(Some(names)) = listed else {
-                let full = listed.is_ok();
-                let why = match listed {
-                    Err(e) => format!("cannot be read ({e})"),
-                    Ok(_) => format!(
+                let shown = printable(&in_image(root, folder));
+                let what = format!("{shown}, a folder that {CONF} names,");
+                let Err(e) = listed else {
+                    let why = format!(
                         "has too many files (more than {LIBRARIES_MAX} in all), and Scratchsmith reads \
                          no more"
-                    ),
-                };
-                let shown = printable(&in_image(root, folder));
-                warn(root, &format!("{shown}, a folder that {CONF} names,"), &why);
-                if full {
+                    );
+                    warn(root, &what, &why);
                     break;
-                }
+                };
+                warnings.add(&what, &format!("cannot be read ({e})"));
                 continue;
             };
             for name in names {
@@ -266,6 +277,33 @@ fn warn(root: &Path, what: &str, why: &str) {
     ));
 }
 
+// The warnings that do not end the read. An untrusted root can have one for each file.
+struct Warnings<'a> {
+    root: &'a Path,
+    left: Cell<usize>,
+}
+
+impl<'a> Warnings<'a> {
+    fn new(root: &'a Path) -> Self {
+        let left = Cell::new(WARNINGS_MAX);
+        Self { root, left }
+    }
+
+    fn add(&self, what: &str, why: &str) {
+        match self.left.get().checked_sub(1) {
+            Some(left) => {
+                self.left.set(left);
+                warn(self.root, what, why);
+            }
+            None => warn(
+                self.root,
+                CONF,
+                "leads to more that Scratchsmith cannot read, and it does not name the rest",
+            ),
+        }
+    }
+}
+
 // The names in `folder`, or `None` if there are more than `left`.
 fn names_in(
     root: &Path,
@@ -293,7 +331,9 @@ fn names_in(
 
 struct Reader<'a> {
     root: &'a Path,
+    warnings: &'a Warnings<'a>,
     // What is left of each limit.
+    way: Way,
     bytes: u64,
     files: usize,
     patterns: usize,
@@ -324,10 +364,25 @@ impl Reader<'_> {
         Full
     }
 
+    // The real path of `path` for the file `from`. An open of a path that this walked costs no more.
+    fn real(&mut self, from: &Path, path: &Path) -> Result<Option<PathBuf>, Full> {
+        let real = canonical_by(self.root, path, &mut self.way);
+        if self.way.is_spent() {
+            return Err(self.full(from, &format!("{PARTS_MAX} parts of paths")));
+        }
+        Ok(real)
+    }
+
     // `path` is as the image names it.
     fn file(&mut self, path: &Path) -> Result<(), Full> {
-        let fails = |why: &str| warn(self.root, &printable(path), why);
         let host = self.host(path);
+        self.real(path, &host)?;
+        let folder = match host.parent() {
+            Some(dir) => self.real(path, dir)?,
+            None => None,
+        };
+        let warnings = self.warnings;
+        let fails = |why: &str| warnings.add(&printable(path), why);
         let opened = open_in(self.root, &host, true);
         let opened = opened.and_then(|file| Ok((file.metadata()?, file)));
         let (meta, mut file) = match opened {
@@ -343,7 +398,6 @@ impl Reader<'_> {
                 return Ok(());
             }
         };
-        let folder = host.parent().and_then(|dir| canonical_in(self.root, dir));
         let key = (folder, meta.dev(), meta.ino());
         if self.open.contains(&key) {
             fails("includes itself");
@@ -352,10 +406,6 @@ impl Reader<'_> {
         if !self.read.insert(key.clone()) {
             return Ok(());
         }
-        let Some(files) = self.files.checked_sub(1) else {
-            return Err(self.full(path, &format!("{FILES_MAX} files")));
-        };
-        self.files = files;
         let mut text = Vec::new();
         let read = (&mut file).take(self.bytes + 1).read_to_end(&mut text);
         if let Err(e) = read {
@@ -367,13 +417,21 @@ impl Reader<'_> {
         };
         self.bytes = bytes;
         self.open.push(key);
+        if self.open.len() > NESTED_MAX {
+            return Err(self.full(path, &format!("{NESTED_MAX} files inside each other")));
+        }
         for line in parse_ld_conf(&text) {
             match line {
                 LdConfLine::Folder(folder) => self.folder(path, folder)?,
                 LdConfLine::Include(patterns) => {
                     for pattern in patterns {
-                        for path in self.included(path, pattern)? {
-                            self.file(&path)?;
+                        for included in self.included(path, pattern)? {
+                            // Also one that is no file, or was read before.
+                            let Some(files) = self.files.checked_sub(1) else {
+                                return Err(self.full(path, &format!("{FILES_MAX} files")));
+                            };
+                            self.files = files;
+                            self.file(&included)?;
                         }
                     }
                 }
@@ -399,14 +457,16 @@ impl Reader<'_> {
             let path = Path::new(OsStr::from_bytes(text));
             let host = self.host(path);
             // Also for `/`, which ldconfig skips.
-            let real = canonical_in(self.root, &host).filter(|real| real.is_dir());
+            let before = self.way.left;
+            let real = self.real(from, &host)?.filter(|real| real.is_dir());
             let Some(real) = real.filter(|_| host != self.root) else {
                 continue;
             };
             if self.real.insert(real.clone()) {
-                // Without the links, a `..` leads to another folder.
+                // Without the links, a `..` leads to another folder. And each search there takes the same way.
                 let climbs = host.components().any(|part| part == Component::ParentDir);
-                self.found.push(if climbs { real } else { host });
+                let is_long = before > self.way.left.map(|left| left + WAY_MAX);
+                self.found.push(if climbs || is_long { real } else { host });
             }
             break;
         }
@@ -427,7 +487,7 @@ impl Reader<'_> {
             let shown = String::from_utf8_lossy(pattern);
             let shown = escape_for_display(&shown[..shown.floor_char_boundary(200)]);
             let why = format!("has an include pattern that Scratchsmith cannot read (`{shown}`)");
-            warn(self.root, &printable(from), &why);
+            self.warnings.add(&printable(from), &why);
             return Ok(Vec::new());
         };
         let start = if pattern.starts_with(b"/") {
@@ -449,7 +509,9 @@ impl Reader<'_> {
             }
             let mut found = Vec::new();
             for path in &paths {
-                let names = match names_in(self.root, &self.host(path), &mut self.listed) {
+                let host = self.host(path);
+                self.real(from, &host)?;
+                let names = match names_in(self.root, &host, &mut self.listed) {
                     Ok(Some(names)) => names,
                     Ok(None) => {
                         return Err(self.full(from, &format!("{LISTED_MAX} names for its patterns")))
@@ -457,7 +519,7 @@ impl Reader<'_> {
                     Err(e) if is_absent(std::io::Error::from(e).kind()) => continue,
                     Err(e) => {
                         let why = format!("cannot be read ({e})");
-                        warn(self.root, &printable(path), &why);
+                        self.warnings.add(&printable(path), &why);
                         continue;
                     }
                 };
@@ -481,6 +543,7 @@ fn is_absent(kind: ErrorKind) -> bool {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use crate::resolver::tests::PARTS;
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -717,12 +780,25 @@ mod tests {
             "1000 include patterns",
         );
         let tree = conf("include c/*\n");
-        for i in 1..FILES_MAX {
-            fs::write(tree.at(&format!("/etc/c/{i:03}")), "/d/a").unwrap();
+        for i in 1..=FILES_MAX {
+            fs::write(tree.at(&format!("/etc/c/{i:04}")), "/d/a").unwrap();
         }
+        // An ordinary large root is far from the limit of the parts.
+        PARTS.set(0);
         assert_eq!(tree.read(), (vec!["/d/a".to_owned()], vec![]));
-        fs::write(tree.at("/etc/c/100"), "/d/b").unwrap();
-        warns(&tree, &["/d/a"], "/etc/c/100", "100 files");
+        assert!(PARTS.get() < PARTS_MAX / 10, "{}", PARTS.get());
+        fs::write(tree.at("/etc/c/1001"), "/d/b").unwrap();
+        warns(&tree, &["/d/a"], CONF, "1000 files");
+        // A file counts each time.
+        for i in 501..=1001 {
+            fs::remove_file(tree.at(&format!("/etc/c/{i:04}"))).unwrap();
+        }
+        fs::write(tree.at(CONF), "include c/* c/*\ninclude c/0001\n/d/b").unwrap();
+        warns(&tree, &["/d/a"], CONF, "1000 files");
+        let tree = conf("include c/*\n");
+        for i in 0..100 {
+            fs::write(tree.at(&format!("/etc/c/{i}")), "").unwrap();
+        }
         // Each pattern looks at all of the folder.
         fs::write(
             tree.at(CONF),
@@ -732,12 +808,73 @@ mod tests {
         warns(&tree, &["/d/a"], CONF, "10000 names for its patterns");
     }
 
+    // TASK-1111. Each of 40 links can lead through 1,000 folders and back, and each line walks them again.
+    #[test]
+    fn the_walks_of_all_paths_have_one_limit() {
+        let tree = Tree::new(&[]);
+        fs::create_dir(tree.at("/x")).unwrap();
+        let detour = "d/../e/../".repeat(400);
+        for i in 0..40 {
+            let to = if i == 0 {
+                "../d/a".into()
+            } else {
+                format!("l{}", i - 1)
+            };
+            let to = format!("../{}x/{to}", detour.replace('e', "x"));
+            symlink(to, tree.at(&format!("/x/l{i}"))).unwrap();
+        }
+        fs::write(tree.at("/d/a/f"), "/d/b\n").unwrap();
+        let folders = "/x/l39\n".repeat(FOLDERS_MAX);
+        for (text, found) in [
+            (folders.as_str(), &["/d/a"][..]),
+            ("/d/c\ninclude /x/*/f\n", &["/d/c", "/d/b"]),
+            ("/d/c\ninclude /x/*/*\n", &["/d/c"]),
+        ] {
+            fs::write(tree.at(CONF), text).unwrap();
+            PARTS.set(0);
+            let (folders, said) = tree.read();
+            assert!(PARTS.get() <= PARTS_MAX, "{}", PARTS.get());
+            assert_eq!(folders, found, "{text:.20}");
+            assert_eq!(said.len(), 1, "{said:?}");
+            let why = "leads to more than 100000 parts of paths, and Scratchsmith reads no more.";
+            assert!(said[0].contains(why), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_chain_of_files_ends_the_read() {
+        let tree = Tree::new(&[(CONF, "/d/a\ninclude c/1\n")]);
+        for i in 1..NESTED_MAX {
+            let text = format!("include {}\n/d/b\n", i + 1);
+            fs::write(tree.at(&format!("/etc/c/{i}")), text).unwrap();
+        }
+        assert_eq!(tree.read().1, [""; 0]);
+        let last = format!("/etc/c/{NESTED_MAX}");
+        fs::write(tree.at(&last), "/d/c").unwrap();
+        let why = "leads to more than 100 files inside each other, and Scratchsmith reads no more";
+        tree.warns(&["/d/a"], &format!("{last} {why}"));
+    }
+
+    #[test]
+    fn many_warnings_end_with_one_line() {
+        let tree = Tree::new(&[(CONF, "include c/*\n/d/a\n")]);
+        for i in 0..WARNINGS_MAX + 5 {
+            symlink("loop", tree.at(&format!("/etc/c/{i:02}"))).unwrap();
+        }
+        symlink("loop", tree.at("/etc/c/loop")).unwrap();
+        let (folders, said) = tree.read();
+        assert_eq!(folders, ["/d/a"]);
+        assert_eq!(said.len(), WARNINGS_MAX + 1, "{said:?}");
+        let why = "/etc/ld.so.conf leads to more that Scratchsmith cannot read, and it does not name the rest.";
+        assert!(said.iter().any(|line| line.contains(why)), "{said:?}");
+    }
+
     #[test]
     fn too_many_libraries_end_the_read_with_one_warning() {
         let tree = Tree::new(&[("/d/a/x", ""), ("/d/b/x", ""), ("/d/c/x", "")]);
         crate::stderr::new_run();
         let conf = LdConf::list(
-            &tree.1,
+            &Warnings::new(&tree.1),
             ["/d/a", "/d/b", "/d/c"].map(|d| tree.at(d)).into(),
             1,
         );

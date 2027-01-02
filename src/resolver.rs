@@ -241,9 +241,11 @@ impl Sysroot {
             ..self.clone()
         };
         Ok(find(&again).unwrap_or_else(|e| {
-            crate::verbose::line(|| {
-                format!("that search failed ({e:#}), so the result of the first one stays")
-            });
+            // Else the command says only that the library is missing.
+            crate::stderr::once(format_args!(
+                "note: the search for a missing library in the folders of /etc/ld.so.conf failed: {}",
+                crate::display::escape_if_line_breaking(&format!("{e:#}"))
+            ));
             found
         }))
     }

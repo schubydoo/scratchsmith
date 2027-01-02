@@ -687,9 +687,25 @@ pub(super) struct Way {
     // nothing is there.
     keeps_end: bool,
     dead_end: Option<PathBuf>,
+    // How many parts all walks may still take, or `None` for no limit. Each 64 bytes of the path up to a
+    // part count as one more, because its lookup walks them again. At 0, a walk ends with no result.
+    pub(super) left: Option<usize>,
 }
 
 impl Way {
+    /// For walks that take at most `parts` in all.
+    pub(super) fn with_limit(parts: usize) -> Self {
+        Self {
+            left: Some(parts),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the limit ended a walk.
+    pub(super) fn is_spent(&self) -> bool {
+        self.left == Some(0)
+    }
+
     // Whether `dir` is `dirs` or above it. By bytes, because `Path` compares part by part.
     fn is_known(&self, dir: &Path) -> bool {
         let rest = self.dirs.as_os_str().as_bytes();
@@ -736,6 +752,12 @@ fn try_walk_links(
     let mut absolute = false;
     let mut in_file = false;
     while let Some(part) = next_part(&mut todo) {
+        if let Some(left) = &mut way.left {
+            *left = left.saturating_sub(1 + done.as_os_str().len() / 64);
+            if *left == 0 {
+                return Ok(None);
+            }
+        }
         if part == ".." {
             way.through_file |= std::mem::take(&mut in_file);
             done.pop();

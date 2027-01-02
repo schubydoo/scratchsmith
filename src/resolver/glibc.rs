@@ -1851,20 +1851,20 @@ impl<'a> GlibcWalk<'a> {
         let searched = self.searched(object, &[GLIBC_HWCAPS]);
         hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
         if self.how.conf.is_some() && is_bare(soname) {
-            for dir in self.sysroot.ld_conf().with(&names) {
-                if let Some(why) = cache_miss(soname, &dir.join(soname), source, root) {
-                    let shown = match held_image(root) {
-                        Some(_) => printable(dir),
-                        None => printable(&in_image(root, dir)),
-                    };
-                    let hint = format!(
-                        "`{}` is in {shown}, which /etc/ld.so.conf names, and ldconfig does not cache it \
-                         under that name: {why}. So the loader does not find it there.",
-                        escape_for_display(soname),
-                    );
-                    hints.push(Line::new("a folder of ld.so.conf", hint));
-                }
-            }
+            let conf = self.sysroot.ld_conf();
+            let found = conf.with(&names).filter_map(|dir| {
+                let why = conf_miss(soname, &dir.join(soname), source, root, root_info)?;
+                let shown = match held_image(root) {
+                    Some(_) => printable(dir),
+                    None => printable(&in_image(root, dir)),
+                };
+                let hint = format!(
+                    "`{}` is in {shown}, which /etc/ld.so.conf names, {why}",
+                    escape_for_display(soname),
+                );
+                Some(Line::new("a folder of ld.so.conf", hint))
+            });
+            hints.extend(found);
         }
         let opened = at_origin(soname, &object.origin_dir);
         if opened.is_none() && names_token(soname) {
@@ -2279,6 +2279,32 @@ pub(super) fn cache_miss(
         ),
         Cached::No(why) => Some(why),
     }
+}
+
+// Why the loader does not take `candidate`, in a folder of `ld.so.conf`, for `soname`.
+fn conf_miss(
+    soname: &str,
+    candidate: &Path,
+    source: &dyn LinkInfoSource,
+    root: &Path,
+    binary: &ElfInfo,
+) -> Option<String> {
+    if let Some(why) = cache_miss(soname, candidate, source, root) {
+        return Some(format!(
+            "and ldconfig does not cache it under that name: {why}. So the loader does not find it there."
+        ));
+    }
+    let real = real_in(root, candidate).filter(|real| real.is_file())?;
+    let why = match source.read_regular_in(root, &real) {
+        Ok(Some(info)) if info.has_arch_of(binary) => {
+            (!info.fits(binary)).then_some("it is for another byte order or ARM float type")?
+        }
+        Ok(Some(_)) => "it is for another architecture",
+        Ok(None) => "it is no ELF file",
+        Err(_) => "it cannot be read as an ELF file",
+    };
+    source.release(root, candidate);
+    Some(format!("but {why}."))
 }
 
 // Whether ldconfig caches `candidate` under the name `soname`. The image has the real file with a link

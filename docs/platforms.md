@@ -71,8 +71,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   default directories. If it takes another file, `pack` and `graph` warn, because
   [3.0 follows the loader](deprecations.md#library-of-ld-so-conf). With `--sysroot`, a dynamic tini of
   `--init` gets no library from there. A file or folder that cannot be read, or is past a limit, such as
-  100 files or 1,000 folders, gives a warning, and the pack goes on without it. The host's own file is
-  never read.
+  1,000 files, 1,000 folders or 100,000 parts of their paths, links included, gives a warning, and the
+  pack goes on without it. The host's own file is never read.
 - **A library that the loader misses.** A program can name a library or its directory by a path with
   the `DIR` prefix, which the image does not have. If the image's loader then finds no copy of the
   library, `pack` warns and names the `--add-file` to add. If the loader finds the copy of another

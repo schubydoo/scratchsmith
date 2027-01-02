@@ -4677,13 +4677,13 @@ fn a_second_search_for_ld_so_conf_that_fails_changes_nothing() {
     std::fs::write(root.join(CONF_M1), bad).unwrap();
     std::fs::write(root.join("app/p"), small_library(false, &["libm1.so"], "")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-        .args(["graph", "--verbose", "--sysroot"])
+        .args(["graph", "--sysroot"])
         .args([&root, &root.join("app/p")])
         .output()
         .unwrap();
     let said = text(&out);
     assert_eq!(out.status.code(), Some(1), "{said}");
-    let why = "that search failed (";
+    let why = "note: the search for a missing library in the folders of /etc/ld.so.conf failed: ";
     let line = said.lines().find(|line| line.contains(why));
     assert!(line.is_some_and(|l| l.contains("dir.so")), "{said}");
     assert!(said.contains("libm1.so (missing)"), "{said}");
