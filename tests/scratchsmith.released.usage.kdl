@@ -30,6 +30,7 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
         arg <REF>
     }
     flag --sign
+    flag --provenance
     flag --push-untagged
     flag --entrypoint {
         arg <PATH>
@@ -105,6 +106,9 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
     }
     flag --sysroot {
         arg <DIR>
+    }
+    flag --sysroot-image {
+        arg <REF>
     }
     flag --nss var=#true {
         arg <MODULES>… var=#true delimiter=, {
@@ -220,6 +224,9 @@ cmd graph display_order=6 args_override_self=#false unknown_flags=error {
     flag --sysroot {
         arg <DIR>
     }
+    flag --sysroot-image {
+        arg <REF>
+    }
     flag --format default=text {
         arg <FORMAT> {
             choices text json
@@ -245,6 +252,9 @@ cmd unpack display_order=8 args_override_self=#false unknown_flags=error {
     flag --platform {
         arg "<OS/ARCH[/VARIANT]>"
     }
+    flag --max-size default="16GiB" {
+        arg <SIZE>
+    }
     flag --format default=text {
         arg <FORMAT> {
             choices text json
@@ -265,12 +275,16 @@ cmd verify display_order=9 args_override_self=#false unknown_flags=error {
     flag --certificate-oidc-issuer required=#true {
         arg <URL>
     }
+    flag --certificate-github-workflow-repository {
+        arg "<OWNER/REPO>"
+    }
     flag --sbom
     flag --sbom-format {
         arg <SBOM_FORMAT> {
             choices cyclonedx-json spdx-json
         }
     }
+    flag --provenance
     flag --format default=text {
         arg <FORMAT> {
             choices text json

@@ -5,6 +5,162 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.12.0 (2027-01-02)
+
+### Features
+
+#### `--packages` names the packages of Alpine and Wolfi ([#1425](https://github.com/schubydoo/scratchsmith/pull/1425))
+
+With an apk database on the host, in the `--sysroot` root or in the image of `--sysroot-image`, `pack` now lists the package behind each bundled file in the new report field `apk_packages`. `packages` stays `null` there. An explicit `--packages image`, or `sbom` with `--sbom` or `--scan`, exited `1` there and now exits `0`, unless a package database cannot be read or the records cannot be written. By default, the SBOM and the scan see these packages too, so a gate such as `--scan-fail-on high` can find more and exit `1` in place of `0`, unless you set `--packages report`.
+
+#### `pack` warns about an aarch64 program that an arm64 host cannot run ([#1409](https://github.com/schubydoo/scratchsmith/pull/1409))
+
+The image of a big-endian or 32-bit (ILP32) aarch64 program is marked `arm64`, but a normal arm64 host cannot run it. `pack` now says so in a warning. It also warns about a big-endian x86_64 program, whose image is marked `amd64`. The mark and the exit code do not change.
+
+#### `pack go --cgo-confine` packs only a regular file that the build wrote ([#1411](https://github.com/schubydoo/scratchsmith/pull/1411))
+
+After a build with `--cgo-confine`, `pack go` now checks that the program is a regular file, and follows no link that the build left in place of the program or of a folder on the way to it. A pack that took a program through such a link exited `0` and now exits `1`. It then copies the program out of the folder of the build before it reads it, so what it checks is what it packs. An image of a normal build does not change.
+
+#### `index` takes an image that buildx pushed with an SBOM or a build record ([#1426](https://github.com/schubydoo/scratchsmith/pull/1426))
+
+With an SBOM or a build record, `docker buildx build --push` pushes an image of one platform as an index of that image and its attestation manifests. Up to 2.11.0, `index` exited `1` for such a source, and it now exits `0`. The new index lists those manifests too, so `docker buildx imagetools inspect` still shows the SBOM of each platform. Any other index as a source still exits `1`. See [Multi-arch images](https://schubydoo.github.io/scratchsmith/latest/platforms/#multi-arch-images).
+
+#### `pack --provenance` attaches a signed record of the source ([#1433](https://github.com/schubydoo/scratchsmith/pull/1433))
+
+With `pack go` or `pack github`, `--push` and `--sign`, the new flag `--provenance` (or `provenance = true` in `scratchsmith.toml`) attaches a SLSA v1 provenance record to the pushed image. It names the Go module or the GitHub release file that the program came from, with its hash if scratchsmith checked one. Whoever can read the image can read the record, also the path of a private module or repository. By default, cosign also sends it to Sigstore's public log, which keeps and shows only the signer's identity, the signature and hashes. It needs cosign 2.2.1 or later. See [Provenance](https://schubydoo.github.io/scratchsmith/latest/provenance/).
+
+#### The reports of `verify` and `pack github` name the repository of the signer ([#1421](https://github.com/schubydoo/scratchsmith/pull/1421))
+
+The JSON report of `verify`, and `source.signer` in that of `pack`, have the new field `github_workflow_repository`. It holds the GitHub repository that Scratchsmith had cosign check, and that cosign confirmed, else null. The text reports name that repository too.
+
+#### A `--sysroot` image with a `glibc-hwcaps` library no longer depends on the `ldconfig` of the host ([#1418](https://github.com/schubydoo/scratchsmith/pull/1418))
+
+If a library that a program needs or `--include` names is in a `glibc-hwcaps` directory, `pack --sysroot` still ran the host's `ldconfig`, so another glibc version on the host gave the image another digest. On x86_64 and arm64, `pack` now writes `/etc/ld.so.cache` of such an image itself too, with the same marks for the CPU levels as a current `ldconfig`. The digest of these images, for the host's own architecture, changes once, and the image can be a few KB larger, so a tight `--max-size` can fail. No other image changes.
+
+#### Pack against the root of a distro image ([#1424](https://github.com/schubydoo/scratchsmith/pull/1424))
+
+`pack` and `graph` take `--sysroot-image`, an image named with its digest, such as `docker.io/library/debian@sha256:...`. They pull it for the architecture of the program into `$TMPDIR`, without a container engine, read the libraries there as with `--sysroot`, and remove it after. The key `sysroot-image` and the Action input `sysroot-image` do the same. The JSON reports have the new field `sysroot_image`, which is null without the option.
+
+#### `--sysroot` finds the libraries of `/etc/ld.so.conf` ([#1435](https://github.com/schubydoo/scratchsmith/pull/1435))
+
+`pack` and `graph` now find a library of a glibc program in a folder that the root's `/etc/ld.so.conf` names, such as `/usr/local/lib`. Up to 2.11.0, such a pack ended with `unresolved dependencies`. With `--sysroot`, the image stays the same if 2.11.0 found every library, and a warning names one that the root's loader takes from such a folder instead: 3.0 will follow the loader. `--sysroot-image` follows the loader now.
+
+#### `pack --sysroot` takes dynamic musl programs ([#1417](https://github.com/schubydoo/scratchsmith/pull/1417))
+
+A dynamic musl program for x86_64 or arm64 now packs from a root such as Alpine's, also on a host of the other architecture. Up to 2.11.0, `pack` exited `2` for each one. `--nss` and `--locale` still exit `2` for a musl program. See [Pack against a sysroot](https://schubydoo.github.io/scratchsmith/latest/platforms/#pack-against-a-sysroot).
+
+#### `unpack --max-size` unpacks an image of more than 16 GiB ([#1420](https://github.com/schubydoo/scratchsmith/pull/1420))
+
+Up to 2.11.0, `unpack` exited `1` for an image whose layers hold more than 16 GiB once decompressed, with no way around it. `unpack --max-size 40GiB` now sets another limit, for an archive from a pipe too, and the error names the flag. The default stays 16 GiB, and a lower value is allowed. `unpack` can need [disk space](https://schubydoo.github.io/scratchsmith/latest/inspect/#temporary-files-and-the-disk-space-that-unpack-needs) of about twice the limit, or three times from a pipe, so raise it only for an image that you trust.
+
+#### `unpack` warns if the mode of the image root can keep out a user who is not root ([#1415](https://github.com/schubydoo/scratchsmith/pull/1415))
+
+If the last layer entry for the image root, such as `./`, has a mode such as `0700` or `0750`, `unpack` now prints one warning. Some container runtimes, such as podman 5.8.9 and 6.2, use that mode for `/`, and a user who is not root can then get `Permission denied`. Docker 29 ignores it, and 2.11.0 said nothing. The exit code and the JSON report do not change.
+
+#### `verify --provenance` checks the record of `pack --provenance` ([#1433](https://github.com/schubydoo/scratchsmith/pull/1433))
+
+With the new flag `--provenance`, `verify` has cosign check that the same signer attached a provenance record to the image, and reports the source, its hash if there is one, and the builder that the record names. It exits `1` if there is no such record, and `2` for an image index. The JSON report has the new field `provenance`, which is `null` without the flag. A record is a claim of the signer. See [Check a record](https://schubydoo.github.io/scratchsmith/latest/provenance/#check-a-record).
+
+#### `verify` checks which repository signed an image ([#1421](https://github.com/schubydoo/scratchsmith/pull/1421))
+
+Name the repository that the signature must come from with `--certificate-github-workflow-repository OWNER/REPO`. With `--sbom`, it must also be that of the attestation. If it is another one, `verify` exits `1`, and a value that is not `OWNER/REPO` exits `2`. Without the flag, if the issuer is that of GitHub Actions and cosign does not confirm the repository that the identity names, a new warning says so, and the exit code stays the same. See [The repository of the signer](https://schubydoo.github.io/scratchsmith/latest/verifying/#the-repository-of-the-signer).
+
+### Fixes
+
+#### `pack go --cgo-confine` starts your compiler only in the confined build ([#1436](https://github.com/schubydoo/scratchsmith/pull/1436))
+
+With `--cgo-confine`, `go env` and the download before the build also started the compiler that `CC` names, and for a module with C++ or Fortran files those of `CXX` and `FC`. They ran with your whole environment and outside the confinement, to ask for the version and the flags that the compiler knows, and compiled no code of the module. Now they start none. Only with `--cgo` on a host that is neither x86_64 nor arm64, scratchsmith still asks the compiler with `-dumpmachine` if it targets musl.
+
+#### The note on `glibc-hwcaps` copies is right if the image has one ([#1414](https://github.com/schubydoo/scratchsmith/pull/1414))
+
+The note of `pack` and `graph` on a library with a `glibc-hwcaps` copy said that the image leaves these copies out, also if `--include` or the search path of a program brought one. It now says only that Scratchsmith takes the baseline build for the library that it names.
+
+#### `pack` warns if the soname of an `--include` library leads to another file in the image ([#1438](https://github.com/schubydoo/scratchsmith/pull/1438))
+
+A soname link such as `libv.so.1` can lead to another file in the image than on the host: to a newer version in the same directory, or to a library of the `--sysroot` root with the same path. A program that opens that name with `dlopen` then gets the other library. Up to 2.11.0, `pack` said nothing if only an `--include` with a path named the library. It now names both files. The image and the exit code do not change.
+
+#### No wrong `--init` warning for a `386` program on an amd64 host ([#1409](https://github.com/schubydoo/scratchsmith/pull/1409))
+
+`pack --init` warned that an amd64 tini will not start in the image of a static `386` program. An amd64 host runs both, so the warning is gone. The image does not change.
+
+#### The locale warnings follow the rules of glibc ([#1414](https://github.com/schubydoo/scratchsmith/pull/1414))
+
+With `--locale`, the pack no longer warns about a `LANG` or `LC_*` entry that glibc does not read, such as `LANG` if `LC_ALL` is set, or that leads glibc to the staged locale, such as `LANG=de_DE.UTF-8@euro` with `de_DE.UTF-8`. It now warns if glibc does not read the staged locale for the selected name, as `C.UTF-8` for `LANG=C.utf8`, and names the one to select. The warning for `C.UTF-8` without `--locale` now names the locale that `--locale` finds on this machine, so its advice also works on Debian 13 without the `locales` package.
+
+#### A file with a short name packs at the longest path ([#1437](https://github.com/schubydoo/scratchsmith/pull/1437))
+
+Linux takes a path of at most 4,095 bytes. A few bytes below that, `pack` exited `1` with `File name too long` for a file with a short name, because the longer temporary name that it writes first had no room. That could hit an `--add-file` or another file at such a path in the staged tree under `$TMPDIR`, an `--oci-archive` file, and the default `sbom.json` in place of a link. `pack` now takes a shorter temporary name there and exits `0`.
+
+#### A musl program that needs a copy of musl's libc under another name starts in the image ([#1439](https://github.com/schubydoo/scratchsmith/pull/1439))
+
+musl's loader opens such a copy, for example `libcopy.so`, and then uses itself in its place. `pack` left the copy out with no warning, so the program did not start in the image. The image now has a link to the loader at the path of the copy. A file of your own at that path stays. If a file with the name of the copy is somewhere else in the image, `pack` leaves the link out and warns.
+
+#### A musl program that opens the loader through a symlink starts in the image ([#1441](https://github.com/schubydoo/scratchsmith/pull/1441))
+
+If a program or a dynamic tini needs a library that is a symlink to musl's loader, by a path such as `/opt/b/libcopy.so` or in the real folder of the loader, `pack` could leave the symlink out with no warning. Then the program or `/tini` did not start in the image. The image now has the link. A file of your own at that path stays. If the image has the loader at another path than its real one and a file with the name of the link somewhere else, `pack` leaves the link out and warns.
+
+#### A musl image searches its library directories in the order of the host ([#1439](https://github.com/schubydoo/scratchsmith/pull/1439))
+
+`pack` sorted the directories in the `/etc/ld-musl-<arch>.path` of the image, and wrote no such file if the host's file only had `/lib`, `/usr/local/lib` and `/usr/lib` in another order. So if the image had two libraries with one name, the program could load another one than on the host. It now loads the same one. The digest of a musl image can change, if the host's order is not the one that `pack` wrote before. If one library file has two names in two directories, the image now has both names, unless another file in the image has the second one. `pack` then warns.
+
+#### `pack --init` adds the libraries that a tini built with musl finds by its own search path ([#1439](https://github.com/schubydoo/scratchsmith/pull/1439))
+
+If a dynamic tini built with musl, such as on Alpine, had a RUNPATH or RPATH that led to a library, `pack` only warned that musl's loader does not find it, and `/tini` did not start in the image. The same happened to a library in a directory that the `/etc/ld-musl-<arch>.path` of the image did not list, because it had only the directories of the program. `pack` now adds the loader and the libraries, and that file lists the directories of both. `--max-size`, `--deny` and `--scan-fail-on` cover them too, so such a gate can now fail.
+
+#### A failed `--sign` no longer says that the image is not signed ([#1440](https://github.com/schubydoo/scratchsmith/pull/1440))
+
+If cosign fails after the push, `pack --sign` and `index --sign` said that the image or index "was pushed, but it is not signed". That is wrong if an earlier run signed the same digest. The error now says that this pack, or this run of `index`, did not sign it. The exit code stays `1`.
+
+#### `pack` warns about more files that lose their path in the image
+
+If two files have one path in the image, only the last one stays. `pack` now also warns, and names both, if a file that it writes itself, such as `/etc/passwd` or `/etc/ld.so.cache`, replaces the program, a library or a link to one, if a library replaces the soname link of another one, and if a file of `--init`, `--tz` or `--ca-certs` replaces a library or a link to one. Up to 2.11.0, no warning said that the file was replaced. The image and the exit code do not change, and there is no warning if the two files are equal.
+
+#### `--packages` reads the rpm database that it wrote more strictly ([#1436](https://github.com/schubydoo/scratchsmith/pull/1436))
+
+For the rpm records in an image, `rpmdb` writes a small database in a private temporary folder, and `pack` copies it into the image. `pack` now reads that written copy through open folders and files, takes only regular files and follows no link there. The records in the image do not change.
+
+#### The error on an SBOM with a private path names the right folder ([#1440](https://github.com/schubydoo/scratchsmith/pull/1440))
+
+If syft writes the path of the pack's private folder into the SBOM in a form that scratchsmith does not know, `pack --no-build --sbom` fails. The error named the output directory as that private folder. It now names the private folder itself, whose name is in the SBOM. The exit code stays `1`.
+
+#### The SBOM no longer names the temporary folder of the pack ([#1419](https://github.com/schubydoo/scratchsmith/pull/1419))
+
+The SBOM of a program packed by path had the staging folder in `$TMPDIR` as its subject, such as `/tmp/.tmpAbC123/rootfs`, or with `--no-build` the output directory. With `--push --sign --sbom`, that path became public. The subject is now the file name of the program in the image, such as `app`, and each file in a CycloneDX SBOM has its path in the image, also for `pack go` and `pack github`. With syft's `source.base-path`, the SBOM can still name the folder. A name that you set for syft, in `SYFT_SOURCE_NAME` or as `source.name` in its configuration, still wins for a program packed by path, and now also with `--no-build`.
+
+#### A Ctrl-C ends scratchsmith while a tool cannot start ([#1410](https://github.com/schubydoo/scratchsmith/pull/1410))
+
+If the start of a tool hung, for example because the tool is on a network or FUSE mount that does not answer, a SIGINT, SIGTERM, SIGHUP or SIGQUIT did not end scratchsmith until the start went on. Such a tool now gets the same 2 seconds as a running one. Then scratchsmith kills it and ends by the signal. The engine's `rm -f` and `rmi` that remove the container and the image name of a `--smoke` run also get at most 2 seconds each to start.
+
+#### `--smoke` fails if the kernel refused the program, also with crun and a musl-built tini ([#1423](https://github.com/schubydoo/scratchsmith/pull/1423))
+
+`pack --smoke` could say that the binary starts and exit `0`, although the kernel had refused it with `Exec format error`. This happened with podman and crun for a bare or relative `--entrypoint`, and with `--init` and a tini built with musl. Both now exit `1`, and a failed smoke run also prints the other warnings of the pack. If the pack gave any warning before the run, other than `no NSS modules staged` for a static program, it still exits `0`, and a new warning quotes the refusal.
+
+#### `pack --smoke` fails on a busy host too if the kernel refused the program ([#1427](https://github.com/schubydoo/scratchsmith/pull/1427))
+
+On a busy host, docker's command can still run after the 15 seconds of the smoke run, although the kernel refused the program, such as an arm64 one with no emulator. `pack` then printed `smoke-run ok` and exited `0`. It now exits `1` and names the cause, unless the pack gave any warning before the run, other than `no NSS modules staged` for a static program. If docker does not say that the container started, `pack` still exits `0`, and the warning now names the cause.
+
+#### The search for libraries remembers the links of a `--sysroot` root ([#1442](https://github.com/schubydoo/scratchsmith/pull/1442))
+
+With `--sysroot`, `pack` and `graph` now remember where each link of the root leads during a search, in place of following it again for each entry of an `RPATH` or `RUNPATH`. The libraries that they find, the warnings and the exit codes stay the same.
+
+#### The advice on a glibc that is too old fits `--sysroot` ([#1428](https://github.com/schubydoo/scratchsmith/pull/1428))
+
+If the program needs a newer glibc or libstdc++ than the one in the `--sysroot` root, the warning of `pack` told you to pack on a newer host, which changes nothing there. It now tells you to pack against a newer root. Without `--sysroot`, the warning is the same as before.
+
+#### `pack --init` gives the warnings about the loader cache that comes with a dynamic tini ([#1422](https://github.com/schubydoo/scratchsmith/pull/1422))
+
+If a static program brings no other libraries into the image, a dynamic tini brings the loader, its libraries and `/etc/ld.so.cache`. `pack` then lost the warnings about that cache, such as the one on a library that tini has only from a `glibc-hwcaps` directory, which can crash on an older CPU. They are now in the report. The image and the exit code do not change.
+
+#### `--init` no longer says that a tini is staged in place of itself ([#1414](https://github.com/schubydoo/scratchsmith/pull/1414))
+
+If the only tini could not be read at first, the warning said that it cannot be read, so that same file is staged. That warning is gone. The one that names the read error stays.
+
+### Deprecated
+
+#### `verify` with a signature from another repository than the identity names ([#1421](https://github.com/schubydoo/scratchsmith/pull/1421))
+
+If the issuer is that of GitHub Actions and cosign does not confirm the repository that the identity names, `verify` now prints a warning, and the exit code stays the same. 3.0 refuses the image. If another repository signs it, name that one with `--certificate-github-workflow-repository`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#verify-other-repository).
+
 ## 2.11.0 (2027-01-01)
 
 ### Features
