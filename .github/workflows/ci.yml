@@ -1231,6 +1231,7 @@ jobs:
           docker rm "$id"
           pack --sysroot-image "$ALPINE" ./busybox > alpine.json
           jq -e '.libc == "musl" and .warnings == []' alpine.json
+          jq -e '.apk_packages[] | select(.name == "musl")' alpine.json
           [ "$(docker run --rm scratchsmith/busybox:packed echo hello)" = "hello" ]
           [ -z "$(ls -A tmp)" ] || { echo "::error::a pack left files in TMPDIR"; ls -lA tmp; exit 1; }
       - name: Install Go

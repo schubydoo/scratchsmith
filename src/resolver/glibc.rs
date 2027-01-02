@@ -15,6 +15,7 @@
 
 #[cfg(test)]
 use super::tests;
+use super::{advice_on, held_image, the_root};
 use super::{
     arch_fits, at_origin, build_include_hint, canonical_in, cpu_copy_hints, cpu_copy_note,
     cut_for_display, dirs_for_display, exists_in, expand_tokens, expanded_names, find_fitting,
@@ -26,7 +27,7 @@ use super::{
     Origin, Resolution, ResolvedLib, RpathLink, RpathView, SearchDir, SearchPath, Sysroot,
     WalkItem, Way, Which, GLIBC_HWCAPS, PATH_MAX, REFUSED_LIBRARY,
 };
-use crate::display::{escape_for_display, printable};
+use crate::display::{escape_for_display, printable, printable_all};
 use crate::ldcache::cached_name;
 use anyhow::{bail, Result};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -57,8 +58,16 @@ struct Passed {
 }
 
 impl Passed {
-    fn warning(&self, program: &Path) -> String {
-        self.refused.hint(program, Some(&self.copy))
+    fn warning(&self, root: &Path, program: &Path) -> String {
+        self.refused.hint(root, program, Some(&self.copy))
+    }
+}
+
+// What a line about a refused file is about.
+fn outside_the_root(root: &Path) -> &'static str {
+    match held_image(root) {
+        Some(_) => "a file outside the --sysroot-image root",
+        None => "a file outside the --sysroot root",
     }
 }
 
@@ -77,26 +86,28 @@ struct Refused {
 
 impl Refused {
     // For a name that the walk did not find, or found only as `copy`.
-    fn hint(&self, program: &Path, copy: Option<&Path>) -> String {
-        let (name, from) = (escape_for_display(&self.soname), printable(&self.from));
-        let (taken, or) = match copy.map(printable) {
+    fn hint(&self, root: &Path, program: &Path, copy: Option<&Path>) -> String {
+        let name = escape_for_display(&self.soname);
+        let copied = copy.unwrap_or(&self.from);
+        let [from, at, copied, program] = printable_all([&self.from, &self.at, copied, program]);
+        let (taken, or) = match copy.map(|_| &copied) {
             Some(copy) => (
                 format!(" Scratchsmith takes {copy} instead."),
                 format!("put it in the place of {copy}"),
             ),
             None => (
                 String::new(),
-                format!("copy it into a directory in the root that {from} searches"),
+                format!("copy it into a directory in the root that {copied} searches"),
             ),
         };
-        format!(
-            "{from} needs `{name}`, and its own search path leads to {}, outside the --sysroot \
-             root.{taken} A library in the root can take a file outside it only from a directory that {} or \
+        let text = format!(
+            "{from} needs `{name}`, and its own search path leads to {at}, outside {}.{taken} A \
+             library in the root can take a file outside it only from a directory that {program} or \
              another file outside the root searches or names in a path. If you want that file, add \
-             its directory to the RUNPATH of {1} as a path from `$ORIGIN`, or {or}.",
-            printable(&self.at),
-            printable(program)
-        )
+             its directory to the RUNPATH of {program} as a path from `$ORIGIN`, or {or}.",
+            the_root(root)
+        );
+        advice_on(&self.from, text)
     }
 }
 
@@ -1107,7 +1118,8 @@ impl<'a> GlibcWalk<'a> {
                 self.log(|| {
                     let (from, at) = (new.from.display(), new.at.display());
                     format!(
-                        "{from} needs `{soname}`: not {at}, which is outside the --sysroot root"
+                        "{from} needs `{soname}`: not {at}, which is outside {}",
+                        the_root(self.root())
                     )
                 });
             }
@@ -1208,12 +1220,13 @@ impl<'a> GlibcWalk<'a> {
 
     fn passed_warnings(&self) -> impl Iterator<Item = String> + '_ {
         let shown = self.passed.iter().take(PASSED_SHOWN);
-        let shown = shown.map(|passed| passed.warning(self.root_path));
+        let shown = shown.map(|passed| passed.warning(self.root(), self.root_path));
         let more = (self.passed.len() > PASSED_SHOWN).then(|| {
             format!(
                 "{} needs more than {PASSED_SHOWN} libraries for which Scratchsmith takes another copy \
-                 than one outside the --sysroot root. It shows no warning for the others",
-                printable(self.root_path)
+                 than one outside {}. It shows no warning for the others",
+                printable(self.root_path),
+                the_root(self.root())
             )
         });
         shown.chain(more)
@@ -1228,7 +1241,7 @@ impl<'a> GlibcWalk<'a> {
         }
         if self.held.is_none() {
             let why = self.copy_above(file);
-            let why = why.map(|passed| passed.warning(self.root_path));
+            let why = why.map(|passed| passed.warning(self.root(), self.root_path));
             self.held = Some(match why {
                 Some(why) => error.context(why.trim_end_matches('.').to_owned()),
                 None => error,
@@ -1563,11 +1576,10 @@ impl<'a> GlibcWalk<'a> {
         };
         let copy = (soname.to_owned(), hit.found.clone());
         if self.kept_all.insert(copy) && self.kept.len() < PASSED_SHOWN {
+            let [found, fitting] = printable_all([&hit.found, fitting]);
             self.kept.push(format!(
-                "`{}` resolved to {} (the loader goes on to {})",
+                "`{}` resolved to {found} (the loader goes on to {fitting})",
                 escape_for_display(soname),
-                printable(&hit.found),
-                printable(fitting),
             ));
         }
     }
@@ -1624,7 +1636,7 @@ impl<'a> GlibcWalk<'a> {
                 printable(self.root_path),
                 other.ours,
             ),
-            advice: format!("Put a {} copy {place}.", other.fitting),
+            advice: advice_on(path, format!("Put a {} copy {place}.", other.fitting)),
         });
     }
 
@@ -1682,8 +1694,8 @@ impl<'a> GlibcWalk<'a> {
         hints.extend(
             refused
                 .next()
-                .map(|refused| refused.hint(self.root_path, None))
-                .map(|hint| Line::new("a file outside the --sysroot root", hint)),
+                .map(|refused| refused.hint(root, self.root_path, None))
+                .map(|hint| Line::new(outside_the_root(root), hint)),
         );
         hints.extend(cpu_copy_hints(
             soname,
@@ -1735,14 +1747,15 @@ impl<'a> GlibcWalk<'a> {
             });
             if let Some(hit) = probe {
                 let dir = hit.parent().unwrap_or(Path::new("/"));
+                let obj = &object.obj_path;
+                let [dir, obj, dir_again] = printable_all([dir, obj, dir]);
                 let hint = format!(
-                    "`{}` is in {}, an RPATH that {} inherits from a parent. {2} \
+                    "`{}` is in {dir}, an RPATH that {obj} inherits from a parent. {obj} \
                      has RUNPATH, so the loader does not search an inherited RPATH \
-                     for it. Give {2} a RUNPATH that lists {1}.",
+                     for it. Give {obj} a RUNPATH that lists {dir_again}.",
                     escape_for_display(soname),
-                    printable(dir),
-                    printable(&object.obj_path)
                 );
+                let hint = advice_on(&object.obj_path, hint);
                 hints.push(Line::new("an RPATH that a RUNPATH hides", hint));
             }
         }
@@ -1956,8 +1969,8 @@ impl<'a> GlibcWalk<'a> {
         let mut arch_warnings = self.arch_warnings();
         let deprecated = arch_warnings.clone();
         let passed = self.passed_warnings();
-        arch_warnings
-            .extend(passed.map(|text| Line::new("a file outside the --sysroot root", text)));
+        let about = outside_the_root(self.root());
+        arch_warnings.extend(passed.map(|text| Line::new(about, text)));
         let kept = self.kept_warning();
         arch_warnings.extend(kept.map(|text| Line::new("copies that the loader skips", text)));
         let mut resolution = self.resolution;
@@ -2038,7 +2051,10 @@ pub(super) fn find_cached(
             escape_for_display(soname),
             printable(candidate.parent().unwrap_or(Path::new("/")))
         );
-        let hint = Line::new("a directory whose name holds ':'", hint);
+        let hint = Line::new(
+            "a directory whose name holds ':'",
+            advice_on(&candidate, hint),
+        );
         not_taken.hints.push(hint);
     }
     None

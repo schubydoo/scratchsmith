@@ -1114,6 +1114,21 @@ pub(super) fn shown_temp_dir() -> String {
     printable(&temp_dir())
 }
 
+/// Refuse `$TMPDIR` as the output directory `dir`: the root of `image` in it would be in the way of
+/// the copy.
+pub(super) fn refuse_temp_dir(dir: &Path, image: &str) -> Result<()> {
+    let real = |dir: &Path| std::fs::canonicalize(dir).ok();
+    if real(dir).is_some_and(|dir| real(&temp_dir()) == Some(dir)) {
+        bail!(
+            "the output directory {} is also TMPDIR, where --sysroot-image {} is unpacked, so it \
+             would not be empty. Set TMPDIR to another directory",
+            printable(dir),
+            crate::display::escape_if_line_breaking(image)
+        );
+    }
+    Ok(())
+}
+
 fn temp_dir() -> PathBuf {
     let temp = std::env::temp_dir();
     // An empty `$TMPDIR` is the current directory.

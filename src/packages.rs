@@ -417,6 +417,13 @@ pub(crate) fn link_to_host(db: Option<&Database>, root: &Path) -> Option<(PathBu
     })
 }
 
+/// [`link_to_host`] for the apk database, which the lookup reads only if it can read no other.
+pub(crate) fn apk_link_to_host(root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let path = root.join(apk::INSTALLED);
+    let host = crate::resolver::only_on_host(root, &path)?;
+    Some((path, host))
+}
+
 /// Whether `root` holds a dpkg or rpm database, and not only the directory of one.
 pub(crate) fn holds_database(root: &Path) -> bool {
     let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
@@ -654,13 +661,13 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
             }
             // Only the database directory can be behind a link and not be one.
             let is = if at.is_symlink() { "is" } else { "is behind" };
-            bail!(
-                "refusing the package database under {}: {} {is} a link that leads to nothing in the \
-                 root, so {tool} does not read the database. Replace the link with the real file or \
-                 directory, or pack with --packages none",
-                crate::display::printable(root),
-                crate::display::printable(shown)
+            let [under, shown] = crate::display::printable_all([root, shown]);
+            let text = format!(
+                "refusing the package database under {under}: {shown} {is} a link that leads to nothing in \
+                 the root, so {tool} does not read the database. Replace the link with the real file or \
+                 directory, or pack with --packages none"
             );
+            bail!(crate::resolver::advice_on(root, text));
         };
         let strict = strict || host.as_ref() != Some(&real);
         Ok(real.is_dir().then_some((real, strict)))
@@ -669,13 +676,13 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
     // (TASK-428).
     let entries = |at: &Path, shown: &Path| {
         entries_in(root, at).map_err(|e| {
-            anyhow::anyhow!(
-                "refusing the package database under {}: cannot list {} ({e}), so the links in \
+            let [under, shown] = crate::display::printable_all([root, shown]);
+            let text = format!(
+                "refusing the package database under {under}: cannot list {shown} ({e}), so the links in \
                  it cannot be checked, and {tool} does not read the database. Make the \
-                 directory readable, or pack with --packages none",
-                crate::display::printable(root),
-                crate::display::printable(shown)
-            )
+                 directory readable, or pack with --packages none"
+            );
+            anyhow::anyhow!(crate::resolver::advice_on(root, text))
         })
     };
     // A database that is missing, or is no directory, holds no link to check.
