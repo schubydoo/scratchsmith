@@ -57,8 +57,10 @@ The subject of the SBOM is the file name of the program in the image, such as `a
 `pack github`, it is the module or repository with its version. To give your own program another
 name, set `SYFT_SOURCE_NAME`, or `source.name` in [a configuration file of syft](#the-configuration-of-syft-and-grype)
 that applies. Files normally have their path in the image, not the one where `pack` staged them. But
-with syft's `source.base-path` (`SYFT_SOURCE_BASE_PATH`), the SBOM can still name that directory. `--no-build`
-and `--push-docker-sbom` then exit `1`, so remove the setting for such a pack.
+with syft's `source.base-path` (`SYFT_SOURCE_BASE_PATH`), the SBOM can still name that directory. Then
+`--push-docker-sbom` exits `1`, and so does `--no-build`, unless it
+[stages in the output directory itself](usage.md#stage-a-rootfs-directory-and-build-no-image). So remove the
+setting for such a pack.
 
 To show the packages on Docker Hub, [push the SBOM for Docker](usage.md#push-the-sbom-for-docker) too.
 
