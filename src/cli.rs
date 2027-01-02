@@ -436,6 +436,12 @@ pub struct PackArgs {
     // The sink check after the config merge refuses a pack with no target.
     #[arg(long)]
     pub sign: bool,
+    /// Attach a signed SLSA provenance record of the module or release file to the pushed image. Needs
+    /// --push, --sign, and `pack go`, `pack github` or `[fetch]`. Whoever can read the image can read
+    /// the record, also the path of a private module or repository. By default, cosign also sends
+    /// it to a public log, which shows only the signer's identity and hashes.
+    #[arg(long)]
+    pub provenance: bool,
     /// Push the image by its digest only, creating or moving no image tag. The push
     /// reference then names just the repository, with no tag. Requires a push target,
     /// --push or `push` in the config. With --sign, cosign still stores its signature under
@@ -758,8 +764,9 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
-    /// Check the keyless cosign signature on a registry image, and with --sbom its SBOM
-    /// attestation, against the signer identity and issuer you expect (needs cosign).
+    /// Check the keyless cosign signature on a registry image, with --sbom its SBOM attestation and
+    /// with --provenance its provenance record, against the signer identity and issuer you expect
+    /// (needs cosign).
     #[command(group(
         clap::ArgGroup::new("identity")
             .required(true)
@@ -781,8 +788,8 @@ pub enum Command {
         #[arg(long = "certificate-oidc-issuer", value_name = "URL")]
         certificate_oidc_issuer: String,
         /// The GitHub repository whose workflow run must have made the signature, and with --sbom
-        /// the attestation, in the upper and lower case of GitHub. The identity of a reusable
-        /// workflow is the same for each repository that calls it. If the issuer is that of GitHub
+        /// and --provenance the attestations, in the upper and lower case of GitHub. The identity of a
+        /// reusable workflow is the same for each repository that calls it. If the issuer is that of GitHub
         /// Actions, 3.0 will check the repository that the identity names by default.
         #[arg(
             long = "certificate-github-workflow-repository",
@@ -795,6 +802,10 @@ pub enum Command {
         /// The SBOM attestation format to check (with --sbom; defaults to cyclonedx-json).
         #[arg(long = "sbom-format", value_enum, requires = "sbom")]
         sbom_format: Option<crate::supplychain::SbomFormat>,
+        /// Also check the record that `pack --provenance` attaches, and report which module or release
+        /// file it names. The record is a claim of the signer.
+        #[arg(long)]
+        provenance: bool,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -882,6 +893,7 @@ fn dispatch(cli: Cli) -> Result<()> {
 }
 
 // Run one subcommand.
+#[allow(clippy::too_many_lines)] // one arm for each command
 fn run_command(command: Command) -> Result<()> {
     match command {
         Command::Pack(args) => run_pack(*args),
@@ -920,6 +932,7 @@ fn run_command(command: Command) -> Result<()> {
             certificate_github_workflow_repository,
             sbom,
             sbom_format,
+            provenance,
             format,
         } => {
             use crate::supplychain::{CertificateIdentity, SbomFormat};
@@ -934,6 +947,7 @@ fn run_command(command: Command) -> Result<()> {
                 issuer: certificate_oidc_issuer,
                 repository: certificate_github_workflow_repository,
                 sbom: sbom.then(|| sbom_format.unwrap_or(SbomFormat::CyclonedxJson)),
+                provenance,
             };
             let report = crate::verify::run(&request)?;
             emit(&report, format)?;
@@ -1300,6 +1314,7 @@ fn sink_flags(args: &mut PackArgs, file: &mut crate::config::Config) -> SinkFlag
 
 // Each CLI flag over the config's value. Every key by name and no `..`, so a key added to
 // `Config` fails to compile here until this pack reads it, rather than parse and do nothing.
+#[allow(clippy::too_many_lines)] // one line for each key
 fn merge_pack_options(
     args: PackArgs,
     file: crate::config::Config,
@@ -1344,6 +1359,7 @@ fn merge_pack_options(
         deny: file_deny,
         require: file_require,
         sign: file_sign,
+        provenance: file_provenance,
         push_untagged: file_push_untagged,
         max_size: file_max_size,
         runtime: file_runtime,
@@ -1393,6 +1409,7 @@ fn merge_pack_options(
             healthcheck: args.healthcheck.or_base(file_healthcheck),
         },
         sign: args.sign || file_sign,
+        provenance: args.provenance || file_provenance,
         push_untagged: args.push_untagged || file_push_untagged,
         max_size: max_size(args.max_size.or(file_max_size))?,
         runtime: args.runtime.or(file_runtime).unwrap_or_default(),
@@ -1487,6 +1504,9 @@ fn validate_pack_request(request: &PackRequest) -> Result<()> {
         && matches!(request.target, Target::Fetch(..))
     {
         bail!(UsageError(crate::pack::GO_UPX_SCAN_GATE.into()));
+    }
+    if opts.provenance && matches!(request.target, Target::Path(..)) {
+        bail!(UsageError(crate::pack::NO_PROVENANCE_SOURCE.into()));
     }
     // `off` asks for nothing, and it is how a command line turns the config's value off.
     if opts.packages_confine != PackagesConfine::Off && !opts.names_root() {

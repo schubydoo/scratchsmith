@@ -12,14 +12,19 @@
 //! The input is also the output of `cosign verify`, which lists attestations from the registry
 //! (`supplychain::require_signature`). Only an image signature may pass.
 //!
+//! It is also the output of `cosign verify-attestation`, and the statement, the predicate and the source
+//! in one line of it (`provenance::read`). A record of another kind may give no claim.
+//!
 //! It is also the source of `index` (`registry::one_image_index`). What goes into the new index must be
 //! well-formed, and must be all that the source lists.
 //!
 //! It is also the image index and the manifest that `--sysroot-image` pulls (`registry::image_for`,
 //! `registry::image_blobs`). The digest of a blob goes into a URL and into the path of a file.
 
+use base64::Engine as _;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
+use scratchsmith::provenance::{read, MAX_CLAIMS};
 use scratchsmith::registry::{
     image_blobs, image_for, one_image_index, parse_child_manifest, select_token,
 };
@@ -107,6 +112,50 @@ fn check_pull(data: &[u8]) {
     }
 }
 
+// A record of `pack go`, in which the input takes the place of the source. The seed in
+// `.clusterfuzzlite/build.sh` is one of `pack github`.
+fn record(source: &str) -> String {
+    let page = "https://schubydoo.github.io/scratchsmith/latest/provenance/";
+    format!(
+        r#"{{"buildDefinition":{{"buildType":"{page}#go-v1","externalParameters":{{"source":{source}}},"resolvedDependencies":[{{"name":"source","digest":{{"dirHash1":"{}"}}}}]}},"runDetails":{{"builder":{{"id":"{page}#local-v1"}}}}}}"#,
+        "0".repeat(64)
+    )
+}
+
+fn attested(predicate: &str) -> Vec<u8> {
+    let kind = "https://slsa.dev/provenance/v1";
+    envelope(format!(r#"{{"predicateType":"{kind}","predicate":{predicate}}}"#).as_bytes())
+}
+
+fn envelope(statement: &[u8]) -> Vec<u8> {
+    let payload = base64::engine::general_purpose::STANDARD.encode(statement);
+    format!(r#"{{"payload":"{payload}"}}"#).into_bytes()
+}
+
+// The number of claims in the output.
+fn check_records(output: &[u8]) -> usize {
+    let records = match read(output) {
+        Ok(records) => records,
+        Err(e) => {
+            assert!(!format!("{e:#}").contains(breaks_a_line), "{e:?}");
+            return 0;
+        }
+    };
+    assert!(records.claims.len() <= MAX_CLAIMS);
+    for claim in &records.claims {
+        let digest = claim.digest.as_deref();
+        match claim.build_type.rsplit_once('#') {
+            Some((_, "go-v1")) => {
+                let hash = |d: &str| d.len() == 47 && d.starts_with("h1:") && d.ends_with('=');
+                assert!(digest.is_none_or(hash), "{digest:?}");
+            }
+            Some((_, "github-v1")) => well_formed(digest.expect("a digest")),
+            _ => panic!("a record of another kind: {claim:?}"),
+        }
+    }
+    records.claims.len()
+}
+
 // Without this, a `checked_json` that refuses each text, and an oracle that does too, would pass.
 fn before_the_first_run() {
     let (image, attestation) = ("0".repeat(64), "1".repeat(64));
@@ -115,6 +164,7 @@ fn before_the_first_run() {
         r#"{{{media_type}.index.v1+json","manifests":[{{{media_type}.manifest.v1+json","digest":"sha256:{image}","size":1,"platform":{{"architecture":"amd64","os":"linux"}}}},{{{media_type}.manifest.v1+json","digest":"sha256:{attestation}","size":1,"annotations":{{"vnd.docker.reference.digest":"sha256:{image}","vnd.docker.reference.type":"attestation-manifest"}},"platform":{{"architecture":"unknown","os":"unknown"}}}}]}}"#
     );
     assert!(check_one_image(index.as_bytes()), "{index}");
+    assert_eq!(check_records(&attested(&record("\"a@v1\""))), 1);
     let descriptor = r#"{"digest":"a","size":7,"platform":{"os":"b"},"annotations":{"io.containerd.image.name":1,"io.containerd.image.name":2}}"#;
     for (json, taken) in [
         (
@@ -156,6 +206,10 @@ fuzz_target!(init: before_the_first_run(), |data: &[u8]| {
     check_pull(data);
 
     let text = String::from_utf8_lossy(data);
+    check_records(data);
+    check_records(&envelope(data));
+    check_records(&attested(&text));
+    check_records(&attested(&record(&text)));
     for body in [
         data.to_vec(),
         text.to_string().into_bytes(),

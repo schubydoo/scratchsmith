@@ -11,52 +11,9 @@ use std::process::Command;
 
 mod common;
 use common::{
-    fake_tools, refusing_address, skip_required, small_fixture, without_settings, FAKE_SYFT,
-    LOG_SETTINGS,
+    fake_tools, mock_registry, mock_registry_with, refusing_address, skip_required, small_fixture,
+    without_settings, FAKE_SYFT, LOG_SETTINGS,
 };
-
-// A mock registry for repository `app` that accepts any blob and manifest, so a push
-// succeeds with no Docker daemon. A manifest PUT answers with its own digest.
-fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
-    mock_registry_with(true)
-}
-
-// As `mock_registry`, but with `location: false` a manifest PUT answers 201 with no
-// `Location`, as AWS ECR does.
-fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock::MockServer) {
-    use wiremock::matchers::{method, path, path_regex};
-    use wiremock::{Mock, ResponseTemplate};
-    let (rt, server) = common::mock_server();
-    rt.block_on(async {
-        let upload = |status| ResponseTemplate::new(status).insert_header("Location", "/upload");
-        for (verb, at, status) in [
-            ("POST", "/v2/app/blobs/uploads/", 202),
-            ("PATCH", "/upload", 202),
-            ("PUT", "/upload", 201),
-        ] {
-            Mock::given(method(verb))
-                .and(path(at))
-                .respond_with(upload(status))
-                .mount(&server)
-                .await;
-        }
-        Mock::given(method("PUT"))
-            .and(path_regex("^/v2/app/manifests/"))
-            .respond_with(move |req: &wiremock::Request| {
-                let digest = format!("sha256:{}", common::sha256_hex(&req.body));
-                let created = ResponseTemplate::new(201);
-                if location {
-                    created
-                        .insert_header("Location", format!("/v2/app/manifests/{digest}").as_str())
-                } else {
-                    created
-                }
-            })
-            .mount(&server)
-            .await;
-    });
-    (rt, server)
-}
 
 fn received(rt: &tokio::runtime::Runtime, server: &wiremock::MockServer) -> usize {
     rt.block_on(server.received_requests()).unwrap().len()

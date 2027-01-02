@@ -125,8 +125,8 @@ rm -f "$layer_tar"
 
 # JSON seeds for registry_parse: a valid child manifest, config blob, token response, an
 # index with no mediaType (the manifest-kind reader's other branch), an index of one image and its
-# attestation manifest, an index and a manifest that `--sysroot-image` can pull, and cosign's list with an
-# attestation and a signature, so mutation reaches each field (mediaType/config.digest,
+# attestation manifest, an index and a manifest that `--sysroot-image` can pull, cosign's list with an
+# attestation and a signature, and a provenance statement, so mutation reaches each field (mediaType/config.digest,
 # architecture/os/variant, token/access_token, manifests, critical.type) from valid JSON
 # instead of bouncing off the outer serde parse.
 json_seed="$(mktemp -d)"
@@ -142,6 +142,9 @@ printf '{%s.index.v1+json","manifests":[{%s.manifest.v1+json","digest":"sha256:%
 printf '{"manifests":[{"digest":"sha256:%s","size":9,"platform":{"os":"linux","architecture":"amd64"}}]}' "$zero" > "$json_seed/pull-index.json"
 printf '{"config":{"digest":"sha256:%s","size":9},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"sha256:%s","size":9}]}' "$zero" "$zero" > "$json_seed/pull-manifest.json"
 printf '[{"critical":{"type":"https://slsa.dev/provenance/v1"}},{"critical":{"type":"cosign container image signature"}}]' > "$json_seed/cosign.json"
+page="https://schubydoo.github.io/scratchsmith/latest/provenance/"
+printf '{"predicateType":"https://slsa.dev/provenance/v1","predicate":{"buildDefinition":{"buildType":"%s#github-v1","externalParameters":{"source":"o/r@v1"},"resolvedDependencies":[{"name":"source","digest":{"sha256":"%s"}}]},"runDetails":{"builder":{"id":"%s#local-v1"}}}}' \
+  "$page" "$zero" "$page" > "$json_seed/provenance.json"
 
 # An rpm header seed for rpm_headers: the 8-byte magic, an entry count of 4, a data length of
 # 8, four STRING index entries (NAME 1000, VERSION 1001, RELEASE 1002, ARCH 1022, each

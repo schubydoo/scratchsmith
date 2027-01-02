@@ -62,6 +62,7 @@ Look up:
 - [Reference](reference.md): the JSON report, the exit codes, the messages, the time limits and the
   registry rules.
 - [Verifying releases](verifying.md): cosign signatures, SLSA provenance, and the SBOM.
+- [Provenance](provenance.md): what the record of `pack --provenance` says, field by field.
 - [Architecture](architecture.md): how scratchsmith resolves, stages and assembles an image.
 - [Compatibility](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md): what stays
   stable across releases.

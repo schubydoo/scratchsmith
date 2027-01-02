@@ -1,9 +1,9 @@
-//! `verify`: check the keyless cosign signature on a registry image, and with `--sbom` its
-//! SBOM attestation, against the identity, issuer and GitHub repository the user names.
+//! `verify`: check the keyless cosign signature on a registry image, with `--sbom` its SBOM
+//! attestation, and with `--provenance` the record of its source, against the identity, issuer and GitHub repository the user names.
 
 use crate::error::UsageError;
 use crate::registry::ManifestKind;
-use crate::report::VerifyReport;
+use crate::report::{ProvenanceClaim, VerifyReport};
 use crate::supplychain::{CertificateIdentity, SbomFormat, GITHUB_ISSUER, WORKFLOW_REPOSITORY};
 use anyhow::{bail, Context, Result};
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
@@ -19,17 +19,20 @@ pub struct Request {
     pub repository: Option<String>,
     /// With `--sbom`: the attestation format to check.
     pub sbom: Option<SbomFormat>,
+    /// Also check and read the records of `pack --provenance`.
+    pub provenance: bool,
 }
 
 /// Run the checks in order and stop at the first that fails. Usage refusals come before
-/// cosign or the registry is touched, except `--sbom` on an index, which needs the read. Without
+/// cosign or the registry is touched, except `--sbom` or `--provenance` on an index, which needs the read. Without
 /// `--sbom`, so does the refusal of an empty identity or issuer, and of a pattern with an unmatched
 /// `)`. With it, that waits for the read. cosign refuses any other invalid pattern.
 ///
 /// # Errors
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
-/// with no leading `^`, a repository that is not `OWNER/REPO`, or an SBOM check of an image index.
+/// with no leading `^`, a repository that is not `OWNER/REPO`, or an SBOM or provenance check of an
+/// image index.
 /// Any other error means that a check failed or could not run, that the identity or the issuer is
 /// empty, or that the pattern is not a valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
@@ -48,13 +51,7 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
     }
     crate::supplychain::check_cosign_to_verify()?;
     let resolved = crate::registry::resolve(&reference)?;
-    if req.sbom.is_some() && resolved.kind == ManifestKind::Index {
-        bail!(UsageError(format!(
-            "{} is an image index. index --sign attaches no SBOM attestation, so --sbom does \
-             not apply. Drop --sbom.",
-            req.image
-        )));
-    }
+    check_kind(req, resolved.kind)?;
     // cosign gets the digest read above, never the tag, so a tag that moves mid-run cannot
     // make the checked digest differ from the reported one.
     let image = &resolved.digest_ref;
@@ -94,7 +91,7 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
                  will refuse the image. If another repository signs it, name that one with \
                  {WORKFLOW_REPOSITORY}"
             ));
-            // One warning is enough, so the attestation needs no run for it.
+            // One warning is enough, so the attestations need no run for it.
             expected = None;
         }
         Ok(())
@@ -116,6 +113,21 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
         }
         None => None,
     };
+    let provenance = if req.provenance {
+        let printed = std::cell::RefCell::default();
+        let claims = check("provenance record", &|repository| {
+            let kind = crate::provenance::COSIGN_TYPE;
+            *printed.borrow_mut() = crate::supplychain::cosign_attestations(
+                image, kind, &identity, issuer, repository,
+            )?;
+            Ok(())
+        })
+        .and_then(|()| claims(&printed.take()))
+        .with_context(|| format!("provenance check failed for {image}{given}"))?;
+        Some(claims)
+    } else {
+        None
+    };
     if let Some(warning) = warning {
         crate::stderr::line(format_args!("warning: {warning}"));
     }
@@ -129,8 +141,47 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
         github_workflow_repository: req.repository.clone().or(expected),
         signature: true,
         attestation,
+        provenance,
         tag_digest: resolved.by_tag.then(|| resolved.digest.clone()),
     })
+}
+
+// Refuse what only an image has if the reference names an index. The one place that decides it.
+fn check_kind(req: &Request, kind: ManifestKind) -> Result<()> {
+    let needs_image = [
+        (req.sbom.is_some(), "SBOM attestation", "--sbom"),
+        (req.provenance, "provenance record", "--provenance"),
+    ];
+    if let Some((_, what, flag)) = needs_image
+        .into_iter()
+        .find(|(asked, ..)| *asked && kind == ManifestKind::Index)
+    {
+        bail!(UsageError(format!(
+            "{} is an image index. index --sign attaches no {what}, so {flag} does not apply. \
+             Drop {flag}.",
+            req.image
+        )));
+    }
+    Ok(())
+}
+
+// What the records in cosign's output say. At least one must be of `pack --provenance`.
+fn claims(printed: &[u8]) -> Result<Vec<ProvenanceClaim>> {
+    let records = crate::provenance::read(printed)?;
+    let (foreign, unreadable) = (records.foreign, records.unreadable);
+    if records.claims.is_empty() {
+        bail!(
+            "cosign confirmed no record of pack --provenance that scratchsmith can read, only \
+             {foreign} of another kind and {unreadable} that cannot be read"
+        );
+    }
+    if unreadable > 0 {
+        crate::stderr::line(format_args!(
+            "warning: {unreadable} of the provenance records cannot be read, so the report leaves \
+             them out"
+        ));
+    }
+    Ok(records.claims.into_iter().collect())
 }
 
 // The repository in `https://github.com/OWNER/REPO/...`, the identity of a GitHub workflow. For a

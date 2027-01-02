@@ -1078,6 +1078,8 @@ pub struct PackOptions {
     pub image: ImageConfig,
     /// Sign the pushed image with cosign (and attest the SBOM, if any). `--push` only.
     pub sign: bool,
+    /// Attach a signed record of `source` to the pushed image (`--provenance`). Needs `sign`.
+    pub provenance: bool,
     /// Push the manifest by its digest only, creating or moving no tag. `--push` only.
     pub push_untagged: bool,
     /// Fail the pack if the fully-staged rootfs exceeds this many bytes (`--max-size`).
@@ -1134,6 +1136,11 @@ impl PackOptions {
     }
 }
 
+/// The refusal of `provenance` for a pack of a file.
+pub(crate) const NO_PROVENANCE_SOURCE: &str =
+    "--provenance (or `provenance = true` in the config) records where a program from a source \
+     came from, and this pack takes a file. Use it with pack go or pack github, or drop it";
+
 /// Where a pack delivers its result. Every sink shares the resolve → stage pipeline and
 /// differs only in delivery, so adding one is a new variant + a `pack` arm, not a new
 /// top-level entry point.
@@ -1166,6 +1173,8 @@ pub enum Conflict {
     SignWithoutPush,
     /// `push_untagged` without [`Sink::Push`]: only a push has a tag to leave alone.
     UntaggedWithoutPush,
+    /// `provenance` without `sign`, which needs [`Sink::Push`] itself.
+    ProvenanceWithoutSign,
     /// `--watch` with [`Sink::Push`]: a registry is not the place for a pack on every save.
     WatchPush,
     /// `--watch` with `--format json`: one JSON document per pack is a stream shape nobody
@@ -1181,6 +1190,7 @@ impl std::fmt::Display for Conflict {
             Self::SmokePush => "--smoke needs a running image, so it isn't supported with --push; pull the pushed image and run it separately, or drop --smoke",
             Self::SignWithoutPush => "--sign needs a push target. Pass --push or set `push` in the config, or turn signing off",
             Self::UntaggedWithoutPush => "--push-untagged needs a push target. Pass --push or set `push` in the config, or remove `push-untagged = true`",
+            Self::ProvenanceWithoutSign => "--provenance (or `provenance = true` in the config) is a signed record of the pushed image, so it needs --push and --sign. Pass both, or turn provenance off",
             Self::WatchPush => "--watch cannot push: it packs again on every change. Pass --oci-archive, remove `push` from the config/profile, or drop --watch",
             Self::WatchJson => "--watch prints a text report for each pack; it cannot be used with --format json",
         })
@@ -1200,6 +1210,8 @@ impl Sink {
             Some(Conflict::SignWithoutPush)
         } else if opts.push_untagged && !push {
             Some(Conflict::UntaggedWithoutPush)
+        } else if opts.provenance && !opts.sign {
+            Some(Conflict::ProvenanceWithoutSign)
         } else if watch && push {
             Some(Conflict::WatchPush)
         } else if watch && json {
@@ -1229,6 +1241,9 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     // check for any other caller, and it runs before any staging.
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::error::UsageError(conflict.to_string()));
+    }
+    if opts.provenance && opts.source.is_none() {
+        bail!(crate::error::UsageError(NO_PROVENANCE_SOURCE.into()));
     }
     crate::stderr::new_run();
     // Here and not at the stage, which can run twice.
@@ -2390,9 +2405,21 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
     let mut s = stage_for_image(binary, opts)?;
     // After staging, so a bad binary or option is reported first; before the push, which
     // would make the image public.
-    if opts.sign {
+    if opts.provenance {
+        supplychain::check_cosign_for_provenance()?;
+    } else if opts.sign {
         supplychain::check_cosign()?;
     }
+    // Before the push too: what the record cannot say must not leave a public image without one.
+    let provenance = match &opts.source {
+        Some(source) if opts.provenance => {
+            let (root, to) = (&s.tree.root, s.tree.root.with_file_name("provenance.json"));
+            crate::provenance::write(source, root, opts.sysroot_image.as_deref(), &to)
+                .context("writing the provenance record, so nothing was pushed")?;
+            Some(to)
+        }
+        _ => None,
+    };
     // The push returns the pushed image's digest when the registry reports one; a plain push
     // never fails on a missing or mismatched digest — only signing does, on a mismatched one.
     let (outcome, ms) = timed(|| {
@@ -2414,7 +2441,15 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
     // With --sign, it fails the pack.
     s.warnings.extend(digest_ref.warning());
     let signed = if opts.sign {
-        let (signed, ms) = timed(|| sign_pushed(&pushed, digest_ref, &s.tree.root, opts))?;
+        let (signed, ms) = timed(|| {
+            sign_pushed(
+                &pushed,
+                digest_ref,
+                &s.tree.root,
+                provenance.as_deref(),
+                opts,
+            )
+        })?;
         s.clock.timings.sign_ms = Some(ms);
         Some(signed)
     } else {
@@ -2424,14 +2459,15 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
 }
 
 // cosign-sign the pushed image by digest, and — if an SBOM was generated — attach it as a
-// signed attestation. Signing by digest (not tag) pins the exact image just pushed. Returns
-// the signed digest reference for the report. The image is public by now, so each failure says
-// how far signing got. The attested SBOM is the private one of the stage at `rootfs`: the file at the
+// signed attestation, and the record at `provenance` too. Signing by digest (not tag) pins the exact
+// image just pushed. Returns the signed digest reference for the report. The image is public by now, so
+// each failure says how far signing got. The attested SBOM is the private one of the stage at `rootfs`: the file at the
 // user's path can have changed since.
 fn sign_pushed(
     reference: &str,
     digest: crate::registry::PushedDigest,
     rootfs: &Path,
+    provenance: Option<&Path>,
     opts: &PackOptions,
 ) -> Result<String> {
     let not_signed = || format!("{reference} was pushed, but it is not signed");
@@ -2442,10 +2478,26 @@ fn sign_pushed(
         supplychain::cosign_attest(&digest_ref, &sbom, req.format.cosign_predicate_type())
             .with_context(|| {
                 let temp = output::shown_temp_dir();
+                let also = if provenance.is_some() {
+                    ", so no provenance record was attached either"
+                } else {
+                    ""
+                };
                 format!(
-                    "{reference} was pushed and signed, but its SBOM attestation failed. cosign \
+                    "{reference} was pushed and signed, but its SBOM attestation failed{also}. cosign \
                      reads the SBOM from a private folder in $TMPDIR ({temp}), so a cosign in a \
                      container must see that folder"
+                )
+            })?;
+    }
+    if let Some(record) = provenance {
+        supplychain::cosign_attest(&digest_ref, record, crate::provenance::COSIGN_TYPE)
+            .with_context(|| {
+                let temp = output::shown_temp_dir();
+                format!(
+                    "{reference} was pushed and signed, but its provenance attestation failed. \
+                     cosign reads the record from a private folder in $TMPDIR ({temp}), so a cosign \
+                     in a container must see that folder"
                 )
             })?;
     }
@@ -2710,10 +2762,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_of_a_file_makes_no_provenance_record() {
+        let opts = PackOptions {
+            sign: true,
+            provenance: true,
+            ..Default::default()
+        };
+        let push = Sink::Push("localhost:5000/x:1".into());
+        let err = pack(Path::new("/nonexistent"), &opts, push).unwrap_err();
+        assert!(crate::error::is_usage(&err), "{err:#}");
+        assert_eq!(err.to_string(), NO_PROVENANCE_SOURCE);
+    }
+
+    #[test]
     fn apply_fetched_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
         let source = crate::fetch::PackedSource {
             image_path: "/usr/local/bin/hello".into(),
             size: 0,
+            platform: Some("linux/amd64".into()),
             report: crate::fetch::SourceReport {
                 ecosystem: crate::fetch::Ecosystem::Go,
                 spec: "example.com/hello@v1.0.0".into(),
@@ -3302,6 +3368,10 @@ mod tests {
             push_untagged: true,
             ..Default::default()
         };
+        let recorded = PackOptions {
+            provenance: true,
+            ..Default::default()
+        };
         let none = PackOptions::default();
         let cases = [
             (&push, &untagged, false, false, None),
@@ -3330,6 +3400,20 @@ mod tests {
                 Some(Conflict::SignWithoutPush),
             ),
             (&push, &sign, false, false, None),
+            (
+                &push,
+                &recorded,
+                false,
+                false,
+                Some(Conflict::ProvenanceWithoutSign),
+            ),
+            (
+                &Sink::EngineLoad,
+                &recorded,
+                true,
+                true,
+                Some(Conflict::ProvenanceWithoutSign),
+            ),
             (&push, &none, true, false, Some(Conflict::WatchPush)),
             (&archive, &none, true, true, Some(Conflict::WatchJson)),
             (&archive, &none, false, true, None),
@@ -4362,6 +4446,7 @@ mod tests {
         crate::fetch::PackedSource {
             image_path: "/usr/local/bin/tool".into(),
             size: 2_200_001,
+            platform: None,
             report: crate::fetch::SourceReport {
                 ecosystem,
                 spec: String::new(),

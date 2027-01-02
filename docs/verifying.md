@@ -205,8 +205,10 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   report prints it and notes that a tag can move.
 - **An attestation alone** [does not pass](security-changes.md#an-image-with-an-attestation-and-no-signature),
   whatever version of cosign you have.
+- **The source of the program:** from 2.12, `--provenance` also checks
+  [the record of `pack --provenance`](provenance.md#check-a-record) and reports what it says.
 - **An index** that `index --sign` signed: verify checks the signature on the index. It does not
-  check the images that the index lists, and `--sbom` is refused. The signature covers the child
+  check the images that the index lists, and `--sbom` and `--provenance` are refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
   [Multi-arch images](platforms.md#multi-arch-images) explains. To check the images before you sign, see
   [Check the child images](platforms.md#check-the-child-images-before-you-sign-the-index).
@@ -222,8 +224,8 @@ the image is not found), when the identity or issuer is empty, or when the patte
 regular expression. It exits `2` when the command line is refused for another reason. In 3.0, an empty
 value and a pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
-A pass proves who signed that image digest. It does not prove that the image is safe, or that
-the SBOM is complete.
+A pass proves who signed that image digest. It does not prove that the image is safe, that
+the SBOM is complete or that the provenance record is true.
 
 <details markdown="1">
 <summary markdown="block">
@@ -248,7 +250,7 @@ If repositories share a reusable workflow, the identity
 [does not say which one](pack-go.md#the-repository-of-a-signature) the signature comes from.
 
 From 2.12, `--certificate-github-workflow-repository you/app` has cosign check that a workflow run of `you/app`
-signed the image and, with `--sbom`, the attestation. Another repository, or none, exits `1`. A value that is not
+signed the image and, with `--sbom` or `--provenance`, the attestation. Another repository, or none, exits `1`. A value that is not
 `OWNER/REPO` exits `2`. Use GitHub's upper and lower case, and the name that the repository had when it signed.
 Before 2.12, set `COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY`, which 2.12 reads too if you do not pass the option.
 
@@ -275,6 +277,7 @@ gets no such check and no warning, so add the option.
 | `github_workflow_repository` (from 2.12) | [the GitHub repository](#the-repository-of-the-signer) that scratchsmith had cosign check and that cosign confirmed, else null, also if only the `COSIGN_*` variable named one |
 | `signature` | `true`: the signature check passed |
 | `attestation` | the type of the attestation that `--sbom` checked, `"cyclonedx"` or `"spdxjson"`, or null without `--sbom` |
+| `provenance` (from 2.12) | null without `--provenance`, else a list of what [the records of the signer](provenance.md#check-a-record) say, each claim once: `build_type` and `builder` (URIs, **[open to new values](reference.md#for-scripts)**), `source` as the packer gave it, and `digest`, in the form of `source.digest` in [the `pack` report](reference.md#the-pack-json-report), or null if Go's checksum database did not check the module |
 
 ### With cosign directly
 
@@ -314,3 +317,6 @@ the packer gave to `pack github` proves which file was packed. Neither proves th
 off on the build. The packer can also have cosign
 [check who signed the release file](pack-go.md#check-who-signed-the-file), or
 [which workflow attested it](pack-go.md#check-githubs-attestation-of-the-file).
+
+With `--provenance`, the packer attaches [a signed record of the source](provenance.md) to the image, and
+`verify --provenance` checks it.
