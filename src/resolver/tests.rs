@@ -2800,6 +2800,8 @@ thread_local! {
     // How many parts of a path `walk_links` asked for.
     pub(super) static PARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // How many texts were built from the levels of a folder of `ld.so.conf`.
+    pub(super) static LEVEL_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 // So a walk that never ends fails its test.
@@ -6883,7 +6885,7 @@ fn the_glibc_hwcaps_note_keeps_the_read_of_the_file_the_walk_picked() {
         found: dir.join("libfoo.so.1"),
     };
     let searched = std::iter::once(dir.clone());
-    assert_eq!(hwcaps_note("libfoo.so.1", &hit, searched, &at), None);
+    assert!(hwcaps_loads("libfoo.so.1", &hit, searched, &at).is_none());
     assert_eq!(pinning.open(), [picked]);
 }
 
@@ -9821,6 +9823,105 @@ fn a_pick_of_the_old_order_comes_before_ld_so_conf() {
     let walk = ConfRoot::new(needs(&[]), &libs).walk(false, &includes);
     assert_eq!(walk.missing, [""; 0]);
     assert!(walk.libs.iter().any(|lib| lib.path.ends_with(conf)));
+}
+
+// What a walk keeps of text from a root.
+fn text_of(lines: &[Line]) -> usize {
+    lines.iter().map(|line| line.len()).sum()
+}
+
+// TASK-1111. Each object can need a name with any number of levels. The text about them is built once.
+#[test]
+fn the_note_about_many_levels_is_built_once() {
+    const OBJECTS: usize = 40;
+    const LEVELS: usize = 100;
+    let objects: Vec<String> = (0..OBJECTS)
+        .map(|i| format!("/usr/lib/liby{i}.so"))
+        .collect();
+    for (image, is_there) in [(false, true), (true, true), (false, false), (true, false)] {
+        let object = |name: &String| (name[1..].to_owned(), needs(&["libx.so"]));
+        let mut libs: Vec<_> = objects.iter().map(object).collect();
+        if is_there {
+            libs.push(("usr/lib/libx.so".into(), needs(&[])));
+        }
+        let level = |i| format!("opt/glibc-hwcaps/v{i:03}/libx.so");
+        libs.extend((0..LEVELS).map(|i| (level(i), needs(&[]))));
+        let libs: Vec<_> = libs
+            .iter()
+            .map(|(at, info)| (&**at, info.clone()))
+            .collect();
+        // So that the search of `--sysroot` goes on to the folders of `ld.so.conf`.
+        let tree = ConfRoot::new(needs(&["libnone.so"]), &libs);
+        fs::write(tree.root.join("etc/ld.so.conf"), "/opt\n").unwrap();
+        LEVEL_TEXTS.set(0);
+        // What an --include needs is not loaded at the start, so each of them searches for the name.
+        let walk = tree.walk(image, &objects);
+        let lines = if is_there { &walk.notes } else { &walk.hints };
+        let about = lines
+            .iter()
+            .filter(|line| line.contains("`v007` and 92 more"));
+        // The loader of a `--sysroot` root looks there too, but the walk only after the default dirs.
+        let want = usize::from(image || !is_there);
+        assert_eq!(about.count(), want, "{lines:?}");
+        // A walk can have a second round.
+        assert!(LEVEL_TEXTS.get() <= 2 * want, "{}", LEVEL_TEXTS.get());
+        assert!(text_of(lines) < 2000, "{lines:?}");
+    }
+}
+
+// TASK-1111. The folder that the loader takes a library from can have a long name, and a root many libraries.
+#[test]
+fn the_lines_about_a_folder_of_ld_so_conf_have_one_limit() {
+    const NAMES: usize = 300;
+    let long = "./".repeat(1900);
+    let names: Vec<String> = (0..NAMES).map(|i| format!("libx{i}.so")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut all = names.clone();
+    all.push("libnone.so");
+    for has_pick in [true, false] {
+        let mut info = needs(&[]);
+        if !has_pick {
+            info.soname = Some("x".repeat(20_000));
+        }
+        let mut libs = Vec::new();
+        for name in &names {
+            if has_pick {
+                libs.push((format!("usr/lib/{name}"), needs(&[])));
+            }
+            libs.push((format!("opt/lib/{name}"), info.clone()));
+        }
+        let libs: Vec<_> = libs
+            .iter()
+            .map(|(at, info)| (&**at, info.clone()))
+            .collect();
+        let tree = ConfRoot::new(needs(&all), &libs);
+        fs::write(
+            tree.root.join("etc/ld.so.conf"),
+            format!("/opt/{long}lib\n"),
+        )
+        .unwrap();
+        let walk = tree.walk(false, &[]);
+        let (lines, what) = if has_pick {
+            assert_eq!(walk.arch_warnings, walk.deprecated);
+            (&walk.deprecated, "warnings about")
+        } else {
+            (&walk.hints, "notes about")
+        };
+        assert!(
+            text_of(lines) < PRINTED_MAX + 2 * PATH_MAX,
+            "{}",
+            text_of(lines)
+        );
+        // None is lost from the count, also if the lines of two walks are shown together.
+        let left = NAMES - (lines.len() - 1);
+        let count = |left: usize| format!("{left} more {what} {} are left out", lines[0].about);
+        assert!(lines.last().unwrap().starts_with(&count(left)), "{left}");
+        let two = [&lines[..], &lines[..]].concat();
+        let shown = capped(&two, what);
+        assert_eq!(shown.len(), lines.len());
+        let left = 2 * NAMES - (lines.len() - 1);
+        assert!(shown.last().unwrap().starts_with(&count(left)), "{left}");
+    }
 }
 
 // TASK-1111. Each file in those folders is looked at once, however many objects need its name, and a name

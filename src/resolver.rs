@@ -50,7 +50,7 @@ use self::elf_info::{Copied, COPIED_NAMES_MAX, NAME_MAX};
 use self::glibc::{cache_miss, walk_glibc, GlibcObject, LoadedAtStart, Outside, OwnName};
 #[cfg(test)]
 use self::glibc::{find_cached, NotTaken, PASSED_SHOWN};
-use self::ld_conf::{Copies, LdConf};
+use self::ld_conf::{join_levels, level_for_display, Copies, LdConf, Levels};
 use self::musl::{resolve_musl, MuslStart};
 #[cfg(test)]
 use self::root::{both_ways, read_bounded, OPENAT2_ERRNO};
@@ -166,7 +166,7 @@ pub struct Sysroot {
     root: Root,
     default_dirs: Vec<PathBuf>,
     // Read when a glibc walk first asks for it.
-    ld_conf: OnceCell<LdConf>,
+    ld_conf: OnceCell<std::rc::Rc<LdConf>>,
     // Whether a glibc walk in a `--sysroot` directory looks in its folders (`complete`).
     in_ld_conf: bool,
 }
@@ -251,7 +251,8 @@ impl Sysroot {
     }
 
     fn ld_conf(&self) -> &LdConf {
-        self.ld_conf.get_or_init(|| LdConf::read(self.root.path()))
+        self.ld_conf
+            .get_or_init(|| LdConf::read(self.root.path()).into())
     }
 
     /// The loader's default search dirs, as the image names them.
@@ -1100,6 +1101,8 @@ pub struct Line {
     // The real path of the library that does not fit the file that the walk starts at. Only the
     // `arch_warnings` of the two walks set it.
     misfit: Option<PathBuf>,
+    // For a line of `Lines` that only says so: how many others it stands for.
+    left_out: usize,
 }
 
 impl Line {
@@ -1108,8 +1111,67 @@ impl Line {
             about,
             text,
             misfit: None,
+            left_out: 0,
         }
     }
+}
+
+// Lines whose number and length come from a root, each once. Up to `PRINTED_MAX`. The others are only
+// counted, so they cost no memory.
+#[derive(Default)]
+struct Lines {
+    kept: Vec<String>,
+    bytes: usize,
+    left_out: usize,
+    seen: Seen,
+}
+
+impl Lines {
+    // Add the line that `key` stands for.
+    fn add(&mut self, key: impl std::hash::Hash, line: impl FnOnce() -> String) {
+        if !self.seen.is_new(key) {
+            return;
+        }
+        if self.bytes >= PRINTED_MAX {
+            self.left_out += 1;
+            return;
+        }
+        let line = line();
+        self.bytes += line.len();
+        self.kept.push(line);
+    }
+
+    // All of them, `what` such as "notes about".
+    fn end(self, about: &'static str, what: &str) -> Vec<Line> {
+        let mut lines: Vec<_> = self
+            .kept
+            .into_iter()
+            .map(|line| Line::new(about, line))
+            .collect();
+        if self.left_out > 0 {
+            lines.push(Line {
+                left_out: self.left_out,
+                ..Line::new(about, left_out(self.left_out, what, about))
+            });
+        }
+        lines
+    }
+}
+
+// The hash of each thing that was met, which takes the same memory for a text of any length.
+#[derive(Default)]
+struct Seen(HashSet<u64>, RandomState);
+
+impl Seen {
+    fn is_new(&mut self, key: impl std::hash::Hash) -> bool {
+        self.0.insert(self.1.hash_one(key))
+    }
+}
+
+fn left_out(more: usize, what: &str, about: &str) -> String {
+    format!(
+        "{more} more {what} {about} are left out, because there are too many or they are too long"
+    )
 }
 
 impl std::ops::Deref for Line {
@@ -1166,12 +1228,7 @@ impl Limits {
 
     fn left_out(self, what: &str) -> impl Iterator<Item = String> + '_ {
         let lines = self.0.into_iter().filter(|(_, (_, more))| *more > 0);
-        lines.map(move |(about, (_, more))| {
-            format!(
-                "{more} more {what} {about} are left out, because there are too many or they are too \
-                 long"
-            )
-        })
+        lines.map(move |(about, (_, more))| left_out(more, what, &about))
     }
 }
 
@@ -1180,7 +1237,9 @@ fn capped<'l>(lines: &'l [Line], what: &str) -> Vec<Cow<'l, str>> {
     let mut limits = Limits::default();
     let mut shown = Vec::new();
     for line in lines {
-        if limits.has_room(line.about) {
+        if line.left_out > 0 {
+            limits.0.entry(line.about.to_owned()).or_default().1 += line.left_out;
+        } else if limits.has_room(line.about) {
             limits.took(line.about, line.len());
             shown.push(Cow::Borrowed(&*line.text));
         }
@@ -3443,6 +3502,7 @@ fn cpu_copy_note(
 // copy only: a level copy would tie the image to the build host's CPU (decision-036). So a level
 // copy only earns a note or a hint.
 const GLIBC_HWCAPS: &str = "glibc-hwcaps";
+const HWCAPS_COPY: &str = "a glibc-hwcaps copy";
 
 // What a glibc-hwcaps scan reads with: the binary, to match a copy's arch, and the sysroot root,
 // inside which every link is walked (`canonical_in`), so a link out of it lists no host directory.
@@ -3463,11 +3523,6 @@ fn hwcaps_copies(
     at: &HwcapsAt,
     picked: Option<&Path>,
 ) -> Vec<(PathBuf, PathBuf)> {
-    if let Some((conf, copies)) = &at.conf {
-        if let Some(place) = conf.place(dir) {
-            return copies.hwcaps.get(&place).cloned().unwrap_or_default();
-        }
-    }
     let hwcaps = dir.join(GLIBC_HWCAPS);
     let Some(Ok(levels)) = real_in(at.root, &hwcaps).map(std::fs::read_dir) else {
         return Vec::new();
@@ -3492,72 +3547,116 @@ fn hwcaps_copies(
 
 // The level names of `copies`, for a message: `x86-64-v3` and `x86-64-v4`.
 fn hwcaps_levels(copies: &[(PathBuf, PathBuf)]) -> String {
-    let names: Vec<String> = copies
+    let names = copies
         .iter()
-        .filter_map(|(copy, _)| copy.parent()?.file_name())
-        .map(|name| format!("`{}`", escape_for_display(&name.to_string_lossy())))
-        .collect();
-    match names.split_last() {
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-        None => String::new(),
+        .filter_map(|(copy, _)| copy.parent()?.file_name());
+    join_levels(&names.map(level_for_display).collect::<Vec<_>>())
+}
+
+// The level copies of a name in one directory that are another file than the walk takes.
+enum OtherCopies<'c> {
+    // Those of a folder of `ld.so.conf`, which `LdConf` keeps. Any number of objects can need the name.
+    OfConf(&'c Levels),
+    Read(Vec<(PathBuf, PathBuf)>),
+}
+
+impl OtherCopies<'_> {
+    fn levels(&self, picked: Option<&Path>) -> String {
+        match self {
+            Self::OfConf(levels) => levels.shown(picked),
+            Self::Read(copies) => hwcaps_levels(copies),
+        }
     }
+}
+
+fn other_copies<'c>(
+    dir: &Path,
+    soname: &str,
+    at: &'c HwcapsAt,
+    picked: Option<&Path>,
+) -> Option<OtherCopies<'c>> {
+    if let Some((conf, copies)) = &at.conf {
+        if let Some(place) = conf.place(dir) {
+            let levels = copies.hwcaps.get(&place)?;
+            return levels
+                .has_other(picked)
+                .then_some(OtherCopies::OfConf(levels));
+        }
+    }
+    let mut copies = hwcaps_copies(dir, soname, at, picked);
+    copies.retain(|(_, real)| Some(real.as_path()) != picked);
+    (!copies.is_empty()).then_some(OtherCopies::Read(copies))
 }
 
 // A note when bare `soname` ships from `found` while the host's ld.so, on a CPU that supports a
 // glibc-hwcaps level, loads a level copy instead. That copy sits under the first directory ld.so
-// searches that holds one, up to and including the shipped copy's own directory.
-fn hwcaps_note(
+// searches that holds one, up to and including the shipped copy's own directory. This finds it.
+fn hwcaps_loads<'c>(
     soname: &str,
     Hit { real, found }: &Hit,
     searched: impl Iterator<Item = PathBuf>,
-    at: &HwcapsAt,
-) -> Option<String> {
+    at: &'c HwcapsAt,
+) -> Option<(PathBuf, OtherCopies<'c>)> {
     if !is_bare(soname) {
         return None;
     }
     let shipped_dir = found.parent().unwrap_or(Path::new("/"));
-    let (dir, copies) = searched
+    searched
         .take_while(|dir| dir != shipped_dir)
         .chain(std::iter::once(shipped_dir.to_path_buf()))
         .find_map(|dir| {
-            let copies: Vec<(PathBuf, PathBuf)> = hwcaps_copies(&dir, soname, at, Some(real))
-                .into_iter()
-                .filter(|(_, copy_real)| copy_real != real)
-                .collect();
-            (!copies.is_empty()).then_some((dir, copies))
-        })?;
+            let copies = other_copies(&dir, soname, at, Some(real))?;
+            Some((dir, copies))
+        })
+}
+
+// The note for what `hwcaps_loads` found.
+fn hwcaps_note(
+    soname: &str,
+    Hit { real, found }: &Hit,
+    (dir, copies): &(PathBuf, OtherCopies),
+) -> String {
     let [found, levels] = printable_all([found, &dir.join(GLIBC_HWCAPS)]);
-    Some(format!(
+    format!(
         "`{}` ships from {found}, its baseline build. On a CPU that supports {}, the host's ld.so \
          loads the copy under {levels} instead. Scratchsmith takes the baseline build here, which runs on \
          every CPU of its arch, without the speedup of that copy",
         escape_for_display(soname),
-        hwcaps_levels(&copies),
-    ))
+        copies.levels(Some(real)),
+    )
 }
 
-// One hint for each directory that holds a missing bare `soname` only as glibc-hwcaps copies.
-fn hwcaps_hints(soname: &str, searched: impl Iterator<Item = PathBuf>, at: &HwcapsAt) -> Vec<Line> {
+// One hint for each directory that holds a missing bare `soname` only as glibc-hwcaps copies. Those for a
+// folder of `ld.so.conf` go to `of_conf`.
+fn hwcaps_hints(
+    soname: &str,
+    searched: impl Iterator<Item = PathBuf>,
+    at: &HwcapsAt,
+    of_conf: &mut Lines,
+) -> Vec<Line> {
     if !is_bare(soname) {
         return Vec::new();
     }
     let s = escape_for_display(soname);
     let mut hints = Vec::new();
     for dir in searched {
-        let copies = hwcaps_copies(&dir, soname, at, None);
-        if copies.is_empty() {
+        let Some(copies) = other_copies(&dir, soname, at, None) else {
             continue;
+        };
+        let hint = || {
+            let [levels, to] = printable_all([&dir.join(GLIBC_HWCAPS), &dir]);
+            let hint = format!(
+                "`{s}` is in {levels} only as a copy built for {}, which ld.so loads only on a CPU \
+                 that supports it. Scratchsmith stages only a baseline build, so the image runs \
+                 on every CPU of its arch. Put a baseline build of `{s}` in {to}.",
+                copies.levels(None),
+            );
+            advice_on(&dir, hint)
+        };
+        match copies {
+            OtherCopies::OfConf(_) => of_conf.add((soname, &dir), hint),
+            OtherCopies::Read(_) => push_unique(&mut hints, Line::new(HWCAPS_COPY, hint())),
         }
-        let [levels, to] = printable_all([&dir.join(GLIBC_HWCAPS), &dir]);
-        let hint = format!(
-            "`{s}` is in {levels} only as a copy built for {}, which ld.so loads only on a CPU \
-             that supports it. Scratchsmith stages only a baseline build, so the image runs \
-             on every CPU of its arch. Put a baseline build of `{s}` in {to}.",
-            hwcaps_levels(&copies),
-        );
-        let hint = Line::new("a glibc-hwcaps copy", advice_on(&dir, hint));
-        push_unique(&mut hints, hint);
     }
     hints
 }

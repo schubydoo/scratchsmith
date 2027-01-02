@@ -4,14 +4,15 @@
 //! read gives a warning, and the walk goes on without it.
 //!
 //! A root can have a name in each folder, and each object of a walk can need it. So what the folders have for
-//! a name is looked up once (`LdConf::copies`), and a folder is opened by its real path.
+//! a name is looked up once (`LdConf::copies`), and a folder is opened by its real path. What is kept for each
+//! name, file or folder has a fixed size, or `Way` counted its bytes. A text is built when it is shown.
 
 use super::glibc::cached_by;
 #[cfg(test)]
-use super::tests::LOOKUPS;
+use super::tests::{LEVEL_TEXTS, LOOKUPS};
 use super::{
-    canonical_by, is_host, open_dir, open_in, root_option, ElfInfo, LinkInfoSource, Way,
-    GLIBC_HWCAPS, PATH_MAX,
+    canonical_by, cut_for_display, is_host, open_dir, open_in, root_option, ElfInfo,
+    LinkInfoSource, Way, GLIBC_HWCAPS, PATH_MAX,
 };
 use crate::display::{escape_for_display, printable};
 use std::cell::RefCell;
@@ -35,12 +36,16 @@ const FOLDERS_MAX: usize = 1000;
 // The names that the patterns look at, and those in the library folders.
 const LISTED_MAX: usize = 10_000;
 const LIBRARIES_MAX: usize = 200_000;
-// What the walks of all paths may cost in `Way`, once for the read and once for the copies. A line costs about
-// 600, but each of 40 links can add more than 100,000.
+// What the walks of all paths may cost in `Way`, once for the read and once for the copies. A line costs some
+// hundred, but each of 40 links can add more than 100,000.
 const WAYS_MAX: usize = 16 << 20;
 const WARNINGS_MAX: usize = 10;
 // The copies of one name that get a hint.
 pub(super) const MISSES_SHOWN: usize = 3;
+// The levels of one folder that a text names. An architecture has up to five.
+const LEVELS_SHOWN: usize = 8;
+// The bytes of a DT_SONAME that count. No file name is as long, so a cut one equals none.
+const SONAME_MAX: usize = 256;
 
 /// What one line of an `ld.so.conf` file asks ldconfig for.
 #[derive(Debug, PartialEq, Eq)]
@@ -204,8 +209,8 @@ pub(super) struct LdConf {
     places: HashMap<PathBuf, usize>,
     // The folders that hold each name. ldconfig lists them too.
     names: HashMap<String, Vec<usize>>,
-    // The same for the folders below `glibc-hwcaps`, each with its path.
-    levels: HashMap<String, Vec<(usize, Rc<Path>)>>,
+    // The same for the folders below `glibc-hwcaps`, each with its name.
+    levels: HashMap<String, Vec<(usize, Rc<OsStr>)>>,
     looked: RefCell<Looked>,
 }
 
@@ -215,14 +220,50 @@ struct Looked {
     way: Way,
     copies: HashMap<(String, Arch), Rc<Copies>>,
     // By device and inode, so links to one file give one read.
-    facts: HashMap<(u64, u64), Facts>,
+    facts: HashMap<(u64, u64, Arch), Facts>,
 }
 
 // What `ElfInfo::fits` compares.
 type Arch = (bool, u16, bool, u32);
 
-// Less its lists. `None` for a file that is no ELF, and an error for one that cannot be read as one.
-type Facts = Result<Option<Rc<ElfInfo>>, ()>;
+// What one file is to a program.
+#[derive(Clone)]
+struct Facts {
+    fit: Fit,
+    // The DT_SONAME, cut at `SONAME_MAX`.
+    own: Option<Rc<str>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    Fits,
+    OtherAbi,
+    OtherArch,
+    NoElf,
+    Unread,
+}
+
+impl Facts {
+    fn of(read: anyhow::Result<Option<ElfInfo>>, binary: &ElfInfo) -> Self {
+        let (fit, own) = match read {
+            Ok(Some(info)) if info.fits(binary) => (Fit::Fits, info.soname),
+            Ok(Some(info)) if info.has_arch_of(binary) => (Fit::OtherAbi, info.soname),
+            Ok(Some(info)) => (Fit::OtherArch, info.soname),
+            Ok(None) => (Fit::NoElf, None),
+            Err(_) => (Fit::Unread, None),
+        };
+        let own = own.map(|own| {
+            let (start, rest) = own.split_at(own.ceil_char_boundary(SONAME_MAX));
+            match rest {
+                "" => start.into(),
+                // ldconfig caches no name with a slash.
+                _ if rest.contains('/') => format!("{start}/...").into(),
+                _ => format!("{start}...").into(),
+            }
+        });
+        Self { fit, own }
+    }
+}
 
 /// A file and its real path.
 pub(super) type Copy = (PathBuf, PathBuf);
@@ -232,12 +273,82 @@ pub(super) type Copy = (PathBuf, PathBuf);
 pub(super) struct Copies {
     /// The one that the loader takes from the cache.
     pub(super) taken: Option<Copy>,
-    /// Else the first folders with a copy, and why the loader does not take it.
-    pub(super) misses: Vec<(PathBuf, String)>,
+    /// Else the first folders with a copy that it does not take.
+    pub(super) misses: Vec<Miss>,
     /// How many more copies it does not take.
     pub(super) more: usize,
     /// The copies for some CPUs that fit, by the place of the folder.
-    pub(super) hwcaps: BTreeMap<usize, Vec<Copy>>,
+    pub(super) hwcaps: BTreeMap<usize, Levels>,
+    // The first place in `hwcaps`, and the first that has another file than the first one there.
+    first: Option<usize>,
+    second: Option<usize>,
+}
+
+/// A copy that the loader does not take.
+pub(super) struct Miss {
+    pub(super) place: usize,
+    // The name of the real file.
+    file: Box<OsStr>,
+    facts: Facts,
+}
+
+impl Miss {
+    /// Why it does not take it for `name`.
+    pub(super) fn why(&self, name: &str) -> String {
+        let cached = cached_by(name, self.facts.own.as_deref(), self.file.as_bytes());
+        if let Some(why) = cached.miss() {
+            return format!(
+                "and ldconfig does not cache it under that name: {why}. So the loader does not find it \
+                 there."
+            );
+        }
+        let why = match self.facts.fit {
+            Fit::Fits | Fit::OtherArch => "but it is for another architecture.",
+            Fit::OtherAbi => "but it is for another byte order or ARM float type.",
+            Fit::NoElf => "but it is no ELF file.",
+            Fit::Unread => "but it cannot be read as an ELF file.",
+        };
+        why.to_owned()
+    }
+}
+
+/// The copies of a name below the `glibc-hwcaps` of one folder.
+#[derive(Default)]
+pub(super) struct Levels {
+    // By level, each with the real file.
+    all: Vec<(Rc<OsStr>, Rc<Path>)>,
+    // How many lead to each file.
+    files: HashMap<Rc<Path>, usize>,
+}
+
+impl Levels {
+    /// Whether one is another file than `picked`.
+    pub(super) fn has_other(&self, picked: Option<&Path>) -> bool {
+        let same = picked.and_then(|picked| self.files.get(picked));
+        self.all.len() > same.copied().unwrap_or(0)
+    }
+
+    /// The levels of those that are another file than `picked`, for a message.
+    pub(super) fn shown(&self, picked: Option<&Path>) -> String {
+        #[cfg(test)]
+        LEVEL_TEXTS.set(LEVEL_TEXTS.get() + 1);
+        let others = self.all.iter().filter(|(_, real)| Some(&**real) != picked);
+        let mut others = others.map(|(level, _)| level_for_display(level));
+        let mut shown: Vec<_> = others.by_ref().take(LEVELS_SHOWN).collect();
+        let more = others.count();
+        if more > 0 {
+            shown.push(format!("{more} more"));
+        }
+        join_levels(&shown)
+    }
+}
+
+impl Copies {
+    /// The first folder with a level copy that is another file than `picked`.
+    pub(super) fn first_other(&self, picked: &Path) -> Option<usize> {
+        let mut places = [self.first, self.second].into_iter().flatten();
+        places.find(|place| self.hwcaps[place].has_other(Some(picked)))
+    }
 }
 
 impl LdConf {
@@ -289,9 +400,16 @@ impl LdConf {
                 if !list_levels(root, (i, &at), &mut left, way, &mut conf.levels) {
                     listed = Ok(None);
                 }
+                if way.is_spent() {
+                    crate::stderr::once(format_args!(
+                        "warning: in the root of {}, {CONF} leads to paths that are too long in all. So a \
+                         note about a glibc-hwcaps copy can be missing",
+                        root_option(root)
+                    ));
+                }
             }
             let Ok(Some(names)) = listed else {
-                let shown = printable(&in_image(root, folder));
+                let shown = shown(&in_image(root, folder));
                 let what = format!("{shown}, a folder that {CONF} names,");
                 let Err(e) = listed else {
                     let why = format!(
@@ -340,6 +458,11 @@ impl LdConf {
         (at == found).then(|| real.clone())
     }
 
+    /// Whether a folder has a file `name`.
+    pub(super) fn has(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
     /// What the folders have for `name`, for a program such as `binary`. Each file is looked at once. Each
     /// read is released but that of a file that the walk takes, `picked` or `taken`.
     pub(super) fn copies(
@@ -349,6 +472,10 @@ impl LdConf {
         source: &dyn LinkInfoSource,
         picked: Option<&Path>,
     ) -> Rc<Copies> {
+        // The name can be any text then.
+        if !self.has(name) && !self.levels.contains_key(name) {
+            return Rc::default();
+        }
         let key = (name.to_owned(), arch_of(binary));
         let mut looked = self.looked.borrow_mut();
         if let Some(copies) = looked.copies.get(&key) {
@@ -362,49 +489,51 @@ impl LdConf {
         };
         for &i in self.names.get(name).into_iter().flatten() {
             let at = self.real[i].join(name);
-            let Some((real, facts, is_read)) = looked.file(root, &at, source) else {
+            let Some((real, facts, is_read)) = looked.file((root, binary), &at, source) else {
                 continue;
             };
-            let own = facts
-                .as_ref()
-                .ok()
-                .and_then(|info| info.as_ref()?.soname.as_deref());
-            let file = real.file_name().unwrap_or_default().as_bytes();
-            let why = match (cached_by(name, own, file).miss(), &facts) {
-                (Some(why), _) => format!(
-                    "and ldconfig does not cache it under that name: {why}. So the loader does not find it \
-                     there."
-                ),
-                (None, Ok(Some(info))) if info.fits(binary) => {
-                    copies.taken = Some((at, real));
-                    break;
+            let file = real.file_name().unwrap_or_default();
+            let cached = cached_by(name, facts.own.as_deref(), file.as_bytes());
+            if facts.fit == Fit::Fits && cached.miss().is_none() {
+                // Else the walk takes another file.
+                if picked.is_some() {
+                    release(&real, is_read);
                 }
-                (None, Ok(Some(info))) if info.has_arch_of(binary) => {
-                    "but it is for another byte order or ARM float type.".into()
-                }
-                (None, Ok(Some(_))) => "but it is for another architecture.".into(),
-                (None, Ok(None)) => "but it is no ELF file.".into(),
-                (None, Err(())) => "but it cannot be read as an ELF file.".into(),
-            };
+                copies.taken = Some((at, real));
+                break;
+            }
             release(&real, is_read);
             if copies.misses.len() < MISSES_SHOWN {
-                copies.misses.push((self.folders[i].clone(), why));
+                copies.misses.push(Miss {
+                    place: i,
+                    file: file.into(),
+                    facts,
+                });
             } else {
                 copies.more += 1;
             }
         }
         for (i, level) in self.levels.get(name).into_iter().flatten() {
-            let at = level.join(name);
-            let Some((real, facts, is_read)) = looked.file(root, &at, source) else {
+            let at = self.real[*i].join(GLIBC_HWCAPS).join(&**level).join(name);
+            let Some((real, facts, is_read)) = looked.file((root, binary), &at, source) else {
                 continue;
             };
             release(&real, is_read);
-            if matches!(facts, Ok(Some(info)) if info.fits(binary)) {
-                copies.hwcaps.entry(*i).or_default().push((at, real));
+            if facts.fit == Fit::Fits {
+                let real: Rc<Path> = real.into();
+                let levels = copies.hwcaps.entry(*i).or_default();
+                levels.all.push((level.clone(), real.clone()));
+                *levels.files.entry(real).or_default() += 1;
             }
         }
-        for copies in copies.hwcaps.values_mut() {
-            copies.sort();
+        for levels in copies.hwcaps.values_mut() {
+            levels.all.sort();
+        }
+        if let Some((&place, levels)) = copies.hwcaps.first_key_value() {
+            let (_, file) = &levels.all[0];
+            let mut places = copies.hwcaps.iter();
+            let second = places.find(|(_, levels)| levels.has_other(Some(file)));
+            (copies.first, copies.second) = (Some(place), second.map(|(&place, _)| place));
         }
         let copies = Rc::new(copies);
         looked.copies.insert(key, copies.clone());
@@ -420,7 +549,7 @@ impl Looked {
     // The real path of `at`, if it is a regular file, its facts, and whether this read them.
     fn file(
         &mut self,
-        root: &Path,
+        (root, binary): (&Path, &ElfInfo),
         at: &Path,
         source: &dyn LinkInfoSource,
     ) -> Option<(PathBuf, Facts, bool)> {
@@ -442,20 +571,10 @@ impl Looked {
         let mut is_read = false;
         let facts = self
             .facts
-            .entry((meta.dev(), meta.ino()))
+            .entry((meta.dev(), meta.ino(), arch_of(binary)))
             .or_insert_with(|| {
                 is_read = true;
-                let info = source.read_regular_in(root, &real);
-                info.map_err(drop).map(|info| {
-                    info.map(|info| {
-                        Rc::new(ElfInfo {
-                            needed: Vec::new(),
-                            rpaths: Vec::new(),
-                            runpaths: Vec::new(),
-                            ..info
-                        })
-                    })
-                })
+                Facts::of(source.read_regular_in(root, &real), binary)
             });
         let facts = facts.clone();
         Some((real, facts, is_read))
@@ -468,7 +587,7 @@ fn list_levels(
     (place, hwcaps): (usize, &Path),
     left: &mut usize,
     way: &mut Way,
-    levels: &mut HashMap<String, Vec<(usize, Rc<Path>)>>,
+    levels: &mut HashMap<String, Vec<(usize, Rc<OsStr>)>>,
 ) -> bool {
     // What cannot be read gives no note.
     let mut names = |at: &Path| match canonical_by(root, at, way) {
@@ -479,21 +598,40 @@ fn list_levels(
         return false;
     };
     for folder in folders {
-        let at: Rc<Path> = hwcaps.join(OsStr::from_bytes(&folder)).into();
-        let Some(files) = names(&at) else {
+        let level: Rc<OsStr> = OsStr::from_bytes(&folder).into();
+        let Some(files) = names(&hwcaps.join(&*level)) else {
             return false;
         };
         for name in files
             .into_iter()
             .filter_map(|name| String::from_utf8(name).ok())
         {
-            levels.entry(name).or_default().push((place, at.clone()));
+            levels.entry(name).or_default().push((place, level.clone()));
         }
     }
     true
 }
 
 const TOO_LONG: &str = "leads to paths that are too long in all, and Scratchsmith reads no more";
+
+/// The name of a `glibc-hwcaps` level, for `join_levels`.
+pub(super) fn level_for_display(level: &OsStr) -> String {
+    format!("`{}`", escape_for_display(&level.to_string_lossy()))
+}
+
+/// A list for a message: `x86-64-v3` and `x86-64-v4`.
+pub(super) fn join_levels(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// `printable` for a path of a root, which can be longer than any that opens.
+pub(super) fn shown(path: &Path) -> String {
+    printable(Path::new(&cut_for_display(path)))
+}
 
 // The path in the image of `path` under `root`.
 pub(super) fn in_image(root: &Path, path: &Path) -> PathBuf {
@@ -593,18 +731,23 @@ impl Reader<'_> {
 
     fn full(&self, at: &Path, what: &str) -> Full {
         let why = format!("leads to more than {what}, and Scratchsmith reads no more");
-        warn(self.root, &printable(at), &why);
+        warn(self.root, &shown(at), &why);
         Full
     }
 
     // The real path of `path` for the file `from`. An open of a path that this walked costs no more.
     fn real(&mut self, from: &Path, path: &Path) -> Result<Option<PathBuf>, Full> {
         let real = canonical_by(self.root, path, &mut self.way);
-        if self.way.is_spent() {
-            warn(self.root, &printable(from), TOO_LONG);
-            return Err(Full);
-        }
+        self.pay(from, 0)?;
         Ok(real)
+    }
+
+    fn pay(&mut self, from: &Path, cost: usize) -> Result<(), Full> {
+        if self.way.pays(cost) {
+            return Ok(());
+        }
+        warn(self.root, &shown(from), TOO_LONG);
+        Err(Full)
     }
 
     // `path` is as the image names it.
@@ -616,7 +759,7 @@ impl Reader<'_> {
             None => None,
         };
         let warnings = self.warnings;
-        let fails = |why: &str| warnings.add(&printable(path), why);
+        let fails = |why: &str| warnings.add(&shown(path), why);
         let opened = open_in(self.root, &host, true);
         let opened = opened.and_then(|file| Ok((file.metadata()?, file)));
         let (meta, mut file) = match opened {
@@ -717,10 +860,10 @@ impl Reader<'_> {
         let parts = parts.map(|part| (part.len() <= 255).then(|| tokens(part).ok()).flatten());
         let parts = (pattern.len() < PATH_MAX).then(|| parts.collect::<Option<Vec<_>>>());
         let Some(parts) = parts.flatten() else {
-            let shown = String::from_utf8_lossy(pattern);
-            let shown = escape_for_display(&shown[..shown.floor_char_boundary(200)]);
-            let why = format!("has an include pattern that Scratchsmith cannot read (`{shown}`)");
-            self.warnings.add(&printable(from), &why);
+            let text = String::from_utf8_lossy(pattern);
+            let text = escape_for_display(&text[..text.floor_char_boundary(200)]);
+            let why = format!("has an include pattern that Scratchsmith cannot read (`{text}`)");
+            self.warnings.add(&shown(from), &why);
             return Ok(Vec::new());
         };
         let start = if pattern.starts_with(b"/") {
@@ -757,16 +900,20 @@ impl Reader<'_> {
                     Err(e) if is_absent(std::io::Error::from(e).kind()) => continue,
                     Err(e) => {
                         let why = format!("cannot be read ({e})");
-                        self.warnings.add(&printable(path), &why);
+                        self.warnings.add(&shown(path), &why);
                         continue;
                     }
                 };
-                let names = names.iter().filter(|name| matches(&part, name));
-                found.extend(names.map(|name| path.join(OsStr::from_bytes(name))));
+                for name in names.iter().filter(|name| matches(&part, name)) {
+                    // Else 10,000 paths of the longest length are kept.
+                    self.pay(from, path.as_os_str().len() + name.len())?;
+                    found.push(path.join(OsStr::from_bytes(name)));
+                }
             }
             paths = found;
             plain = PathBuf::new();
         }
+        self.pay(from, paths.len() * plain.as_os_str().len())?;
         let mut paths: Vec<_> = paths.iter().map(|path| join(path, &plain)).collect();
         paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
         Ok(paths)
@@ -1173,6 +1320,151 @@ mod tests {
                 conf.copies(name, (&tree.1, &binary), &source, picked);
             }
             assert_eq!(*source.0.borrow(), (1, released));
+        }
+    }
+
+    // The walk does not take a copy that fits if it has another file, so nothing else lets go of its read.
+    #[test]
+    fn a_copy_that_the_walk_passes_over_is_released() {
+        struct Fits(Counts);
+
+        impl LinkInfoSource for Fits {
+            fn read(&self, path: &Path) -> anyhow::Result<Option<ElfInfo>> {
+                let _ = self.0.read(path)?;
+                Ok(Some(crate::resolver::tests::elf(&[], &[], &[], None)))
+            }
+
+            fn release(&self, root: &Path, path: &Path) {
+                self.0.release(root, path);
+            }
+        }
+
+        let tree = Tree::new(&[(CONF, "/d/a\n"), ("/d/a/libx.so", ""), ("/d/c/f", "")]);
+        let binary = crate::resolver::tests::elf(&[], &[], &[], None);
+        let [own, other] = ["/d/a/libx.so", "/d/c/f"].map(|at| tree.at(at));
+        for (picked, released) in [(None, 0), (Some(&own), 0), (Some(&other), 1)] {
+            let conf = LdConf::read(&tree.1);
+            let source = Fits(Counts::default());
+            let picked = picked.map(PathBuf::as_path);
+            let copies = conf.copies("libx.so", (&tree.1, &binary), &source, picked);
+            assert!(copies.taken.is_some());
+            assert_eq!(*source.0 .0.borrow(), (1, released));
+        }
+    }
+
+    // A file can have a DT_SONAME of any length, and a root any number of names for it.
+    #[test]
+    fn what_is_kept_for_a_file_has_a_fixed_size() {
+        let kept = |own: &str| {
+            let mut info = crate::resolver::tests::elf(&[], &[], &[], None);
+            info.soname = Some(own.to_owned());
+            let binary = info.clone();
+            Facts::of(Ok(Some(info)), &binary).own.unwrap()
+        };
+        for len in [0, 1, 255, 256, 257, 258, 4096] {
+            for end in ["", "x", "/x"] {
+                let own = format!("libx.so{}{end}", "\u{e9}".repeat(len / 2));
+                let kept = kept(&own);
+                assert!(kept.len() < SONAME_MAX + 6, "{}", kept.len());
+                assert!(own.len() > SONAME_MAX || *kept == *own);
+                // The cut changes no answer of ldconfig.
+                for file in ["libx.so", "liby.so"] {
+                    let is_miss = |own| cached_by("libx.so", Some(own), file.as_bytes()).miss();
+                    let [cut, whole] = [&*kept, &*own].map(|own| is_miss(own).is_none());
+                    assert_eq!(cut, whole, "{len} {end} {file}");
+                }
+            }
+        }
+        let tree = Tree::new(&[(CONF, "/d/a\n")]);
+        let conf = LdConf::read(&tree.1);
+        let binary = crate::resolver::tests::elf(&[], &[], &[], None);
+        conf.copies("libnone.so", (&tree.1, &binary), &Counts::default(), None);
+        assert!(conf.looked.borrow().copies.is_empty());
+    }
+
+    // `first_other` must find what a search of all folders finds.
+    #[test]
+    fn the_first_other_level_copy_is_found() {
+        let real = |x: &str| Rc::<Path>::from(Path::new(x));
+        for text in ["", "a", "aa", "a a ab", "a a a", "b a", "ab c", "aa b c"] {
+            let tree = Tree::new(&[(CONF, "/d/a\n/d/b\n/d/c\n")]);
+            let mut want = Vec::new();
+            for (folder, files) in ["a", "b", "c"].iter().zip(text.split(' ')) {
+                for (i, file) in files.chars().enumerate() {
+                    let level = tree.at(&format!("/d/{folder}/glibc-hwcaps/v{i}"));
+                    fs::create_dir_all(&level).unwrap();
+                    fs::write(tree.at(&format!("/d/e/{file}")), "").unwrap();
+                    symlink(format!("/d/e/{file}"), level.join("libx.so")).unwrap();
+                }
+                want.push(files.to_owned());
+            }
+            let binary = crate::resolver::tests::elf(&[], &[], &[], None);
+            let infos = ["a", "b", "c"].map(|f| (tree.at(&format!("/d/e/{f}")), binary.clone()));
+            let source = crate::resolver::tests::MapSource {
+                infos: infos.into(),
+            };
+            let conf = LdConf::read(&tree.1);
+            let copies = conf.copies("libx.so", (&tree.1, &binary), &source, None);
+            for picked in ["a", "b", "c", "d"] {
+                let at = tree.at(&format!("/d/e/{picked}"));
+                let want = want
+                    .iter()
+                    .position(|files| !files.replace(picked, "").is_empty());
+                assert_eq!(copies.first_other(&at), want, "{text:?} {picked}");
+            }
+        }
+        let mut levels = Levels::default();
+        for i in 0..LEVELS_SHOWN + 5 {
+            let level = OsStr::from_bytes(format!("v{i:02}").as_bytes()).into();
+            let file = if i == 0 { "a" } else { "b" };
+            levels.all.push((level, real(file)));
+        }
+        let shown = levels.shown(Some(Path::new("a")));
+        assert!(shown.starts_with("`v01`, `v02`, "), "{shown}");
+        assert!(shown.ends_with("`v08` and 4 more"), "{shown}");
+    }
+
+    // Each name that a long pattern matches gives a path, before one of these files is opened.
+    #[test]
+    fn the_paths_of_all_included_files_have_one_limit() {
+        let detour = "../c/".repeat(700);
+        let before = format!("include c/{detour}*\n");
+        let after = format!("include c/*/{}f\n", "./".repeat(1750));
+        for (text, file) in [(before, ""), (after, "/f")] {
+            for (count, warnings) in [(10, 0), (5000, 1)] {
+                let tree = Tree::new(&[(CONF, &text)]);
+                for i in 0..count {
+                    let at = tree.at(&format!("/etc/c/{i}{file}"));
+                    fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    fs::write(at, "").unwrap();
+                }
+                let (_, said) = tree.read();
+                // Not the limit of 1,000 files.
+                assert!(said.iter().all(|line| line.contains(TOO_LONG)), "{said:?}");
+                assert_eq!(said.len(), warnings, "{count} {file}");
+            }
+        }
+    }
+
+    #[test]
+    fn levels_past_the_limit_give_a_warning() {
+        let tree = Tree::new(&[]);
+        let level = tree.at("/d/a/glibc-hwcaps/v1");
+        fs::create_dir_all(&level).unwrap();
+        fs::write(level.join("libx.so"), "").unwrap();
+        for (limit, levels, warnings) in [(WAYS_MAX, 1, 0), (100, 0, 1)] {
+            crate::stderr::new_run();
+            let conf = LdConf::list(
+                &Warnings::new(&tree.1),
+                vec![(tree.at("/d/a"), tree.at("/d/a"))],
+                LIBRARIES_MAX,
+                &mut Way::with_limit(limit),
+            );
+            assert_eq!(conf.levels.len(), levels);
+            let said = crate::stderr::said();
+            assert_eq!(said.len(), warnings, "{said:?}");
+            let why = "a note about a glibc-hwcaps copy can be missing";
+            assert!(said.iter().all(|line| line.contains(why)), "{said:?}");
         }
     }
 

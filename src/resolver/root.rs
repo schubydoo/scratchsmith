@@ -707,7 +707,7 @@ impl Way {
     }
 
     // Whether the limit allows `cost` more.
-    fn pays(&mut self, cost: usize) -> bool {
+    pub(super) fn pays(&mut self, cost: usize) -> bool {
         let Some(left) = &mut self.left else {
             return true;
         };

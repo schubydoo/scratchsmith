@@ -17,20 +17,21 @@
 //! the default dirs. For a `--sysroot` directory they come last, and only if a library is missing without
 //! them, until 3.0 (`Sysroot::complete`).
 
-use super::ld_conf::{in_image, Copies, MISSES_SHOWN};
+use super::ld_conf::{in_image, shown, Copies, MISSES_SHOWN};
 #[cfg(test)]
 use super::tests;
 use super::{advice_on, held_image, the_root};
 use super::{
     arch_fits, at_origin, build_include_hint, canonical_in, cpu_copy_hints, cpu_copy_note,
     cut_for_display, dirs_for_display, exists_in, expand_tokens, expanded_names, find_fitting,
-    find_lib, float_effect, from_build, hwcaps_hints, hwcaps_note, is_bare, is_dso, is_host,
-    keep_new, last_list, lib_values, load_interpreter, loaded_at_start, loader_takes, mismatch,
-    names_platform, names_token, note_slashes, push_unique, real_in, refuse_unless_library,
-    refuse_unless_regular, search_entries, surely_lacks, walk_real, DepEdge, ElfInfo, Entries,
-    Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line, LinkInfoSource, Order,
-    Origin, Resolution, ResolvedLib, RpathLink, RpathView, SearchDir, SearchPath, Sysroot,
-    WalkItem, Way, Which, GLIBC_HWCAPS, LD_CONF, PATH_MAX, PRINTED_MAX, REFUSED_LIBRARY,
+    find_lib, float_effect, from_build, hwcaps_hints, hwcaps_loads, hwcaps_note, is_bare, is_dso,
+    is_host, keep_new, last_list, lib_values, load_interpreter, loaded_at_start, loader_takes,
+    mismatch, names_platform, names_token, note_slashes, push_unique, real_in,
+    refuse_unless_library, refuse_unless_regular, search_entries, surely_lacks, walk_real, DepEdge,
+    ElfInfo, Entries, Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line,
+    Lines, LinkInfoSource, Order, Origin, OtherCopies, Resolution, ResolvedLib, RpathLink,
+    RpathView, SearchDir, SearchPath, Seen, Sysroot, WalkItem, Way, Which, GLIBC_HWCAPS,
+    HWCAPS_COPY, LD_CONF, PATH_MAX, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable, printable_all};
 use crate::ldcache::cached_name;
@@ -522,7 +523,6 @@ fn walk_glibc_once(
         misfits: Vec::new(),
         kept: Vec::new(),
         kept_all: HashSet::new(),
-        conf_picks: Vec::new(),
         said: Said::default(),
         by_misfit,
         differs: Cell::new(Differs::start(other_lib.is_some())),
@@ -570,16 +570,21 @@ fn walk_glibc_once(
     })
 }
 
+// The most directories that a `--verbose` line shows.
+const SHOWN_DIRS: usize = 64;
+
 // What the walk has said, so that more objects with the same need cost nothing.
 #[derive(Default)]
 struct Said {
-    // The name and the path of each of `conf_picks`.
-    picks: HashSet<(String, PathBuf)>,
-    // The missing names whose copies in the folders of `ld.so.conf` have their hints, and the bytes of these.
-    names: HashSet<String>,
-    bytes: usize,
+    // Each library that the root's loader takes from a folder of `ld.so.conf`, and the walk from another.
+    picks: Lines,
+    // Why the loader takes no copy of a missing name from these folders.
+    misses: Lines,
+    // The notes and the hints about the glibc-hwcaps copies there.
+    hwcaps_notes: Lines,
+    hwcaps_hints: Lines,
     // The text of each hint.
-    hints: HashSet<String>,
+    hints: Seen,
 }
 
 // The glibc walk: what it reads against, and what it has found so far.
@@ -619,8 +624,6 @@ struct GlibcWalk<'a> {
     // of each.
     kept: Vec<String>,
     kept_all: HashSet<(String, PathBuf)>,
-    // Each library that the root's loader takes from a folder of `ld.so.conf`, and the walk from another.
-    conf_picks: Vec<Line>,
     said: Said,
     // See `note_conf_pick`.
     by_misfit: HashSet<String>,
@@ -758,8 +761,6 @@ impl GlibcObject {
 
     // The line for `--verbose`.
     fn describe_search(&self, by: Expand, how: &How, has_conf: bool) -> String {
-        // The most directories that the line shows.
-        const SHOWN_DIRS: usize = 64;
         const CONF_DIRS: &str = "the dirs of /etc/ld.so.conf";
         let hidden = !self.obj.rpaths.is_empty()
             || self
@@ -892,10 +893,14 @@ impl<'a> GlibcWalk<'a> {
         });
         if !self.root_info.needed.is_empty() && !self.sysroot.ld_conf().folders().is_empty() {
             self.log(|| {
-                format!(
-                    "the library dirs of /etc/ld.so.conf are {}",
-                    dirs_for_display(self.sysroot.ld_conf().folders())
-                )
+                let dirs = self.sysroot.ld_conf().folders();
+                let more = if dirs.len() > SHOWN_DIRS {
+                    " and more"
+                } else {
+                    ""
+                };
+                let dirs = dirs_for_display(&dirs[..dirs.len().min(SHOWN_DIRS)]);
+                format!("the library dirs of /etc/ld.so.conf are {dirs}{more}")
             });
         }
     }
@@ -1128,7 +1133,7 @@ impl<'a> GlibcWalk<'a> {
         }
         let Some(hit) = hit else { return };
         if !object.obj.fits(self.root_info) {
-            if !matched {
+            if !matched && self.sysroot.ld_conf().has(soname) {
                 self.by_misfit.insert(soname.to_owned());
             }
             return;
@@ -1141,29 +1146,23 @@ impl<'a> GlibcWalk<'a> {
         if !searches || first && loader_takes(self.source, root, &hit.real, self.root_info) {
             return;
         }
-        let Some((at, real)) = self.conf_copies(soname, Some(&hit.real)).taken.clone() else {
+        let copies = self.conf_copies(soname, Some(&hit.real));
+        let Some((at, _)) = copies.taken.as_ref().filter(|(_, real)| *real != hit.real) else {
             return;
         };
-        if real == hit.real
-            || !self
-                .said
-                .picks
-                .insert((soname.to_owned(), hit.found.clone()))
-        {
-            return;
-        }
         let conf = self.sysroot.ld_conf();
-        let folder = |path: &Path| path.parent().unwrap_or(path).to_path_buf();
-        let named = conf.place(&folder(&at)).map(|place| conf.named(place));
-        let dir = |path: &Path| printable(&in_image(root, path));
-        let text = format!(
-            "the loader of the root takes {} from {} (named in /etc/ld.so.conf), and the image gets the \
-             one in {}. 3.0 will follow the loader",
-            escape_for_display(soname),
-            dir(named.unwrap_or(&at)),
-            dir(&folder(&hit.found)),
-        );
-        self.conf_picks.push(Line::new(LD_CONF, text));
+        self.said.picks.add((soname, &hit.found), || {
+            let folder = |path: &Path| path.parent().unwrap_or(path).to_path_buf();
+            let named = conf.place(&folder(at)).map(|place| conf.named(place));
+            let dir = |path: &Path| shown(&in_image(root, path));
+            format!(
+                "the loader of the root takes {} from {} (named in /etc/ld.so.conf), and the image gets \
+                 the one in {}. 3.0 will follow the loader",
+                escape_for_display(soname),
+                dir(named.unwrap_or(at)),
+                dir(&folder(&hit.found)),
+            )
+        });
     }
 
     // The default directories that can have a file with one of the bare `names`.
@@ -1849,32 +1848,31 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // Why the loader takes none of `copies`, those of `soname` in the folders of `ld.so.conf`.
-    fn conf_hints(&self, soname: &str, copies: &Copies) -> Vec<Line> {
+    fn note_conf_misses(&mut self, soname: &str, copies: &Copies) {
         let root = self.root();
-        let soname = escape_for_display(soname);
-        // The command counts these and does not print them, so a path would only cost memory.
-        let is_full = self.said.bytes >= PRINTED_MAX;
-        let shown = |dir: &Path| match held_image(root) {
-            _ if is_full => String::new(),
-            Some(_) => printable(dir),
-            None => printable(&in_image(root, dir)),
-        };
-        let misses = copies.misses.iter();
-        let misses = misses.map(|(dir, why)| {
-            let dir = shown(dir);
-            format!("`{soname}` is in {dir}, which /etc/ld.so.conf names, {why}")
-        });
-        let more = (copies.more > 0).then(|| {
-            format!(
-                "`{soname}` is in {} more folders that /etc/ld.so.conf names, and the loader takes none of \
-                 these copies.",
-                copies.more
-            )
-        });
-        let hints = misses.chain(more);
-        hints
-            .map(|hint| Line::new("a folder of ld.so.conf", hint))
-            .collect()
+        let conf = self.sysroot.ld_conf();
+        let misses = &mut self.said.misses;
+        for miss in &copies.misses {
+            misses.add((soname, miss.place), || {
+                let dir = conf.named(miss.place);
+                let dir = match held_image(root) {
+                    Some(_) => shown(dir),
+                    None => shown(&in_image(root, dir)),
+                };
+                let (soname, why) = (escape_for_display(soname), miss.why(soname));
+                format!("`{soname}` is in {dir}, which /etc/ld.so.conf names, {why}")
+            });
+        }
+        if copies.more > 0 {
+            misses.add((soname, usize::MAX), || {
+                format!(
+                    "`{}` is in {} more folders that /etc/ld.so.conf names, and the loader takes none of \
+                     these copies.",
+                    escape_for_display(soname),
+                    copies.more
+                )
+            });
+        }
     }
 
     // A name no search found: the hints for why, then it is missing, with an edge to nothing.
@@ -1904,21 +1902,17 @@ impl<'a> GlibcWalk<'a> {
             &self.outside,
         ));
         let at = self.hwcaps_at(soname, None);
-        // For the first object only: each one misses the same copies.
-        let new = at
-            .conf
-            .as_ref()
-            .filter(|_| !self.said.names.contains(soname));
-        let dirs = new.into_iter().flat_map(|(conf, copies)| {
+        let dirs = at.conf.iter().flat_map(|(conf, copies)| {
             let places = copies.hwcaps.keys().take(MISSES_SHOWN);
             places.map(|&place| conf.real(place).to_path_buf())
         });
+        let mut of_conf = std::mem::take(&mut self.said.hwcaps_hints);
         let searched = self.searched(object, &[GLIBC_HWCAPS], dirs.collect());
-        hints.extend(hwcaps_hints(soname, searched, &at));
-        let of_conf = new.map_or_else(Vec::new, |(_, copies)| self.conf_hints(soname, copies));
-        self.said.bytes += of_conf.iter().map(|hint| hint.len()).sum::<usize>();
-        hints.extend(of_conf);
-        self.said.names.insert(soname.to_owned());
+        hints.extend(hwcaps_hints(soname, searched, &at, &mut of_conf));
+        self.said.hwcaps_hints = of_conf;
+        if let Some((_, copies)) = &at.conf {
+            self.note_conf_misses(soname, copies);
+        }
         let opened = at_origin(soname, &object.origin_dir);
         if opened.is_none() && names_token(soname) {
             let fix = if declared {
@@ -1974,7 +1968,7 @@ impl<'a> GlibcWalk<'a> {
             }
         }
         for hint in hints {
-            if self.said.hints.insert(hint.to_string()) {
+            if self.said.hints.is_new(&*hint) {
                 self.resolution.hints.push(hint);
             }
         }
@@ -2026,16 +2020,20 @@ impl<'a> GlibcWalk<'a> {
             // Only the first folder with another copy counts.
             let dir = at.conf.as_ref().and_then(|(conf, copies)| {
                 let end = found.parent().and_then(|dir| conf.place(dir));
-                let mut before = copies.hwcaps.range(..end.unwrap_or(usize::MAX));
-                let (&place, _) = before.find(|(_, c)| c.iter().any(|(_, at)| at != real))?;
-                Some(conf.real(place).to_path_buf())
+                let place = copies.first_other(real)?;
+                (place < end.unwrap_or(usize::MAX)).then(|| conf.real(place).to_path_buf())
             });
             let searched = self.searched(object, &names, Vec::from_iter(dir));
-            if let Some(note) = hwcaps_note(soname, hit, searched, &at) {
-                push_unique(
-                    &mut self.hwcaps_notes,
-                    Line::new("a glibc-hwcaps copy", note),
-                );
+            if let Some(loads) = hwcaps_loads(soname, hit, searched, &at) {
+                let note = || hwcaps_note(soname, hit, &loads);
+                match &loads {
+                    (dir, OtherCopies::OfConf(_)) => {
+                        self.said.hwcaps_notes.add((soname, found, dir), note);
+                    }
+                    (_, OtherCopies::Read(_)) => {
+                        push_unique(&mut self.hwcaps_notes, Line::new(HWCAPS_COPY, note()));
+                    }
+                }
             }
         }
         self.log(|| {
@@ -2184,9 +2182,10 @@ impl<'a> GlibcWalk<'a> {
 
     // The resolution, with the notes in their order: the gap notes, then the CPU copy notes,
     // then the glibc-hwcaps notes.
-    fn finish(self) -> Resolution {
+    fn finish(mut self) -> Resolution {
         let mut arch_warnings = self.arch_warnings();
-        arch_warnings.extend(self.conf_picks.iter().cloned());
+        let picks = std::mem::take(&mut self.said.picks);
+        arch_warnings.extend(picks.end(LD_CONF, "warnings about"));
         let deprecated = arch_warnings.clone();
         let passed = self.passed_warnings();
         let about = outside_the_root(self.root());
@@ -2215,6 +2214,13 @@ impl<'a> GlibcWalk<'a> {
         }
         resolution.notes.extend(self.cpu_notes);
         resolution.notes.extend(self.hwcaps_notes);
+        let of_conf = self.said.hwcaps_notes.end(HWCAPS_COPY, "notes about");
+        resolution.notes.extend(of_conf);
+        let of_conf = self.said.hwcaps_hints.end(HWCAPS_COPY, "notes about");
+        resolution.hints.extend(of_conf);
+        let misses = self.said.misses;
+        let misses = misses.end("a folder of ld.so.conf", "notes about");
+        resolution.hints.extend(misses);
         resolution
     }
 }
