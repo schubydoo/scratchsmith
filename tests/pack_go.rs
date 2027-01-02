@@ -863,18 +863,27 @@ fn a_relative_include_for_another_platform_gives_the_same_image_twice() {
         .status();
 }
 
+const NO_PROGRAM: &str = "left a link or another kind of file in place of the program";
+
 // `pack go a.com/b@v1.0.0` for the other platform with a fake `go`, on PATH and in the Go root, whose
 // `go install` is the shell script `install`. It has the folder for the program in `$at`, a program in
 // `$program`, and a folder outside the build in `$outside`. `left` gets what is beside the program's
 // folder after the build.
 fn pack_foreign(tmp: &Path, program: &Path, install: &str, extra: &[&str]) -> Output {
+    let platform = format!("linux/{}", FOREIGN.0);
+    pack_fake(tmp, program, install, &platform, extra)
+}
+
+// The same for `platform`.
+fn pack_fake(tmp: &Path, program: &Path, install: &str, platform: &str, extra: &[&str]) -> Output {
     let go = format!(
-        r#"program='{}'; tmp='{}'; outside="$tmp/outside"; at="$GOPATH/bin/linux_{arch}"
+        r#"program='{}'; tmp='{}'; outside="$tmp/outside"; at="${{GOBIN:-$GOPATH/bin/linux_{arch}}}"
 case "$1 $2" in
 env*) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"{host}","GOMODCACHE":"/m","GOSUMDB":"off","GOPATH":"/p","GOROOT":"%s"}}' "$tmp/goroot" ;;
 'install -n') ;;
 install*) {install} ;;
 version*) ls -A "${{3%/*}}/.." > "$tmp/left"
+    if [ -L "${{3%/*}}/../link" ]; then : > "${{3%/*}}/../checked"; sleep 0.5; fi
     printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\n' ;;
 esac"#,
         program.display(),
@@ -887,8 +896,7 @@ esac"#,
     std::fs::rename(root.join("go"), tmp.join("goroot/bin/go")).unwrap();
     std::fs::create_dir_all(tmp.join("outside")).unwrap();
     scratchsmith()
-        .args(["pack", "go", "a.com/b@v1.0.0", "--platform"])
-        .arg(format!("linux/{}", FOREIGN.0))
+        .args(["pack", "go", "a.com/b@v1.0.0", "--platform", platform])
         .args(["--packages", "none", "-n", "-o"])
         .arg(tmp.join("rootfs"))
         .args(extra)
@@ -922,6 +930,82 @@ fn a_link_that_the_build_leaves_changes_nothing_outside() {
         // The build's own folder is gone, for the room.
         let left = std::fs::read_to_string(tmp.path().join("left")).unwrap();
         assert_eq!(left, "bin\n", "{case}");
+    }
+}
+
+// A confined build cannot read the file outside, so the pack does not read it for the build either.
+#[test]
+fn a_confined_build_gets_no_file_from_outside_into_the_image() {
+    if !landlock_available() {
+        return skip_required("no Landlock with TCP rules (Linux 6.7)");
+    }
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no id binary to pack");
+    };
+    let other_program = "did not build one program named b";
+    for (case, leave, says) in [
+        (
+            "program",
+            r#"mkdir -p "$at"; ln -s "$outside/b" "$at/b""#,
+            NO_PROGRAM,
+        ),
+        (
+            "folder",
+            r#"mkdir -p "$at"; rmdir "$at"; ln -s "$outside" "$at""#,
+            NO_PROGRAM,
+        ),
+        (
+            "folder above",
+            r#"rm -rf "$GOPATH/bin" "$GOBIN"; mkdir -p "$outside/linux_arm64" "$outside/linux_amd64"
+            ln -s "$outside" "${GOBIN:-$GOPATH/bin}""#,
+            NO_PROGRAM,
+        ),
+        (
+            "hard link",
+            r#"mkdir -p "$at"; ln "$outside/b" "$at/b"; true"#,
+            other_program,
+        ),
+        ("directory", r#"mkdir -p "$at/b""#, other_program),
+    ] {
+        for platform in [HOST_PLATFORM.to_owned(), format!("linux/{}", FOREIGN.0)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let outside = tmp.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::fs::copy(fixture, outside.join("b")).unwrap();
+            let out = pack_fake(tmp.path(), fixture, leave, &platform, &["--cgo-confine"]);
+            let said = stderr(&out);
+            assert_eq!(out.status.code(), Some(1), "{case} {platform}: {said}");
+            assert!(said.contains(says), "{case} {platform}: {said}");
+            assert!(!tmp.path().join("rootfs").exists(), "{case} {platform}");
+        }
+    }
+}
+
+// What is checked is what is packed: the fake `go version` gives the build time to change the program
+// after the check.
+#[test]
+fn a_confined_build_cannot_change_the_program_after_the_check() {
+    if !landlock_available() {
+        return skip_required("no Landlock with TCP rules (Linux 6.7)");
+    }
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no id binary to pack");
+    };
+    let install = r#"mkdir -p "$at"; cp "$program" "$at/b"; ln -s "$outside/b" "$TMPDIR/../link"
+    (i=0; while [ ! -e "$TMPDIR/../checked" ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done
+    mv -T "$TMPDIR/../link" "$at/b") </dev/null >/dev/null 2>&1 &"#;
+    for platform in [HOST_PLATFORM.to_owned(), format!("linux/{}", FOREIGN.0)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        // Another program that a pack takes: the same one with a byte more.
+        let mut other = std::fs::read(fixture).unwrap();
+        other.push(0);
+        std::fs::write(outside.join("b"), &other).unwrap();
+        let out = pack_fake(tmp.path(), fixture, install, &platform, &["--cgo-confine"]);
+        assert!(out.status.success(), "{platform}: {}", stderr(&out));
+        let packed = std::fs::read(tmp.path().join("rootfs/usr/local/bin/b")).unwrap();
+        assert!(packed == std::fs::read(fixture).unwrap(), "{platform}");
     }
 }
 
@@ -1701,6 +1785,54 @@ fn a_confined_cgo_build_cannot_copy_a_file_into_the_program() {
         assert!(said.contains(file), "{package}: {said}");
         assert!(said.contains("With --cgo-confine"), "{package}: {said}");
         assert!(!program.exists(), "{package}");
+    }
+}
+
+// The pack has the program of the build, or none: never a file that a link in its place leads to.
+#[test]
+fn a_confined_cgo_build_cannot_lead_the_pack_to_another_file() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    let proxy = file_proxy(&at("proxy"));
+    let package = "example.com/hello/hellocgo";
+    // The same package, so its build information fits too.
+    let change = |pack: &mut Command| {
+        pack.env("GOPROXY", &proxy).env("CGO_CFLAGS", "-DANSWER=7");
+    };
+    let (out, other) = pack_cgo_with(change, tmp.path(), package, &[], "other");
+    assert!(out.status.success(), "{}", stderr(&out));
+    // Only in the confined build: `go env` runs the compiler too.
+    let wrapper = format!(
+        r#"if [ "${{TMPDIR##*/}}" = work ] && mkdir "$TMPDIR/../once" 2>/dev/null; then
+    ln -s '{}' "$TMPDIR/../link"
+    (i=0; while [ ! -f "$GOBIN/hellocgo" ] && [ $i -lt 3000000 ]; do i=$((i+1)); done
+    mv -T "$TMPDIR/../link" "$GOBIN/hellocgo") </dev/null >/dev/null 2>&1 &
+fi
+exec cc "$@""#,
+        other.display()
+    );
+    let wrappers = common::fake_tools_dir(&at("cc"), &[("wrapper", &wrapper)]);
+    let change = |pack: &mut Command| {
+        pack.env("GOPROXY", &proxy)
+            .env("CC", wrappers.join("wrapper"));
+    };
+    let flags = [
+        "--cgo-confine",
+        "--cgo-confine-read",
+        wrappers.to_str().unwrap(),
+    ];
+    let (out, program) = pack_cgo_with(change, tmp.path(), package, &flags, "out");
+    let said = stderr(&out);
+    // The process can also be too late, and the pack then has the program of the build.
+    if out.status.success() {
+        let ran = Command::new(&program).output().unwrap();
+        assert_eq!(ran.stdout, b"cgo says 42\n", "{said}");
+    } else {
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains(NO_PROGRAM), "{said}");
     }
 }
 
