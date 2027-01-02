@@ -4718,9 +4718,11 @@ fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
                             .unwrap();
                         let said = String::from_utf8_lossy(&out.stderr);
                         // With that setting, syft names the files from there, so with the private
-                        // folder. `--no-build` refuses that, as 2.11.0 did.
+                        // folder. `--no-build` refuses that, as 2.11.0 did. CycloneDX lists a file
+                        // only for some programs, such as the `id` of Ubuntu 26.04.
                         let from_base = var == "SYFT_SOURCE_BASE_PATH";
-                        if from_base && deliver == "--no-build" && format == "spdx-json" {
+                        let refusable = from_base && deliver == "--no-build";
+                        if refusable && (format == "spdx-json" || !out.status.success()) {
                             assert_eq!(out.status.code(), Some(1), "{case}: {said}");
                             assert!(said.contains("names the private directory"), "{said}");
                             continue;
@@ -4738,7 +4740,7 @@ fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
                             assert_eq!(json["name"], name, "{case}");
                             let space = json["documentNamespace"].as_str().unwrap();
                             let (space, uuid) = space.split_at(space.len() - 37);
-                            assert!(uuid.starts_with('-'), "{case}: {uuid}");
+                            assert!(uuid.starts_with('-'), "{case}: no UUID at the end");
                             assert_eq!(
                                 space,
                                 format!("https://anchore.com/syft/dir/{url}"),
@@ -4754,7 +4756,9 @@ fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
                             let named = all.iter().filter(|r| r["relatedSpdxElement"] == *id);
                             assert_eq!(named.count(), 1, "{case}");
                         }
-                        if !from_base {
+                        if !from_base || refusable {
+                            // syft shortens a long path in an id to `-...` and its end.
+                            let text = text.replace("-...", "-");
                             assert!(!text.contains(".tmp"), "{case}: {text}");
                         }
                     }
