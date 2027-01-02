@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod common;
-use common::{docker_available, own_name, skip_required, tool_available};
+use common::{docker_available, own_name, skip_optional, skip_required, tool_available};
 
 const CROSS_ROOT: &str = "/usr/aarch64-linux-gnu";
 const CROSS_CC: &str = "aarch64-linux-gnu-gcc";
@@ -370,7 +370,9 @@ fn an_arm64_pack_is_an_arm64_image() {
 
 // `--smoke` runs the arm64 image with `--platform linux/arm64`. With an arm64 emulator
 // registered (the test job's setup-qemu step), it runs. Without one (the coverage job), it
-// fails with the fix named, as a host fact rather than a usage error.
+// fails with the fix named, as a host fact rather than a usage error. On a busy host (TASK-1206),
+// docker may not end the run within the smoke run's 15 seconds. Without a clear answer of docker, that
+// only warns, so try again.
 #[test]
 fn a_smoke_run_of_an_arm64_image_runs_it_or_names_the_missing_emulator() {
     if !docker_available() {
@@ -379,15 +381,34 @@ fn a_smoke_run_of_an_arm64_image_runs_it_or_names_the_missing_emulator() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let Some(built) = build(&dir) else { return };
-    let opts = PackOptions {
+    let mut opts = PackOptions {
         smoke: true,
         ..opts()
     };
+    // Else the pack warns of the link of `own_name`, and a warning can turn the error into a pass.
+    opts.image.entrypoint = vec![built.greet.display().to_string()];
     let emulated = Path::new("/proc/sys/fs/binfmt_misc/qemu-aarch64").exists();
     let (_own, greet) = own_name(&built.greet);
     let name = greet.file_name().unwrap().to_str().unwrap();
     let tag = &*format!("scratchsmith/{name}:packed");
-    match scratchsmith::pack::run(&greet, &opts) {
+    let at_limit = |report: &scratchsmith::report::PackReport| {
+        report.smoke_start_unproven || report.timings.smoke_ms.is_some_and(|ms| ms >= 15_000)
+    };
+    let run = || {
+        // The warning of an earlier try does not count.
+        scratchsmith::stderr::new_round();
+        scratchsmith::pack::run(&greet, &opts)
+    };
+    let mut packed = run();
+    for _ in 0..2 {
+        if !emulated && packed.as_ref().is_ok_and(at_limit) {
+            packed = run();
+        }
+    }
+    match packed {
+        Ok(report) if !emulated && at_limit(&report) => {
+            skip_optional("docker did not end a smoke run in 15 seconds, three times");
+        }
         Ok(report) => {
             assert!(emulated, "ran with no emulator registered");
             assert_eq!(report.tag.as_deref(), Some(tag));

@@ -213,7 +213,7 @@ impl TextReport for PackReport {
         }
         if self.smoke_ok == Some(true) {
             out.push_str(if self.smoke_start_unproven {
-                "smoke-run: the program may not have started or probably crashed, see the warning on standard error\n"
+                "smoke-run: the program did not start, may not have started or probably crashed, see the warning on standard error\n"
             } else {
                 "smoke-run ok: the binary starts inside the image\n"
             });
