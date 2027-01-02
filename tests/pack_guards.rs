@@ -482,6 +482,8 @@ fn a_static_program_gives_the_image_its_own_architecture() {
         (22, true, true, Some("s390x")),
         (21, true, true, None), // big-endian ppc64
         (8, false, true, None), // MIPS
+        // TASK-1212: big-endian aarch64, which keeps its mark and warns.
+        (183, true, true, Some("arm64")),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let (app, archive) = (tmp.path().join("app"), tmp.path().join("app.tar"));
@@ -500,6 +502,8 @@ fn a_static_program_gives_the_image_its_own_architecture() {
         let warning = format!("so the image is marked {host}");
         let said = pack(&["--oci-archive".as_ref(), archive.as_ref()]);
         assert_eq!(said.contains(&warning), own.is_none(), "{machine}: {said}");
+        let misfit = "is a 64-bit, big-endian AARCH64 program, and the image is marked arm64";
+        assert_eq!(said.contains(misfit), machine == 183, "{machine}: {said}");
         let (blobs, manifest) = common::read_oci_archive(&archive);
         let config = common::oci_blob(&blobs, &manifest["config"]["digest"]);
         let index: serde_json::Value = serde_json::from_slice(&blobs["index.json"]).unwrap();
