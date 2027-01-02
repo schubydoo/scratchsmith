@@ -15,7 +15,7 @@ use crate::display::{escape_if_line_breaking, printable};
 use crate::resolver::{self, ElfInfo, Resolution, ResolvedLib, StartFile};
 use crate::stager::{self, SizeEntry};
 use anyhow::{bail, Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -27,13 +27,16 @@ pub(super) struct Packed {
     pub(super) info: ElfInfo,
     /// The strip program of `--strip`.
     pub(super) strip: Option<String>,
+    /// What `add_init_libs` stages of it, after the files of tini.
+    pub(super) musl: stager::MuslLate,
 }
 
 /// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. A line on standard error tells of
 /// one, also a static one, that `resolver::init_misfit` or `resolver::init_loader_fault` finds.
 /// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets the one
 /// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell, or else those on the loader
-/// configuration that came with tini. Returns the sizes of the new files.
+/// configuration that came with tini. `packed.musl` is staged too, with any tini and without one. Returns the
+/// sizes of the new files.
 pub(super) fn add_init_libs(
     dest: &Path,
     opts: &PackOptions,
@@ -45,7 +48,9 @@ pub(super) fn add_init_libs(
     if extras.tini_image_path.is_some() {
         warn_of_misfit(dest, opts, packed)?;
     }
+    let stage_late = || packed.musl.stage(dest, &mut stager::Made::default());
     let Some(warning) = &extras.dynamic_tini else {
+        warnings.extend(stage_late());
         return Ok(Vec::new());
     };
     let mut tried = Tried::default();
@@ -58,6 +63,8 @@ pub(super) fn add_init_libs(
             };
             check_lib_policy(&absent, &[], &loader_names, deny)?;
             bundled.extend(sources(&absent));
+            // The path file of both can leave out a directory that the program's left out.
+            tried.warnings.retain(|warning| !warnings.contains(warning));
             warnings.append(&mut tried.warnings);
             Ok(sizes)
         }
@@ -71,6 +78,7 @@ pub(super) fn add_init_libs(
                 "did not add them:"
             };
             warnings.push(format!("{warning}. `pack` {did} {why}"));
+            warnings.extend(stage_late());
             Ok(Vec::new())
         }
     }
@@ -127,14 +135,14 @@ fn add(
         let (strip, machine) = (packed.strip.as_deref(), tini.object.info.machine);
         (sizes, tried.warnings) =
             stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
-        let mut config = vec![Path::new("/etc/ld.so.conf"), Path::new("/etc/ld.so.cache")];
-        if let Some(search) = &absent.musl {
-            config.extend(search.path_files().map(|(file, _)| file));
-        }
+        let config = [Path::new("/etc/ld.so.conf"), Path::new("/etc/ld.so.cache")];
         let interp = absent.interpreter.as_ref();
         let interp = interp.map(|loader| loader.image_path.as_path());
         stager::stage_absent(work.path(), dest, interp, &config, &mut tried.made)?;
     }
+    // Of the whole walk, because the image can have the loader that a link leads to.
+    let late = packed.musl.with_tini(&walk);
+    tried.warnings.extend(late.stage(dest, &mut tried.made));
     check_starts(dest, opts, &tini, &walk, lost)?;
     crate::verbose::line(|| {
         let added = sources(&absent).map(|(_, at)| at.display().to_string());
@@ -193,7 +201,8 @@ fn resolve_tini(
 }
 
 // The part of `walk` that the image lacks. Then the name and the path of something else in the image with
-// the name of a library: that stays, and tini or a program could load it in place of the right one.
+// the name of a library: that stays, and tini or a program could load it in place of the right one. The
+// links of `MuslLate` do not count, because they come after this. Those of `MuslSearch::links` do.
 fn absent_from(
     dest: &Path,
     walk: &Resolution,
@@ -210,14 +219,7 @@ fn absent_from(
     if loader.is_some_and(|loader| is_copy(&loader.image_path, &loader.source)) {
         absent.interpreter = None;
     }
-    let mut entries: HashMap<_, Vec<_>> = HashMap::new();
-    // Sorted, so the warning names the same path each time.
-    for entry in crate::walk(dest).sort_by_file_name() {
-        let entry = entry.map_err(crate::walk_error)?;
-        let at = Path::new("/").join(entry.path().strip_prefix(dest)?);
-        let name = entry.file_name().to_os_string();
-        entries.entry(name).or_default().push(at);
-    }
+    let entries = stager::paths_by_name(dest)?;
     let (mut libs, mut other) = (Vec::new(), None);
     for lib in std::mem::take(&mut absent.libs) {
         if is_loader(walk, &lib) {
@@ -263,28 +265,12 @@ fn check_starts(
 ) -> Result<()> {
     let workdir = opts.image.workdir.as_deref();
     let info = &tini.object.info;
-    let mut unfound = Vec::new();
-    if walk.musl.is_some() && opts.sysroot.is_host() {
-        // `Loads` tells nothing of a musl program of the host.
-        let dirs = resolver::musl_image_dirs(dest, info);
-        let is_found = |name: &str| dirs.iter().any(|d| stager::opens_file(dest, &d.join(name)));
-        for lib in walk.libs.iter().filter(|lib| !is_loader(walk, lib)) {
-            let mut edges = walk.edges.iter();
-            if edges.any(|edge| edge.to.as_ref() == Some(&lib.path) && !is_found(&edge.soname)) {
-                let at = printable(&lib.path);
-                bail!("musl's loader does not find {at} in the directories that it searches");
-            }
-        }
-    } else {
-        // musl never reads that cache.
-        if let Some(why) = cache_error(dest).filter(|_| walk.musl.is_none()) {
-            bail!(
-                "the loader may miss them, as the image's /etc/ld.so.cache is unreadable: {why:#}"
-            );
-        }
-        let loads = Loads::new(tini, (&[], Vec::new()), walk, opts);
-        unfound = library_warnings(loads.as_ref(), dest, workdir, opts, lost).0;
+    // musl never reads that cache.
+    if let Some(why) = cache_error(dest).filter(|_| walk.musl.is_none()) {
+        bail!("the loader may miss them, as the image's /etc/ld.so.cache is unreadable: {why:#}");
     }
+    let loads = Loads::of_tini(tini, walk, opts);
+    let mut unfound = library_warnings(loads.as_ref(), dest, workdir, opts, lost).0;
     let tokens = token_warnings(&token_needs(walk), dest, workdir);
     unfound.extend(tokens.into_iter().map(|(why, _)| why));
     unfound.extend(workdir_warnings(&relative_needs(walk), dest, workdir));
@@ -337,6 +323,7 @@ fn sources(resolution: &Resolution) -> impl Iterator<Item = (PathBuf, PathBuf)> 
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
 
     #[test]
     fn a_relative_loader_path_must_lead_to_the_loader_from_the_working_directory() {
@@ -353,6 +340,57 @@ mod tests {
         for (workdir, at) in [("/app", "/app/lib/ld.so"), ("/srv", "/srv/lib/ld.so")] {
             let want = format!("{at} does not lead to its loader");
             assert_eq!(warning("lib/ld.so", Some(workdir)), Some(want));
+        }
+    }
+
+    // TASK-1226. In a pack from the host, as in one from a root.
+    #[test]
+    fn a_musl_tini_of_the_host_finds_its_libraries_by_its_own_search_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (dest, source) = (base.join("dest"), base.join("tini.c"));
+        let (own, lib) = (base.join("own"), base.join("own/libown.so.1"));
+        for dir in [&dest, &own] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(&source, "int main(void){return 0;}").unwrap();
+        let compile = |args: &[&OsStr]| {
+            let mut cc = std::process::Command::new("musl-gcc");
+            cc.args(args).arg(&source).status()
+        };
+        let library = ["-shared", "-fPIC", "-Wl,-soname,libown.so.1", "-o"].map(OsStr::new);
+        let built = compile(&[&library[..], &[lib.as_os_str()]].concat());
+        assert!(required!(built.ok(), "musl-gcc is not installed").success());
+        let tini = dest.join("tini");
+        for origin in ["", "$ORIGIN"] {
+            let search = format!("-Wl,--enable-new-dtags,-rpath,{origin}{}", own.display());
+            let args = ["-Wl,--no-as-needed", &search, "-o"].map(OsStr::new);
+            let args = [&args[..], &[tini.as_os_str(), lib.as_os_str()]].concat();
+            assert!(compile(&args).unwrap().success());
+            let packed = Packed {
+                path: PathBuf::from("/app"),
+                info: resolver::ElfInfo {
+                    interpreter: None,
+                    ..resolver::read_elf_info(&tini).unwrap()
+                },
+                strip: None,
+                musl: stager::MuslLate::default(),
+            };
+            let (opts, lost) = (PackOptions::default(), HashSet::new());
+            let mut tried = Tried {
+                made: stager::Made::default(),
+                has_all: false,
+                warnings: Vec::new(),
+            };
+            let (added, ..) = add(&dest, &opts, &packed, &[], &lost, &mut tried).unwrap();
+            assert_eq!(added.libs[0].path, lib, "{origin}");
+            assert!(stager::opens_file(&dest, &lib), "{origin}");
+            // It still tells of a library that the loader does not find.
+            tried.made.undo().unwrap();
+            let (tini, walk) = resolve_tini(&dest, &opts, &packed).unwrap();
+            let why = check_starts(&dest, &opts, &tini, &walk, &lost).unwrap_err();
+            let why = why.to_string();
+            assert!(why.contains("libown.so.1"), "{why}");
         }
     }
 }

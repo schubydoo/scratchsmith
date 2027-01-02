@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// What the check needs of the resolution, without its open files.
+// Facts of the pack that do not depend on each other.
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct Loads {
     // The real path and the image path of the packed binary, then of each `--add-binary` file.
     files: Vec<(PathBuf, PathBuf)>,
@@ -45,6 +47,8 @@ pub(super) struct Loads {
     whole_dirs: HashSet<(PathBuf, String)>,
     is_host: bool,
     is_musl: bool,
+    // Whether `warnings` tells only of `twins`.
+    only_twins: bool,
     // The places of each `--add-binary` library as a library of the image, if its `DST` leads to that
     // file on the host, through a link or as a hard link. A hard link has the real path of the
     // library too, as `--add-binary` must name that one for the place.
@@ -292,6 +296,27 @@ impl Loads {
         resolution: &resolver::Resolution,
         opts: &PackOptions,
     ) -> Option<Self> {
+        let only_twins = opts.sysroot.is_host() && resolution.musl.is_some();
+        Self::with(program, (added, openers), resolution, opts, only_twins)
+    }
+
+    /// For the tini of `--init`, whose libraries `pack` adds only if its loader finds them, also for
+    /// musl on the host.
+    pub(super) fn of_tini(
+        tini: &StartFile,
+        resolution: &resolver::Resolution,
+        opts: &PackOptions,
+    ) -> Option<Self> {
+        Self::with(tini, (&[], Vec::new()), resolution, opts, false)
+    }
+
+    fn with(
+        program: &StartFile,
+        (added, openers): (&[StartFile], Vec<OpenedBy>),
+        resolution: &resolver::Resolution,
+        opts: &PackOptions,
+        only_twins: bool,
+    ) -> Option<Self> {
         let sysroot = opts.sysroot();
         let (is_host, is_musl) = (sysroot.root().is_host(), resolution.musl.is_some());
         let packed = (program.path.clone(), resolution.image_path(&program.path));
@@ -315,7 +340,7 @@ impl Loads {
                 .collect()
         });
         let twins: Vec<Vec<_>> = twins.collect();
-        if is_host && is_musl && twins.iter().all(Vec::is_empty) {
+        if only_twins && twins.iter().all(Vec::is_empty) {
             return None;
         }
         let objects = resolution.objects.iter();
@@ -368,6 +393,7 @@ impl Loads {
             },
             is_host,
             is_musl,
+            only_twins,
             twins,
             include_links: include_links(&program.path, resolution, root),
             start_refused: resolution.start_refused,
@@ -378,8 +404,7 @@ impl Loads {
     /// `--add-file` that puts it where the loader looks, for each one in whose place it opens another
     /// library of the image, for each `--include` one whose soname link leads to another file there, and
     /// for each added one that a program can load twice because its `DST` leads to the library on the
-    /// host, by a link or a hard link. For a musl program of the host, only the last
-    /// kind.
+    /// host, by a link or a hard link. With `only_twins`, only the last kind.
     ///
     /// Then those that say that a program cannot start, but for a need that another line tells 3.0
     /// refuses.
@@ -396,7 +421,7 @@ impl Loads {
             cache: OnceCell::new(),
             default_dirs: self.default_dirs_of(image.dest).into(),
             staged: self.staged(image.dest),
-            quiet: self.is_host && self.is_musl,
+            quiet: self.only_twins,
             warnings: Vec::new(),
             no_start: Vec::new(),
             joined: Vec::new(),
@@ -1123,8 +1148,8 @@ impl<'a> Search<'a> {
         let Some((of, tail)) = warning else { return };
         match &process.opener {
             None => self.warn(Some(format!("in the image, {of} loads {tail}"))),
-            // Never of a quiet walk: `other_library` gives none for a musl program of the host, and the
-            // other quiet walks have no `opener`.
+            // Never of a quiet walk: `other_library` gives none with `only_twins`, and the other quiet
+            // walks have no `opener`.
             Some((program, _)) => self.join_warning(
                 format!("in the image, {of}, opened by "),
                 printable(program),
@@ -1135,7 +1160,7 @@ impl<'a> Search<'a> {
 
     // The parts of a warning if `hit` is another library than the one of `edge`, which the image has at
     // `staged`: what loads it, and the text after `loads`. Only for a bare name, which glibc's loader looks
-    // for beside the library (`DepEdge::beside_file`). Not for a musl program of the host.
+    // for beside the library (`DepEdge::beside_file`). None with `Loads::only_twins`.
     // Silent if the user chose the file, with an added file or LD_LIBRARY_PATH. Also if this cannot tell
     // what the loader does:
     // - `Loads::staged` does not know the file.
@@ -1153,7 +1178,7 @@ impl<'a> Search<'a> {
         let (dest, Hit { file, at, .. }) = (self.image.dest, hit);
         let got = self.staged.get(file);
         let is_musl = self.loads.is_musl;
-        if is_musl && self.loads.is_host
+        if self.loads.only_twins
             || !is_musl && !edge.beside_file
             || edge.as_written
             || !resolver::is_bare(&edge.soname)

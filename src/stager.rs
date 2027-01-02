@@ -5,12 +5,12 @@
 use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{
-    advice_on, forget_unread, meta_of, note_unread, root_option, tell_unread, DepEdge, Pin,
-    Resolution, ResolvedLib, StartFile, Unread, MUSL_DEFAULT_DIRS,
+    advice_on, forget_unread, meta_of, note_unread, root_option, tell_unread, DepEdge, MuslSearch,
+    Pin, Resolution, ResolvedLib, StartFile, Unread,
 };
-use anyhow::{bail, Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::OsStr;
+use anyhow::{anyhow, bail, Context, Result};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -2594,7 +2594,7 @@ fn link_library(
     Ok(())
 }
 
-/// Stage what `resolution`, for `machine`, loads and the loader's configuration under `dest`, an empty
+/// Stage what `resolution`, for `machine`, loads and the cache of glibc's loader under `dest`, an empty
 /// directory, but not the program itself, and strip it with the program `strip`. The image `image`
 /// keeps an `ld.so.cache` that it has. Returns the sizes, by the paths that the report shows, and the
 /// warnings for the report.
@@ -2608,9 +2608,8 @@ pub(crate) fn stage_without_program(
     // No library of tini replaces another: all come from the root, where `resolve_tini` places it.
     let loader = stage_loader_and_libs(resolution, dest, &mut Starts::default())?;
     let mut warnings = Vec::new();
-    if resolution.musl.is_some() {
-        warnings = configure_loader(dest, resolution)?;
-    } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
+    // For musl, `MuslLate` joins the path file with that of the program.
+    if resolution.musl.is_none() && !is_staged(image, Path::new("/etc/ld.so.cache")) {
         // `resolution` has no loader if the image has it, so that cannot name the machine.
         let foreign = (machine != crate::resolver::host_machine()).then_some(machine);
         warnings = generate_ld_cache_for(dest, resolution, foreign)?;
@@ -2620,25 +2619,41 @@ pub(crate) fn stage_without_program(
     Ok((size_entries(targets, sizes_before)?, warnings))
 }
 
-/// What [`stage_absent`] made, in that order: each host path with its device and inode.
+/// What [`stage_absent`] and [`MuslLate::stage`] made, in that order.
 #[derive(Default)]
-pub(crate) struct Made(Vec<(PathBuf, (u64, u64))>);
+pub(crate) struct Made(Vec<MadeEntry>);
+
+struct MadeEntry {
+    at: PathBuf,
+    // Its device and inode.
+    id: (u64, u64),
+    // The bytes of the file that it replaced.
+    before: Option<Vec<u8>>,
+}
 
 impl Made {
     fn note(&mut self, at: PathBuf) {
+        self.note_replaced(at, None);
+    }
+
+    fn note_replaced(&mut self, at: PathBuf, before: Option<Vec<u8>>) {
         if let Ok(meta) = at.symlink_metadata() {
-            self.0.push((at, (meta.dev(), meta.ino())));
+            let id = (meta.dev(), meta.ino());
+            self.0.push(MadeEntry { at, id, before });
         }
     }
 
-    /// Remove it again. What another process put there stays, and so do the directories above that.
+    /// Remove it again, or put back what it replaced. What another process put there stays, and so do the
+    /// directories above that.
     pub(crate) fn undo(self) -> Result<()> {
         use std::io::ErrorKind::{AlreadyExists, DirectoryNotEmpty, NotADirectory, NotFound};
-        for (at, id) in self.0.into_iter().rev() {
+        for MadeEntry { at, id, before } in self.0.into_iter().rev() {
             note_cleared(&at, 0);
             let removed = at.symlink_metadata().and_then(|meta| {
                 if (meta.dev(), meta.ino()) != id {
                     Ok(())
+                } else if let Some(before) = before {
+                    std::fs::write(&at, before)
                 } else if meta.is_dir() {
                     std::fs::remove_dir(&at)
                 } else {
@@ -3036,8 +3051,8 @@ fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<Vec<String>>
     match &resolution.musl {
         Some(search) => {
             let mut warnings = Vec::new();
-            for (path_file, system_dirs) in search.path_files() {
-                warnings.extend(write_musl_path_file(dest, path_file, system_dirs)?);
+            for (path_file, dirs, _) in search.image_lists().filter(|(.., before)| *before) {
+                warnings.extend(write_musl_path_file(dest, path_file, dirs)?);
             }
             Ok(warnings)
         }
@@ -3089,24 +3104,146 @@ fn lines(dirs: &[PathBuf]) -> Vec<u8> {
         .collect()
 }
 
-// Write musl's search path file only when the system search found a library outside musl's
-// default directories. Once the file exists, musl searches only what it lists, so it lists
-// those directories and the defaults, sorted, one per line. A library found through the
-// binary's own search path needs no entry, because that search path works in the image too.
-fn write_musl_path_file(
-    dest: &Path,
-    path_file: &Path,
-    system_dirs: &[PathBuf],
-) -> Result<Vec<String>> {
-    let defaults: Vec<PathBuf> = MUSL_DEFAULT_DIRS.iter().map(PathBuf::from).collect();
-    if system_dirs.iter().all(|dir| defaults.contains(dir)) {
-        return Ok(Vec::new());
+/// What comes after the files of the user: `MuslSearch::late_links`, and each path file of
+/// `MuslSearch::image_lists`. A file of the user stays. A path file that `pack` wrote, also an early one that
+/// `image_lists` flags, is replaced if tini adds directories: the loader reads that one file for the program
+/// and for tini. A failure is only a warning, so that no pack fails that did not with 2.11.0.
+///
+/// A link whose name another file of the image has is left out. The loader could open the link in place of
+/// that file, by a path file of the user, `LD_LIBRARY_PATH` or the search path of another program. So this
+/// comes after the files of the user and those of tini.
+#[derive(Default)]
+pub(crate) struct MuslLate {
+    links: Vec<(PathBuf, PathBuf)>,
+    search: Option<MuslSearch>,
+    // The path files in the image that are not the user's, because `configure_loader` wrote them.
+    own: HashSet<PathBuf>,
+}
+
+impl MuslLate {
+    pub(crate) fn of(resolution: &Resolution) -> Self {
+        let Some(search) = &resolution.musl else {
+            return Self::default();
+        };
+        // The image can have the loader only at the path of PT_INTERP.
+        let interp = resolution.interpreter.as_ref();
+        let is_loader = |real: &PathBuf| interp.is_some_and(|interp| interp.source == *real);
+        let in_image = |real: &PathBuf| match interp {
+            Some(interp) if is_loader(real) => Path::new("/").join(&interp.image_path),
+            _ => resolution.image_path(real),
+        };
+        // A link to the loader comes here too if the image does not have it where its real file is.
+        let early = search.links.iter().filter(|(_, real)| is_loader(real));
+        let links = search.late_links.iter().chain(early);
+        let own = search.image_lists().filter(|(.., before)| *before);
+        Self {
+            links: links
+                .map(|(at, real)| (resolution.image_path(at), in_image(real)))
+                .collect(),
+            own: own.map(|(file, ..)| file.into()).collect(),
+            search: Some(search.clone()),
+        }
     }
-    let dirs = system_dirs
-        .iter()
-        .chain(&defaults)
-        .cloned()
-        .collect::<BTreeSet<_>>();
+
+    /// The links of both, and one value for each path file from both searches. The loader reads that file for
+    /// the program and for tini.
+    pub(crate) fn with_tini(&self, tini: &Resolution) -> Self {
+        let mut both = Resolution {
+            musl: self.search.clone().or_else(|| tini.musl.clone()),
+            ..Resolution::default()
+        };
+        both.merge(tini.clone());
+        Self {
+            links: [self.links.clone(), Self::of(tini).links].concat(),
+            search: both.musl,
+            own: self.own.clone(),
+        }
+    }
+
+    /// `made` gets what this makes. Returns the warnings.
+    pub(crate) fn stage(&self, dest: &Path, made: &mut Made) -> Vec<String> {
+        let lacks = |at: &Path, is_own: bool, error: &anyhow::Error| {
+            let (at, error) = (printable(at), format!("{error:#}"));
+            let what = if is_own {
+                format!("{at} in the image does not list the directories of tini, so tini")
+            } else {
+                format!("the image has no {at}, so a program that needs it")
+            };
+            format!(
+                "{what} may not start, or can load another copy of a library than here: {}",
+                crate::display::escape_if_line_breaking(&error)
+            )
+        };
+        let mut warnings = Vec::new();
+        // One walk of the image for all links, and none without one.
+        let mut named = None;
+        for (at, to) in &self.links {
+            if is_staged(dest, at) || !is_staged(dest, to) {
+                continue;
+            }
+            let mut link = || {
+                let named = named.get_or_insert_with(|| paths_by_name(dest));
+                let named = named.as_mut().map_err(|error| anyhow!("{error:#}"))?;
+                let name = at.file_name().context("a link has no file name")?;
+                let named = named.entry(name.into()).or_default();
+                let to_opened = opened_file(dest, to);
+                let is_other = |other: &&PathBuf| {
+                    let opened = opened_file(dest, other);
+                    opened.is_some() && opened != to_opened
+                };
+                if let Some(other) = named.iter().find(is_other) {
+                    bail!("it has another file of that name, at {}", printable(other));
+                }
+                let link = make_way(dest, at, made)?;
+                if link_found_path(dest, at, to)? {
+                    made.note(link);
+                    // The next link can have the same name.
+                    named.push(at.clone());
+                }
+                Ok(())
+            };
+            if let Err(error) = link() {
+                warnings.push(lacks(at, false, &error));
+            }
+        }
+        let lists = self.search.iter().flat_map(MuslSearch::image_lists);
+        for (file, dirs, _) in lists {
+            let is_own = self.own.contains(file);
+            if !is_own && is_staged(dest, file) {
+                continue;
+            }
+            let written = make_way(dest, file, made).and_then(|at| {
+                let read =
+                    || std::fs::read(&at).with_context(|| format!("reading {}", printable(file)));
+                let before = is_own.then(read).transpose()?;
+                if before.as_ref() == Some(&lines(&listable(dirs.clone()).0)) {
+                    return Ok(Vec::new());
+                }
+                let warnings = write_musl_path_file(dest, file, dirs)?;
+                made.note_replaced(at, before);
+                Ok(warnings)
+            });
+            warnings.extend(written.unwrap_or_else(|error| vec![lacks(file, is_own, &error)]));
+        }
+        warnings
+    }
+}
+
+/// Each path in the image by its file name. Sorted, so a warning names the same path each time.
+pub(crate) fn paths_by_name(dest: &Path) -> Result<HashMap<OsString, Vec<PathBuf>>> {
+    let mut named: HashMap<_, Vec<_>> = HashMap::new();
+    for entry in crate::walk(dest).sort_by_file_name() {
+        let entry = entry.map_err(crate::walk_error)?;
+        let at = Path::new("/").join(entry.path().strip_prefix(dest)?);
+        let name = entry.file_name().to_os_string();
+        named.entry(name).or_default().push(at);
+    }
+    Ok(named)
+}
+
+// Write musl's search path file with `dirs`, one per line. A library found through the
+// binary's own search path needs no entry, because that search path works in the image too.
+fn write_musl_path_file(dest: &Path, path_file: &Path, dirs: Vec<PathBuf>) -> Result<Vec<String>> {
     let (dirs, left_out) = listable(dirs);
     let warnings = left_out_warnings(&left_out, path_file);
     write_into(dest, path_file, &lines(&dirs))?;
@@ -3871,8 +4008,8 @@ fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<(
 // directory link (`/usr/lib64 -> lib`) or a link into another directory. The value is relative,
 // so it stays valid once the tree becomes the image root. `at` can come from a raw DT_NEEDED
 // string, so `image_dir` walks it inside the image and a `..` cannot leave the staging root. A
-// path already staged is left alone, and so is a file that was never staged (a musl libc copy,
-// which the loader replaces). Returns whether it made a link.
+// path already staged is left alone, and so is a file that was never staged. Returns whether it made a
+// link.
 fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<bool> {
     let name = at.file_name().context("a found library has no file name")?;
     if is_staged(root, at) || !is_staged(root, real_abs) {

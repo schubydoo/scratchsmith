@@ -502,6 +502,9 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
                 .collect(),
             links: found.collect(),
             other_path_files: other_path_file.into_iter().collect(),
+            source_dirs: Vec::new(),
+            late_links: Vec::new(),
+            late_dirs: Vec::new(),
         }),
         sysroot: Root::new(root),
         ..Resolution::default()

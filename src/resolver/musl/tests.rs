@@ -1711,6 +1711,136 @@ fn a_glibc_libc_fails_and_a_musl_libc_is_the_loader() {
     assert!(copy_edges.iter().all(|e| e.to == loader), "{res:?}");
 }
 
+// TASK-1225. musl opens a copy of its libc before it takes the loader in its place, so the image needs a
+// file at each path where it opens one.
+#[test]
+fn a_musl_libc_copy_links_to_the_loader_where_musl_opens_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let mut musl = elf(&[], &[], &[], None);
+    musl.libc = Some(Libc::Musl);
+    let (copy, other) = (root.join("a/libcopy.so"), root.join("b/libother.so"));
+    touch(&copy);
+    fs::create_dir(root.join("b")).unwrap();
+    std::os::unix::fs::symlink("../a/libcopy.so", &other).unwrap();
+    let infos = HashMap::from([
+        (
+            canonical(&exe),
+            bin(&["libcopy.so", "libother.so"], &[], &["/a:/b"]),
+        ),
+        (copy.clone(), musl),
+    ]);
+    let res = resolve(&exe, root, infos);
+    assert!(res.libs.is_empty(), "{res:?}");
+    let loader = root.join(LOADER.trim_start_matches('/'));
+    let links = [(copy, loader.clone()), (other, loader)];
+    assert_eq!(res.musl.unwrap().late_links, links);
+}
+
+// TASK-1225. The image has one copy of a file with two names, and a link where musl opens the other one.
+#[test]
+fn a_loaded_file_under_another_name_keeps_its_link_and_its_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    fs::create_dir_all(root.join("etc")).unwrap();
+    fs::write(root.join("etc/ld-musl-x86_64.path"), "/lib\n/b\n").unwrap();
+    let (file, other) = (root.join("lib/libz.so"), root.join("b/liby.so"));
+    for hard in [true, false] {
+        touch(&file);
+        fs::create_dir_all(root.join("b")).unwrap();
+        if hard {
+            fs::hard_link(&file, &other).unwrap();
+        } else {
+            fs::remove_file(&other).unwrap();
+            std::os::unix::fs::symlink("../lib/libz.so", &other).unwrap();
+        }
+        let infos = HashMap::from([(canonical(&exe), bin(&["libz.so", "liby.so"], &[], &[]))]);
+        let search = resolve(&exe, root, infos).musl.unwrap();
+        // 2.11.0 had the link to a file that it staged.
+        let (links, none) = if hard {
+            (&search.late_links, &search.links)
+        } else {
+            (&search.links, &search.late_links)
+        };
+        assert_eq!(*links, [(other.clone(), file.clone())], "{hard}");
+        assert!(none.is_empty(), "{none:?}");
+        // 2.11.0 wrote no path file here.
+        let lists: Vec<_> = search.image_lists().collect();
+        let dirs = ["/lib", "/b", "/usr/local/lib", "/usr/lib"].map(PathBuf::from);
+        let path_file = Path::new("/etc/ld-musl-x86_64.path");
+        assert_eq!(lists, [(path_file, dirs.to_vec(), false)]);
+        assert_eq!(search.system_dirs, [PathBuf::from("/lib")]);
+    }
+}
+
+// The same for a file that no name has loaded, because an --include names it by its path.
+#[test]
+fn an_included_file_under_another_name_keeps_its_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let (file, other) = (root.join("a/libz.so"), root.join("b/liby.so"));
+    let plug = root.join("c/plug.so");
+    touch(&file);
+    touch(&plug);
+    fs::create_dir(root.join("b")).unwrap();
+    std::os::unix::fs::symlink("../a/libz.so", &other).unwrap();
+    let source = with_leaves(
+        root,
+        HashMap::from([(plug, elf(&["liby.so"], &[], &[], None))]),
+    );
+    let source = OnceSource::new(&source);
+    // The two names are of --include, as the program declares none.
+    let program = bin(&["/a/libz.so", "/c/plug.so"], &[], &["/b"]);
+    for order in [Order::AsLoaded, Order::Merged] {
+        let start = MuslStart::program(Vec::new(), order);
+        let walked = resolve_musl(&exe, &program, 0, &start, &Sysroot::new(root), &source);
+        let (res, _) = walked.unwrap();
+        assert_eq!(res.libs.len(), 2, "{res:?}");
+        assert_eq!(res.musl.unwrap().links, [(other.clone(), file.clone())]);
+    }
+}
+
+// TASK-1225. The image searches the directories in the order of the source.
+#[test]
+fn the_path_file_of_the_image_keeps_the_order_of_the_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    for lib in ["opt/b/libb.so", "opt/a/liba.so", "usr/lib/libu.so"] {
+        touch(&root.join(lib));
+    }
+    fs::create_dir_all(root.join("opt/unused")).unwrap();
+    fs::create_dir_all(root.join("etc")).unwrap();
+    for (listed, needed, want) in [
+        (
+            "/opt/b:/opt/unused:/usr/lib:/opt/a:/lib",
+            &["liba.so", "libb.so"][..],
+            Some(("/opt/b:/usr/lib:/opt/a:/lib:/usr/local/lib", true)),
+        ),
+        (
+            "/usr/lib:/opt/b",
+            &["libu.so"],
+            Some(("/usr/lib:/lib:/usr/local/lib", false)),
+        ),
+        // The loader searches these in the same order with no file.
+        ("/lib:/usr/local/lib:/usr/lib:/opt/b", &["libu.so"], None),
+        ("/usr/lib:/lib", &[], None),
+    ] {
+        fs::write(root.join("etc/ld-musl-x86_64.path"), listed).unwrap();
+        let infos = HashMap::from([(canonical(&exe), bin(needed, &[], &[]))]);
+        let search = resolve(&exe, root, infos).musl.unwrap();
+        let lists: Vec<_> = search.image_lists().collect();
+        let want = want.map(|(dirs, has_other)| {
+            let dirs = dirs.split(':').map(PathBuf::from).collect();
+            (Path::new("/etc/ld-musl-x86_64.path"), dirs, has_other)
+        });
+        assert_eq!(lists, Vec::from_iter(want), "{listed}");
+    }
+}
+
 #[test]
 fn the_first_file_of_a_name_is_used_even_of_another_class() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2351,6 +2481,142 @@ fn the_musl_loader_refusal_escapes_the_interpreter() {
     );
     assert!(!err.chars().any(breaks_a_line), "{err:?}");
     assert!(err.contains("which does not have the form"), "{err}");
+}
+
+// TASK-1239. The message on a program outside the root, whose first library misses one.
+#[test]
+fn the_warning_on_the_order_outside_the_root_escapes_each_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path()).join("o\x1b");
+    let (root, exe) = outside(base);
+    let first = base.join("host/lib/libone.so");
+    touch(&first);
+    touch(&root.join("usr/lib/libone.so"));
+    let infos = HashMap::from([
+        (exe, bin(&["libone.so"], &[], &["$ORIGIN/lib"])),
+        (first, elf(&["lib\x1b.so"], &[], &[], None)),
+    ]);
+    let warned = resolve_outside(base, infos).arch_warnings;
+    let [line] = &warned[..] else {
+        panic!("{warned:?}");
+    };
+    assert!(!line.chars().any(breaks_a_line), "{line:?}");
+    assert!(
+        line.contains("in the order in which musl's loader searches"),
+        "{line}"
+    );
+    assert_eq!(line.matches("\\u{1b}").count(), 2, "{line}");
+}
+
+// TASK-1239. Each other message of this file, with an ESC in each name that it shows. `count` is the
+// number of those, so a message that stops showing a name fails too.
+#[test]
+fn every_musl_message_escapes_each_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path()).join("r\x1b");
+    let exe = &setup(root);
+    let check = |text: &str, says: &str, count: usize| {
+        assert!(!text.chars().any(breaks_a_line), "{text:?}");
+        assert!(text.contains(says), "{says}: {text}");
+        assert_eq!(text.matches("\\u{1b}").count(), count, "{text}");
+    };
+    let error = |error: anyhow::Error| format!("{error:#}");
+
+    let forged = |loader: &str| {
+        let info = elf(&[], &[], &[], Some(loader));
+        error(ensure_packable_musl(exe, &info).unwrap_err())
+    };
+    check(&forged("/lib/ld-musl\x1b"), "does not have the form", 2);
+    check(&forged("/ld-musl-\x1b.so.1"), "uses musl on", 2);
+    let other = forged("/\x1b/ld-musl-aarch64.so.1");
+    check(&other, "but its loader", 2);
+    for (machine, big_endian) in [
+        (goblin::elf::header::EM_RISCV, false),
+        (goblin::elf::header::EM_AARCH64, true),
+    ] {
+        let info = ElfInfo {
+            machine,
+            big_endian,
+            ..bin(&[], &[], &[])
+        };
+        let refused = ensure_packable_musl(exe, &info).unwrap_err();
+        check(&error(refused), "binaries only", 1);
+    }
+    let foreign = ElfInfo {
+        machine: goblin::elf::header::EM_RISCV,
+        ..bin(&[], &[], &[])
+    };
+    let hint = other_host_hint(exe, &foreign).unwrap();
+    check(&hint, "and this host is", 1);
+
+    // What a walk from `exe` says or fails with. `lib` is the one file that the source knows more of.
+    let walk = |exe: &Path, info: ElfInfo, lib: Option<(&Path, ElfInfo)>| {
+        let lib = lib.map(|(path, info)| (path.to_path_buf(), info));
+        let infos = HashMap::from_iter([(exe.to_path_buf(), info)].into_iter().chain(lib));
+        let res = resolve_with(exe, &Sysroot::new(root), &[], &with_leaves(root, infos))?;
+        let lines = res.notes.iter().chain(&res.hints).chain(&res.arch_warnings);
+        let lines: Vec<String> = lines.map(ToString::to_string).collect();
+        let [line] = &lines[..] else {
+            panic!("{lines:?}");
+        };
+        Ok::<_, anyhow::Error>(line.clone())
+    };
+    let token = walk(exe, bin(&[], &[], &["/\x1b/${\x1b}"]), None).unwrap();
+    check(&token, "musl ignores the search path", 4);
+    let named = walk(exe, bin(&["\x1b$ORIGIN"], &[], &[]), None).unwrap();
+    check(&named, "musl expands no `$` token", 1);
+    let long = "$ORIGIN/../".repeat(1000);
+    let skipped = walk(exe, bin(&["libno.so"], &[], &[&long]), None).unwrap();
+    check(&skipped, "an entry of the search path in", 1);
+
+    let lib = &root.join("lib/lib\x1b.so");
+    touch(lib);
+    let needs = || bin(&["lib\x1b.so"], &[], &[]);
+    let mut glibc = elf(&[], &[], &[], None);
+    glibc.libc = Some(Libc::Glibc);
+    let refused = walk(exe, needs(), Some((lib, glibc))).unwrap_err();
+    check(&error(refused), "is a glibc libc", 3);
+    let mut misfit = elf(&[], &[], &[], None);
+    misfit.machine = goblin::elf::header::EM_AARCH64;
+    let warned = walk(exe, needs(), Some((lib, misfit))).unwrap();
+    check(&warned, "the first file of that name", 4);
+    fs::remove_file(lib).unwrap();
+
+    // Only the walk finds these: the entry is too long for musl, and musl reads `$ORIGIN` in another way.
+    let long = format!("/d{}", "/".repeat(600));
+    touch(&root.join("d/lib\x1b.so"));
+    let warned = walk(exe, bin(&["lib\x1b.so"], &[], &[&long]), None).unwrap();
+    check(&warned, "skips that entry of the search path", 3);
+    let (host, deep) = (root.join("app/\x1b"), root.join("app/\x1b/exe"));
+    touch(&deep);
+    touch(&root.join(format!("x{}/lib\x1b.so", host.display())));
+    let info = bin(&["lib\x1b.so"], &[], &["/x$ORIGIN"]);
+    let warned = walk(&deep, info, None).unwrap();
+    check(&warned, "reads that entry as", 7);
+
+    let library = root.join("plug.so");
+    touch(&library);
+    let added = |source: MapSource| {
+        let sysroot = Sysroot::new(root);
+        error(resolve_musl_library_with(&library, exe, &sysroot, &source).unwrap_err())
+    };
+    let infos = HashMap::new();
+    check(&added(MapSource { infos }), "is not a valid ELF binary", 1);
+    let refused = added(with_leaves(root, HashMap::new()));
+    check(&refused, "does not load through musl", 1);
+    let program = elf(&[], &[], &[], Some("/\x1b"));
+    let infos = HashMap::from([
+        (exe.clone(), bin(&[], &[], &[])),
+        (library.clone(), program),
+    ]);
+    let refused = added(with_leaves(root, infos));
+    check(&refused, "names its own loader", 2);
+
+    fs::create_dir(root.join("etc")).unwrap();
+    let path_file = root.join("etc/ld-musl-x86_64.path");
+    fs::write(path_file, vec![b'/'; PATH_FILE_MAX + 1]).unwrap();
+    let refused = walk(exe, bin(&[], &[], &[]), None).unwrap_err();
+    check(&error(refused), "holds more than 1 MiB", 1);
 }
 
 // TASK-563. musl's path file is read inside the root.
