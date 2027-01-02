@@ -30,7 +30,8 @@ use self::configs::Configs;
 pub(crate) use self::headers::is_sparse_member;
 use self::headers::Capability;
 use self::images::{docker_manifest_agrees, select_manifest, strip_sha256};
-pub(crate) use self::json::{checked_json, Doc};
+#[doc(hidden)]
+pub use self::json::{checked_json, Doc};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 pub(crate) use self::limits::{
     escape_tar_err, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_LAYERS, MAX_TOTAL_BYTES,

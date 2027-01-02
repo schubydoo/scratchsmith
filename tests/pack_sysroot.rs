@@ -5383,6 +5383,41 @@ fn init_adds_the_loader_and_the_libraries_of_a_dynamic_tini() {
     assert!(own["after"].as_u64() < own["before"].as_u64(), "{own}");
 }
 
+// The library is in a folder for a CPU level, or in one whose name holds a line break, which the list of
+// the loader's folders leaves out. The program has no loader, so only tini brings the cache.
+#[test]
+fn the_cache_that_comes_with_tini_gives_its_warnings() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let level = "/opt/own/glibc-hwcaps/x86-64-v3";
+    let no_baseline = format!(
+        "at most to the file from that directory: \"{level}/libown.so.1\" for \"libown.so\""
+    );
+    let left_out = "the name of the directory /opt/o\\nwn holds a line break, so /etc/ld.so.conf leaves it out";
+    for (name, dir, warning) in [
+        ("level", level, &*no_baseline),
+        ("line", "/opt/o\nwn", left_out),
+    ] {
+        root.tini("cc", &[&format!("-Wl,--enable-new-dtags,-rpath,{dir}")]);
+        std::fs::create_dir_all(root.at(dir)).unwrap();
+        for file in ["libown.so", "libown.so.1"] {
+            let mut copied = Command::new("cp");
+            let copied = copied
+                .arg("-P")
+                .args([root.at("opt/own"), root.at(dir)].map(|dir| format!("{dir}/{file}")));
+            assert!(copied.status().unwrap().success());
+        }
+        let (_, report, about_tini) = root.rootfs(name, "app/prog", &["--init"]);
+        assert_eq!(about_tini, "", "{report:#}");
+        let warnings = report["warnings"].as_array().unwrap().iter();
+        let count = warnings
+            .filter(|w| w.as_str().unwrap().contains(warning))
+            .count();
+        assert_eq!(count, 1, "{report:#}");
+    }
+}
+
 // The folder of tini's loader does not make it a musl program.
 #[test]
 fn init_adds_a_glibc_loader_from_a_folder_named_for_musl() {

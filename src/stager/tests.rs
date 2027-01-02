@@ -4356,6 +4356,10 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_the_musl_path_file() {
         "/lib\n/opt/sys\n/usr/lib\n/usr/local/lib\n"
     );
     assert_eq!(warnings.len(), 1, "{warnings:?}");
+    // As with a static program, when only tini brings that file.
+    let (dest, image) = (tmp.path().join("tini"), tmp.path().join("image"));
+    let (_, of_tini) = stage_without_program(&res, 62, &dest, &image, None).unwrap();
+    assert_eq!(of_tini, warnings);
 }
 
 // TASK-856: an ldconfig that does not end is stopped, and the pack does not try it again.
