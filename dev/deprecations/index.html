@@ -1934,6 +1934,11 @@ code.</p>
 </thead>
 <tbody>
 <tr>
+<td>2.12.0</td>
+<td>With <code>--sysroot</code> on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest if a library that a program needs or <code>--include</code> names comes from a <code>glibc-hwcaps</code> directory. <code>pack</code> now <a href="../platforms/#pack-against-a-sysroot">writes the <code>ld.so.cache</code></a> of such an image itself too. The image can be a few KB larger, so a tight <code>--max-size</code> can fail</td>
+<td>Update a digest that you pinned, or raise the limit</td>
+</tr>
+<tr>
 <td>2.11.0</td>
 <td>With <code>--sysroot</code> on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest, because <code>pack</code> writes its <code>ld.so.cache</code> itself, <a href="../platforms/#pack-against-a-sysroot">with one exception</a>. The image can be a few KB larger, so a tight <code>--max-size</code> can fail</td>
 <td>Update a digest that you pinned, or raise the limit</td>

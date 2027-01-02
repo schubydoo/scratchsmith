@@ -1515,9 +1515,11 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load. Since 2.11.0, it
   also does so for the host's own architecture with a <code>--sysroot</code> other than <code>/</code>, on an x86_64 or arm64
   host. The bytes that <code>ldconfig</code> writes depend on its version, so the same root gave another image
-  digest on another host. If a needed or <code>--include</code> library comes from a <code>glibc-hwcaps</code> directory,
-  <code>ldconfig</code> still writes the cache, because Scratchsmith's own cache cannot mark a library for a CPU
-  level. If the image holds two copies of a library, the cache leads each program that takes the library
+  digest on another host. Since 2.12.0, it also does so if a library comes from a <code>glibc-hwcaps</code>
+  directory. The cache marks such a library for its CPU level if the directory that holds
+  <code>glibc-hwcaps</code> comes before it in the list of directories, as the <code>ldconfig</code> of glibc 2.33 or later
+  does. An image for another architecture than the host's gets no marks.
+  If the image holds two copies of a library, the cache leads each program that takes the library
   from it to the copy that Scratchsmith found, if one order of the directories can do that for each
   program. If none can, <code>pack</code> warns.
   The image can hold a library from a <code>glibc-hwcaps/&lt;level&gt;</code> directory and, in another directory, its

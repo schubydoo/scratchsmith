@@ -1309,10 +1309,10 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   root's tini, as
   <a href="#pack-for-another-architecture">Pack for another architecture</a> says.</li>
 <li><strong>The loader cache.</strong> On an x86_64 or arm64 host, <code>pack</code> writes the image's <code>ld.so.cache</code> itself, so
-  the image does not depend on the <code>ldconfig</code> of the host, and the host needs none. If a library that
-  <code>--include</code> names or a program needs comes from a <code>glibc-hwcaps</code> directory, <code>pack</code> still runs <code>ldconfig</code>.
-  A file that only <code>--add-file</code> or <code>--add-binary</code> brings there does not count. Up to 2.10.0, <code>pack</code> ran
-  <code>ldconfig</code> for each glibc image of the host's architecture.</li>
+  the image does not depend on the <code>ldconfig</code> of the host, and the host needs none. In 2.11.0, <code>pack</code>
+  still ran <code>ldconfig</code> if a library that <code>--include</code> names or a program needs comes from a
+  <code>glibc-hwcaps</code> directory. Up to 2.10.0, it ran <code>ldconfig</code> for each glibc image of the host's
+  architecture.</li>
 <li><strong>Another architecture.</strong> <a href="#pack-for-another-architecture">Pack for another architecture</a> shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.</li>
 <li><strong>Not yet covered.</strong> With <code>pack</code> and a root other than <code>/</code>, a dynamic musl binary exits <code>2</code>, and so does
