@@ -348,7 +348,8 @@ name what to install:
   architecture with binfmt_misc, such as the `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
   sets up. A `FROM scratch` image holds no emulator, so a dynamic one (as some
   `qemu-user-binfmt` packages register) cannot start in it. With none, the smoke run fails
-  with exit code `1` and names the platform.
+  with exit code `1` and names the platform. On a busy host, if the
+  engine does not say that the container started, it [only warns](check-image.md#smoke-run-the-image).
 
 With cgo off, `pack go` builds a static program, so it needs no root:
 [`--platform`](pack-go.md#build-for-another-platform) names the other architecture.

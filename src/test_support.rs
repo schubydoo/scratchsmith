@@ -96,7 +96,7 @@ pub fn skip_required(reason: &str) {
 /// Report that a test cannot run, for a thing CI does not guarantee. Panics only if
 /// `SCRATCHSMITH_TEST_NO_SKIP` is set, as in a CI step that has the tool.
 ///
-/// Five shapes:
+/// Six shapes:
 ///
 /// - **In one CI job only.** `grype` needs a database of over 4 GB, so the suite jobs do not
 ///   install it. The `pack real tools` job of `ci.yml` has both and runs its tests.
@@ -112,6 +112,7 @@ pub fn skip_required(reason: &str) {
 /// - **Not proven for the runner.** `unshare --map-auto`, which gives a test a second user, needs
 ///   `newuidmap` and a range in `/etc/subuid`. An overlay mount in a user namespace needs a kernel
 ///   that allows it and a file system that can be a lower layer.
+/// - **A host too busy to answer.** Docker did not end a smoke run in its time limit, three times.
 // libtest captures the print macros only, not a write to std::io::stderr().
 #[allow(clippy::disallowed_macros)]
 #[track_caller]
