@@ -32,7 +32,8 @@ pub(super) struct Packed {
 /// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. A line on standard error tells of
 /// one, also a static one, that `resolver::init_misfit` or `resolver::init_loader_fault` finds.
 /// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets the one
-/// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell. Returns the sizes of the new files.
+/// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell, or else those on the loader
+/// configuration that came with tini. Returns the sizes of the new files.
 pub(super) fn add_init_libs(
     dest: &Path,
     opts: &PackOptions,
@@ -57,6 +58,7 @@ pub(super) fn add_init_libs(
             };
             check_lib_policy(&absent, &[], &loader_names, deny)?;
             bundled.extend(sources(&absent));
+            warnings.append(&mut tried.warnings);
             Ok(sizes)
         }
         Err(why) => {
@@ -94,6 +96,8 @@ struct Tried {
     made: stager::Made,
     // Whether the image has the loader and each library already.
     has_all: bool,
+    // Those of the loader configuration, which count only if what `add` did stays.
+    warnings: Vec<String>,
 }
 
 // Returns what it added, with the names of an added loader. An error is the reason why tini does not
@@ -120,7 +124,8 @@ fn add(
             format!("no private folder in TMPDIR ({temp}), set it to a writable directory")
         })?;
         let (strip, machine) = (packed.strip.as_deref(), tini.object.info.machine);
-        sizes = stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
+        (sizes, tried.warnings) =
+            stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
         let mut config = vec![Path::new("/etc/ld.so.conf"), Path::new("/etc/ld.so.cache")];
         if let Some(search) = &absent.musl {
             config.extend(search.path_files().map(|(file, _)| file));

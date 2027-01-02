@@ -180,6 +180,7 @@ struct Tree {
     types: Vec<i32>,
     // What stands before a cache, such as one of the old format, and the bytes after the magic.
     before: Vec<u8>,
+    // These bytes also pick the marks of `check_levels`.
     cache: Vec<u8>,
 }
 
@@ -294,9 +295,10 @@ fn check_missed(cache: &[u8], entries: &[Entry], machine: u16) {
     assert_eq!(missed(true), want, "{entries:?}");
 }
 
-// What ldconfig can write in the `hwcap` field of an entry: nothing, a level as it writes it from glibc
-// 2.33 on, with the number of its name, and with an ISA level. The others are no level: an old bit for a
-// directory such as `tls`, that bit beside bit 62, and two more high bits beside it.
+// Values of the `hwcap` field of an entry. From ldconfig: nothing, a level with the number of its name, as
+// from glibc 2.33 on, and at index 4 an old bit for a directory such as `tls`, which is no level. Made up: a
+// level with each bit of the ISA level, and two that are no level, bit 62 with the old bit, and with the
+// first bit above the ISA level.
 const MARKS: [u64; 7] = [
     0,
     1 << 62,
@@ -703,18 +705,6 @@ fn check_marks(host: bool, aarch64: bool, marks: [u8; 3]) {
 }
 
 fn before_the_first_run() {
-    for (host, aarch64) in [(false, false), (false, true), (true, false), (true, true)] {
-        for marks in [
-            [1, 3, 0],
-            [2, 4, 0],
-            [1, 5, 0],
-            [3, 6, 0],
-            [1, 2, 3],
-            [0, 1, 0],
-        ] {
-            check_marks(host, aarch64, marks);
-        }
-    }
     for (host, before) in [(false, &b""[..]), (true, b""), (true, b"x")] {
         check_long_numbers(host, false, before);
         check_long_numbers(host, true, before);
@@ -741,6 +731,18 @@ fn before_the_first_run() {
         before: Vec::new(),
         cache: Vec::new(),
     });
+    for (host, aarch64) in [(false, false), (false, true), (true, false), (true, true)] {
+        for marks in [
+            [1, 3, 0],
+            [2, 4, 0],
+            [1, 5, 0],
+            [3, 6, 0],
+            [1, 2, 3],
+            [0, 1, 0],
+        ] {
+            check_marks(host, aarch64, marks);
+        }
+    }
 }
 
 fuzz_target!(init: before_the_first_run(), |tree: Tree| {

@@ -1825,6 +1825,18 @@ fn check_level_cases(name: u8) {
     let mut both = case(vec![library(LEVEL, name), library(0, name)], Vec::new());
     both.added = Some((program(0), false));
     assert!(!warns(both));
+    // Only tini needs it, for a static program, so the cache comes with tini.
+    let case = Case {
+        libraries: vec![library(LEVEL, name)],
+        ..Case::default()
+    };
+    let tini = Extra {
+        what: 144,
+        of: 144,
+        names: [0, LEVEL],
+    };
+    let ran = run_plain(case, vec![tini]).expect("a plain case packs");
+    assert!(ran.iter().any(|w| w.contains(NO_BASELINE)), "{ran:?}");
 }
 
 fn before_the_first_run() {

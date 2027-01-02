@@ -5,6 +5,10 @@
 //! untrusted-input boundary. The first three must give what a parse of the whole JSON gives
 //! (`registry_oracle`). An error of `select_token` must quote no token.
 //!
+//! The input is also an image manifest, an image config and a `docker save` manifest.json for
+//! `unpack::checked_json`, which must read and refuse what a parse that keeps the whole JSON does
+//! (`image_json_oracle`).
+//!
 //! The input is also the output of `cosign verify`, which lists attestations from the registry
 //! (`supplychain::require_signature`). Only an image signature may pass.
 
