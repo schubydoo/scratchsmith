@@ -4784,6 +4784,61 @@ fn a_library_that_replaces_the_soname_link_of_another_is_named() {
     }
 }
 
+// TASK-1175. The link counts as its own library, also if another file replaced that one before.
+#[test]
+fn a_replaced_soname_link_is_compared_with_its_own_library() {
+    for has_own in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let (file, link) = ("/lib/liba.so.1.0", "/lib/liba.so.1");
+        let libs = [(false, file), (true, file), (true, link)];
+        let (mut res, program) = replaced_fixture(&base, &libs, "/bin/app");
+        res.libs[0].soname = "liba.so.1".into();
+        let [own, over_own, over_link] = [0, 1, 2].map(|at| &res.libs[at].path);
+        fs::copy(if has_own { own } else { over_own }, over_link).unwrap();
+        let dest = base.join("dest");
+        let (_, starts) = stage_files_at(&program, &res, &dest, COPY_ALL).unwrap();
+        let image = base.join("lib/liba.so.1");
+        let is_own = fs::read(under(&dest, &image)).unwrap() == fs::read(own).unwrap();
+        assert_eq!(is_own, has_own);
+        let mut expected = vec![replaced_library(own, over_own, own)];
+        if !has_own {
+            expected.push(replaced_link(own, over_link, &image));
+        }
+        assert_eq!(starts.warnings().collect::<Vec<_>>(), expected);
+    }
+}
+
+// TASK-1175. The loader can open a library by a path with a `..`, and the link there is at the plain one.
+#[test]
+fn a_replaced_link_at_a_path_with_a_dotdot_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let (res, program) = replaced_fixture(&base, &[(true, "/lib/liba.so")], "/bin/app");
+    let (dest, library) = (base.join("dest"), &res.libs[0].path);
+    let (_, mut starts) = stage_files_at(&program, &res, &dest, COPY_ALL).unwrap();
+    link_library(&res, &dest, Path::new("/etc/../tini"), library, &mut starts).unwrap();
+    let (tini, image) = (make_file(&base.join("tini"), b"tini"), Path::new(TINI));
+    let copy = || copy_into(&tini, Path::new("/"), &dest, image);
+    starts.replace(&dest, &tini, image, copy).unwrap();
+    let told = replaced_link(library, &tini, image);
+    assert_eq!(starts.warnings().collect::<Vec<_>>(), [told]);
+}
+
+// TASK-1175. A static program has no ld.so files, so nothing replaces a library there. Its mode can hide
+// its content from this user.
+#[test]
+fn a_file_that_pack_did_not_write_replaces_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let (res, program) = replaced_fixture(&base, &[(true, "/lib/liba.so")], "/bin/app");
+    let (dest, image) = (base.join("dest"), base.join("lib/liba.so"));
+    let (_, mut starts) = stage_files_at(&program, &res, &dest, COPY_ALL).unwrap();
+    fs::set_permissions(under(&dest, &image), fs::Permissions::from_mode(0o000)).unwrap();
+    starts.generate(&dest, &[&image], || Ok(())).unwrap();
+    assert_eq!(starts.warnings().count(), 0);
+}
+
 // TASK-1175. The files of --init, --tz and --ca-certs replace a library or a link to one.
 #[test]
 fn an_extra_that_replaces_a_library_is_named() {

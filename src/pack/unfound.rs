@@ -1078,8 +1078,8 @@ impl<'a> Search<'a> {
             let found = if moved || lost {
                 let mut added = self.loads.added_at(to, dest);
                 let added = added.find(|(_, opened)| opened != file);
-                // The image does not have it if another library was copied over it. `to` can be a path of the
-                // host or one in the root.
+                // The image does not have it if another file took its path. `to` can be a path of the host or
+                // one in the root.
                 added.map_or_else(
                     || {
                         cause = if moved {

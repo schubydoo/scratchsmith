@@ -3481,59 +3481,82 @@ fn a_library_that_a_generated_file_replaced_is_not_said_to_be_in_the_image() {
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     mirror_libraries(Path::new(bin), &base.join("root"));
     let r = base.join("root").display().to_string();
-    let (lib, other) = (format!("{r}/etc/passwd"), format!("{r}/opt/m/f.so"));
+    let (lib, other) = (format!("{r}/etc/passwd"), format!("{r}/opt/m/libf.so"));
     let (prog, second) = (format!("{r}/opt/prog"), format!("{r}/opt/second"));
     let link = |dirs: &str| format!("-Wl,--enable-new-dtags,-rpath,{dirs}");
     link_with(
         Path::new(&second),
         Path::new(&other),
-        "f.so",
+        "libf.so",
         &link("/opt/m"),
     );
     link_with(
         Path::new(&prog),
         Path::new(&lib),
-        "f.so",
+        "libf.so",
         &link("/opt/l:/opt/m"),
     );
+    // Only the cache leads this one to the other library.
+    let cached = format!("{r}/opt/cached");
+    link_with(
+        Path::new(&cached),
+        Path::new(&lib),
+        "libf.so",
+        &link("/opt/l"),
+    );
     std::fs::create_dir(format!("{r}/opt/l")).unwrap();
-    std::os::unix::fs::symlink("../../etc/passwd", format!("{r}/opt/l/f.so")).unwrap();
+    std::os::unix::fs::symlink("../../etc/passwd", format!("{r}/opt/l/libf.so")).unwrap();
     let replaced = format!(
         "the image does not have {lib}: the generated /etc/passwd has the same path there, /etc/passwd, \
          and replaced it. A program that needs the first one gets the other one"
     );
     let missed = format!(
-        "/opt/prog needs `f.so`. In the image, another file replaced it at /etc/passwd, so /opt/prog \
-         cannot start. Put it where the loader looks: `--add-file {lib}:/opt/l/f.so`"
+        "/opt/prog needs `libf.so`. In the image, another file replaced it at /etc/passwd, so /opt/prog \
+         cannot start. Put it where the loader looks: `--add-file {lib}:/opt/l/libf.so`"
     );
-    let loads_other = format!(
-        "in the image, /opt/prog loads /opt/m/f.so for `f.so`, not {lib} on this machine, which `pack` \
+    let loads_other = |prog: &str| {
+        format!(
+        "in the image, /opt/{prog} loads /opt/m/libf.so for `libf.so`, not {lib} on this machine, which `pack` \
          found for it, because another file replaced that one in the image. To change that, put a copy \
-         of that file, named `f.so`, in another directory, and list that directory first in the RPATH \
-         of {prog}, or in its RUNPATH if it has one."
-    );
+         of that file, named `libf.so`, in another directory, and list that directory first in the RPATH \
+         of {r}/opt/{prog}, or in its RUNPATH if it has one."
+    )
+    };
+    let [by_path, by_cache] = ["prog", "cached"].map(loads_other);
     let out = base.join("out");
     let add_second = ["--add-binary".to_string(), format!("{second}:/opt/second")];
-    let add_lib = ["--add-file".to_string(), format!("{lib}:/opt/l/f.so")];
-    for (args, want, code) in [
-        (&[][..], &[&replaced, &missed][..], 127),
-        (&add_lib, &[&replaced], 7),
-        (&add_second, &[&replaced, &loads_other], 7),
+    let add_lib = ["--add-file".to_string(), format!("{lib}:/opt/l/libf.so")];
+    for (name, args, want, code) in [
+        ("prog", &[][..], &[&replaced, &missed][..], 127),
+        ("prog", &add_lib, &[&replaced], 7),
+        ("prog", &add_second, &[&replaced, &by_path], 7),
+        ("cached", &add_second, &[&replaced, &by_cache], 7),
     ] {
         let _ = std::fs::remove_dir_all(&out);
         let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--format", "json", "-n", "--packages", "none", "-o"])
             .args([&out, Path::new("--sysroot"), Path::new(&r)])
             .args(args)
-            .arg(&prog)
+            .arg(format!("{r}/opt/{name}"))
             .output()
             .unwrap();
         assert_eq!(packed.status.code(), Some(0), "{}", text(&packed));
         let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
-        assert_eq!(report["warnings"], serde_json::json!(want), "{args:?}");
+        assert_eq!(
+            report["warnings"],
+            serde_json::json!(want),
+            "{name} {args:?}"
+        );
         std::fs::create_dir_all(out.join("proc")).unwrap();
-        let ran = in_rootfs(&out, Path::new("/opt/prog")).output().unwrap();
-        assert_eq!(ran.status.code(), Some(code), "{args:?}: {}", text(&ran));
+        let ran = in_rootfs(&out, &Path::new("/opt").join(name))
+            .output()
+            .unwrap();
+        assert_eq!(
+            ran.status.code(),
+            Some(code),
+            "{name} {args:?}: {}",
+            text(&ran)
+        );
     }
 }
 
@@ -5550,6 +5573,27 @@ fn init_announces_a_tini_with_a_loader_path_that_the_kernel_cannot_use() {
             assert!(warning.ends_with(says), "{warning}");
         }
     }
+}
+
+// TASK-1175. The program brings the library of tini too, and `pack` writes /etc/passwd over it.
+#[test]
+fn init_says_that_another_file_replaced_a_library_of_tini() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    let main = root.source("uses.c", "int own(void);int main(void){return own();}");
+    let (uses, own) = (root.at("app/uses"), root.at("opt/own/libown.so"));
+    let rpath = "-Wl,--enable-new-dtags,-rpath,/opt/own";
+    cc(&["-o", &uses, &main, &own, rpath]);
+    std::fs::create_dir_all(root.at("etc")).unwrap();
+    std::fs::rename(root.at("opt/own/libown.so.1"), root.at("etc/passwd")).unwrap();
+    std::fs::remove_file(&own).unwrap();
+    std::os::unix::fs::symlink("../../etc/passwd", &own).unwrap();
+    let (_, _, warning) = root.rootfs("lost", "app/uses", &["--init"]);
+    let why =
+        "/tini needs `libown.so`. In the image, another file replaced it at /etc/passwd, so /tini \
+               cannot start. ";
+    assert!(warning.contains(why), "{warning}");
 }
 
 // TASK-706. The warning stays, with the reason, and the pack still works.

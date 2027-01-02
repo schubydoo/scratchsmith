@@ -70,7 +70,8 @@ struct Watched {
     image: PathBuf,
     // The file on the host that it is from, or that the link leads to.
     source: PathBuf,
-    // The digest of `source`, before any strip. If `watch` does not need it, the first other file sets it.
+    // The digest of `source`, before any strip. If `watch` does not read it, `take` sets it when the first
+    // other file comes.
     digest: Option<[u8; 32]>,
     // The last file that took the path, as a warning names it, and its digest.
     taken: Option<(String, Option<[u8; 32]>)>,
@@ -134,7 +135,7 @@ impl Starts {
         let written = write()?;
         for (image, before) in before {
             let after = staged_digest(dest, image);
-            // Else it did not write this one: a generated file can always be read.
+            // `write` can leave one as it is. `take` would tell of it if its mode hides what it has.
             if before != after {
                 let last = format!("the generated {}", printable(image));
                 self.take(image, before, &last, after);
@@ -150,10 +151,26 @@ impl Starts {
         last: &str,
         after: Option<[u8; 32]>,
     ) {
-        for watched in self.watched.iter_mut().filter(|w| w.image == image) {
-            if watched.taken.is_none() {
-                watched.digest = watched.digest.or(before);
+        for at in 0..self.watched.len() {
+            let watched = &self.watched[at];
+            if watched.image != image {
+                continue;
             }
+            let digest = if watched.digest.is_some() || watched.taken.is_some() {
+                watched.digest
+            } else {
+                // Another file can have replaced the library of a link, and `before` is then of that one.
+                let is_link = watched.what == Start::LibraryLink;
+                let replaced = self.watched.iter().find(|lib| {
+                    is_link
+                        && lib.what == Start::Library
+                        && lib.source == watched.source
+                        && lib.taken.is_some()
+                });
+                replaced.map_or(before, |lib| lib.digest)
+            };
+            let watched = &mut self.watched[at];
+            watched.digest = digest;
             watched.taken = Some((last.to_string(), after));
         }
     }
@@ -170,7 +187,7 @@ impl Starts {
                          and replaced it. A program that needs the first one gets the other one"
                     )
                 }
-                // The library is still at its own path.
+                // The library can still be at its own path.
                 Start::LibraryLink => {
                     return format!(
                         "in the image, {image} is {last}, which replaced a link there to {source}. A \
