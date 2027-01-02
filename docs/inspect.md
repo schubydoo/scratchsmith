@@ -88,8 +88,8 @@ standard error too.
 
 Some lines are only on standard error, and in no field: the `note:` lines that are only about a
 missing library, the warning that a relative loader path was read from the current directory, the warning
-about a path that cannot be read, the warnings about what Scratchsmith cannot read of a root's `ld.so.conf`,
-or that is past a limit, and the warnings about libraries that a file names in a `DT_AUDIT`,
+about a path that cannot be read, the warnings about a part of a root's `ld.so.conf` that Scratchsmith
+cannot read or that is past a limit, and the warnings about libraries that a file names in a `DT_AUDIT`,
 `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
 
 Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
@@ -133,8 +133,8 @@ The command then prints one line on standard error for each decision, each start
 - with `--sysroot`: that a file outside the root is not taken
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the `--include` libraries together with the program
-- for a glibc program with `--sysroot`: that a library is missing in both of these walks, so that the search
-  in the order of the loader goes on in the folders of `ld.so.conf`
+- for a glibc program with `--sysroot`: that a library is missing, so that the search starts again, and last
+  in the folders of `ld.so.conf`
 - for a glibc program: that a library is missing or refused, so that the search starts again with
   [the copies that an older release took](architecture.md#resolve)
 - for a musl program outside the `--sysroot` root: that a library is missing or refused, so that the search

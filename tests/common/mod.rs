@@ -750,5 +750,5 @@ mod test_support;
 #[allow(unused_imports)]
 pub use test_support::{
     big_endian, dso32_bytes, dso_bytes, ended, https_front, one_page_pipe, refusing_address, rerun,
-    skip_optional, skip_required, write_program, HttpsFront,
+    settles, skip_optional, skip_required, write_program, HttpsFront,
 };

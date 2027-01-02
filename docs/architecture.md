@@ -70,7 +70,8 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   then `lib64`. In any other root, `lib64` comes first and the multiarch directories last. An object
   can hold more than one RPATH list or RUNPATH list. Then the last list counts first, and [the others
   come after the default directories](#entries-that-only-scratchsmith-searches). With a root, the folders
-  of its `ld.so.conf` count too: [last with `--sysroot`](platforms.md#the-folders-of-ld-so-conf), and
+  of its `ld.so.conf` count too: with `--sysroot`
+  [last, and only if a library is missing without them](platforms.md#the-folders-of-ld-so-conf), and
   [before the default directories with `--sysroot-image`](platforms.md#a-root-from-a-distro-image). The
   closed sections below have the special cases.
 - **RUNPATH hides RPATH.** An object that has RUNPATH searches no RPATH, neither its own nor one it

@@ -9021,6 +9021,7 @@ fn a_large_file_that_is_no_elf_is_refused_after_its_first_bytes() {
         root: Root::host(),
         default_dirs: vec![root.clone()],
         ld_conf: OnceCell::new(),
+        in_ld_conf: false,
     };
     let err = format!("{:#}", resolve(&exe, &sysroot).unwrap_err());
     assert!(
@@ -9698,87 +9699,94 @@ fn a_folder_of_ld_so_conf_that_a_dead_list_names_too_gives_no_note() {
     }
 }
 
-// A name with no file, or one of another machine, starts the walk that looks in those folders.
+// A walk that misses no library ignores those folders, also for one of another machine.
 #[test]
-fn a_walk_for_another_library_keeps_each_pick_that_fits() {
-    let named = |name: &str, needed: &[&str]| ElfInfo {
-        soname: Some(name.into()),
-        ..needs(needed)
-    };
-    let (own, conf) = ("opt/x:y/libv.so", "usr/local/lib/libv.so");
-    let warns = |walk: &Resolution, name: &str| {
-        let [warning] = &walk.arch_warnings[..] else {
-            panic!("{:?}", walk.arch_warnings);
+fn a_walk_that_misses_nothing_takes_nothing_from_ld_so_conf() {
+    let warned = |walk: &Resolution| {
+        let from_conf = |line: &Line| {
+            let name = line.strip_prefix("the loader of the root takes ")?;
+            name.split_once(" from /usr/local/lib ")
+                .map(|(name, _)| name.to_owned())
         };
-        let start = format!("the loader of the root takes {name} from /usr/local/lib ");
-        assert!(warning.to_string().starts_with(&start), "{warning}");
-    };
-    // ldconfig caches the program's copy only by its link, which the search takes last.
-    for misfit in [false, true] {
-        for included in [false, true] {
-            let needed = ["libv.so", "libm1.so"];
-            let app = ElfInfo {
-                runpaths: vec!["/opt/x:y".into()],
-                ..needs(&needed[..if included { 1 } else { 2 }])
-            };
-            let mut libs = vec![
-                ("opt/x:y/libv.so.1", named("libv.so.1", &[])),
-                (conf, needs(&[])),
-                ("usr/local/lib/libm1.so", needs(&[])),
-            ];
-            if misfit {
-                libs.push(("usr/lib/libm1.so", elf_32()));
-            }
-            let tree = ConfRoot::new(app, &libs);
-            std::os::unix::fs::symlink("libv.so.1", tree.root.join(own)).unwrap();
-            let includes = if included {
-                vec!["libm1.so".into()]
-            } else {
-                vec![]
-            };
-            let walk = tree.walk(false, &includes);
-            let want = ["opt/x:y/libv.so.1", "usr/local/lib/libm1.so"];
-            assert_eq!(tree.libs(&walk), want, "{misfit} {included}");
-            assert_eq!(walk.missing, [""; 0]);
-            warns(&walk, "libv.so");
-        }
-    }
-    // The library from such a folder has the name of the other one, and is loaded first.
-    let tree = ConfRoot::new(
-        needs(&["libm1.so", "libuser.so"]),
-        &[
-            ("usr/local/lib/libm1.so", needs(&["libw.so"])),
-            ("usr/local/lib/libw.so", named("libw.so", &[])),
-            ("usr/lib/libuser.so", needs(&["libw.so"])),
-            ("usr/lib/libw.so", named("libw.so", &[])),
-        ],
-    );
-    fs::write(tree.root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
-    let walk = tree.walk(false, &[]);
-    let found = |from: &str| {
-        let from = tree.root.join(from);
-        let edge = walk
-            .edges
+        walk.arch_warnings
             .iter()
-            .find(|e| e.from == from && e.soname == "libw.so");
-        edge.unwrap().to.clone().unwrap()
+            .filter_map(from_conf)
+            .collect::<Vec<_>>()
     };
-    assert_eq!(
-        found("usr/lib/libuser.so"),
-        tree.root.join("usr/lib/libw.so")
-    );
-    // The program itself answers to the name.
-    let app = named("libself.so", &["libplug.so", "libm1.so"]);
-    let tree = ConfRoot::new(
-        app,
-        &[
-            ("usr/lib/libplug.so", needs(&["libself.so"])),
-            ("usr/local/lib/libself.so", needs(&[])),
-            ("usr/local/lib/libm1.so", needs(&[])),
-        ],
-    );
-    let libs = ["usr/lib/libplug.so", "usr/local/lib/libm1.so"];
-    assert_eq!(tree.libs(&tree.walk(false, &[])), libs);
+    let conf = [
+        ("usr/local/lib/libm1.so", needs(&[])),
+        ("usr/local/lib/libv.so", needs(&[])),
+    ];
+    // ldconfig caches the program's `libv.so` only by its link, which the search takes last.
+    let own = ElfInfo {
+        soname: Some("libv.so.1".into()),
+        ..needs(&[])
+    };
+    for included in [false, true] {
+        let needed = ["libv.so", "libm1.so"];
+        let app = ElfInfo {
+            runpaths: vec!["/opt/x:y".into()],
+            ..needs(&needed[..if included { 1 } else { 2 }])
+        };
+        let libs = [
+            ("opt/x:y/libv.so.1", own.clone()),
+            ("usr/lib/libm1.so", elf_32()),
+        ];
+        let mut tree = ConfRoot::new(app, &[&conf[..], &libs].concat());
+        std::os::unix::fs::symlink("libv.so.1", tree.root.join("opt/x:y/libv.so")).unwrap();
+        let includes = if included {
+            vec!["libm1.so".into()]
+        } else {
+            vec![]
+        };
+        let walk = tree.walk(false, &includes);
+        assert_eq!(tree.libs(&walk), ["opt/x:y/libv.so.1", "usr/lib/libm1.so"]);
+        assert_eq!(warned(&walk), needed);
+        assert!(walk.arch_warnings.iter().any(|line| line.misfit.is_some()));
+        // Without that one, a library is missing.
+        let misfit = tree.root.join("usr/lib/libm1.so");
+        fs::remove_file(&misfit).unwrap();
+        tree.infos.remove(&misfit);
+        let walk = tree.walk(false, &includes);
+        assert_eq!(
+            tree.libs(&walk),
+            ["usr/local/lib/libv.so", "usr/local/lib/libm1.so"]
+        );
+        assert_eq!(walk.arch_warnings, [""; 0]);
+    }
+    // The loader does not load the `libm1.so` that has loaded `libv.so` before `libu.so` needs it.
+    for runpath in ["/usr/lib", "/opt"] {
+        let m1 = ElfInfo {
+            needed: vec!["libv.so".into()],
+            runpaths: vec![runpath.into()],
+            ..elf_32()
+        };
+        let own = format!("{}/libv.so", runpath.trim_start_matches('/'));
+        let libs = [
+            ("usr/lib/libm1.so", m1),
+            ("usr/lib/libu.so", needs(&["libv.so"])),
+            (&*own, needs(&[])),
+        ];
+        let tree = ConfRoot::new(
+            needs(&["libm1.so", "libu.so"]),
+            &[&conf[..], &libs].concat(),
+        );
+        let walk = tree.walk(false, &[]);
+        assert_eq!(
+            tree.libs(&walk),
+            ["usr/lib/libm1.so", "usr/lib/libu.so", &own]
+        );
+        assert_eq!(warned(&walk), ["libm1.so", "libv.so"]);
+    }
+    // The loader skips one of another machine also in a folder that it searches first.
+    let app = ElfInfo {
+        runpaths: vec!["/opt".into()],
+        ..needs(&["libm1.so"])
+    };
+    let tree = ConfRoot::new(app, &[&conf[..], &[("opt/libm1.so", elf_32())]].concat());
+    let walk = tree.walk(false, &[]);
+    assert_eq!(tree.libs(&walk), ["opt/libm1.so"]);
+    assert_eq!(warned(&walk), ["libm1.so"]);
 }
 
 // What only a walk of the program and all `--include` libraries together finds.
@@ -9850,10 +9858,16 @@ fn a_folder_of_ld_so_conf_gives_only_what_the_loader_takes_from_the_cache() {
         let tree = ConfRoot::new(musl, &[loader, ("opt/lib/libfoo.so.1", needs(&[]))]);
         fs::write(tree.root.join("etc/ld.so.conf"), "/opt/lib\n").unwrap();
         assert_eq!(tree.walk(image, &[]).missing, ["libfoo.so.1"]);
+        let sysroot = Sysroot::new(&tree.root);
+        let source = MapSource {
+            infos: tree.infos.clone(),
+        };
+        resolve_with(&tree.root.join("app/app"), &sysroot, &[], &source).unwrap();
+        assert!(sysroot.ld_conf.get().is_none());
         // 2.11.0 took a copy that the loader skips only because it found no other.
         let tree = ConfRoot::new(app(), &[(SYSTEM, elf_32()), (LOCAL, needs(&[]))]);
         let walk = tree.walk(image, &[]);
-        assert_eq!(tree.libs(&walk), [LOCAL]);
-        assert_eq!(walk.arch_warnings, [""; 0]);
+        assert_eq!(tree.libs(&walk), [if image { LOCAL } else { SYSTEM }]);
+        assert_eq!(walk.arch_warnings.len(), if image { 0 } else { 2 });
     }
 }

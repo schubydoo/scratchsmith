@@ -25,7 +25,7 @@ use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::resolver::{
     canonical_in, parse_ld_conf, parse_musl_path_file, resolve_musl_library_with, resolve_with,
-    DepEdge, ElfInfo, LdConfLine, Libc, LinkInfoSource, Resolution, Sysroot, UnparsableElf,
+    ElfInfo, LdConfLine, Libc, LinkInfoSource, Resolution, Sysroot, UnparsableElf,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -509,48 +509,6 @@ fn check_ld_conf_parser(bytes: &[u8]) {
     }
 }
 
-// Each library that fits the program is found for the same need again, if what needs it still ships.
-fn assert_keeps_picks(
-    before: &Resolution,
-    after: &Resolution,
-    exe: &Path,
-    infos: &HashMap<PathBuf, ElfInfo>,
-) {
-    let program = &infos[exe];
-    let fits = |file: &PathBuf| {
-        infos.get(file).is_none_or(|info| {
-            let float = info.arm_float == 0 || info.arm_float == program.arm_float;
-            float
-                && info.is_64 == program.is_64
-                && info.machine == program.machine
-                && info.big_endian == program.big_endian
-        })
-    };
-    let need = |edge: &DepEdge| {
-        let DepEdge {
-            from,
-            soname,
-            to,
-            declared,
-            ..
-        } = edge.clone();
-        (from, soname, to, declared)
-    };
-    let needs: HashSet<_> = after.edges.iter().map(need).collect();
-    let ships: HashSet<_> = after
-        .libs
-        .iter()
-        .map(|lib| &*lib.path)
-        .chain([exe])
-        .collect();
-    for edge in &before.edges {
-        if edge.to.as_ref().is_some_and(fits) && ships.contains(&*edge.from) {
-            let kept = needs.contains(&need(edge));
-            assert!(kept, "ld.so.conf replaces {edge:?}: {:?}", after.edges);
-        }
-    }
-}
-
 fn write_ld_conf(root: &Path, bytes: &[u8]) {
     check_ld_conf_parser(bytes);
     for at in ["etc/ld.so.conf", "etc/ld.so.conf.d/a.conf"] {
@@ -802,14 +760,11 @@ fn check(scn: Scenario) -> Vec<String> {
         let before = resolve_with(&exe, &Sysroot::new(root), &includes, &source);
         write_ld_conf(root, &bytes);
         let after = resolve_with(&exe, &Sysroot::new(root), &includes, &source);
-        // Until 3.0, the file gives a library only to a walk that lacks one, and only for a name that
-        // has no file, or one that the loader skips.
-        let whole = |walk: &Resolution| walk.missing.is_empty() && walk.arch_warnings.is_empty();
-        if scn.musl || before.as_ref().is_ok_and(whole) {
+        // Until 3.0, the file counts only for a walk that misses a library.
+        if scn.musl || before.as_ref().map_or(true, |walk| walk.missing.is_empty()) {
             assert_eq!(found(&before), found(&after), "a pick of ld.so.conf");
-        } else if let Ok(before) = &before {
-            let after = after.expect("ld.so.conf fails a walk");
-            assert_keeps_picks(before, &after, &canonical(&exe), &source.infos);
+        } else {
+            assert!(after.is_ok(), "ld.so.conf fails a walk: {after:?}");
         }
     }
     let sysroot = Sysroot::new(root);
@@ -1177,8 +1132,8 @@ fn check_ld_conf() {
     assert!(warning.contains("liba.so from /opt/sys"), "{warning}");
 }
 
-// The folder that gives `libm.so` in place of one of another CPU has a `libv.so` too. The program has one
-// that ldconfig caches only by its link, in a folder whose name holds a ':'.
+// The program finds both libraries, although `libm.so` is of another CPU, and `libv.so` one that ldconfig
+// caches only by its link, in a folder whose name holds a ':'. The folder of `ld.so.conf` has better ones.
 fn check_ld_conf_keeps_picks() {
     let lib = |name: &str, dir, machine, soname: Option<&str>| Lib {
         name: name.into(),
@@ -1223,10 +1178,11 @@ fn check_ld_conf_keeps_picks() {
             more: vec![More::LdConf(vec![2])],
             ..Scenario::default()
         });
-        let [warning] = &warnings[..] else {
-            panic!("not one warning about ld.so.conf: {warnings:?}");
-        };
-        assert!(warning.contains("libv.so from /opt/sys"), "{warning}");
+        for name in ["libv.so", "libm.so"] {
+            let want = format!("{name} from /opt/sys");
+            let told = warnings.iter().any(|warning| warning.contains(&want));
+            assert!(told, "{want}: {warnings:?}");
+        }
     }
 }
 

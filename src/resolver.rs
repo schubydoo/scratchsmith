@@ -161,11 +161,14 @@ pub(crate) fn is_host(root: &Path) -> bool {
 /// A pinned root filesystem to resolve against, plus the loader's default search
 /// dirs under it. Pinning the root (rather than trusting the host) is what makes
 /// resolution reproducible; the host environment is never consulted.
+#[derive(Clone)]
 pub struct Sysroot {
     root: Root,
     default_dirs: Vec<PathBuf>,
     // Read when a glibc walk first asks for it.
     ld_conf: OnceCell<LdConf>,
+    // Whether a glibc walk in a `--sysroot` directory looks in its folders (`complete`).
+    in_ld_conf: bool,
 }
 
 impl Sysroot {
@@ -210,7 +213,34 @@ impl Sysroot {
             root,
             default_dirs,
             ld_conf: OnceCell::new(),
+            in_ld_conf: false,
         }
+    }
+
+    /// What `find` finds in this root. In a `--sysroot` directory, if its walk by glibc's rules misses a
+    /// library, what it finds with the folders of `ld.so.conf` after all others. So until 3.0, they change
+    /// nothing that 2.11.0 packed.
+    pub(crate) fn complete<T>(
+        &self,
+        find: impl Fn(&Self) -> Result<T>,
+        walk: impl Fn(&T) -> &Resolution,
+    ) -> Result<T> {
+        let found = find(self)?;
+        let first = walk(&found);
+        let looks =
+            !first.missing.is_empty() && first.musl.is_none() && self.root.image().is_none();
+        if !looks || self.ld_conf().folders().is_empty() {
+            return Ok(found);
+        }
+        crate::verbose::line(|| {
+            "a library is missing, so search again, and last in the folders of /etc/ld.so.conf"
+                .into()
+        });
+        let again = Self {
+            in_ld_conf: true,
+            ..self.clone()
+        };
+        Ok(find(&again).unwrap_or(found))
     }
 
     fn ld_conf(&self) -> &LdConf {
@@ -1496,7 +1526,8 @@ pub fn resolve_with(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let once = OnceSource::new(source);
-    let mut resolution = walk(binary, sysroot, includes, &once)?;
+    let find = |sysroot: &Sysroot| walk(binary, sysroot, includes, &once);
+    let mut resolution = sysroot.complete(find, |found| found)?;
     once.keep_objects(&mut resolution);
     Ok(resolution)
 }
@@ -1507,13 +1538,24 @@ pub(crate) fn resolve_start(
     sysroot: &Sysroot,
     includes: &[String],
 ) -> Result<Resolution> {
-    walk_start(start, sysroot, includes, false)
+    resolve_started(start, &started(start), sysroot, includes)
+}
+
+/// [`resolve_start`] with the reads of [`started`], which a second call shares: a FIFO that an `--include`
+/// names gives its bytes once.
+pub(crate) fn resolve_started(
+    start: &StartFile,
+    once: &OnceSource,
+    sysroot: &Sysroot,
+    includes: &[String],
+) -> Result<Resolution> {
+    walk_start(start, once, sysroot, includes, false)
 }
 
 /// [`resolve_start`] for a library, as if a program with no RPATH opens it that has loaded nothing. It
 /// prints no `--verbose` line.
 pub(crate) fn resolve_library_alone(library: &StartFile, sysroot: &Sysroot) -> Result<Resolution> {
-    walk_start(library, sysroot, &[], true)
+    walk_start(library, &started(library), sysroot, &[], true)
 }
 
 /// What a glibc program has loaded at its start, and the RPATH that it hands to each library it
@@ -1532,7 +1574,7 @@ impl Opener {
     pub(crate) fn new(program: &StartFile, sysroot: &Sysroot) -> Result<Self> {
         let once = started(program);
         let info = &program.object.info;
-        let how = (program.keeps_host_dir, true, Order::AsLoaded, true);
+        let how = (program.keeps_host_dir, true, Order::AsLoaded);
         let root = (program.path.as_path(), info, info.needed.len());
         let start = LoadedAtStart::default();
         let (_, at_start) = walk_glibc(root, how, sysroot, &[], &start, &once)?;
@@ -1565,7 +1607,7 @@ impl Opener {
             interpreter: None,
             ..library.object.info.clone()
         };
-        let how = (library.keeps_host_dir, false, Order::AsLoaded, true);
+        let how = (library.keeps_host_dir, false, Order::AsLoaded);
         let root = (library.path.as_path(), &info, info.needed.len());
         let mut start = LoadedAtStart {
             own_name: OwnName::First,
@@ -1591,26 +1633,27 @@ pub(crate) fn needs_host_dir_there(start: &StartFile, sysroot: &Sysroot) -> bool
     // The walk of the libraries does not need the loader, whose read prints a line.
     there.object.info.interpreter = None;
     // A failure of that walk would fail the pack there.
-    walk_start(&there, sysroot, &[], true).map_or(true, |walked| walked.needs_host_dir)
+    walk_start(&there, &started(&there), sysroot, &[], true)
+        .map_or(true, |walked| walked.needs_host_dir)
 }
 
 fn walk_start(
     start: &StartFile,
+    once: &OnceSource,
     sysroot: &Sysroot,
     includes: &[String],
     quiet: bool,
 ) -> Result<Resolution> {
-    let once = started(start);
     let info = start.object.info.clone();
     let how = (start.keeps_host_dir, quiet);
     let includes = Includes::new(includes, Some(start), sysroot.root.path());
-    let resolution = walk_from(&start.path, info, how, sysroot, includes, &once)?;
-    Ok(with_start(resolution, start, &once))
+    let resolution = walk_from(&start.path, info, how, sysroot, includes, once)?;
+    Ok(with_start(resolution, start, once))
 }
 
-// The reads of a walk from `start`, which holds the read of it: an `--include` or a library can name
-// this file too.
-fn started(start: &StartFile) -> OnceSource<'static> {
+/// The reads of a walk from `start`, which holds the read of it: an `--include` or a library can name
+/// this file too.
+pub(crate) fn started(start: &StartFile) -> OnceSource<'static> {
     let once = OnceSource::new(&GoblinSource);
     let read = ObjectRead {
         info: Some(start.object.info.clone()),
@@ -1647,7 +1690,7 @@ fn with_start(mut resolution: Resolution, start: &StartFile, once: &OnceSource) 
 // and of a whole-string-dir copy ldconfig would not cache, so each pin closes then. Any other pin of a
 // file the walk did not take, such as the libc.so.6 read for `$LIB` when no object loads it,
 // closes when the walk ends.
-struct OnceSource<'a> {
+pub(crate) struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
     // Each read by real path, with whether it was regular-only. Shared, so a hit clones no read.
     reads: std::cell::RefCell<HashMap<PathBuf, (bool, std::rc::Rc<ObjectRead>)>>,
@@ -1857,16 +1900,14 @@ enum Order {
 // must pack until 3.0 (COMPATIBILITY.md). None of the loader's order joins that image. The missing
 // name can load a library that this walk never saw, so one more file can stop a program that ran
 // without it. `cached` says whether the image's ld.so.cache leads the loader to a library of the
-// walk by a name. The flag of `walk` is `fills` of `walk_glibc`, and `has_conf` says whether it changes a
-// walk: what the old order finds comes before the folders of `ld.so.conf`, as in 2.11.0.
+// walk by a name.
 fn walk_in_order(
     root_path: &Path,
     includes: bool,
     cached: impl Fn(&Resolution, &str) -> bool,
-    has_conf: bool,
-    walk: impl Fn(Order, bool) -> Result<Resolution>,
+    walk: impl Fn(Order) -> Result<Resolution>,
 ) -> Result<Resolution> {
-    let resolution = walk(Order::AsLoaded, !includes);
+    let resolution = walk(Order::AsLoaded);
     if !includes || resolution.as_ref().is_ok_and(|r| r.missing.is_empty()) {
         return resolution;
     }
@@ -1880,16 +1921,8 @@ fn walk_in_order(
              program too"
         )
     });
-    let merged = walk(Order::Merged, false);
-    let Some(mut merged) = merged.ok().filter(|r| r.missing.is_empty()) else {
-        if !has_conf || resolution.is_err() {
-            return resolution;
-        }
-        crate::verbose::line(|| {
-            "a library is missing in both orders, so look in the folders of /etc/ld.so.conf too"
-                .into()
-        });
-        return walk(Order::AsLoaded, true);
+    let Some(mut merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
+        return resolution;
     };
     // Each with whether 3.0 refuses the pack.
     let warnings = match &resolution {
@@ -2977,42 +3010,37 @@ fn walk_from(
     let cached = |walk: &Resolution, name: &str| {
         !root_info.is_musl() && is_bare(name) && caches(walk, name, &root_info, source)
     };
-    let has_conf = has_includes
-        && !root_info.is_musl()
-        && sysroot.root.image().is_none()
-        && !sysroot.ld_conf().folders().is_empty();
-    let mut resolution =
-        walk_in_order(root_path, has_includes, cached, has_conf, |order, fills| {
-            let build_includes = includes.from_build.clone();
-            // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
-            // musl walk and none of the glibc one.
-            if root_info.is_musl() {
-                let start = MuslStart::program(build_includes, order);
-                let walked = resolve_musl(
-                    root_path,
-                    &root_info,
-                    declared_needed,
-                    &start,
-                    sysroot,
-                    source,
-                );
-                return walked.map(|(resolution, _)| resolution);
-            }
-            let how = (keeps_host_dir, quiet, order, fills);
-            let root = (root_path, &root_info, declared_needed);
-            // With an --include, a name that is missing here can still come from `Order::Merged`.
-            let own_name = if quiet || has_includes {
-                OwnName::Unused
-            } else {
-                OwnName::Fallback
-            };
-            let start = LoadedAtStart {
-                own_name,
-                ..LoadedAtStart::default()
-            };
-            let walked = walk_glibc(root, how, sysroot, &build_includes, &start, source);
-            walked.map(|(resolution, _)| resolution)
-        })?;
+    let mut resolution = walk_in_order(root_path, has_includes, cached, |order| {
+        let build_includes = includes.from_build.clone();
+        // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
+        // musl walk and none of the glibc one.
+        if root_info.is_musl() {
+            let start = MuslStart::program(build_includes, order);
+            let walked = resolve_musl(
+                root_path,
+                &root_info,
+                declared_needed,
+                &start,
+                sysroot,
+                source,
+            );
+            return walked.map(|(resolution, _)| resolution);
+        }
+        let how = (keeps_host_dir, quiet, order);
+        let root = (root_path, &root_info, declared_needed);
+        // With an --include, a name that is missing here can still come from `Order::Merged`.
+        let own_name = if quiet || has_includes {
+            OwnName::Unused
+        } else {
+            OwnName::Fallback
+        };
+        let start = LoadedAtStart {
+            own_name,
+            ..LoadedAtStart::default()
+        };
+        let walked = walk_glibc(root, how, sysroot, &build_includes, &start, source);
+        walked.map(|(resolution, _)| resolution)
+    })?;
     note_loader_path(&mut resolution, root_path, &root_info, source);
     Ok(resolution)
 }

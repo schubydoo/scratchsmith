@@ -583,9 +583,9 @@ still packs a program that starts, as when the image's `/etc/ld.so.cache` leads 
 </summary>
 
 The loader looks in the folders that `/etc/ld.so.conf` names, such as `/usr/local/lib`, before its default
-directories. Up to 2.11, `pack` did not read that file. In 2.x it keeps the library that it finds elsewhere
-if that one fits the program, so the program in the image can get another version than in the root. That
-can be one of a default directory, or of
+directories. Up to 2.11, `pack` did not read that file. If 2.11 found every library, the image stays the same
+in 2.x, so the program in the image can get another file than in the root. That can be one of another
+architecture, of a default directory, or of
 [an entry that only Scratchsmith searches](architecture.md#entries-that-only-scratchsmith-searches). The
 warning names both folders. [The rule](platforms.md#the-folders-of-ld-so-conf) is with `--sysroot`.
 

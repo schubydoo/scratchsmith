@@ -721,8 +721,10 @@ fn a_library_comes_from_the_folder_that_ld_so_conf_names_first() {
         [format!("{own}, {then}")]
     );
     let own = format!("{root}/opt, {rel}, then the whole-string dirs {root}/opt:rel");
-    let then = "before the default dirs, then the dirs of /etc/ld.so.conf";
-    assert_eq!(searches(&["--sysroot", root]), [format!("{own} {then}")]);
+    // A library is missing in the first search.
+    let first = format!("{own} before the default dirs");
+    let second = format!("{first}, then the dirs of /etc/ld.so.conf");
+    assert_eq!(searches(&["--sysroot", root]), [first, second]);
 }
 
 // What follows `start` in the lines on standard error that begin with it.

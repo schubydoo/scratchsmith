@@ -175,7 +175,7 @@ fn matches(tokens: &[Token], name: &[u8]) -> bool {
 }
 
 /// The folders that the `/etc/ld.so.conf` of a root names, in order, and the files in them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct LdConf {
     // As the walk looks in them, each once.
     folders: Vec<PathBuf>,

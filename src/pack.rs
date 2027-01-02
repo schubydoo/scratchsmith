@@ -799,9 +799,13 @@ fn resolve_libraries(
     start: &StartFile,
     opts: &PackOptions,
 ) -> Result<(resolver::Resolution, AddedLibs)> {
-    let sysroot = opts.sysroot();
-    let mut resolution = resolver::resolve_start(start, &sysroot, &opts.includes)?;
-    let added = add_binary_libs(binary, start, &mut resolution, opts)?;
+    let once = resolver::started(start);
+    let find = |sysroot: &Sysroot| {
+        let mut resolution = resolver::resolve_started(start, &once, sysroot, &opts.includes)?;
+        let added = add_binary_libs(binary, start, &mut resolution, opts, sysroot)?;
+        Ok((resolution, added))
+    };
+    let (resolution, added) = opts.sysroot().complete(find, |(found, _)| found)?;
     resolution.print_deprecations();
     resolution.print_notes();
     resolution.print_arch_warnings();
