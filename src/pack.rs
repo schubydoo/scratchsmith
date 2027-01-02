@@ -51,9 +51,9 @@ use std::time::Instant;
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
-// write or read. Its subject is the source of the program, or else the file name of the program in the
-// image. The path of the tree is new in each pack, and a signed SBOM makes it public. syft reads `view`
-// if there is one. With `sign`, the SBOM stays in the private folder too.
+// write or read. Its subject is the source of the program, or else the name that the user set for syft,
+// or else the file name of the program in the image. The path of a private stage is new in each pack, and
+// a signed SBOM makes it public. syft reads `view` if there is one. With `sign`, the SBOM stays in the private folder too.
 fn maybe_sbom(
     tree: &StagedTree,
     view: Option<&View>,

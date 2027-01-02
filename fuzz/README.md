@@ -111,10 +111,10 @@ the target checks that no note carries a character that breaks a line.
   of its bytes, up and down. But an input that reaches the 64 MiB needs thousands of files with every
   capability, which is too slow for each run. The unit test `the_record_of_file_capabilities_has_a_limit`
   holds the cases at the limit.
-- `renamed` in `src/pack/output.rs`: it puts the output directory in place of the private one in the SBOM
-  of syft, and a stable id in place of the one that syft made from that path. `serde_json` reads the JSON
-  for that id. Neither text that it replaces comes from the image, whose file names only pass through. Unit
-  tests in `src/pack/output.rs` and `src/pack/view.rs` hold the cases.
+- `name_program` and `named_in_image` in `src/pack/output.rs`: they take the path of the staged tree out
+  of the SBOM of syft, and put a stable id in place of the one that syft made from that path. `serde_json`
+  reads the JSON. The path that they replace does not come from the image, whose file names only pass
+  through. Unit tests in `src/pack/output.rs` and `src/pack/view.rs` hold the cases.
 - `rpm::keep_wanted` and `OddAnswers`: `rpm_headers` runs the same reader and field reads as the first.
   What is left is a comparison with the owners and a size limit. The second counts the answers of
   `rpm` that are empty or hold a line that is no row, which `rpm_rows` covers, and escapes and quotes

@@ -619,8 +619,8 @@ impl<'a> Output<'a> {
         let (mut loss, sbom) = run(subject)?;
         let mut sbom = sbom?;
         if let (Subject::Program(name), Err(_)) = (subject, without_private_name(&sbom, rootfs)) {
-            // Another syft can write the path in a form that `name_program` does not know. With the flag,
-            // as in 2.11.0, the subject has no path.
+            // syft can write the path in a form that `name_program` does not know. With the flag, which
+            // 2.11.0 always passed here, the subject does not name the private folder.
             let (again, named) = run(Subject::Source(name, None))?;
             (loss, sbom) = (again, named?);
         }

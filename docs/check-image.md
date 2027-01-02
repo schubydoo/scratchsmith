@@ -55,8 +55,8 @@ dpkg or rpm database, or with `--packages report` or `none`, it names
 The subject of the SBOM is the file name of the program in the image, such as `app`. For `pack go` and
 `pack github`, it is the module or repository with its version. To give your own program another
 name, set `SYFT_SOURCE_NAME`, or `source.name` in [a configuration file of syft](#the-configuration-of-syft-and-grype)
-that applies. Files have their path in the image, so the SBOM does not show the
-directory where `pack` staged them.
+that applies. Files normally have their path in the image, not the one where `pack` staged them. But
+with syft's `source.base-path` (`SYFT_SOURCE_BASE_PATH`), the SBOM can still name that directory.
 
 The default format is CycloneDX. For SPDX, pass `--sbom-format spdx-json`. If `--symlinks` keeps a link of an
 added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).

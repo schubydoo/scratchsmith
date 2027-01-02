@@ -258,8 +258,9 @@ pub(super) fn at_home(path: &Path) -> PathBuf {
     at_home.unwrap_or_else(|| path.to_path_buf())
 }
 
-/// As [`supplychain::generate_sbom`], from `view` if there is one, and with the text of the SBOM. That
-/// names no path of `dest` or `view`. With `in_place`, `dest` is the output directory and not a private
+/// As [`supplychain::generate_sbom`], from `view` if there is one, and with the text of the SBOM. The
+/// path of the tree is out of it only in the forms that `name_program` and `named_in_image` know: syft's
+/// `source.base-path` gives another. With `in_place`, `dest` is the output directory and not a private
 /// stage.
 pub(super) fn generate_sbom(
     dest: &Path,
