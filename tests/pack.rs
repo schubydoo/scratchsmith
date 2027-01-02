@@ -9,6 +9,7 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use base64::Engine as _;
 use scratchsmith::image::{ImageConfig, Runtime};
 use scratchsmith::pack::PackOptions;
 use scratchsmith::resolver::{resolve, Sysroot};
@@ -3736,9 +3737,145 @@ fn offline_cosign() -> Option<String> {
     Some(String::from_utf8(found.stdout).ok()?.trim().to_string())
 }
 
+// The same hash as Go writes it, and as a record does.
+const HASH: &str = "h1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+const HASH_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+// A `PATH` with `tools` and a cosign that signs and checks with a key made in `dir`, offline.
+// scratchsmith signs keyless, which needs Sigstore's public services. The identity flags need a
+// certificate, which a key signature does not have.
+fn local_key_cosign(dir: &Path, cosign: &str, tools: &[(&str, &str)]) -> std::ffi::OsString {
+    // No transparency log and no timestamp service.
+    std::fs::write(
+        dir.join("signing.json"),
+        r#"{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json"}"#,
+    )
+    .unwrap();
+    let keys = Command::new(cosign)
+        .arg("generate-key-pair")
+        .current_dir(dir)
+        .env("COSIGN_PASSWORD", "")
+        .output()
+        .unwrap();
+    assert!(keys.status.success(), "{keys:?}");
+    let wrapper = format!(
+        "cd '{dir}'\n\
+         export COSIGN_PASSWORD= HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=localhost\n\
+         verb=$1; shift\n\
+         case $verb in\n\
+         sign|attest) set -- --key cosign.key --signing-config signing.json \"$@\" ;;\n\
+         verify) set -- --key cosign.pub --insecure-ignore-tlog \"$1\" ;;\n\
+         verify-attestation) set -- --key cosign.pub --insecure-ignore-tlog \"$2\" \"$3\" \"$1\" ;;\n\
+         esac\n\
+         exec '{cosign}' $verb \"$@\"",
+        dir = dir.display()
+    );
+    fake_tools(dir, &[&[("cosign", wrapper.as_str())], tools].concat())
+}
+
+// A record that the real cosign signs with a local key and checks again, in a real registry. The fake
+// `go` gives a program and its build information, so that no module is downloaded.
+#[test]
+fn a_provenance_record_is_attached_with_a_local_key() {
+    if !docker_available() {
+        skip_required("no Docker daemon");
+        return;
+    }
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let Some(cosign) = offline_cosign() else {
+        skip_required("no cosign that signs offline");
+        return;
+    };
+    let _g = docker_lock();
+    let Some((_cleanup, port)) = start_registry("ss-test-reg-record") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let go = format!(
+        r#"case "$1 $2" in
+env*) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"{arch}","GOMODCACHE":"/m","GOSUMDB":"sum.golang.org","GOPATH":"/p","GOROOT":"/r"}}' ;;
+'install -n') ;;
+install*) cp '{bin}' "$GOBIN/b" ;;
+version*) printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\t{HASH}\n' ;;
+esac"#,
+        arch = if cfg!(target_arch = "x86_64") {
+            "amd64"
+        } else {
+            "arm64"
+        },
+        bin = bin.display(),
+    );
+    let tools = local_key_cosign(dir, &cosign, &[("go", &go)]);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .env("PATH", &tools)
+            .env("HOME", dir)
+            .output()
+            .unwrap()
+    };
+    let reference = &*format!("localhost:{port}/scratchsmith/record:1");
+    let out = run(&[
+        "pack",
+        "go",
+        "a.com/b@v1.0.0",
+        "--packages",
+        "none",
+        "--push",
+        reference,
+        "--sign",
+        "--provenance",
+        "--format",
+        "json",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let image = report["signed"].as_str().unwrap();
+
+    let out = Command::new(&cosign)
+        .args([
+            "verify-attestation",
+            "--key",
+            "cosign.pub",
+            "--insecure-ignore-tlog",
+        ])
+        .args(["--type", "slsaprovenance1", image])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let envelope: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let statement = base64::engine::general_purpose::STANDARD
+        .decode(envelope["payload"].as_str().unwrap())
+        .unwrap();
+    let statement: serde_json::Value = serde_json::from_slice(&statement).unwrap();
+    assert_eq!(statement["predicateType"], "https://slsa.dev/provenance/v1");
+    assert_eq!(
+        statement["subject"][0]["digest"]["sha256"],
+        image.rsplit(':').next().unwrap()
+    );
+    let build = &statement["predicate"]["buildDefinition"];
+    assert_eq!(build["externalParameters"]["source"], "a.com/b@v1.0.0");
+    let source = &build["resolvedDependencies"][0];
+    assert_eq!(source["uri"], "pkg:golang/a.com/b@v1.0.0");
+    assert_eq!(source["digest"]["dirHash1"], HASH_HEX);
+
+    let id = ["--certificate-identity", "x", "--certificate-oidc-issuer"];
+    let id = [&id[..], &["https://example.com", "--format", "json"]].concat();
+    let out = run(&[&["verify", image, "--provenance"][..], &id].concat());
+    assert!(out.status.success(), "{out:?}");
+    let verified: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let claims = verified["provenance"].as_array().unwrap();
+    assert_eq!(claims.len(), 1, "{verified}");
+    assert_eq!(claims[0]["source"], report["source"]["spec"]);
+    assert_eq!(claims[0]["digest"], report["source"]["digest"]);
+}
+
 // TASK-703: a real signature on an image that has no tag, made and checked by its digest.
-// scratchsmith signs keyless, which needs Sigstore's public services. A wrapper gives the real
-// cosign a local key instead, and a proxy that refuses every connection keeps it offline.
 #[test]
 fn an_untagged_push_is_signed_and_verified_with_a_local_key() {
     if !docker_available() {
@@ -3759,32 +3896,7 @@ fn an_untagged_push_is_signed_and_verified_with_a_local_key() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    // No transparency log and no timestamp service.
-    std::fs::write(
-        dir.join("signing.json"),
-        r#"{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json"}"#,
-    )
-    .unwrap();
-    let keys = Command::new(&cosign)
-        .arg("generate-key-pair")
-        .current_dir(dir)
-        .env("COSIGN_PASSWORD", "")
-        .output()
-        .unwrap();
-    assert!(keys.status.success(), "{keys:?}");
-    // The identity flags need a certificate, which a key signature does not have.
-    let wrapper = format!(
-        "cd '{dir}'\n\
-         export COSIGN_PASSWORD= HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=localhost\n\
-         verb=$1; shift\n\
-         case $verb in\n\
-         sign) set -- --key cosign.key --signing-config signing.json \"$@\" ;;\n\
-         verify) set -- --key cosign.pub --insecure-ignore-tlog \"$1\" ;;\n\
-         esac\n\
-         exec '{cosign}' $verb \"$@\"",
-        dir = dir.display()
-    );
-    let tools = fake_tools(dir, &[("cosign", &wrapper)]);
+    let tools = local_key_cosign(dir, &cosign, &[]);
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(args)

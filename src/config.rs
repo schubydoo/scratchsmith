@@ -118,6 +118,10 @@ pub struct Config {
     /// Sign the pushed image with cosign (needs a push target).
     #[serde(default)]
     pub sign: bool,
+    /// Attach a signed record of the source to the pushed image (`--provenance`; needs `sign`, a push
+    /// target and a program from a source).
+    #[serde(default)]
+    pub provenance: bool,
     /// Push by digest only, with no tag (`--push-untagged`; needs a push target).
     #[serde(default, rename = "push-untagged")]
     pub push_untagged: bool,
@@ -403,6 +407,7 @@ impl Config {
             deny: over.deny.or_base(self.deny),
             require: over.require.or_base(self.require),
             sign: self.sign || over.sign,
+            provenance: self.provenance || over.provenance,
             push_untagged: self.push_untagged || over.push_untagged,
             push: over.push.or(self.push),
             max_size: over.max_size.or(self.max_size),
@@ -483,6 +488,7 @@ mod tests {
             deny = ["libssl.so.3"]
             require = ["libc.so.6"]
             sign = true
+            provenance = true
             push-untagged = true
             push = "ghcr.io/me/tool:latest"
             max-size = "12MB"
@@ -493,7 +499,7 @@ mod tests {
         assert_eq!(cfg.binary, Some(PathBuf::from("/usr/bin/tool")));
         assert_eq!(cfg.cmd, vec!["--serve".to_string()]);
         assert!(cfg.strip && cfg.upx && cfg.smoke && cfg.sbom && cfg.sign && cfg.scan);
-        assert!(cfg.push_untagged);
+        assert!(cfg.push_untagged && cfg.provenance);
         assert_eq!(cfg.sbom_file, Some(PathBuf::from("out.json")));
         assert_eq!(cfg.sbom_format, Some(SbomFormat::SpdxJson));
         assert_eq!(cfg.scan_fail_on, Some(Severity::High));

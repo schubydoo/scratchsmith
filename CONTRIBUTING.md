@@ -53,6 +53,7 @@ tool can fail its test. See [Tests in CI](#tests-in-ci).
 | The image, its archive, and the load into Docker, podman or nerdctl | `src/image.rs` | unit tests in the same file, `tests/pack.rs` |
 | Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport), `src/registry/fields.rs` (the fields that `index` and `verify` read of a manifest or config), `src/registry/docker_sbom.rs` (an index of one image with its SBOM, as buildx pushes it), `src/registry/pull.rs` (image pull for `--sysroot-image`) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `src/registry/pull/tests.rs`, `src/registry/docker_sbom/tests.rs`, `tests/registry_parse.rs`, `tests/pack_push_mock.rs`, `tests/pack_sysroot_image.rs` |
 | SBOM, scan and signature | `src/supplychain.rs` | unit tests in the same file, `tests/cli.rs`, `tests/pack_push_mock.rs` |
+| The provenance record | `src/provenance.rs` | `src/provenance/tests.rs`, `tests/pack_go.rs`, `tests/pack_github.rs`, `tests/verify.rs`, `tests/pack.rs` |
 
 `--strip` is an example. Its flag is the field `strip` in `src/cli.rs`, and its key is the field
 `strip` in `src/config.rs`. `merge_pack_options` in `src/cli.rs` joins the two. `src/pack.rs` reads the
@@ -243,7 +244,7 @@ A change that breaks one of these is wrong, even with every test green:
 |---|---|---|
 | A long flag, a `scratchsmith.toml` key, or an action input or output | Document it: a flag in `README.md` or on a page in `docs/`, a key in `docs/configuration.md`, an action input or output in `docs/github-action.md`. | `tests/docs_coverage.rs` |
 | A flag or a subcommand, its default or its choices (the CLI surface) | Check that you meant the change. Then run `BLESS=1 cargo test --test cli_surface --test usage_spec`, which writes the golden files again. A golden file is a stored copy of the expected output. An edit of help text needs no new golden files. A breaking change also needs [the contract section](#the-contract-with-the-last-release). | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
-| A `--format json` report or `scratchsmith.toml` | Check that you meant the change. Then run `BLESS=1 cargo test --lib schema_golden`, which writes the JSON Schemas again, `tests/*.schema.json`. An edit of doc comments needs no new schemas. A breaking change needs the cycle in [COMPATIBILITY.md](COMPATIBILITY.md). | the schema golden tests |
+| A `--format json` report, `scratchsmith.toml` or the record of `pack --provenance` | Check that you meant the change. Then run `BLESS=1 cargo test --lib schema_golden`, which writes the JSON Schemas again, `tests/*.schema.json`. An edit of doc comments needs no new schemas. A breaking change needs the cycle in [COMPATIBILITY.md](COMPATIBILITY.md). In the provenance record, a removed or changed field needs a new `buildType` instead. | the schema golden tests |
 | A new `--format json` report (a new `emit` call) | Add a line to `json_reports!` in `src/report.rs`. | the build |
 | A new file under `src/` | Add a component to `codecov.yml`, unless the file's folder is listed there. | `scripts/check_codecov_components.py` |
 | A test that can skip | Use `skip_required` or `skip_optional` from `src/test_support.rs`, or `required!` and `optional!` in unit tests. | the check for hand-rolled skips |

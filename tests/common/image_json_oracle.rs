@@ -181,6 +181,7 @@ fn what_is_read(value: &Value, doc: Doc) -> Vec<Value> {
                 read.extend(items(&item["Layers"]).iter().map(shape));
             }
         }
+        Doc::Provenance => unreachable!("no image JSON"),
     }
     read
 }

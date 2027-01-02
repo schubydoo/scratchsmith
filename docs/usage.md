@@ -71,6 +71,7 @@ the end is dropped. If no letter or digit is left, `<name>` is `image`.
 | Load with podman or nerdctl (`--runtime`) | [Load the image into a container engine](#load-the-image-into-a-container-engine) |
 | Write a directory or an archive, with no Docker (`--no-build`, `--oci-archive`) | [Stage a rootfs directory](#stage-a-rootfs-directory-and-build-no-image), [Write an OCI archive](#write-an-oci-archive) |
 | Push and sign (`--push`, `--sign`, `--push-untagged`) | [Push to a registry](#push-to-a-registry), [Sign the pushed image](#sign-the-pushed-image), [Push without a tag](#push-without-a-tag) |
+| Attach a signed record of the Go module or release file (`--provenance`) | [Provenance](provenance.md#attach-a-record) |
 | Check that the image starts (`--smoke`) | [Smoke-run the image](check-image.md#smoke-run-the-image) |
 | Write an SBOM, or scan the image | [Write an SBOM](check-image.md#write-an-sbom), [Scan for vulnerabilities](check-image.md#scan-for-vulnerabilities) |
 | Fail a CI job on a vulnerability, a library or a size | [Security gates in CI](check-image.md#security-gates-in-ci) |
@@ -335,7 +336,7 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 
 `--sign` signs the digest of the manifest that scratchsmith sent:
 
-- Before anything is pushed, `--sign` checks that cosign runs.
+- Before anything is pushed, `--sign` checks that cosign runs, and with `--provenance` that it is 2.2.1 or later.
 - If the registry reports no digest, scratchsmith still signs the digest it sent.
 - If the registry reports a different `sha256:` digest, in the `Location` or the
   `Docker-Content-Digest` header of its answer, `--sign` refuses to sign. Without `--sign`, a
@@ -346,7 +347,9 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
   SBOM path does not change the attestation. The copy is in a
   [private folder](reference.md#temporary-directories) in `$TMPDIR`, which cosign must be able to read.
 - cosign gets your `COSIGN_*` variables, such as `COSIGN_KEY`, but not `COSIGN_UPLOAD`,
-  `COSIGN_PAYLOAD` and `COSIGN_ATTACHMENT`, or for the SBOM attestation `COSIGN_NO_UPLOAD`.
+  `COSIGN_PAYLOAD` and `COSIGN_ATTACHMENT`, or for an attestation `COSIGN_NO_UPLOAD`.
+
+With `pack go` and `pack github`, `--provenance` also attaches [a signed record of the source](provenance.md).
 
 `index --sign` works the same way. Give `index --sign` its sources by digest: a tag source warns,
 as [Multi-arch images](platforms.md#multi-arch-images) explains.
@@ -372,7 +375,7 @@ scratchsmith pack --push ghcr.io/you/app --push-untagged --sign ./app
 
 The manifest goes up under its own digest. The report gives the pushed
 `ghcr.io/you/app@sha256:...` reference (the `pushed` field in `--format json`), and `--sign`
-signs that digest. cosign still stores the signature, and the SBOM attestation if there is one,
+signs that digest. cosign still stores the signature, and any attestation,
 under a `sha256-<hex>` tag in the same repository, so `--sign` adds those tags. No image tag is
 created or moved. A tag or a digest in the reference is a usage error with exit code 2. Tag
 the image later, for example after a review, with `crane tag` or `oras tag`.

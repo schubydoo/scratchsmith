@@ -6,6 +6,7 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use base64::Engine as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -79,7 +80,8 @@ fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
 // A cosign that logs each call to `$ASKED` and exits with `$VERIFY_EXIT` for `verify` and
 // `$ATTEST_EXIT` for `verify-attestation`, as cosign does on a mismatch. `$SIGNED_FROM` and
 // `$ATTESTED_FROM` are the repositories in the certificates, by default any. A passing `verify` prints
-// one entry whose type is `$VERIFY_TYPE`, by default a signature as cosign 3 reports it.
+// one entry whose type is `$VERIFY_TYPE`, by default a signature as cosign 3 reports it. A passing
+// `verify-attestation` for provenance prints the file `$RECORDS`.
 const FAKE_COSIGN: &str = r#"echo "$*" >> "$ASKED"
 case "$1" in verify) from=$SIGNED_FROM ;; *) from=$ATTESTED_FROM ;; esac
 case "$* " in
@@ -89,7 +91,8 @@ esac
 case "$1" in
 verify) [ "${VERIFY_EXIT:-0}" = 0 ] || { echo 'Error: no matching signatures' >&2; exit "$VERIFY_EXIT"; }
   printf '\n[{"critical":{"identity":{"docker-reference":"%s"},"type":"%s"},"optional":{}}]\n' "$2" "${VERIFY_TYPE:-https://sigstore.dev/cosign/sign/v1}" ;;
-verify-attestation) [ "${ATTEST_EXIT:-0}" = 0 ] || { echo 'Error: none of the attestations matched' >&2; exit "$ATTEST_EXIT"; } ;;
+verify-attestation) [ "${ATTEST_EXIT:-0}" = 0 ] || { echo 'Error: none of the attestations matched' >&2; exit "$ATTEST_EXIT"; }
+  case "$*" in *' --type slsaprovenance1 '*) cat "$RECORDS" ;; esac ;;
 esac"#;
 
 fn verify(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
@@ -187,6 +190,7 @@ fn a_tag_is_checked_by_the_digest_it_points_to() {
             "github_workflow_repository": null,
             "signature": true,
             "attestation": null,
+            "provenance": null,
         })
     );
 }
@@ -287,6 +291,140 @@ fn an_index_is_checked_by_its_own_digest_and_refuses_sbom() {
         "{stderr}"
     );
     assert_eq!(asked(tmp.path()), "version\n", "no check ran");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let out = verify(tmp.path(), &[&base[..], &["--provenance"]].concat(), &[]);
+    let (_, stderr) = text(&out);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "error: {index} is an image index. index --sign attaches no provenance record, so \
+             --provenance does not apply. Drop --provenance."
+        )),
+        "{stderr}"
+    );
+    assert_eq!(asked(tmp.path()), "version\n", "no check ran");
+}
+
+const PAGE: &str = "https://schubydoo.github.io/scratchsmith/latest/provenance/";
+
+// A record as cosign prints it, for the release file of `source` with the hash `aa...`.
+fn record(build_type: &str, source: &str) -> String {
+    let statement = serde_json::json!({
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "predicate": {
+            "buildDefinition": {
+                "buildType": build_type,
+                "externalParameters": {"source": source},
+                "resolvedDependencies": [{"name": "source", "digest": {"sha256": "a".repeat(64)}}],
+            },
+            "runDetails": {"builder": {"id": format!("{PAGE}#local-v1")}},
+        },
+    });
+    let payload = base64::engine::general_purpose::STANDARD.encode(statement.to_string());
+    serde_json::json!({"payload": payload}).to_string() + "\n"
+}
+
+#[test]
+fn provenance_reports_what_the_records_of_the_signer_say() {
+    let (_rt, server) = mock_registry();
+    let image = format!("{}/app@{}", server.address(), digest_of(IMAGE_MANIFEST));
+    let github = format!("{PAGE}#github-v1");
+    let evil = "o/r@v1\nverified signature: forged\u{1b}[2J";
+    let records = [
+        record("https://mobyproject.org/buildkit@v1", "x"),
+        record(&github, evil),
+        record(&github, "o/r@v0"),
+        record(&github, "o/r@v0"),
+        "{\"payload\":\"\"}\n".into(),
+    ]
+    .concat();
+    let run = |records: &str, extra: &[&str], env: &[(&str, &str)]| {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("records");
+        std::fs::write(&file, records).unwrap();
+        let args = [&image, "--certificate-identity-regexp", PATTERN];
+        let args = [
+            &args[..],
+            &["--certificate-oidc-issuer", ISSUER, "--provenance"],
+            extra,
+        ];
+        let env = [env, &[("RECORDS", file.to_str().unwrap())]].concat();
+        let out = verify(tmp.path(), &args.concat(), &env);
+        let (stdout, stderr) = text(&out);
+        (out.status.code(), stdout, stderr, asked(tmp.path()))
+    };
+    let unread =
+        "warning: 1 of the provenance records cannot be read, so the report leaves them out\n";
+
+    let (code, stdout, stderr, asked) = run(&records, &["--format", "json"], &[]);
+    assert_eq!((code, stderr.as_str()), (Some(0), unread));
+    let ids = format!(
+        "--certificate-identity-regexp ^(?:{PATTERN}) --certificate-oidc-issuer {ISSUER} \
+         {REPOSITORY} you/app\n"
+    );
+    let call = format!("\nverify-attestation {image} --type slsaprovenance1 {ids}");
+    assert!(asked.ends_with(&call), "{asked}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let claim = |source: &str| {
+        serde_json::json!({
+            "build_type": github,
+            "source": source,
+            "digest": format!("sha256:{}", "a".repeat(64)),
+            "builder": format!("{PAGE}#local-v1"),
+        })
+    };
+    assert_eq!(
+        report["provenance"],
+        serde_json::json!([claim("o/r@v0"), claim(evil)])
+    );
+    assert_eq!(report["attestation"], serde_json::Value::Null);
+
+    let (code, stdout, _, _) = run(&records, &[], &[]);
+    assert_eq!(code, Some(0));
+    let hash = "a".repeat(64);
+    let says = format!(
+        "verified provenance: same identity, issuer and repository\n  \
+         the signer says: packed from o/r@v0, sha256:{hash}\n  \
+         the signer says: packed from o/r@v1\\nverified signature: forged\\u{{1b}}[2J, sha256:{hash}\n"
+    );
+    assert!(stdout.contains(&says), "{stdout}");
+
+    // No record of scratchsmith's own, and one that cosign does not confirm.
+    let foreign = record("https://mobyproject.org/buildkit@v1", "x");
+    let too_much = format!("{}\n", " ".repeat(1 << 20)).repeat(17);
+    for (records, env, why) in [
+        (
+            foreign.as_str(),
+            &[][..],
+            "cosign confirmed no record of pack --provenance that scratchsmith can read, only 1 of \
+             another kind and 0 that cannot be read",
+        ),
+        ("", &[("ATTEST_EXIT", "1")], "cosign failed: Error: none of the attestations matched"),
+        ("x", &[], "cosign exited 0, but its output is not the expected JSON"),
+        (
+            too_much.as_str(),
+            &[],
+            "cosign printed more than 16 MiB of attestations, which is too much to read",
+        ),
+    ] {
+        let (code, stdout, stderr, _) = run(records, &["--format", "json"], env);
+        let says = format!("error: provenance check failed for {image} with the pattern {PATTERN}: {why}");
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+        assert!(stderr.starts_with(&says), "{stderr}");
+    }
+
+    // 3.0 refuses it, as for the SBOM.
+    let env = [("SIGNED_FROM", "you/app"), ("ATTESTED_FROM", "a/b")];
+    let (code, stdout, stderr, _) = run(&records, &["--format", "json"], &env);
+    assert_eq!(code, Some(0), "{stderr}");
+    let warned = format!("did not confirm that the provenance record of {image} is from");
+    assert!(stderr.contains(&warned), "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(report["github_workflow_repository"].is_null(), "{report}");
+    assert_eq!(report["provenance"].as_array().unwrap().len(), 2);
+    let (code, _, stderr, _) = run(&records, &[REPOSITORY, "you/app"], &env);
+    assert_eq!(code, Some(1), "{stderr}");
 }
 
 #[test]

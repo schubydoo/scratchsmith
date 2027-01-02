@@ -24,6 +24,7 @@ pub mod pack;
 pub mod packages;
 pub mod platform;
 pub mod proc;
+pub mod provenance;
 pub mod registry;
 pub mod report;
 pub mod resolver;

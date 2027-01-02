@@ -109,6 +109,8 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   the `label` key. With `--sbom`, the SBOM names the module and version as its subject. The
   text report names the module, the version and the Go that built it. The JSON report gains a
   `source` object, and `timings.fetch_ms` counts the build.
+- **A signed record of the source.** With `--push --sign`, `--provenance` attaches
+  [a record that names the module](provenance.md) to the image. Whoever can read the image can read it.
 - **Not with `--watch`.** A program from a source has no file to watch, so `--watch`
   with `pack go` or `[fetch]` exits `2`.
 - **Only `post-pack` hooks.** A `post-pack` [hook](ci.md#run-your-own-steps-before-and-after-a-pack)

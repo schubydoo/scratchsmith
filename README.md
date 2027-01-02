@@ -217,6 +217,7 @@ Look up:
 - [Configuration](docs/configuration.md): the `scratchsmith.toml` reference and profiles.
 - [Reference](docs/reference.md): the JSON report, the exit codes, the messages, the time limits and the registry rules.
 - [Verifying releases](docs/verifying.md): cosign signatures, SLSA provenance, and the SBOM.
+- [Provenance](docs/provenance.md): what the record of `pack --provenance` says, field by field.
 - [Comparison & limitations](docs/comparison.md): how Scratchsmith compares, and what it does not do.
 - [Architecture](docs/architecture.md): how scratchsmith resolves, stages and assembles an image.
 - [Compatibility](COMPATIBILITY.md): what stays stable across releases.

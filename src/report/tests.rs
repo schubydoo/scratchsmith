@@ -184,6 +184,12 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
             github_workflow_repository: Some(evil("repository")),
             signature: true,
             attestation: None,
+            provenance: Some(vec![crate::report::ProvenanceClaim {
+                build_type: evil("build type"),
+                source: evil("source"),
+                digest: Some(evil("hash")),
+                builder: evil("builder"),
+            }]),
             tag_digest: Some(evil("digest")),
         }
         .to_text()
@@ -195,6 +201,8 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
         "issuer",
         "repository",
         "digest",
+        "source",
+        "hash",
     ];
     let unpack = UnpackReport {
         source: evil("source"),
@@ -210,8 +218,8 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
     }
     .to_text();
     for (text, lines, fields) in [
-        (verify(false), 6, &verify_fields[..]),
-        (verify(true), 6, &verify_fields[..]),
+        (verify(false), 8, &verify_fields[..]),
+        (verify(true), 8, &verify_fields[..]),
         (unpack, 1, &["source", "dir"][..]),
     ] {
         assert_eq!(text.lines().count(), lines, "{text:?}");
