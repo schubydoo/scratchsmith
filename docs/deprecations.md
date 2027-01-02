@@ -43,6 +43,7 @@ If no row explains a failure, look for a rarer case:
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.12.0 | On a host or `--sysroot` root with an apk database, such as Alpine or the `:toolbox` image, [`--packages`](check-image.md#name-the-packages-behind-the-bundled-files) names the packages. The scan sees them by default, so `--scan-fail-on`, or a limit of grype's own, can find more vulnerabilities, and then the pack exits `1` | Update the packages on that host or in that root. To scan as before, set `--packages report` |
 | 2.12.0 | [`--smoke`](check-image.md#smoke-run-the-image) fails in three more cases if the kernel [refused the program](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused): with podman and crun for a bare or relative `--entrypoint`, with `--init` and a tini built with musl, and on a busy host, if the engine reports a container that ended with an error, but its command did not end | Build the program for the host's architecture, register [an emulator](platforms.md#pack-for-another-architecture), or replace the damaged file. A script needs a `#!` line, and its interpreter in the image |
 | 2.12.0 | With `--sysroot` on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest if a library that a program needs or `--include` names comes from a `glibc-hwcaps` directory. `pack` now [writes the `ld.so.cache`](platforms.md#pack-against-a-sysroot) of such an image itself too. The image can be a few KB larger, so a tight `--max-size` can fail | Update a digest that you pinned, or raise the limit |
 | 2.11.0 | With `--sysroot` on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest, because `pack` writes its `ld.so.cache` itself, [with one exception](platforms.md#pack-against-a-sysroot). The image can be a few KB larger, so a tight `--max-size` can fail | Update a digest that you pinned, or raise the limit |
@@ -117,6 +118,7 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
+- **2.12:** `--packages` also names [the packages of an apk host](check-image.md#apk-packages), such as Alpine.
 - **2.12:** `pack --sysroot` takes [musl programs](platforms.md#pack-against-a-sysroot) too, also on a host of the
   other architecture. `pack` and `graph` can take the root from
   [a distro image](platforms.md#a-root-from-a-distro-image) with `--sysroot-image`. `verify` can check
@@ -521,11 +523,13 @@ for a dpkg or rpm database if:
 - `rpm` finds a package in a damaged database but names none for the bundled files, also with an
   explicit `sbom` or `image`. Restore the database, or pack on another host.
   [Other damage](check-image.md#hosts-with-no-package-database) can give no such warning.
-- An I/O error, such as one of the disk, hides the database. Check the disk or the network share.
+- An I/O error, such as one of the disk, hides the database, with [one exception](check-image.md#what-the-scan-gate-can-miss)
+  beside an apk database. Check the disk or the network share.
 - A link in a `--sysroot` root leads to the database on this host, and `pack` reads no other one. Put the real
-  file or directory in place of the link. If the root also has an apk database, this warning comes only if `pack`
+  file or directory in place of the link. If `pack`
   [refuses the link](platforms.md#packages-from-the-database-of-the-root), such as `var/lib/dpkg`, a directory
-  above it, or `status` in it.
+  above it, or `status` in it, it does not read an apk database in the root either. Without a `dpkg-query`
+  that works here, `pack` does not refuse such a link, and it reads the apk database.
 - `pack` reads an rpm database and leaves out a dpkg one, which needs `dpkg-query` or is behind such a link,
   and `rpm` names no package, not even for the C library. This also counts with an explicit `sbom` or
   `image`. Install `dpkg-query`, or replace the link. If `rpm` names a package, 3.0 does not fail the pack

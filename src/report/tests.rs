@@ -136,6 +136,7 @@ pub(super) fn sample_report() -> PackReport {
         signed: None,
         timings: Timings::default(),
         packages: None,
+        apk_packages: None,
     }
 }
 

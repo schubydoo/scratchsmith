@@ -2011,6 +2011,7 @@ mod tests {
             signed: None,
             timings: crate::report::Timings::default(),
             packages: None,
+            apk_packages: None,
             source: None,
         };
         let pushed = delivered(&report);
