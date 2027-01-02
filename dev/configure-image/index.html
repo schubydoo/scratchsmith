@@ -1554,8 +1554,9 @@ written to <code>/tmp</code> live in the container's writable layer, so mount a 
 the container runs with <code>--read-only</code>.</p>
 <h2 id="add-an-init">Add an init<a class="headerlink" href="#add-an-init" title="Permanent link">&para;</a></h2>
 <p><code>--init</code> copies tini to <code>/tini</code> in the image and sets the ENTRYPOINT to <code>/tini -- &lt;entrypoint&gt;</code>,
-so tini runs as pid 1. If the program itself has the path <code>/tini</code> in the image, tini replaces it, and
-<code>pack</code> warns if the two differ. <code>pack</code> looks only at <code>/usr/bin/tini-static</code>, <code>/sbin/tini-static</code>, <code>/usr/bin/tini</code>,
+so tini runs as pid 1. If the program itself, a library or a link to one has the path <code>/tini</code> in the
+image, tini replaces it, and <code>pack</code> warns if the two differ.
+<code>pack</code> looks only at <code>/usr/bin/tini-static</code>, <code>/sbin/tini-static</code>, <code>/usr/bin/tini</code>,
 <code>/sbin/tini</code> and <code>/bin/tini</code>, in this order, and not on your <code>PATH</code>. It takes the first static one, or
 else the first one that it finds. For a dynamic <code>tini</code>, <code>pack</code> also stages its loader and libraries if
 the image lacks them, and then <code>--max-size</code>, <code>--deny</code> and <code>--scan-fail-on</code> cover them too. This loader

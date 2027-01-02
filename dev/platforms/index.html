@@ -1292,10 +1292,11 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   only one of them. If they differ, <code>pack</code> warns and names both. The one under <code>DIR</code> can also be an NSS
   module, such as <code>libresolv.so.2</code>, which <code>pack</code> adds for name lookups. The module then stays, and the
   program gets it in place of its own library. <a href="../configure-image/#trim-the-nss-modules"><code>--nss none</code></a>
-  leaves the modules out. The program, its loader and the link with the name that you gave <code>pack</code> can
-  lose their path in the image in the same way, such as to a library. If another file that <code>pack</code> copied
-  has the path in the end, and the two differ, <code>pack</code> warns and names both. The program can then fail to
-  start.</li>
+  leaves the modules out. The program, its loader, a link to a library and the link with the name that you
+  gave <code>pack</code> can lose their path in the image in the same way. So can a library or the program to a file
+  that <code>pack</code> writes itself: <code>/etc/passwd</code>, <code>/etc/group</code>, <code>/etc/nsswitch.conf</code>, <code>/etc/ld.so.conf</code>,
+  <code>/etc/ld.so.cache</code> or the <a href="#pack-a-musl-binary">path file of musl's loader</a>. If another file has the path
+  in the end, and the two differ, <code>pack</code> warns and names both. The program can then fail to start.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
