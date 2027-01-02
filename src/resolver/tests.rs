@@ -2797,8 +2797,10 @@ thread_local! {
     static RETRIES_MAX: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     // How many paths were looked up in this thread, and how many entries expanded.
     pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    // How many parts of a path `walk_links` asked for.
+    // How many parts of a path `walk_links` asked the disk for, and how many it went through that it had
+    // not met last.
     pub(super) static PARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // How many texts were built from the levels of a folder of `ld.so.conf`.
     pub(super) static LEVEL_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2880,6 +2882,139 @@ fn a_deep_search_path_is_walked_once() {
         let parts = PARTS.get();
         assert!(parts < 20 * DEPTH, "{}: {parts}", root.display());
     }
+}
+
+// Each link leads through 200 folders and back to the next one. The entries share all but the first.
+#[test]
+fn the_links_that_entries_share_are_walked_once() {
+    const ENTRIES: usize = 300;
+    const LINKS: usize = 39;
+    let detour = "a/../b/../".repeat(100);
+    with_both_opens(|how| {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (root, lib) = (base.join("root"), base.join("root/good/libx.so"));
+        for dir in ["l/a", "l/b", "none"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        touch(&lib);
+        let link = |name: String, to: &str| {
+            let to = format!("{detour}{to}");
+            std::os::unix::fs::symlink(to, root.join("l").join(name)).unwrap();
+        };
+        link(format!("c{LINKS}"), "../none");
+        for i in 1..LINKS {
+            link(format!("c{i}"), &format!("c{}", i + 1));
+        }
+        link("lost".into(), "c1/no");
+        for i in 0..ENTRIES {
+            link(format!("e{i}"), ["c1", "lost", "e0"][i % 3]);
+        }
+        for loader in ["ld-linux-x86-64.so.2", "ld-musl-x86_64.so.1"] {
+            touch(&root.join("lib").join(loader));
+            let interp = format!("/lib/{loader}");
+            for (exe, dir) in [("root/app/exe", "/l"), ("out/exe", "$ORIGIN/../root/l")] {
+                let exe = base.join(exe);
+                touch(&exe);
+                let search: Vec<_> = (0..ENTRIES).map(|i| format!("{dir}/e{i}")).collect();
+                let search = search.join(":");
+                let search = search + ":" + dir + "/../good";
+                for (rpaths, runpaths) in [(vec![&*search], vec![]), (vec![], vec![&*search])] {
+                    let infos = HashMap::from([
+                        (
+                            exe.clone(),
+                            elf(&["libx.so", "liby.so"], &rpaths, &runpaths, Some(&interp)),
+                        ),
+                        (lib.clone(), elf(&[], &[], &[], None)),
+                        (root.join("lib").join(loader), elf(&[], &[], &[], None)),
+                    ]);
+                    PARTS.set(0);
+                    WALKED.set(0);
+                    let source = MapSource { infos };
+                    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &source).unwrap();
+                    let case = format!("{how} {loader} {}", exe.display());
+                    assert_eq!(res.libs[0].path, lib, "{case}");
+                    assert_eq!(res.missing, ["liby.so"], "{case}");
+                    // The value of each link once in the root, and once on the host for a program outside.
+                    let (walked, asked) = (WALKED.get(), PARTS.get());
+                    assert!(walked < 500 * (ENTRIES + LINKS), "{case}: {walked}");
+                    assert!(asked < 20 * (ENTRIES + LINKS), "{case}: {asked}");
+                }
+            }
+        }
+    });
+}
+
+// What the walks before it met changes no walk and no open.
+#[test]
+fn remembered_links_change_no_walk() {
+    use std::os::unix::fs::MetadataExt;
+    const NAMES: [&str; 12] = [
+        "a", "b", "c", "f", "l0", "l1", "l2", "l3", "l4", "..", ".", "",
+    ];
+    let seed = std::cell::Cell::new(1_u64);
+    let below = |n: usize| {
+        let next = seed.get().wrapping_mul(6_364_136_223_846_793_005);
+        seed.set(next.wrapping_add(1));
+        usize::try_from(seed.get() >> 33).unwrap() % n
+    };
+    with_both_opens(|how| {
+        let mut found = [0; 4];
+        for _ in 0..150 {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let root = base.join("root");
+            std::fs::create_dir_all(root.join("a/c")).unwrap();
+            std::fs::create_dir_all(root.join("b")).unwrap();
+            std::fs::create_dir(base.join("out")).unwrap();
+            touch(&root.join("f"));
+            touch(&root.join("a/c/f"));
+            let path = |start: &str| {
+                let parts: Vec<_> = (0..=below(5)).map(|_| NAMES[below(NAMES.len())]).collect();
+                format!("{start}{}", parts.join("/"))
+            };
+            for i in 0..5 {
+                let to = path(["", "", "/", "../"][i % 4]);
+                let dir = root.join(["", "a", "b", "a/c", ""][i]);
+                let to = if to.is_empty() { "." } else { &to };
+                std::os::unix::fs::symlink(to, dir.join(format!("l{i}"))).unwrap();
+            }
+            // A walk that starts in a chain of links meets its end before the limit.
+            for i in 0..45 {
+                let to = if i == 0 {
+                    "../a".into()
+                } else {
+                    format!("{}", i - 1)
+                };
+                std::os::unix::fs::symlink(to, root.join("b").join(i.to_string())).unwrap();
+            }
+            let mut paths: Vec<_> = (0..40).map(|_| root.join(path(""))).collect();
+            paths.extend((0..20).map(|_| base.join("out/../root").join(path(""))));
+            paths.extend([44, 39, 40, 20, 41].map(|i| root.join(format!("b/{i}/c/f"))));
+            let walk = |path: &PathBuf| {
+                let opened = open_in(&root, path, true).and_then(|file| file.metadata());
+                let opened = opened.map(|meta| (meta.dev(), meta.ino()));
+                (
+                    canonical_in(&root, path),
+                    goes_through_file(&root, path),
+                    exists_in(&root, path),
+                    opened.map_err(|e| e.raw_os_error()),
+                )
+            };
+            let fresh: Vec<_> = paths.iter().map(walk).collect();
+            let _links = remember_links(&root);
+            for _ in 0..2 {
+                for (path, fresh) in paths.iter().zip(&fresh) {
+                    assert_eq!(walk(path), *fresh, "{how} {}", path.display());
+                }
+            }
+            for (real, through_file, _, opened) in fresh {
+                let is = [real.is_some(), real.is_none(), through_file, opened.is_ok()];
+                (0..4).for_each(|i| found[i] += usize::from(is[i]));
+            }
+        }
+        assert!(found.iter().all(|&n| n > 50), "{how}: {found:?}");
+    });
 }
 
 // The directory that one walk leaves for the next is no part of a name, and `..` leaves it.

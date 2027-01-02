@@ -10,10 +10,10 @@ use super::{
     find_lib, from_build, host_machine, is_bare, is_host, is_kept, keep_new, last_list,
     leads_with_origin, load_interpreter, loaded_at_start, locate, lookups_max, mismatch, names_of,
     names_token, note_slashes, open_dir, open_flags_in, open_in, push_unique,
-    refuse_unless_library, refuse_unless_regular, reroot, started, surely_lacks, walk_real,
-    with_start, DepEdge, ElfInfo, Folders, GoblinSource, Hit, Libc, Line, LinkInfoSource,
-    OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
-    Way, REFUSED_LIBRARY,
+    refuse_unless_library, refuse_unless_regular, remember_links, reroot, started, surely_lacks,
+    walk_real, with_start, DepEdge, ElfInfo, Folders, GoblinSource, Hit, Libc, Line,
+    LinkInfoSource, OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView, StartFile,
+    Sysroot, WalkItem, Way, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable, printable_all};
 use anyhow::{bail, Result};
@@ -1206,6 +1206,7 @@ pub(super) fn resolve_musl(
     sysroot: &Sysroot,
     source: &dyn LinkInfoSource,
 ) -> Result<(Resolution, MuslLoaded)> {
+    let _links = remember_links(sysroot.root.path());
     let has_beside = Cell::new(false);
     let walk = |reading| {
         let (start, how) = (start.clone(), (reading, &has_beside));

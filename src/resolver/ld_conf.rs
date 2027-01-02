@@ -39,12 +39,12 @@ const LIBRARIES_MAX: usize = 200_000;
 // What the walks of all paths may cost in `Way`, once for the read and once for the copies. A line costs some
 // hundred, but each of 40 links can add more than 100,000.
 const WAYS_MAX: usize = 16 << 20;
-// The bytes of the library files that the walk reads to learn that it does not take them, and of one file. In
-// 2027, the largest libraries of CUDA, PyTorch and TensorFlow have up to 750 MiB.
+// The bytes of the library files that the walk reads to learn that it does not take them, and of one file.
+// libtensorflow_cc.so.2 of TensorFlow 2.18.0 has 1,048 MiB.
 const READS_MAX: u64 = 4 << 30;
-const READ_MAX: u64 = 1 << 30;
+const READ_MAX: u64 = 3 << 29;
 const TOO_LARGE: &str =
-    "leads to library files that are too large to read (more than 1 GiB for one, or 4 GiB \
+    "leads to library files that are too large to read (more than 1.5 GiB for one, or 4 GiB \
                          for all that the image does not get)";
 const WARNINGS_MAX: usize = 10;
 // The copies of one name that get a hint.
@@ -307,7 +307,7 @@ impl Miss {
     /// Why it does not take it for `name`.
     pub(super) fn why(&self, name: &str) -> String {
         if self.facts.fit == Fit::TooLarge {
-            return "but Scratchsmith does not read it: it has more than 1 GiB, or such files have more than \
+            return "but Scratchsmith does not read it: it has more than 1.5 GiB, or such files have more than \
                     4 GiB in all."
                 .to_owned();
         }
@@ -506,7 +506,9 @@ impl LdConf {
                 continue;
             };
             if facts.fit == Fit::TooLarge {
-                warn(root, CONF, TOO_LARGE);
+                let effect =
+                    format!("{MISSING}, or come from a later folder than the loader takes it from");
+                warn_that(root, CONF, TOO_LARGE, &effect);
             }
             let file = real.file_name().unwrap_or_default();
             let cached = cached_by(name, facts.own.as_deref(), file.as_bytes());
@@ -669,10 +671,15 @@ pub(super) fn in_image(root: &Path, path: &Path) -> PathBuf {
     Path::new("/").join(path.strip_prefix(root).unwrap_or(path))
 }
 
+const MISSING: &str = "a library that only ld.so.conf leads to can be missing";
+
 fn warn(root: &Path, what: &str, why: &str) {
+    warn_that(root, what, why, MISSING);
+}
+
+fn warn_that(root: &Path, what: &str, why: &str, effect: &str) {
     crate::stderr::once(format_args!(
-        "warning: in the root of {}, {what} {why}. So a library that only ld.so.conf leads to can be \
-         missing",
+        "warning: in the root of {}, {what} {why}. So {effect}",
         root_option(root)
     ));
 }
@@ -969,7 +976,7 @@ fn is_absent(kind: ErrorKind) -> bool {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::resolver::tests::PARTS;
+    use crate::resolver::tests::WALKED;
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -1210,9 +1217,9 @@ mod tests {
             fs::write(tree.at(&format!("/etc/c/{i:04}")), "/d/a").unwrap();
         }
         // An ordinary large root is far from the limit of the parts.
-        PARTS.set(0);
+        WALKED.set(0);
         assert_eq!(tree.read(), (vec!["/d/a".to_owned()], vec![]));
-        assert!(PARTS.get() < PARTS_MAX / 10, "{}", PARTS.get());
+        assert!(WALKED.get() < PARTS_MAX / 10, "{}", WALKED.get());
         fs::write(tree.at("/etc/c/1001"), "/d/b").unwrap();
         warns(&tree, &["/d/a"], CONF, "1000 files");
         // A file counts each time.
@@ -1260,9 +1267,9 @@ mod tests {
             ("/d/c\ninclude /x/*/*\n", &["/d/c"]),
         ] {
             fs::write(tree.at(CONF), text).unwrap();
-            PARTS.set(0);
+            WALKED.set(0);
             let (folders, said) = tree.read();
-            assert!(PARTS.get() <= PARTS_MAX, "{}", PARTS.get());
+            assert!(WALKED.get() <= PARTS_MAX, "{}", WALKED.get());
             assert_eq!(folders, found, "{text:.20}");
             assert_eq!(said.len(), 1, "{said:?}");
             assert!(said[0].contains(TOO_LONG), "{said:?}");
@@ -1312,7 +1319,7 @@ mod tests {
         }
         let conf = LdConf::read(&tree.1);
         crate::stderr::new_run();
-        PARTS.set(0);
+        WALKED.set(0);
         let binary = crate::resolver::tests::elf(&[], &[], &[], None);
         for i in 0..100 {
             let copies = conf.copies(
@@ -1323,7 +1330,7 @@ mod tests {
             );
             assert!(copies.taken.is_none());
         }
-        assert!(PARTS.get() <= PARTS_MAX, "{}", PARTS.get());
+        assert!(WALKED.get() <= PARTS_MAX, "{}", WALKED.get());
         let said = crate::stderr::said();
         assert!(said.len() == 1 && said[0].contains(TOO_LONG), "{said:?}");
     }
@@ -1406,15 +1413,21 @@ mod tests {
             }
         }
 
+        const LATER: &str =
+            "So a library that only ld.so.conf leads to can be missing, or come from a \
+                             later folder than the loader takes it from";
         let binary = crate::resolver::tests::elf(&[], &[], &[], None);
+        // That of the comment at `READ_MAX` is read.
+        const { assert!(1048 << 20 < READ_MAX) };
         let large = READ_MAX + 1;
-        let many = vec![READ_MAX; 7];
+        let many = vec![READS_MAX / 4; 7];
         // The sizes of the copies, if they fit, and if they are level copies. Then what is read and said.
         for (sizes, fits, sub, reads, said) in [
             (&many[..4], false, "", 4, ""),
-            (&many, false, "", 4, "a library that only"),
-            (&[large], false, "", 0, "a library that only"),
-            (&[large, 5], true, "", 1, "a library that only"),
+            (&many, false, "", 4, LATER),
+            (&[large], false, "", 0, LATER),
+            // The later one is taken.
+            (&[large, 5], true, "", 1, LATER),
             (&many[..4], true, "glibc-hwcaps/v1/", 4, ""),
             (&many, true, "glibc-hwcaps/v1/", 4, "a note about"),
             (&[large, 5], true, "glibc-hwcaps/v1/", 1, "a note about"),
@@ -1453,7 +1466,7 @@ mod tests {
                     },
                 };
                 let why = last.why("libx.so");
-                assert!(why.contains("more than 1 GiB"), "{why}");
+                assert!(why.contains("more than 1.5 GiB"), "{why}");
                 assert_eq!(copies.misses[0].why("libx.so") == why, reads == 0);
             }
         }

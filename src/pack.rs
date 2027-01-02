@@ -488,12 +488,12 @@ fn build_rootfs(
     } else {
         None
     };
-    let (mut resolution, joined) = resolve_libraries(binary, &start, opts)?;
+    let (mut resolution, joined, sysroot) = resolve_libraries(binary, &start, opts)?;
     // The stager copies the binary from its real path, which `place_at` can have replaced.
     let pin = Some(start.pin.clone());
     resolution.pins.insert(real.clone(), pin);
     let will_not_start = version_gaps(binary, &start, &joined.files, &resolution, opts);
-    let mut added = added_files(&start, joined.files, &resolution, opts, strip.clone());
+    let mut added = added_files(&start, joined.files, &resolution, (opts, sysroot), strip);
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
@@ -530,7 +530,7 @@ fn build_rootfs(
         &resolution,
         stager::SizeOptions {
             extra: &default_includes.staged,
-            strip: strip.as_deref(),
+            strip: added.packed.strip.as_deref(),
             upx: opts.upx,
         },
     )?;
@@ -792,20 +792,21 @@ fn binary_caveats(info: &resolver::ElfInfo, opts: &PackOptions) -> Vec<String> {
     warnings
 }
 
-// The resolved libraries, `--add-binary`'s included, and what is known of each added file. A library
-// that was not found fails the pack.
+// The resolved libraries, `--add-binary`'s included, what is known of each added file, and the root of
+// the search. A library that was not found fails the pack.
 fn resolve_libraries(
     binary: &Path,
     start: &StartFile,
     opts: &PackOptions,
-) -> Result<(resolver::Resolution, AddedLibs)> {
+) -> Result<(resolver::Resolution, AddedLibs, Sysroot)> {
     let once = resolver::started(start);
     let find = |sysroot: &Sysroot| {
         let mut resolution = resolver::resolve_started(start, &once, sysroot, &opts.includes)?;
         let added = add_binary_libs(binary, start, &mut resolution, opts, sysroot)?;
         Ok((resolution, added))
     };
-    let (resolution, added) = opts.sysroot().complete(find, |(found, _)| found)?;
+    let sysroot = opts.sysroot();
+    let (resolution, added) = sysroot.complete(find, |(found, _)| found)?;
     resolution.print_deprecations();
     resolution.print_notes();
     resolution.print_arch_warnings();
@@ -823,7 +824,7 @@ fn resolve_libraries(
             resolution.missing_for_display()
         );
     }
-    Ok((resolution, added))
+    Ok((resolution, added, sysroot))
 }
 
 // Where the libraries of a program from a source come from, for a pack that misses one.
@@ -850,7 +851,7 @@ fn added_files(
     start: &StartFile,
     binaries: Vec<StartFile>,
     resolution: &resolver::Resolution,
-    opts: &PackOptions,
+    (opts, sysroot): (&PackOptions, Sysroot),
     strip: Option<String>,
 ) -> Added {
     let root = opts.sysroot.path();
@@ -866,7 +867,7 @@ fn added_files(
         let programs = programs.map(|(add, read)| (read.path.clone(), add.dst.clone()));
         let packed = (start.path.clone(), resolution.image_path(&start.path));
         let programs = programs.chain([packed]).collect();
-        let lib = resolver::lib_value(&opts.sysroot(), &start.object.info);
+        let lib = resolver::lib_value(&sysroot, &start.object.info);
         loadable = loadable_dsts(programs, &dsts, resolution, &lib);
     }
     let as_lib = |file: &StartFile| {
@@ -884,6 +885,7 @@ fn added_files(
             info: start.object.info.clone(),
             strip,
             musl: stager::MuslLate::of(resolution),
+            sysroot,
         },
         starts: stager::Starts::default(),
     }
@@ -4459,6 +4461,34 @@ mod tests {
                 mirror(&soname);
             }
         }
+    }
+
+    // So the limits on that hold for both searches together.
+    #[test]
+    fn the_search_for_tini_gets_the_ld_so_conf_that_the_one_for_the_program_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        for dir in ["app", "etc", "usr/local/lib"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let elf = |tag| {
+            let strings = b"\0libx.so.1\0".to_vec();
+            crate::test_support::dso_bytes(resolver::host_machine(), [(tag, 1)], strings)
+        };
+        let (program, lib) = (root.join("app/x"), root.join("usr/local/lib/libx.so.1"));
+        // DT_NEEDED and DT_SONAME.
+        std::fs::write(&program, elf(1)).unwrap();
+        std::fs::write(&lib, elf(14)).unwrap();
+        std::fs::write(root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+        let opts = PackOptions {
+            sysroot: Root::new(&root),
+            ..PackOptions::default()
+        };
+        let (start, _) = resolver::read_start(&root, &program, &program).unwrap();
+        let (resolution, _, sysroot) = resolve_libraries(&program, &start, &opts).unwrap();
+        assert_eq!(resolution.libs[0].path, lib);
+        let added = added_files(&start, Vec::new(), &resolution, (&opts, sysroot), None);
+        assert!(added.packed.sysroot.has_read_ld_conf());
     }
 
     pub(super) fn fetched_by(ecosystem: crate::fetch::Ecosystem) -> crate::fetch::PackedSource {

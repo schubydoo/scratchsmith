@@ -8,13 +8,16 @@
 
 #[cfg(test)]
 use super::tests;
-use super::{cut_for_display, is_host, starts_elf, Held, ReadStamp};
+use super::{cut_for_display, is_host, starts_elf, Held, ReadStamp, PATH_MAX};
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 // The most read from a device or a FIFO. No real library is one, but `/dev/zero` never ends,
 // and neither does a FIFO that `yes` feeds.
@@ -124,6 +127,8 @@ pub(super) fn open_flags_in(
     let Some(rel) = rel else {
         return host(path);
     };
+    let known = known_end(root, rel).transpose()?;
+    let rel = known.as_deref().unwrap_or(rel);
     let dir = root_dir(root)?;
     // NO_MAGICLINKS: a /proc mounted in the root has links that jump out of any root.
     let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
@@ -139,6 +144,34 @@ pub(super) fn open_flags_in(
         }
         other => Ok(other?.into()),
     }
+}
+
+// Where `rel` ends in a root with `RememberedLinks`, or the error of its open, so that the kernel does not
+// walk long links again. `None` if only the open tells. It still opens the end inside the root.
+fn known_end(root: &Path, rel: &Path) -> Option<std::io::Result<PathBuf>> {
+    use rustix::io::Errno;
+    if rel.as_os_str().is_empty() || rel.as_os_str().len() >= PATH_MAX {
+        return None;
+    }
+    let mut way = Way::default();
+    let walked = LINKS.with_borrow_mut(|held| {
+        let held = held.as_mut().filter(|held| held.root == root)?;
+        Some(walk_by(&mut held.inside, root, rel, None, &mut way))
+    });
+    let end = match walked? {
+        // The kernel stops at the file.
+        _ if way.past_file => Err(Errno::NOTDIR),
+        Ok(Some(end)) => match end.strip_prefix(root).ok()? {
+            inside if inside.as_os_str().is_empty() => Ok(PathBuf::from(".")),
+            inside => Ok(inside.to_path_buf()),
+        },
+        Ok(None) => Err(Errno::LOOP),
+        Err(e) => match Errno::from_io_error(&e)? {
+            errno @ (Errno::NOENT | Errno::NOTDIR) => Err(errno),
+            _ => return None,
+        },
+    };
+    Some(end.map_err(Into::into))
 }
 
 // `--sysroot` is canonical, so a relative root is a caller's bug: refuse, never read from the
@@ -415,6 +448,8 @@ fn walk_in_root(
             }
         }
         let at = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        #[cfg(test)]
+        tests::WALKED.set(tests::WALKED.get() + 1);
         let fd = rustix::fs::openat(parent, &part, at, Mode::empty())?;
         match FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode) {
             FileType::Directory => dirs.push(fd),
@@ -657,7 +692,7 @@ pub(super) fn canonical_by(root: &Path, path: &Path, way: &mut Way) -> Option<Pa
         }
         // The host's walk stands if it ends in the root, or met no link there. After such a link, the
         // rest is walked as in a chroot, so the link leads to no host file (TASK-955).
-        let real = canonical(path);
+        let real = canonical_outside(root, path);
         if real.starts_with(root) {
             return Some(real);
         }
@@ -674,12 +709,159 @@ pub(super) fn canonical_by(root: &Path, path: &Path, way: &mut Way) -> Option<Pa
     walk_links(root, rel, None, way)
 }
 
+// `canonical` for a path outside `root`, which can lead into it, with the links that `RememberedLinks` has.
+fn canonical_outside(root: &Path, path: &Path) -> PathBuf {
+    let remembers = LINKS.with_borrow(|held| held.as_ref().is_some_and(|held| held.root == root));
+    if !remembers || path.as_os_str().len() >= PATH_MAX {
+        // It can walk as many, and nothing counts them.
+        #[cfg(test)]
+        tests::WALKED.set(tests::WALKED.get() + PATH_MAX);
+        return canonical(path);
+    }
+    let mut way = Way::default();
+    match try_walk_links(Path::new("/"), path, None, &mut way) {
+        Ok(Some(real)) if !way.past_file => real,
+        Err(e) if hiding_errno(&e).is_some() => canonical(path),
+        _ => path.to_path_buf(),
+    }
+}
+
+// The links and directories that the walks in one root met: the entries of a search path often share them.
+struct Links(Vec<Met>);
+
+// A file on the way, by its real path: its name below that of the directory `above`.
+struct Met {
+    above: usize,
+    name: Rc<OsStr>,
+    kind: Kind,
+    below: HashMap<Rc<OsStr>, usize>,
+}
+
+enum Kind {
+    Dir,
+    File,
+    // With where it leads, once a walk got there.
+    Link(Box<[u8]>, Option<End>),
+}
+
+#[derive(Clone, Copy)]
+struct End {
+    to: To,
+    // How many links it takes, itself included.
+    links: usize,
+    // As in `Way`.
+    through_file: bool,
+    past_file: bool,
+}
+
+#[derive(Clone, Copy)]
+enum To {
+    At(usize),
+    Fails(rustix::io::Errno),
+    // Past the limit of links, for a walk that has met so many that `End::links` more are too many.
+    Beyond,
+}
+
+// A link whose value is being walked, with what the walk had met before it.
+struct OpenLink {
+    link: usize,
+    links: usize,
+    through_file: bool,
+    past_file: bool,
+}
+
+impl Default for Links {
+    fn default() -> Self {
+        let mut links = Self(Vec::new());
+        links.add(0, OsStr::new(""), Kind::Dir);
+        links
+    }
+}
+
+impl Links {
+    fn add(&mut self, above: usize, name: &OsStr, kind: Kind) -> usize {
+        let (name, new) = (Rc::<OsStr>::from(name), self.0.len());
+        if let Some(above) = self.0.get_mut(above) {
+            above.below.insert(name.clone(), new);
+        }
+        self.0.push(Met {
+            above,
+            name,
+            kind,
+            below: HashMap::new(),
+        });
+        new
+    }
+
+    // Ask for the link `link` again, at `at`: one in a root can change, and the end of a path shows only
+    // that for a path that leads somewhere.
+    fn check(&mut self, link: usize, at: &Path) {
+        let met = &mut self.0[link];
+        let Kind::Link(value, _) = &met.kind else {
+            return;
+        };
+        #[cfg(test)]
+        tests::PARTS.set(tests::PARTS.get() + 1);
+        if std::fs::read_link(at).is_ok_and(|now| now.as_os_str().as_bytes() == &**value) {
+            return;
+        }
+        if let Ok(kind) = ask(at) {
+            met.kind = kind;
+        }
+    }
+
+    fn path(&self, at: usize) -> PathBuf {
+        let parts = std::iter::successors(Some(at), |&at| Some(self.0[at].above));
+        let parts: Vec<_> = parts.take_while(|&at| at != 0).collect();
+        parts.iter().rev().map(|&at| &*self.0[at].name).collect()
+    }
+
+    fn is_file(&self, at: usize) -> bool {
+        matches!(self.0[at].kind, Kind::File)
+    }
+
+    fn is_link(&self, at: usize) -> bool {
+        matches!(self.0[at].kind, Kind::Link(..))
+    }
+}
+
+// The root of `RememberedLinks`, with what its walks met in it and, for a path outside it, on the host.
+struct Remembered {
+    root: PathBuf,
+    inside: Links,
+    host: Links,
+}
+
+thread_local!(static LINKS: RefCell<Option<Remembered>> = const { RefCell::new(None) });
+
+/// While it lives, each walk of links in the root on this thread uses what the ones before it met. So it
+/// lives no longer than one search for libraries, in which the root does not change.
+// The marker is as in `HeldRoot`.
+pub(super) struct RememberedLinks(Option<Remembered>, std::marker::PhantomData<*const ()>);
+
+pub(super) fn remember_links(root: &Path) -> RememberedLinks {
+    let before = LINKS.replace(Some(Remembered {
+        root: root.to_path_buf(),
+        inside: Links::default(),
+        host: Links::default(),
+    }));
+    RememberedLinks(before, std::marker::PhantomData)
+}
+
+impl Drop for RememberedLinks {
+    fn drop(&mut self) {
+        LINKS.set(self.0.take());
+    }
+}
+
 // What `walk_links` met. One value can serve many walks in one root, one after the other. A walk does not
 // ask again for `dirs` or a directory above it.
 #[derive(Clone, Default)]
 pub(super) struct Way {
     // Whether a `..` followed a file.
     pub(super) through_file: bool,
+    // Whether a `/` followed a file, so that the kernel does not go on.
+    past_file: bool,
     // The last directory met, less the root. No part of it is a link. Only one, so it is never longer than
     // PATH_MAX.
     dirs: PathBuf,
@@ -757,72 +939,256 @@ fn try_walk_links(
     stop_in: Option<&Path>,
     way: &mut Way,
 ) -> std::io::Result<Option<PathBuf>> {
-    const MAX_LINKS: usize = 40;
+    LINKS.with_borrow_mut(|held| {
+        let inside = match held {
+            Some(held) if held.root == root => &mut held.inside,
+            Some(held) if is_host(root) => {
+                return walk_by(&mut held.host, root, rel, stop_in, way);
+            }
+            _ => return walk_by(&mut Links::default(), root, rel, stop_in, way),
+        };
+        let through_file = way.through_file;
+        let walked = walk_by(inside, root, rel, stop_in, way);
+        if is_host(root) || !matches!(&walked, Ok(Some(end)) if !is_real(root, end)) {
+            return walked;
+        }
+        // The root changed.
+        *inside = Links::default();
+        (way.dirs, way.through_file) = (PathBuf::new(), through_file);
+        walk_by(inside, root, rel, stop_in, way)
+    })
+}
+
+// Whether `end`, which a walk in `root` remembers, still leads there, and not out of the root.
+fn is_real(root: &Path, end: &Path) -> bool {
+    use rustix::fs::{Mode, OFlags, ResolveFlags};
+    use rustix::io::Errno;
+    let (Ok(rel), Ok(dir)) = (end.strip_prefix(root), root_dir(root)) else {
+        return false;
+    };
+    if rel.as_os_str().is_empty() {
+        return true;
+    }
+    let flags = OFlags::PATH | OFlags::CLOEXEC;
+    let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_SYMLINKS;
+    let opened = match openat2_fails() {
+        Some(errno) => Err(errno),
+        None => rustix::fs::openat2(&dir, rel, flags, Mode::empty(), resolve),
+    };
+    match opened {
+        Err(Errno::NOSYS | Errno::PERM | Errno::AGAIN) => walk_in_root(dir, rel, flags).is_ok(),
+        opened => opened.is_ok(),
+    }
+}
+
+fn walk_by(
+    links: &mut Links,
+    root: &Path,
+    rel: &Path,
+    stop_in: Option<&Path>,
+    way: &mut Way,
+) -> std::io::Result<Option<PathBuf>> {
     const LOOKUP: usize = 64;
     if !way.pays(rel.as_os_str().len()) {
         return Ok(None);
     }
-    // The paths left to walk, the next one last, each with how much of it is done. A part is taken only
-    // when the walk gets to it: a crafted search path can make a path of megabytes.
-    let mut todo = vec![(Cow::Borrowed(rel.as_os_str().as_bytes()), 0)];
-    let mut done = PathBuf::new();
-    let mut links = 0;
-    let mut absolute = false;
-    let mut in_file = false;
-    while let Some(part) = next_part(&mut todo) {
-        if part == ".." {
-            way.through_file |= std::mem::take(&mut in_file);
-            done.pop();
-            continue;
-        }
-        done.push(&part);
-        if way.is_known(&done) {
-            continue;
-        }
-        if !way.pays(LOOKUP + done.as_os_str().len()) {
-            return Ok(None);
-        }
-        let mut at = root.join(&done);
-        #[cfg(test)]
-        tests::PARTS.set(tests::PARTS.get() + 1);
-        #[cfg(test)]
-        if fails_at(&at) {
-            return Err(rustix::io::Errno::IO.into());
-        }
-        let meta = match std::fs::symlink_metadata(&at) {
-            Ok(meta) => meta,
-            Err(e) => {
-                if way.keeps_end && absolute && e.kind() == std::io::ErrorKind::NotFound {
-                    done.extend(std::iter::from_fn(|| next_part(&mut todo)));
-                    way.dead_end = Some(done);
-                }
-                return Err(e);
+    // Whether the end of a link is all that counts. A limit counts what the kernel walks at the open.
+    let jumps = stop_in.is_none() && !way.keeps_end && way.left.is_none();
+    let mut walk = Walk {
+        links,
+        way,
+        todo: vec![Text {
+            path: Cow::Borrowed(rel.as_os_str().as_bytes()),
+            at: 0,
+            link: None,
+        }],
+        done: PathBuf::new(),
+        at: 0,
+        count: 0,
+        absolute: false,
+    };
+    while let Some(step) = next_step(&mut walk.todo) {
+        let part = match step {
+            Step::Part(part) => part,
+            Step::End(None) => continue,
+            Step::End(Some(open)) => {
+                walk.close(&open, To::At(walk.at));
+                walk.arrive(walk.at);
+                continue;
             }
         };
-        if !meta.file_type().is_symlink() {
-            in_file = !meta.is_dir();
-            if !in_file {
-                way.dirs.clone_from(&done);
+        if part == ".." {
+            walk.way.through_file |= walk.links.is_file(walk.at);
+            walk.at = walk.links.0[walk.at].above;
+            walk.done.pop();
+            continue;
+        }
+        walk.done.push(&part);
+        let is_known = walk.way.is_known(&walk.done);
+        if !is_known && !walk.way.pays(LOOKUP + walk.done.as_os_str().len()) {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        tests::WALKED.set(tests::WALKED.get() + usize::from(!is_known));
+        let next = match walk.links.0[walk.at].below.get(&*part) {
+            Some(&next) => {
+                if walk.links.is_link(next) {
+                    walk.links.check(next, &root.join(&walk.done));
+                }
+                next
+            }
+            None if is_known => walk.links.add(walk.at, &part, Kind::Dir),
+            None => match ask(&root.join(&walk.done)) {
+                Ok(kind) => walk.links.add(walk.at, &part, kind),
+                Err(e) => {
+                    walk.fail(&e);
+                    return Err(e);
+                }
+            },
+        };
+        if !walk.links.is_link(next) {
+            walk.arrive(next);
+            if !is_known && !walk.links.is_file(next) {
+                walk.way.dirs.clone_from(&walk.done);
             }
             continue;
         }
-        done.pop();
-        if stop_in.is_some_and(|dir| at.starts_with(dir)) {
-            at.extend(std::iter::from_fn(|| next_part(&mut todo)));
-            return Ok(Some(at));
+        if stop_in.is_some_and(|dir| root.join(&walk.done).starts_with(dir)) {
+            let mut link = root.join(&walk.done);
+            link.extend(std::iter::from_fn(|| next_part(&mut walk.todo)));
+            return Ok(Some(link));
         }
-        links += 1;
-        let target = std::fs::read_link(&at)?;
-        if links > MAX_LINKS || !way.pays(target.as_os_str().len()) {
+        if !walk.follow(next, jumps)? {
             return Ok(None);
         }
-        if target.is_absolute() {
-            done = PathBuf::new();
-            absolute = true;
-        }
-        todo.push((Cow::Owned(target.into_os_string().into_vec()), 0));
     }
-    Ok(stop_in.is_none().then(|| root.join(done)))
+    Ok(stop_in.is_none().then(|| root.join(walk.done)))
+}
+
+// A walk of `walk_by`.
+struct Walk<'a> {
+    links: &'a mut Links,
+    way: &'a mut Way,
+    // The paths left to walk, the next one last. A part is taken only when the walk gets to it: a crafted
+    // search path can make a path of megabytes.
+    todo: Vec<Text<'a>>,
+    // The path so far, and its place in `links`.
+    done: PathBuf,
+    at: usize,
+    // The links met, and whether one was absolute.
+    count: usize,
+    absolute: bool,
+}
+
+impl Walk<'_> {
+    fn arrive(&mut self, at: usize) {
+        self.at = at;
+        self.way.past_file |= self.links.is_file(at) && slash_follows(&self.todo);
+    }
+
+    // The walk of the value of `open` is over.
+    fn close(&mut self, open: &OpenLink, to: To) {
+        if let Kind::Link(_, end) = &mut self.links.0[open.link].kind {
+            *end = Some(End {
+                to,
+                links: self.count - open.links,
+                through_file: self.way.through_file,
+                past_file: self.way.past_file,
+            });
+        }
+        self.way.through_file |= open.through_file;
+        self.way.past_file |= open.past_file;
+    }
+
+    // The same for all links of `todo`.
+    fn close_all(&mut self, to: To) {
+        while let Some(text) = self.todo.pop() {
+            if let Some(open) = text.link {
+                self.close(&open, to);
+            }
+        }
+    }
+
+    // The walk ends at `done` with `error`.
+    fn fail(&mut self, error: &std::io::Error) {
+        if self.way.keeps_end && self.absolute && error.kind() == std::io::ErrorKind::NotFound {
+            let rest = std::iter::from_fn(|| next_part(&mut self.todo));
+            self.done.extend(rest);
+            self.way.dead_end = Some(std::mem::take(&mut self.done));
+        } else if let Some(errno) = rustix::io::Errno::from_io_error(error) {
+            self.close_all(To::Fails(errno));
+        }
+    }
+
+    // Go on at the value of `link`, the end of `done`, or with `jumps` at its end, if that is known. False
+    // if that is past a limit.
+    fn follow(&mut self, link: usize, jumps: bool) -> std::io::Result<bool> {
+        const MAX_LINKS: usize = 40;
+        let Kind::Link(value, end) = &self.links.0[link].kind else {
+            return Ok(true);
+        };
+        self.done.pop();
+        let counts = |end: &End| {
+            jumps && (!matches!(end.to, To::Beyond) || self.count + end.links > MAX_LINKS)
+        };
+        let end = end.filter(counts);
+        let before = self.count;
+        self.count += end.map_or(1, |end| end.links);
+        if self.count > MAX_LINKS {
+            self.close_all(To::Beyond);
+            return Ok(false);
+        }
+        if let Some(end) = end {
+            self.way.through_file |= end.through_file;
+            self.way.past_file |= end.past_file;
+            if let To::At(at) = end.to {
+                self.done = self.links.path(at);
+                self.arrive(at);
+            }
+            if let To::Fails(errno) = end.to {
+                self.close_all(end.to);
+                return Err(errno.into());
+            }
+            return Ok(true);
+        }
+        if !self.way.pays(value.len()) {
+            return Ok(false);
+        }
+        if value.starts_with(b"/") {
+            (self.done, self.at) = (PathBuf::new(), 0);
+            self.absolute = true;
+        }
+        self.todo.push(Text {
+            path: Cow::Owned(value.to_vec()),
+            at: 0,
+            link: Some(OpenLink {
+                link,
+                links: before,
+                through_file: std::mem::take(&mut self.way.through_file),
+                past_file: std::mem::take(&mut self.way.past_file),
+            }),
+        });
+        Ok(true)
+    }
+}
+
+// What is at `at`, whose folder is a real path.
+fn ask(at: &Path) -> std::io::Result<Kind> {
+    #[cfg(test)]
+    tests::PARTS.set(tests::PARTS.get() + 1);
+    #[cfg(test)]
+    if fails_at(at) {
+        return Err(rustix::io::Errno::IO.into());
+    }
+    let meta = std::fs::symlink_metadata(at)?;
+    Ok(if meta.is_symlink() {
+        let value = std::fs::read_link(at)?.into_os_string().into_vec();
+        Kind::Link(value.into(), None)
+    } else if meta.is_dir() {
+        Kind::Dir
+    } else {
+        Kind::File
+    })
 }
 
 /// What a link on the way of `path`, a path under a `--sysroot` root, leads to on this host, if it leads
@@ -892,22 +1258,48 @@ pub(crate) fn open_dir(root: &Path, dir: &Path) -> rustix::io::Result<std::fs::F
     opened.map_err(|e| rustix::io::Errno::from_io_error(&e).unwrap_or(rustix::io::Errno::IO))
 }
 
-// The next part of the paths in `todo` (see `walk_links`), without `.` and an empty one.
-fn next_part(todo: &mut Vec<(Cow<[u8]>, usize)>) -> Option<OsString> {
+// A path of `walk_by`, how much of it is done, and the link that it is the value of.
+struct Text<'a> {
+    path: Cow<'a, [u8]>,
+    at: usize,
+    link: Option<OpenLink>,
+}
+
+enum Step {
+    Part(OsString),
+    // The last path is done.
+    End(Option<OpenLink>),
+}
+
+// The next part of the paths in `todo`, without `.` and an empty one.
+fn next_step(todo: &mut Vec<Text>) -> Option<Step> {
     loop {
-        let (path, at) = todo.last_mut()?;
+        let Text { path, at, .. } = todo.last_mut()?;
         let rest = &path[*at..];
         if rest.is_empty() {
-            todo.pop();
-            continue;
+            return Some(Step::End(todo.pop()?.link));
         }
         let end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
         let part = &rest[..end];
         *at = path.len().min(*at + end + 1);
         if !matches!(part, b"" | b".") {
-            return Some(OsStr::from_bytes(part).to_os_string());
+            return Some(Step::Part(OsStr::from_bytes(part).to_os_string()));
         }
     }
+}
+
+fn next_part(todo: &mut Vec<Text>) -> Option<OsString> {
+    loop {
+        if let Step::Part(part) = next_step(todo)? {
+            return Some(part);
+        }
+    }
+}
+
+// Whether a `/` comes after the last part of `next_step`.
+fn slash_follows(todo: &[Text]) -> bool {
+    todo.last()
+        .is_some_and(|text| text.path[..text.at].ends_with(b"/"))
 }
 
 /// Where a file named on the command line really is, when it may lie under the `--sysroot`
