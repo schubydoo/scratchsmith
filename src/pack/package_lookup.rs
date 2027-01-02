@@ -149,7 +149,7 @@ fn a_database(kind: &str) -> String {
 }
 
 // Why a lookup in `root` leaves out a database path that only this host has, from
-// `packages::link_to_host`.
+// `packages::link_to_host` or `packages::apk_link_to_host`.
 fn only_here((path, host): (PathBuf, PathBuf), root: &Path) -> String {
     // A link can spell a place in the root by its path on this host.
     let why = if host.starts_with(root) {

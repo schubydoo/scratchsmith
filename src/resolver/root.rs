@@ -288,7 +288,7 @@ pub(crate) fn advice_on(path: &Path, text: String) -> String {
     )
 }
 
-/// `root`, which is not the host's, in the words of a message that names no path in it.
+/// `root`, which is not the host's, by its option alone, without the path or the image.
 pub(crate) fn the_root(root: &Path) -> &'static str {
     match held_image(root) {
         Some(_) => "the --sysroot-image root",

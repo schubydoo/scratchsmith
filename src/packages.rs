@@ -417,7 +417,7 @@ pub(crate) fn link_to_host(db: Option<&Database>, root: &Path) -> Option<(PathBu
     })
 }
 
-/// [`link_to_host`] for the apk database, which the lookup reads only if there is no other.
+/// [`link_to_host`] for the apk database, which the lookup reads only if it can read no other.
 pub(crate) fn apk_link_to_host(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let path = root.join(apk::INSTALLED);
     let host = crate::resolver::only_on_host(root, &path)?;
