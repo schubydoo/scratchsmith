@@ -264,8 +264,8 @@ fn check_starts(
     let workdir = opts.image.workdir.as_deref();
     let info = &tini.object.info;
     let mut unfound = Vec::new();
-    if walk.musl.is_some() {
-        // `Loads` is not for this: `pack` takes no musl program from a root.
+    if walk.musl.is_some() && opts.sysroot.is_host() {
+        // `Loads` tells nothing of a musl program of the host.
         let dirs = resolver::musl_image_dirs(dest, info);
         let is_found = |name: &str| dirs.iter().any(|d| stager::opens_file(dest, &d.join(name)));
         for lib in walk.libs.iter().filter(|lib| !is_loader(walk, lib)) {
@@ -276,7 +276,8 @@ fn check_starts(
             }
         }
     } else {
-        if let Some(why) = cache_error(dest) {
+        // musl never reads that cache.
+        if let Some(why) = cache_error(dest).filter(|_| walk.musl.is_none()) {
             bail!(
                 "the loader may miss them, as the image's /etc/ld.so.cache is unreadable: {why:#}"
             );
