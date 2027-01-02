@@ -690,8 +690,8 @@ These results fail the pack, because the binary did not start:
   A `weak version` in that message does not stop the program, so it does not count.
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint, or the kernel refused it or the program behind `--init`
-  (`exec format error`). If the pack already warned that a file may not start, two of these cases only warn
-  until 3.0, as described below.
+  (`exec format error`). After a warning of this pack, two of these cases only warn until 3.0, as described
+  below.
 - the engine says that the container never started. If the run exits with code 125, this only warns
   until 3.0, as described below.
 - the run exits with code 126 or 127, which shells use for a command that did not run
@@ -739,12 +739,12 @@ Three smoke runs pass with a deprecation warning on standard error, and 3.0 fail
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
   start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
   name with a `$` token. Since 2.8.0, a warning that a program cannot start because the image's loader
-  does not find a library counts too. The program can start, but that object will not, unless the kernel
-  refused the program too.
+  does not find a library counts too. The program can start, but that object will not. If the kernel refused
+  the program, neither starts.
 - The kernel refused the program in one of the
-  [two cases that fail since 2.12.0](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and the
-  pack already warned that a file of the image does not start, or may not. The warning quotes the refusal, and
-  the text report does not say `smoke-run ok`.
+  [two cases that fail since 2.12.0](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and this
+  pack gave any other warning before the run. Only the line that a static program gets, `no NSS modules staged`,
+  does not count. The warning quotes the refusal, and the text report does not say `smoke-run ok`.
 
 ## Check the hardening of a binary
 

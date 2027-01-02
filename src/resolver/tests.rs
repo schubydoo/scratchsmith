@@ -2540,7 +2540,7 @@ fn the_old_lib_value_stays_if_the_new_one_leads_to_no_whole_program() {
                 && w.contains("read as lib/arm-linux-gnueabi (the loader reads it as lib/arm-linux-gnueabihf)")
         });
         assert_eq!(
-            (kept.count(), usize::from(res.doubts_a_start())),
+            (kept.count(), res.arch_warnings.len()),
             (1 - taken, 1 - taken)
         );
     }
@@ -3347,8 +3347,6 @@ fn a_walk_warns_of_a_few_refused_files_only() {
     assert_eq!((res.missing.len(), shown.len()), (0, PASSED_SHOWN));
     assert!(shown.iter().all(|w| w.contains(" instead. ")), "{shown:?}");
     assert!(last.contains("more than 16 libraries"), "{last}");
-    // The image has another copy of each.
-    assert!(!res.doubts_a_start());
 }
 
 // As above, but each file has a copy in the root, which the walk takes until it trusts the folder. The
@@ -3467,7 +3465,6 @@ fn a_sysroot_entry_through_a_file_counts_only_if_nothing_else_does() {
         }
         std::os::unix::fs::symlink("libv.so.1", at("opt/liblink.so")).unwrap();
         let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
-        assert_eq!(res.doubts_a_start(), !res.arch_warnings.is_empty());
         let libs: Vec<_> = res.libs.iter().map(|lib| lib.path.clone()).collect();
         (libs, res.arch_warnings, res.missing.len())
     };
@@ -7387,12 +7384,10 @@ fn a_name_that_ends_in_a_slash_warns_in_a_root() {
         };
         assert!(warning.contains(effect), "{warning}");
         assert_eq!(res.deprecated, res.arch_warnings);
-        assert!(res.doubts_a_start(), "{warning}");
     }
     for interp in ["/lib/ld.so", musl] {
         let res = warnings_for_slashes(interp, &["/opt/libx.so"]);
         assert!(res.arch_warnings.is_empty(), "{res:?}");
-        assert!(!res.doubts_a_start());
     }
 }
 
@@ -7417,7 +7412,6 @@ fn a_library_of_another_class_that_is_the_only_copy_stages_with_a_warning() {
     ] {
         assert!(warning.contains(part), "{part:?} in {warning}");
     }
-    assert!(res.doubts_a_start());
 }
 
 #[test]
@@ -7642,7 +7636,6 @@ fn a_wrong_arch_library_warns_by_who_needs_it_and_how_it_is_named() {
             );
             assert_eq!(res.arch_warnings, [want], "{}", case.who);
             assert_eq!(res.deprecated, res.arch_warnings, "{}", case.who);
-            assert!(res.doubts_a_start(), "{}", case.who);
         }
     }
 }
@@ -7771,7 +7764,6 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
             // Only a warning that names 3.0 is a deprecation.
             let named = res.arch_warnings.iter().filter(|w| w.contains("3.0"));
             assert!(named.eq(&res.deprecated), "{res:?}");
-            assert_eq!(res.doubts_a_start(), !res.arch_warnings.is_empty());
             shown.collect::<Vec<_>>()
         };
         for x in ["libx.so", "x.so"] {
@@ -9106,18 +9098,6 @@ fn a_library_that_the_loader_finds_by_the_name_of_an_entry_gives_no_warning() {
     for (tag, name, file, soname, want) in cases {
         let found = resolution(tag, name, file, soname);
         assert_eq!(warns(&found), want, "{tag:#x} {name} {file} {soname:?}");
-        // The loader goes on without an audit module.
-        assert_eq!(found.doubts_a_start(), want && tag == FILTER, "{name}");
-    }
-    // A program does not start with such an entry, also if the image has the library.
-    for (tag, doubts) in [(FILTER, true), (AUXILIARY, true), (AUDIT, false)] {
-        let mut found = resolution(AUDIT, "libgone.so", "liba.so", None);
-        let bytes = with_entries(true, b"\0liba.so\0", &[[tag, 1]]);
-        let app = parse_elf(&bytes, true).unwrap();
-        found.objects.insert("/app".into(), app);
-        assert_eq!(found.doubts_a_start(), doubts, "{tag:#x}");
-        found.musl = Some(MuslSearch::default());
-        assert!(!found.doubts_a_start(), "{tag:#x}");
     }
     // The cache gives a library only to an object of its class and machine.
     let change: [fn(&mut ElfInfo); 2] = [

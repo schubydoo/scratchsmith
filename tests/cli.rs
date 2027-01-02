@@ -7596,17 +7596,35 @@ fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
     }
 }
 
+// What the podman of `FAKE_ENGINE` says if the kernel refused the program `app` under crun.
+const REFUSED_BY_CRUN: [(&str, &str); 3] = [
+    ("FAKE_RUN", "1"),
+    (
+        "FAKE_SAYS",
+        "\nexec container process `/usr/bin/app`: Exec format error",
+    ),
+    ("FAKE_STARTED", "2026-12-22 01:13:17.789920954 -0800 PST"),
+];
+const PASSES_REFUSED: &str = "warning: the kernel refused the program, so it did not start. The smoke-run \
+                              passes only because this pack gave a warning before the run. That is deprecated, \
+                              and 3.0 will fail the pack. Its messages:";
+
+// A static program for this host, which no engine runs.
+fn static_elf_of_the_host() -> Vec<u8> {
+    let mut elf = tiny_static_elf();
+    if cfg!(target_arch = "aarch64") {
+        elf[18..20].copy_from_slice(&183u16.to_le_bytes());
+    }
+    elf
+}
+
 // TASK-1207: a program that the kernel refused fails the pack, also if crun names the file that it
 // found for the entrypoint, or if a musl-built tini of `--init` says it. A run that had a warning
 // still passes.
 #[test]
 fn a_program_that_the_kernel_refused_fails_the_smoke_run_under_crun_and_a_musl_tini() {
     let tmp = tempfile::tempdir().unwrap();
-    // No engine runs them here.
-    let mut elf = common::tiny_static_elf();
-    if cfg!(target_arch = "aarch64") {
-        elf[18..20].copy_from_slice(&183u16.to_le_bytes());
-    }
+    let elf = static_elf_of_the_host();
     let bin = tmp.path().join("app");
     let root = tmp.path().join("root");
     std::fs::create_dir_all(root.join("usr/bin")).unwrap();
@@ -7623,6 +7641,8 @@ fn a_program_that_the_kernel_refused_fails_the_smoke_run_under_crun_and_a_musl_t
         "0001-01-01 00:00:00 +0000 UTC",
     );
     let with_init = ["--init", &sysroot, "--entrypoint", "app"];
+    let with_init_as_root = ["--init", &sysroot, "--entrypoint", "app", "--user", "root"];
+    let found_as_root = ["--entrypoint", "/usr/bin/app", "--user", "root"];
     let bare = ["--entrypoint", "app"];
     for (args, says, run, started, code) in [
         (&bare[..], &*found, "1", ran, 1),
@@ -7634,6 +7654,9 @@ fn a_program_that_the_kernel_refused_fails_the_smoke_run_under_crun_and_a_musl_t
             1,
         ),
         (&with_init, tini, "1", ran, 1),
+        (&with_init_as_root, tini, "1", ran, 0),
+        // 2.11.0 failed it too, so a warning changes nothing.
+        (&found_as_root, &found, "1", ran, 1),
         // The program started: it speaks of another file, or exits 0.
         (&bare, &crun("/usr/bin/helper"), "1", ran, 0),
         (&with_init, &tini.replace("app", "/helper"), "1", ran, 0),
@@ -7657,36 +7680,132 @@ fn a_program_that_the_kernel_refused_fails_the_smoke_run_under_crun_and_a_musl_t
         assert_eq!(out.status.code(), Some(code), "{case}");
         let failed = stderr.contains("smoke-run failed: the image could not start the binary");
         assert_eq!(failed, code == 1, "{case}");
+        let passes = stderr.contains(PASSES_REFUSED);
+        assert_eq!(passes, args == with_init_as_root, "{case}");
+        let ok = String::from_utf8_lossy(&out.stdout).contains("smoke-run ok");
+        assert!(!(ok && passes), "{case}");
     }
 }
 
-// TASK-1207: the pack warned that the kernel refuses such a loader path, so the smoke run passes until 3.0.
+// TASK-1207 (decision-316): in 2.x the run of a refused program passes if the pack gave any warning of its own
+// before it. Only the line about the NSS modules of a static program does not count.
 #[test]
-fn a_refused_program_with_a_warning_about_its_loader_path_still_passes() {
-    let Some((bin, loader)) = common::glibc_fixture() else {
+fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_the_pack() {
+    let Some((dynamic, _)) = common::glibc_fixture() else {
+        return skip_required("no glibc host");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name).display().to_string();
+    std::fs::write(at("static"), static_elf_of_the_host()).unwrap();
+    std::fs::create_dir(at("set-up")).unwrap();
+    std::fs::write(at("set-up/.syft.yaml"), "log: {}\n").unwrap();
+    let syft = format!("echo 'warning: odd' >&2\n{FAKE_SYFT}");
+    let tools = [("podman", FAKE_ENGINE), ("syft", &syft)];
+    let tools = fake_tools(tmp.path(), &tools);
+    let nss = "warning: no NSS modules staged";
+    for (dir, app, args, warning) in [
+        ("", dynamic, &[][..], None),
+        ("", &at("static"), &[], None),
+        // That of a tool.
+        ("", &at("static"), &["--sbom"], None),
+        // On standard error at once.
+        (
+            "",
+            &at("static"),
+            &["--workdir", "data"],
+            Some("a relative --workdir"),
+        ),
+        // For the report.
+        ("", dynamic, &["--user", "root"], Some("as root")),
+        (
+            "set-up",
+            &at("static"),
+            &["--sbom"],
+            Some("syft does not read .syft.yaml"),
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(at(dir))
+            .args(["pack", "--smoke", "--packages", "none", "--format", "json"])
+            .args(["--runtime", "podman", "--entrypoint", "app", app])
+            .args(args)
+            .env("PATH", &tools)
+            .env("FAKE_LOG", at("log"))
+            .envs(REFUSED_BY_CRUN)
+            .output()
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        let case = format!("{app} {args:?}: {stdout}{stderr}");
+        let code = i32::from(warning.is_none());
+        assert_eq!(out.status.code(), Some(code), "{case}");
+        assert_eq!(stderr.contains(PASSES_REFUSED), code == 0, "{case}");
+        assert!(!stdout.contains("the kernel refused"), "{case}");
+        if let Some(warning) = warning {
+            assert!(format!("{stdout}{stderr}").contains(warning), "{case}");
+            assert!(stdout.contains("\"smoke_ok\": true"), "{case}");
+        } else {
+            // No report has the warnings, so they come before the error.
+            let (before, _) = stderr.split_once("error: smoke-run failed").unwrap();
+            assert_eq!(before.contains(nss), app != dynamic, "{case}");
+        }
+    }
+}
+
+// TASK-1207: a warning of one round of `--watch` says nothing of the next one.
+#[test]
+fn a_warning_of_an_earlier_watch_round_does_not_pass_a_refused_program() {
+    let Some((fixture, loader)) = common::glibc_fixture() else {
         return skip_required("no glibc host");
     };
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path().join("app");
-    let mut bytes = std::fs::read(bin).unwrap();
+    let good = std::fs::read(fixture).unwrap();
+    let mut bad = good.clone();
     let path = format!("{loader}\0");
-    let at = bytes.windows(path.len()).position(|w| w == path.as_bytes());
-    let end = at.unwrap() + loader.len();
-    let says = "\nexec container process `/usr/bin/app`: Exec format error";
-    let envs = [
-        ("FAKE_RUN", "1"),
-        ("FAKE_SAYS", says),
-        ("FAKE_STARTED", "2026-12-22 01:13:17.789920954 -0800 PST"),
-    ];
-    for (last, code) in [(b'\0', 1), (b'x', 0)] {
-        bytes[end] = last;
-        std::fs::write(&app, &bytes).unwrap();
-        let (out, _) = fake_smoke_with(&app, "podman", &envs, &["--entrypoint", "app"]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(code), "{stderr}");
-        let warned = stderr.contains("so the kernel refuses to start it");
-        assert_eq!(warned, code == 0, "{stderr}");
-    }
+    let at = bad.windows(path.len()).position(|w| w == path.as_bytes());
+    // No NUL at the end of the loader path: a warning on standard error.
+    bad[at.unwrap() + loader.len()] = b'x';
+    std::fs::write(&app, bad).unwrap();
+    let stderr_path = tmp.path().join("stderr");
+    let _child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--watch", "--smoke", "--packages", "none"])
+            .args(["--runtime", "podman", "--entrypoint", "app"])
+            .arg(&app)
+            .env("PATH", fake_tools(tmp.path(), &[("podman", FAKE_ENGINE)]))
+            .env("FAKE_LOG", tmp.path().join("log"))
+            .envs(REFUSED_BY_CRUN)
+            .env_remove("GITHUB_ACTIONS")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&stderr_path).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let round = |n: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+            if stderr.matches("press Ctrl-C to stop\n").count() >= n {
+                return stderr;
+            }
+            assert!(std::time::Instant::now() < deadline, "round {n}: {stderr}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    let first = round(1);
+    assert!(
+        first.contains("so the kernel refuses to start it"),
+        "{first}"
+    );
+    assert!(first.contains(PASSES_REFUSED), "{first}");
+    let rebuilt = tmp.path().join("app.new");
+    std::fs::write(&rebuilt, good).unwrap();
+    std::fs::rename(&rebuilt, &app).unwrap();
+    let both = round(2);
+    let second = &both[first.len()..];
+    assert!(second.contains("error: smoke-run failed"), "{second}");
+    assert!(!second.contains("warning: "), "{second}");
 }
 
 // TASK-1179: an exit code that stands for a crash warns, and the pack passes.

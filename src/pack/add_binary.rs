@@ -762,7 +762,7 @@ impl<'a> Openers<'a> {
                 names.collect::<Vec<_>>().join(", "),
                 others.collect::<Vec<_>>().join(" and "),
             );
-            let about = resolver::NEEDS_FIRST;
+            let about = "an added file that needs another one first";
             walk.arch_warnings.push(resolver::Line::new(about, warning));
             Some(walk)
         });

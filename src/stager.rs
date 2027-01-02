@@ -1545,6 +1545,8 @@ pub struct IncludeReport {
     pub staged: Vec<PathBuf>,
     /// Best-effort items that were absent on the host — surfaced, never silently skipped.
     pub warnings: Vec<String>,
+    /// How many of `warnings` say nothing about the start of a program.
+    pub(crate) routine: usize,
     /// For the warnings of [`stage_runtime_extras_over`], from [`stage_with_includes`] only.
     pub(crate) starts: Starts,
     // What the check of each NSS module read.
@@ -1839,14 +1841,18 @@ fn stage_default_includes_with(
     // to match against, so there is nothing to do here.
     let modules = nss.modules();
     if !modules.is_empty() {
-        match glibc(resolution) {
-            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report, hooks)?,
+        if let Some(libc) = glibc(resolution) {
+            stage_nss_modules(resolution, dest, libc, &modules, &mut report, hooks)?;
+        } else {
             // Said plainly, not as a fault: a default `pack go` program is static.
-            None => report.warnings.push(
+            report.warnings.push(
                 "no NSS modules staged: the binary links no libc, as a static program such as a \
                  Go program built without cgo does"
                     .into(),
-            ),
+            );
+            // The line is about every static program and says nothing about a start, so it does not keep the
+            // smoke-run of a refused program at exit 0 (`pack::to_engine`).
+            report.routine += 1;
         }
     }
 

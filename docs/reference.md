@@ -97,8 +97,8 @@ the same between releases. Five of its rules matter for a script:
     [Paths in the lines are escaped](#how-scratchsmith-escapes-a-path-in-its-messages), so a file or link name
     cannot forge a line or change the terminal.
 
-- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
-  run or probably crashed, otherwise null.
+- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program did not
+  start, may not have run or probably crashed, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
@@ -474,8 +474,7 @@ exit `1`:
 
 Such a run still exits `0` in 2.x in these cases, each with a warning:
 
-- The pack already warned that a file of the image does not start, or may not. That includes a warning about a
-  loader path, another architecture, or a library that the loader does not find or open.
+- The pack gave any warning before the run, other than `no NSS modules staged` for a static program.
 - The engine gives no clear answer whether the container started.
 - The run exits `125`, and the engine does not say that the container started.
 

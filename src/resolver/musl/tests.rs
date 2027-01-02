@@ -563,7 +563,6 @@ fn a_library_of_another_byte_order_or_float_type_stays_the_pick() {
     };
     assert!(warning.contains("a big-endian 64-bit X86_64"), "{warning}");
     assert_eq!(res.deprecated, res.arch_warnings);
-    assert!(res.doubts_a_start());
 }
 
 #[test]
@@ -943,7 +942,6 @@ fn an_entry_that_only_musl_reads_as_too_long_warns() {
     let [first, second] = &res.arch_warnings[..] else {
         panic!("{:?}", res.arch_warnings);
     };
-    assert!(res.doubts_a_start());
     assert!(first.contains("needs `liba.so`"), "{first}");
     assert!(first.contains("it is longer than 511 bytes"), "{first}");
     assert!(
@@ -2541,7 +2539,6 @@ fn a_program_outside_the_root_keeps_the_copies_of_294_if_the_first_ones_cannot_l
         };
         assert!(warning.contains(why), "{warning}");
         assert_eq!(res.deprecated, [] as [String; 0]);
-        assert!(res.doubts_a_start());
     }
     // With no copy beside the program too: 2.9.4 took the one under the root before a system dir.
     let res = run(&[(&system, misses()), (&rerooted, leaf())]).unwrap();

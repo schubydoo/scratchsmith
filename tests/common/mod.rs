@@ -210,33 +210,6 @@ pub fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> std::ffi::OsString {
     path
 }
 
-/// Run `pack --smoke` as `pack` has it, with a podman whose container started, and whose `run` says that
-/// the kernel refused the program `app`, as crun does and as a tini that was built with musl does.
-/// Returns the exit code, and the output after a check of it.
-pub fn pack_refused(pack: &mut Command, tools: &Path) -> (Option<i32>, String) {
-    let podman = r#"case "$1" in
-run) printf '%s\n' 'exec container process `/usr/bin/app`: Exec format error' >&2
-    echo '[FATAL tini (7)] exec app failed: Exec format error' >&2; exit 1 ;;
-inspect) echo '2026-12-22 01:13:17.789920954 -0800 PST' ;;
-rm) echo "$3" ;;
-esac"#;
-    let args = ["--smoke", "--runtime", "podman", "--packages", "none"];
-    let out = pack
-        .args(args)
-        .args(["--entrypoint", "app"])
-        .env("PATH", fake_tools(tools, &[("podman", podman)]))
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let said = format!("{}{stderr}", String::from_utf8_lossy(&out.stdout));
-    assert!(!said.contains("smoke-run ok"), "{said}");
-    let passes = "warning: the kernel refused the program, so it did not start. The smoke-run passes only \
-                  because the pack already warned of a file that may not start. That is deprecated, and 3.0 \
-                  will fail the pack. Its messages:";
-    assert_eq!(stderr.contains(passes), out.status.success(), "{said}");
-    (out.status.code(), said)
-}
-
 /// A dpkg-query that is there, and fails each lookup with the exit code of dpkg's own "no owner".
 pub const LOCKED_DPKG_QUERY: &str =
     "[ \"$1\" = --version ] && exit 0\necho 'dpkg-query: error: the database is locked' >&2\nexit 1";

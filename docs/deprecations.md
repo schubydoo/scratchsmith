@@ -165,7 +165,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0, 2.7.6 (with `--no-build`) | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A relative `--workdir`](#relative-workdir) or `workdir` key, such as `--workdir data` | 2.10.0 | Refused | An absolute path, such as `/data` |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
-| [A `--smoke` run after the pack warned that a file will not or cannot start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token), 2.8.0 (a library that the image's loader does not find), 2.12.0 (the kernel refused the program) | Fails the pack | Do what the warning says, or leave out the object that it names |
+| [A `--smoke` run after the pack warned that a file will not or cannot start](#smoke-version-gap), such as an `--add-binary` file, or after any other warning if the kernel refused the program | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token), 2.8.0 (a library that the image's loader does not find), 2.12.0 (the kernel refused the program) | Fails the pack | Do what the warning says, or leave out the object that it names. Replace a program that the kernel refused with one built for the host's architecture |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13`, or a link to the same name in another directory | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
@@ -322,7 +322,7 @@ scratchsmith warns, and 3.0 fails the pack.
 <details markdown="1" id="smoke-version-gap">
 <summary markdown="block">
 
-### A `--smoke` run after a warning that a file will not start: the pack only warns
+### A `--smoke` run after a warning that a file will not start, or of a refused program: the pack only warns
 
 </summary>
 
@@ -342,8 +342,8 @@ Otherwise, a smoke run that passes only warns until 3.0. That can be an `--add-b
 `--include` library, or the binary itself when `--entrypoint` starts another program.
 
 Since 2.12.0, scratchsmith also warns if the kernel refused the program in one of
-[two cases](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and the pack had warned that any file
-of the image does not start, or may not.
+[two cases](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and the pack gave any warning before
+the run, other than `no NSS modules staged` for a static program.
 
 </details>
 

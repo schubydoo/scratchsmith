@@ -32,8 +32,7 @@ pub(super) struct Packed {
 /// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. A line on standard error tells of
 /// one, also a static one, that `resolver::init_misfit` or `resolver::init_loader_fault` finds.
 /// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets the one
-/// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell. Returns the sizes of the new files,
-/// and whether a warning says that tini may not start.
+/// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell. Returns the sizes of the new files.
 pub(super) fn add_init_libs(
     dest: &Path,
     opts: &PackOptions,
@@ -41,10 +40,12 @@ pub(super) fn add_init_libs(
     extras: &stager::RuntimeResult,
     bundled: &mut Vec<(PathBuf, PathBuf)>,
     warnings: &mut Vec<String>,
-) -> Result<(Vec<SizeEntry>, bool)> {
-    let warned = extras.tini_image_path.is_some() && warn_of_misfit(dest, opts, packed)?;
+) -> Result<Vec<SizeEntry>> {
+    if extras.tini_image_path.is_some() {
+        warn_of_misfit(dest, opts, packed)?;
+    }
     let Some(warning) = &extras.dynamic_tini else {
-        return Ok((Vec::new(), warned));
+        return Ok(Vec::new());
     };
     let mut tried = Tried::default();
     match add(dest, opts, packed, bundled, &extras.lost_libs, &mut tried) {
@@ -56,8 +57,7 @@ pub(super) fn add_init_libs(
             };
             check_lib_policy(&absent, &[], &loader_names, deny)?;
             bundled.extend(sources(&absent));
-            // It has the warnings of tini's walk.
-            Ok((sizes, warned || absent.doubts_a_start()))
+            Ok(sizes)
         }
         Err(why) => {
             tried.made.undo()?;
@@ -69,26 +69,23 @@ pub(super) fn add_init_libs(
                 "did not add them:"
             };
             warnings.push(format!("{warning}. `pack` {did} {why}"));
-            Ok((Vec::new(), true))
+            Ok(Vec::new())
         }
     }
 }
 
-// Returns whether it warned.
-fn warn_of_misfit(dest: &Path, opts: &PackOptions, packed: &Packed) -> Result<bool> {
+fn warn_of_misfit(dest: &Path, opts: &PackOptions, packed: &Packed) -> Result<()> {
     let staged = stager::staged_path(dest, Path::new(TINI), false)?;
     // For a dynamic one, `resolve_tini` gives the error.
     if let Ok((tini, _)) = resolver::read_start(Path::new("/"), &staged, Path::new(TINI)) {
         let info = &tini.object.info;
         let misfit = resolver::init_misfit(info, &packed.path, &packed.info);
         let fault = resolver::init_loader_fault(info, opts.sysroot().root());
-        let warned = misfit.is_some() || fault.is_some();
         for warning in misfit.into_iter().chain(fault) {
             crate::stderr::once(format_args!("warning: {warning}"));
         }
-        return Ok(warned);
     }
-    Ok(false)
+    Ok(())
 }
 
 // What `add` did and found up to an error.
