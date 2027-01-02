@@ -66,13 +66,19 @@ fn check_one_image(data: &[u8]) -> bool {
     let listed = source["manifests"].as_array().expect("a list");
     assert_eq!(listed.len(), 1 + index.attestations.len());
     assert!((1..=16).contains(&index.attestations.len()));
-    // Docker must read the same entries. `checked_json` does not look at a size.
+    // Docker must read the same. `checked_json` does not look at a size, nor at annotations of an index.
     assert!(image_json_oracle::compare(data)[0]);
-    let is_size = |key: &&String| key.replace('\u{17f}', "s").eq_ignore_ascii_case("size");
+    let named = |object: &serde_json::Value, field: &str| {
+        let keys = object.as_object().expect("an object").keys();
+        let fold = |key: &&String| key.replace('\u{17f}', "s").eq_ignore_ascii_case(field);
+        keys.filter(fold).cloned().collect::<Vec<_>>()
+    };
     for entry in listed {
-        let keys = entry.as_object().expect("an entry").keys();
-        assert_eq!(keys.filter(is_size).count(), 1, "{entry}");
+        assert_eq!(named(entry, "size"), ["size"], "{entry}");
     }
+    assert!(named(&source, "annotations")
+        .iter()
+        .all(|key| key == "annotations"));
     for attestation in &index.attestations {
         well_formed(&attestation.digest);
         assert!(attestation.size <= 4 << 20, "{}", attestation.size);
@@ -84,6 +90,8 @@ fn check_one_image(data: &[u8]) -> bool {
         );
         assert_eq!(entry["platform"]["os"], "unknown");
     }
+    let mark = &source["annotations"]["io.github.schubydoo.scratchsmith.docker-sbom"];
+    assert_eq!(index.marked, mark == "1");
     assert!(parse_child_manifest(data, "src").is_err());
     true
 }

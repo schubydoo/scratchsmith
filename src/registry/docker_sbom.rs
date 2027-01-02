@@ -38,6 +38,8 @@ pub struct OneImage {
     pub image: String,
     /// At least one, in the order of the index.
     pub attestations: Vec<Attestation>,
+    /// The index has the mark of `pack --push-docker-sbom`. Anyone can write it, so it proves nothing.
+    pub marked: bool,
 }
 
 /// The checked fields of an attestation manifest's descriptor, and nothing else of it.
@@ -64,6 +66,10 @@ pub fn one_image_index(raw: &[u8]) -> Option<OneImage> {
     // few annotations, so the text is parsed again.
     checked_json(raw, Doc::Manifest).ok()?;
     let index: Value = serde_json::from_slice(raw).ok()?;
+    // `unpack` does not read these, nor a size, so `checked_json` takes the key in any case.
+    if in_another_case(&index, "annotations") {
+        return None;
+    }
     let media_type = one_of(&index, &[OCI_INDEX, DOCKER_INDEX])?;
     let (attestations, images): (Vec<&Value>, Vec<&Value>) = index["manifests"]
         .as_array()?
@@ -96,12 +102,12 @@ pub fn one_image_index(raw: &[u8]) -> Option<OneImage> {
         media_type,
         image,
         attestations,
+        marked: index["annotations"][MARK] == MARKED,
     })
 }
 
 fn descriptor(entry: &Value) -> Option<Attestation> {
     let media_type = one_of(entry, &[OCI_MANIFEST, DOCKER_MANIFEST])?;
-    // `unpack` reads no size, so `checked_json` takes this key in any case.
     if in_another_case(entry, "size") {
         return None;
     }
@@ -140,8 +146,10 @@ impl Attestation {
     }
 }
 
-/// On an index that scratchsmith made for a packed image. `index` never copies it.
+/// On an index that scratchsmith made for a packed image. `index` never copies it, because
+/// `index --sign` attests no SBOM.
 pub(super) const MARK: &str = "io.github.schubydoo.scratchsmith.docker-sbom";
+const MARKED: &str = "1";
 
 const SPDX: &str = "https://spdx.dev/Document";
 
@@ -268,7 +276,7 @@ pub(super) fn index(
         layers: None,
         manifests: Some([&listed, &attestation]),
         subject: None,
-        annotations: BTreeMap::from([(MARK, "1")]),
+        annotations: BTreeMap::from([(MARK, MARKED)]),
     })
 }
 

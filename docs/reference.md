@@ -285,8 +285,9 @@ says what the running tool gets.
 `verify` exits `1`, not `2`, if `--certificate-identity` or `--certificate-oidc-issuer` is empty, or if
 the `--certificate-identity-regexp` pattern is not a valid regular expression. A pattern that is empty
 or does not start with `^` exits `2`. So does a run that also has a bad image reference, a
-`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` on an image index. In 3.0,
-an empty value and a pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
+`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` on an image index
+that `pack --push-docker-sbom` did not push. In 3.0, an empty value and a pattern with an unmatched `)`
+[exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
 ## History of the exit codes
 

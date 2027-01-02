@@ -34,8 +34,36 @@ fn digest_of(body: &str) -> String {
     format!("sha256:{}", common::sha256_hex(body.as_bytes()))
 }
 
-// A registry for repository `app` that serves the image manifest at tag `1` and the index at
-// tag `multi`, each also by its digest.
+// What `pack --push-docker-sbom` pushes at a tag, with `mark` among the annotations of the index, and with
+// the attestation manifest about the digest `about`.
+fn docker_index(mark: &str, about: char) -> String {
+    let manifest = "application/vnd.oci.image.manifest.v1+json";
+    let digest = |c: char| format!("sha256:{}", c.to_string().repeat(64));
+    serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [
+            {
+                "mediaType": manifest, "digest": digest('b'), "size": 2,
+                "platform": { "architecture": "amd64", "os": "linux" },
+            },
+            {
+                "mediaType": manifest, "digest": digest('c'), "size": 2,
+                "annotations": {
+                    "vnd.docker.reference.digest": digest(about),
+                    "vnd.docker.reference.type": "attestation-manifest",
+                },
+                "platform": { "architecture": "unknown", "os": "unknown" },
+            },
+        ],
+        "annotations": { mark: "1" },
+    })
+    .to_string()
+}
+const MARK: &str = "io.github.schubydoo.scratchsmith.docker-sbom";
+
+// A registry for repository `app` that serves the image manifest at tag `1`, the index at tag `multi`,
+// and three of `docker_index`, each also by its digest.
 fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
@@ -46,7 +74,12 @@ fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
+        let index = "application/vnd.oci.image.index.v1+json";
+        let marked = docker_index(MARK, 'b');
         for (tag, body, media_type) in [
+            ("marked", marked.as_str(), index),
+            ("unmarked", &docker_index("other", 'b'), index),
+            ("odd", &docker_index(MARK, 'd'), index),
             (
                 "1",
                 IMAGE_MANIFEST,
@@ -287,6 +320,90 @@ fn an_index_is_checked_by_its_own_digest_and_refuses_sbom() {
         "{stderr}"
     );
     assert_eq!(asked(tmp.path()), "version\n", "no check ran");
+}
+
+// decision-315. The mark leads only to the checks of an image: cosign still decides.
+#[test]
+fn sbom_is_checked_on_an_index_that_pack_pushed_with_an_sbom_for_docker() {
+    let (_rt, server) = mock_registry();
+    let repo = format!("{}/app", server.address());
+    let by_digest = format!("{repo}@{}", digest_of(&docker_index(MARK, 'b')));
+    let run = |tag: &str, signer: [&str; 2], env: &[(&str, &str)]| {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = format!("{repo}:{tag}");
+        let args = [
+            image.as_str(),
+            signer[0],
+            signer[1],
+            "--certificate-oidc-issuer",
+            ISSUER,
+            "--sbom",
+            "--sbom-format",
+            "spdx-json",
+            REPOSITORY,
+            "you/caller",
+            "--format",
+            "json",
+        ];
+        let out = verify(tmp.path(), &args, env);
+        let (stdout, stderr) = text(&out);
+        (out.status.code(), stdout, stderr, asked(tmp.path()))
+    };
+    let good = ["--certificate-identity-regexp", PATTERN];
+
+    let (code, stdout, stderr, asked) = run("marked", good, &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let ids = format!(
+        "--certificate-identity-regexp ^(?:{PATTERN}) --certificate-oidc-issuer {ISSUER} \
+         {REPOSITORY} you/caller"
+    );
+    assert_eq!(
+        asked,
+        format!(
+            "version\nverify {by_digest} {ids} --output json\nverify-attestation {by_digest} --type \
+             spdxjson {ids}\n"
+        )
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        (&report["kind"], &report["attestation"], &report["image"]),
+        (&"index".into(), &"spdxjson".into(), &by_digest.into())
+    );
+
+    for (env, check) in [
+        (("VERIFY_EXIT", "1"), "signature"),
+        (("ATTEST_EXIT", "1"), "attestation"),
+        (("SIGNED_FROM", "you/other"), "signature"),
+        (("ATTESTED_FROM", "you/other"), "attestation"),
+    ] {
+        let (code, stdout, stderr, _) = run("marked", good, &[env]);
+        assert_eq!(code, Some(1), "{env:?}: {stderr}");
+        let says = format!("error: {check} check failed for {repo}@");
+        assert!(stderr.starts_with(&says), "{env:?}: {stderr}");
+        assert_eq!(stdout, "", "a failure prints no report");
+    }
+
+    // An empty identity is exit 1 as for an image, and for any other index the exit 2 comes first.
+    for (tag, code, says) in [
+        ("marked", 1, "error: --certificate-identity is empty."),
+        (
+            "unmarked",
+            2,
+            "app:unmarked is an image index. index --sign",
+        ),
+        ("odd", 2, "app:odd is an image index. index --sign"),
+        ("multi", 2, "app:multi is an image index. index --sign"),
+    ] {
+        for signer in [good, ["--certificate-identity", ""]] {
+            if (tag, signer) == ("marked", good) {
+                continue;
+            }
+            let (got, _, stderr, asked) = run(tag, signer, &[]);
+            assert_eq!(got, Some(code), "{tag} {signer:?}: {stderr}");
+            assert!(stderr.contains(says), "{tag} {signer:?}: {stderr}");
+            assert_eq!(asked, "version\n", "{tag} {signer:?}: no check ran");
+        }
+    }
 }
 
 #[test]

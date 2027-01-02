@@ -206,6 +206,7 @@ fn an_index_of_one_image_and_its_attestation_is_read() {
             digest: MANIFEST_DIGEST.into(),
             size: 831,
         }],
+        marked: false,
     };
     assert_eq!(one_image_index(INDEX.as_bytes()), Some(want(OCI_INDEX)));
     // The order in the index does not matter, nor does the image's type.
@@ -217,6 +218,38 @@ fn an_index_of_one_image_and_its_attestation_is_read() {
         one_image_index(index.to_string().as_bytes()),
         Some(want(DOCKER_INDEX))
     );
+}
+
+#[test]
+fn only_the_mark_of_this_option_counts() {
+    let platform = "linux/arm/v7".parse().unwrap();
+    let ours = index(&image(), &platform, MANIFEST.as_bytes()).unwrap();
+    assert!(one_image_index(&ours).unwrap().marked);
+    let ours: Value = serde_json::from_slice(&ours).unwrap();
+    let marked = |annotations: Value| {
+        let mut index = ours.clone();
+        index["annotations"] = annotations;
+        one_image_index(index.to_string().as_bytes())
+            .unwrap()
+            .marked
+    };
+    assert!(marked(json!({ MARK: "1", "other": "x" })));
+    // Docker would take the second of these.
+    for key in ["Annotations", "annotations"] {
+        let end = format!(",\"{key}\":{{}}}}");
+        let raw = ours.to_string();
+        let raw = raw.strip_suffix('}').unwrap().to_owned() + &end;
+        assert!(serde_json::from_str::<Value>(&raw).is_ok(), "{raw}");
+        assert_eq!(one_image_index(raw.as_bytes()), None, "{key}");
+    }
+    for odd in [json!({ MARK: "2" }), json!({ MARK: 1 }), json!([MARK, "1"])] {
+        assert!(!marked(odd.clone()), "{odd}");
+    }
+    // On an entry, it is no mark of the index.
+    let mut index: Value = serde_json::from_str(INDEX).unwrap();
+    index["manifests"][0]["annotations"] = json!({ MARK: "1" });
+    let read = one_image_index(index.to_string().as_bytes()).unwrap();
+    assert!(!read.marked);
 }
 
 #[test]

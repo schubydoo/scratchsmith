@@ -370,6 +370,9 @@ pub struct Resolved {
     pub digest: String,
     /// What the manifest at that digest is.
     pub kind: ManifestKind,
+    /// It is an index of one image with the mark of `pack --push-docker-sbom`, which `--sign` attests
+    /// the SBOM on.
+    pub docker_sbom: bool,
     /// Whether the reference named a tag and no digest, so the digest came from the registry.
     pub by_tag: bool,
 }
@@ -413,6 +416,7 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
     let kind = manifest_kind(&raw).with_context(|| format!("reading the manifest for {image}"))?;
     Ok(Resolved {
         digest_ref: by_digest(reference, &digest),
+        docker_sbom: one_image_index(&raw).is_some_and(|index| index.marked),
         by_tag: reference.digest().is_none(),
         digest,
         kind,

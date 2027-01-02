@@ -30,6 +30,7 @@
 "vnd.docker.reference.digest"
 "attestation-manifest"
 "unknown"
+"io.github.schubydoo.scratchsmith.docker-sbom"
 # What unpack reads of an image's JSON, two of them in another case, which Go reads as the same key.
 "layers"
 "platform"

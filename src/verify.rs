@@ -29,7 +29,8 @@ pub struct Request {
 /// # Errors
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
-/// with no leading `^`, a repository that is not `OWNER/REPO`, or an SBOM check of an image index.
+/// with no leading `^`, a repository that is not `OWNER/REPO`, or an SBOM check of an image
+/// index that `pack --push-docker-sbom` did not push.
 /// Any other error means that a check failed or could not run, that the identity or the issuer is
 /// empty, or that the pattern is not a valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
@@ -48,7 +49,9 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
     }
     crate::supplychain::check_cosign_to_verify()?;
     let resolved = crate::registry::resolve(&reference)?;
-    if req.sbom.is_some() && resolved.kind == ManifestKind::Index {
+    // The mark only leads to the checks below, which must still pass. Without it, the exit code 2 for an
+    // index is contract, also for one of the same shape.
+    if req.sbom.is_some() && resolved.kind == ManifestKind::Index && !resolved.docker_sbom {
         bail!(UsageError(format!(
             "{} is an image index. index --sign attaches no SBOM attestation, so --sbom does \
              not apply. Drop --sbom.",
