@@ -1,0 +1,143 @@
+{
+  "$defs": {
+    "Artifact": {
+      "properties": {
+        "digest": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "uri": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "BuildDefinition": {
+      "properties": {
+        "buildType": {
+          "type": "string"
+        },
+        "externalParameters": {
+          "$ref": "#/$defs/Parameters"
+        },
+        "resolvedDependencies": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "buildType",
+        "externalParameters",
+        "resolvedDependencies"
+      ],
+      "type": "object"
+    },
+    "Builder": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "type": "object"
+    },
+    "Parameters": {
+      "anyOf": [
+        {
+          "properties": {
+            "cgo": {
+              "type": "boolean"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cgo",
+            "platform",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "asset": {
+              "type": "string"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "asset",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RunDetails": {
+      "properties": {
+        "builder": {
+          "$ref": "#/$defs/Builder"
+        },
+        "byproducts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "builder",
+        "byproducts"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "buildDefinition": {
+      "$ref": "#/$defs/BuildDefinition"
+    },
+    "runDetails": {
+      "$ref": "#/$defs/RunDetails"
+    }
+  },
+  "required": [
+    "buildDefinition",
+    "runDetails"
+  ],
+  "type": "object"
+}

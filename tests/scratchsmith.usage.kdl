@@ -30,6 +30,7 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
         arg <REF>
     }
     flag --sign
+    flag --provenance
     flag --push-untagged
     flag --entrypoint {
         arg <PATH>
@@ -283,6 +284,7 @@ cmd verify display_order=9 args_override_self=#false unknown_flags=error {
             choices cyclonedx-json spdx-json
         }
     }
+    flag --provenance
     flag --format default=text {
         arg <FORMAT> {
             choices text json

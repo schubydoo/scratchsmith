@@ -32,7 +32,7 @@ pub struct Timings {
     pub deliver_ms: Option<u64>,
     /// The smoke-run (`--smoke`).
     pub smoke_ms: Option<u64>,
-    /// Signing, and attesting the SBOM (`--sign`).
+    /// Signing, and attesting the SBOM and the provenance record (`--sign`).
     pub sign_ms: Option<u64>,
     /// The whole pack, from the first read of the binary to the finished report. For a
     /// fetched program, from the start of the fetch.

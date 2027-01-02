@@ -595,6 +595,7 @@ fn fetch_from(
         source: PackedSource {
             image_path: Path::new(IMAGE_BIN_DIR).join(name),
             size,
+            platform: None,
             report: SourceReport {
                 ecosystem: Ecosystem::Github,
                 spec: spec.spec.clone(),

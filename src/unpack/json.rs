@@ -1,4 +1,4 @@
-//! Image JSON, refused where Go's encoding/json reads a key another way than `serde_json` does.
+//! Image JSON and the provenance records of `verify`, refused where Go's encoding/json reads a key another way than `serde_json` does.
 
 use super::limits::{shown, SHOWN_MAX};
 use anyhow::{anyhow, Error, Result};
@@ -18,6 +18,8 @@ pub enum Doc {
     Config,
     // A `docker save` manifest.json.
     DockerManifest,
+    // An in-toto statement with a SLSA v1 provenance predicate, for `provenance::read`.
+    Provenance,
 }
 
 // The keys `unpack` reads at the top of an index or image manifest, in each descriptor, in a
@@ -101,6 +103,70 @@ static DOCKER_MANIFEST: Keep = Keep::List(&Keep::Object {
     ],
 });
 
+// The keys that a Go program reads as field names. It reads `externalParameters` and a `digest` into
+// maps. `byproducts` and the other keys that nobody reads here are left out.
+static PROVENANCE: Keep = Keep::Object {
+    known: Some(&["predicateType", "predicate"]),
+    fields: &[
+        ("predicateType", Keep::Scalar),
+        (
+            "predicate",
+            Keep::Object {
+                known: Some(&["buildDefinition", "runDetails"]),
+                fields: &[
+                    (
+                        "buildDefinition",
+                        Keep::Object {
+                            known: Some(&[
+                                "buildType",
+                                "externalParameters",
+                                "resolvedDependencies",
+                            ]),
+                            fields: &[
+                                ("buildType", Keep::Scalar),
+                                (
+                                    "externalParameters",
+                                    Keep::Object {
+                                        known: None,
+                                        fields: &[("source", Keep::Scalar)],
+                                    },
+                                ),
+                                ("resolvedDependencies", Keep::List(&DEPENDENCY)),
+                            ],
+                        },
+                    ),
+                    (
+                        "runDetails",
+                        Keep::Object {
+                            known: Some(&["builder"]),
+                            fields: &[(
+                                "builder",
+                                Keep::Object {
+                                    known: Some(&["id"]),
+                                    fields: &[("id", Keep::Scalar)],
+                                },
+                            )],
+                        },
+                    ),
+                ],
+            },
+        ),
+    ],
+};
+const DEPENDENCY: Keep = Keep::Object {
+    known: Some(&["name", "digest"]),
+    fields: &[
+        ("name", Keep::Scalar),
+        (
+            "digest",
+            Keep::Object {
+                known: None,
+                fields: &[("dirHash1", Keep::Scalar), ("sha256", Keep::Scalar)],
+            },
+        ),
+    ],
+};
+
 /// Parse image JSON, refusing an object, at a place `unpack` reads, that repeats a key or spells
 /// a key it reads in another case. Go's encoding/json, which Docker, containerd and skopeo use,
 /// matches a field name in any case, so `{"layers":[a],"Layers":[b]}` names layer b to them and
@@ -125,6 +191,7 @@ pub fn checked_json(bytes: &[u8], doc: Doc) -> Result<Value> {
         Doc::Manifest => &MANIFEST,
         Doc::Config => &CONFIG,
         Doc::DockerManifest => &DOCKER_MANIFEST,
+        Doc::Provenance => &PROVENANCE,
     };
     let mut json = serde_json::Deserializer::from_slice(bytes);
     let Kept { value, refusal } = Reader(Some(keep)).deserialize(&mut json)?;

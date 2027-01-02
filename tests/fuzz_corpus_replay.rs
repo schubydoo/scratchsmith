@@ -76,6 +76,7 @@ fn replay_registry_parse() {
         let _ = scratchsmith::registry::image_for(&b, &"linux/amd64".parse().unwrap());
         let _ = scratchsmith::registry::image_blobs(&b);
         let _ = scratchsmith::supplychain::require_signature(&b);
+        let _ = scratchsmith::provenance::read(&b);
     }
 }
 

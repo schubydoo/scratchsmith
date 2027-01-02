@@ -19,7 +19,7 @@ pub use self::lint::LintReport;
 pub use self::pack::{PackReport, Timings};
 pub use self::size::{human_size, parse_size};
 pub use self::unpack::{FileCapabilities, PrivilegedPath, UnpackReport};
-pub use self::verify::VerifyReport;
+pub use self::verify::{ProvenanceClaim, VerifyReport};
 
 use serde::Serialize;
 

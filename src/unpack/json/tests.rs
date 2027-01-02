@@ -231,6 +231,7 @@ impl Random {
             }),
             Doc::Manifest => self.object(out, MANIFEST_KEYS, 0),
             Doc::Config => self.object(out, CONFIG_KEYS, 0),
+            Doc::Provenance => unreachable!("`provenance` has its own tests"),
         }
     }
 
@@ -345,6 +346,7 @@ fn what_is_read(value: &Value, doc: Doc) -> Value {
             item["Config"].as_str(),
             list(&item["Layers"], &text),
         ]))),
+        Doc::Provenance => unreachable!("`provenance` has its own tests"),
     }
 }
 
