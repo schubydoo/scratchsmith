@@ -1866,9 +1866,10 @@ impl<'a> GlibcWalk<'a> {
         if copies.more > 0 {
             misses.add((soname, usize::MAX), || {
                 format!(
-                    "`{}` is in {} more folders that /etc/ld.so.conf names, and the loader takes none of \
-                     these copies.",
+                    "`{}` is in {}{} more folders that /etc/ld.so.conf names, and Scratchsmith takes none \
+                     of these copies.",
                     escape_for_display(soname),
+                    if copies.is_cut { "at least " } else { "" },
                     copies.more
                 )
             });

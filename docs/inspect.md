@@ -94,7 +94,8 @@ cannot read or that is past a limit, and the warnings about libraries that a fil
 
 Standard error gets about 256 KiB of lines about one thing, such as libraries of another architecture. Then one
 more line says how many are left out. Many lines about one thing hide no line about another. The fields
-`warnings` and `notes` still hold all of their own lines.
+`warnings` and `notes` still hold all of their own lines, but for those about the folders of a root's
+`ld.so.conf`. These stop at the same limit, and the last one says how many are left out.
 
 Each node has these fields:
 
@@ -123,7 +124,8 @@ The command then prints one line on standard error for each decision, each start
 `verbose: `. Each line says one of these:
 
 - the loader that the program names, and the default directories that it searches
-- for a glibc program with a root: the folders that its `ld.so.conf` names, if there are any
+- for a glibc program with a root: the folders that its `ld.so.conf` names, if there are any, at most
+  the first 64
 - the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes. For a musl program outside the `--sysroot` root, also the paths under the
   root that the search tries last for its `$ORIGIN` entries, or those beside the program if the search

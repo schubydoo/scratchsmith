@@ -1201,7 +1201,7 @@ impl<T: AsRef<str>> PartialEq<T> for Line {
 }
 
 // The most text about one thing that goes to stderr, but for the end of the last line. A crafted tree can
-// make any number of long lines. A normal tree gets nowhere near it.
+// make any number of long lines. A normal tree gets nowhere near it. `Lines` keeps no more for the report.
 const PRINTED_MAX: usize = 256 << 10;
 
 // The bytes shown about each thing, and how many lines are left out.

@@ -9978,8 +9978,9 @@ fn the_folders_of_ld_so_conf_are_searched_once_for_a_name() {
             walk.hints
         );
         if !hwcaps {
-            let more = "`libx0.so` is in 57 more folders that /etc/ld.so.conf names, and the loader takes \
-                        none of these copies.";
+            let more =
+                "`libx0.so` is in 57 more folders that /etc/ld.so.conf names, and Scratchsmith \
+                        takes none of these copies.";
             assert!(
                 walk.hints.iter().any(|hint| &**hint == more),
                 "{:?}",
@@ -9987,6 +9988,27 @@ fn the_folders_of_ld_so_conf_are_searched_once_for_a_name() {
             );
         }
     }
+}
+
+// TASK-1111. The limit for the paths can end the search for a name. Each copy here is a chain of long links.
+#[test]
+fn a_count_of_folders_that_is_cut_says_at_least() {
+    let tree = ConfRoot::new(needs(&["libx.so"]), &[]);
+    let at = |path: &str| tree.root.join(path);
+    touch(&at("b/l0"));
+    for i in 1..39 {
+        let to = format!("{}l{}", "./".repeat(2000), i - 1);
+        std::os::unix::fs::symlink(to, at(&format!("b/l{i}"))).unwrap();
+    }
+    for i in 0..200 {
+        fs::create_dir_all(at(&format!("opt/{i}"))).unwrap();
+        std::os::unix::fs::symlink("/b/l38", at(&format!("opt/{i}/libx.so"))).unwrap();
+    }
+    let folders: Vec<String> = (0..200).map(|i| format!("/opt/{i}")).collect();
+    fs::write(at("etc/ld.so.conf"), folders.join("\n")).unwrap();
+    let hints = tree.walk(false, &[]).hints;
+    let counts = |line: &&Line| line.contains("`libx.so` is in at least ");
+    assert_eq!(hints.iter().filter(counts).count(), 1, "{hints:?}");
 }
 
 #[test]
