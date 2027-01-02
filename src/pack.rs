@@ -2626,6 +2626,22 @@ mod tests {
         assert_eq!(opts.source, Some(source));
     }
 
+    // TASK-1197: with umask 002 a folder for `$TMPDIR` has mode 0775. The group can put another
+    // directory in place of each one below it, so an output directory there is always shared.
+    pub(super) fn unshared_tempdir() -> tempfile::TempDir {
+        let me = rustix::process::geteuid().as_raw();
+        let places = [std::env::temp_dir(), "/var/tmp".into(), "/tmp".into()];
+        let unshared = places.into_iter().find(|dir| {
+            let real = std::fs::canonicalize(dir);
+            real.is_ok_and(|real| {
+                let mut ways = real.ancestors();
+                !ways.any(|up| output::others_rename_in(up, me))
+            })
+        });
+        let dir = unshared.expect("other users can rename entries in $TMPDIR, /var/tmp and /tmp");
+        tempfile::tempdir_in(dir).unwrap()
+    }
+
     // This host's `/usr/bin/id`, when it is a dynamic glibc ELF: the tests that pack or patch
     // a real glibc program read only this.
     pub(super) fn glibc_id() -> Option<&'static Path> {
