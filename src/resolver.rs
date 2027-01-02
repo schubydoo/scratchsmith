@@ -25,7 +25,9 @@ pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,
 };
-pub(crate) use self::musl::{musl_image_dirs, musl_lists, other_token, MuslOpener};
+pub(crate) use self::musl::{
+    musl_entry_dirs, musl_image_dirs, musl_lists, musl_reserved, other_token, MuslOpener,
+};
 pub use self::root::{
     canonical_in, locate, locate_in, named_in, only_on_host, open_both_ways, OpenedAt,
 };
@@ -4073,12 +4075,6 @@ pub(crate) fn init_misfit(tini: &ElfInfo, binary: &Path, main: &ElfInfo) -> Opti
     misfit("--init: /tini", "file", tini, binary, main, |fitting| {
         format!("Install a {fitting} tini, or drop --init")
     })
-}
-
-/// Whether a warning says that the kernel may not start `file`, the packed program `main`, a `/tini` or
-/// an added one.
-pub(crate) fn warned_of_exec(file: &ElfInfo, main: &ElfInfo) -> bool {
-    file.loader_fault.is_some() || init_misfit(file, Path::new("/"), main).is_some()
 }
 
 // `noun` is "library", or "file" for a program. `advice` gets what a copy that fits is. `None` for a file of

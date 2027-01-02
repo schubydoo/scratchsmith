@@ -6,8 +6,8 @@ use super::compression_of;
 use super::headers::{read_as_go, read_two_ways, GoEntry};
 use super::json::{checked_json, Doc};
 use super::limits::{
-    escape_tar_err, gib, shown, Budget, Source, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES,
-    MAX_RECORD_BYTES, SHOWN_MAX,
+    escape_tar_err, limit_shown, shown, Budget, MaxSize, Source, MAX_JSON_BYTES, MAX_RECORD_BYTES,
+    SHOWN_MAX,
 };
 use super::tar_guard::TarGuard;
 use crate::display::printable;
@@ -36,14 +36,14 @@ pub(super) struct Layout {
 // blob's bytes hash to the digest in its name — a tampered archive fails loudly rather than
 // extracting. Each blob is hashed as it streams past, so no layer is held in memory. An archive
 // file's blobs stay where they are, to be read again through the same descriptor. A pipe cannot
-// be read again, so its blobs are copied to the spool file `spool`.
-pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layout> {
+// be read again, so its blobs are copied to the spool file `spool`. `max` bounds each blob and a pipe.
+pub(super) fn read_archive(archive: &Path, spool: std::fs::File, max: MaxSize) -> Result<Layout> {
     let file =
         std::fs::File::open(archive).with_context(|| format!("opening {}", printable(archive)))?;
     let meta = file
         .metadata()
         .with_context(|| format!("reading {}", printable(archive)))?;
-    let mut budget = archive_budget(&meta);
+    let mut budget = archive_budget(&meta, max);
     let source = budget.source;
     let whole = not_compressed(&file).with_context(|| format!("reading {}", printable(archive)))?;
     let guard = TarGuard::new(whole, &budget, "the archive");
@@ -106,10 +106,7 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
                 },
                 hash: Sha256::new(),
             };
-            let limit = EntryLimit {
-                name: &stored,
-                cap: MAX_ENTRY_BYTES,
-            };
+            let limit = EntryLimit::blob(&stored, max);
             let len = read_bounded(&mut e, &mut budget, limit, &mut out)?;
             out.flush()?;
             let actual = hex(out.hash.finalize());
@@ -129,6 +126,7 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         let limit = EntryLimit {
             name: &stored,
             cap: MAX_JSON_BYTES,
+            advice: "",
         };
         read_bounded(&mut e, &mut budget, limit, &mut buf)?;
         if path == "index.json" {
@@ -300,26 +298,32 @@ pub(super) fn clean_archive_name(name: &[u8]) -> Option<Vec<u8>> {
 }
 
 // The entries read can never hold more bytes than the archive file itself. A pipe reports no
-// length, so it gets a fixed budget.
-fn archive_budget(meta: &std::fs::Metadata) -> Budget {
-    if meta.is_file() {
-        Budget {
-            left: meta.len(),
-            source: Source::File,
-        }
+// length, and every blob of it is spooled to disk, so it gets `max`.
+fn archive_budget(meta: &std::fs::Metadata, max: MaxSize) -> Budget {
+    let (left, source) = if meta.is_file() {
+        (meta.len(), Source::File)
     } else {
-        Budget {
-            left: MAX_PIPE_BYTES,
-            source: Source::Pipe,
-        }
-    }
+        (max.bytes, Source::Pipe)
+    };
+    Budget { left, source, max }
 }
 
-// The most bytes one archive entry may hold, and its stored name for an error.
+// The most bytes one archive entry may hold, and its stored name and what helps for an error.
 #[derive(Clone, Copy)]
 struct EntryLimit<'a> {
     name: &'a str,
     cap: u64,
+    advice: &'static str,
+}
+
+impl<'a> EntryLimit<'a> {
+    fn blob(name: &'a str, max: MaxSize) -> Self {
+        EntryLimit {
+            name,
+            cap: max.entry(),
+            advice: max.advice(),
+        }
+    }
 }
 
 // Copy one archive entry of at most `limit.cap` bytes to `out`, charging it to `budget`, and
@@ -331,7 +335,7 @@ fn read_bounded(
     limit: EntryLimit<'_>,
     out: &mut impl std::io::Write,
 ) -> Result<u64> {
-    let EntryLimit { name, cap } = limit;
+    let EntryLimit { name, cap, advice } = limit;
     let mut entry = entry.take(budget.left.min(cap).saturating_add(1));
     let mut chunk = vec![0u8; SPOOL_BUF];
     let mut len = 0u64;
@@ -346,24 +350,18 @@ fn read_bounded(
         len += n as u64;
     }
     if len > cap {
-        let mib = if cap >= 1 << 20 {
-            // Every MiB-sized cap is a whole number of MiB, so this never rounds down.
-            debug_assert_eq!(cap % (1 << 20), 0);
-            format!(" ({} MiB)", cap >> 20)
-        } else {
-            String::new()
-        };
         bail!(
-            "OCI archive entry {} is larger than {cap} bytes{mib}; refusing",
-            shown(name, SHOWN_MAX)
+            "OCI archive entry {} is larger than {}; refusing{advice}",
+            shown(name, SHOWN_MAX),
+            limit_shown(cap)
         );
     }
     if len > budget.left && budget.source == Source::Pipe {
         bail!(
-            "OCI archive entry {} takes the piped archive past {MAX_PIPE_BYTES} bytes ({}); \
-             refusing",
+            "OCI archive entry {} takes the piped archive past {}; refusing{}",
             shown(name, SHOWN_MAX),
-            gib(MAX_PIPE_BYTES)
+            limit_shown(budget.max.bytes),
+            budget.max.advice()
         );
     }
     if len > budget.left {

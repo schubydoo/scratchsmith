@@ -43,7 +43,8 @@ If no row explains a failure, look for a rarer case:
 
 | New in | What changed | What to do |
 |---|---|---|
-| 2.12.0 | On a busy host, [`--smoke`](check-image.md#smoke-run-the-image) fails in [one more case](reference.md#up-to-2110-a-smoke-run-that-the-kernel-refused-on-a-busy-host) in which the kernel refused the program, such as an arm64 one on an amd64 host with no emulator | Register [an emulator](platforms.md#pack-for-another-architecture), or drop `--smoke` |
+| 2.12.0 | [`--smoke`](check-image.md#smoke-run-the-image) fails in three more cases if the kernel [refused the program](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused): with podman and crun for a bare or relative `--entrypoint`, with `--init` and a tini built with musl, and on a busy host, if the container ended but the engine's command did not | Build the program for the host's architecture, register [an emulator](platforms.md#pack-for-another-architecture), or replace the damaged file. A script needs a `#!` line, and its interpreter in the image |
+| 2.12.0 | With `--sysroot` on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest if a library that a program needs or `--include` names comes from a `glibc-hwcaps` directory. `pack` now [writes the `ld.so.cache`](platforms.md#pack-against-a-sysroot) of such an image itself too. The image can be a few KB larger, so a tight `--max-size` can fail | Update a digest that you pinned, or raise the limit |
 | 2.11.0 | With `--sysroot` on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest, because `pack` writes its `ld.so.cache` itself, [with one exception](platforms.md#pack-against-a-sysroot). The image can be a few KB larger, so a tight `--max-size` can fail | Update a digest that you pinned, or raise the limit |
 | 2.11.0 | The image of a program for 32-bit x86, 32-bit ARM, riscv64, ppc64le or s390x is marked with [its own architecture](platforms.md#the-architecture-of-the-image), such as `386`, and not with that of the host. So it has a new digest, and `docker run --platform linux/amd64` refuses a `386` image | Name the new platform, such as `linux/386`, or leave `--platform` out. If you compare the image with a pinned digest, update the digest |
 | 2.11.0 | On Linux 7.4 or later, [`pack go --cgo-confine`](pack-go.md#what-the-kernel-adds) and [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) also stop namespaces. A build now fails if its compiler needs one, such as a wrapper that runs `unshare`. The package lookup fails if your `rpm` or `dpkg-query` is a script that needs one | Set `CC` to the compiler itself. Leave `--cgo-confine` out only for code that you trust. For such a script, use `--packages-confine off` |
@@ -107,7 +108,7 @@ If no row explains a failure, look for a rarer case:
 | 2.4.0 | `podman load` of an `--oci-archive` file names the image `docker.io/scratchsmith/<name>:packed`, not `localhost/scratchsmith/<name>:packed` | Use the short name, `scratchsmith/<name>:packed` |
 | 2.1.0 | [`diff --exit-code`](inspect.md#diff-two-builds) also compares modes and empty directories. Two staged trees from builders with different umasks now differ | Stage both builds on one builder, or `unpack` both images and compare those trees |
 | 2.0.3 | With a login that is an identity token, `--push` and `index` fail if the token server [has only `http`, or redirects](security-changes.md#an-identity-token-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http` | Give the token server an `https` address that does not redirect |
-| 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | `unpack` has no way around the limit |
+| 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | Since 2.12.0, set a higher [`--max-size`](inspect.md#unpack-an-image) for an image that you trust |
 
 To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 
@@ -116,6 +117,9 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
+- **2.12:** `pack --sysroot` takes [musl programs](platforms.md#pack-against-a-sysroot) too, also on a host of the
+  other architecture. `verify` can check
+  [which repository a signature comes from](verifying.md#the-repository-of-the-signer).
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.
@@ -162,7 +166,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0, 2.7.6 (with `--no-build`) | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A relative `--workdir`](#relative-workdir) or `workdir` key, such as `--workdir data` | 2.10.0 | Refused | An absolute path, such as `/data` |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
-| [A `--smoke` run after the pack warned that a file will not or cannot start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token), 2.8.0 (a library that the image's loader does not find) | Fails the pack | Do what the warning says, or leave out the object that it names |
+| [A `--smoke` run after the pack warned that a file will not or cannot start](#smoke-version-gap), such as an `--add-binary` file, or after any other warning except `no NSS modules staged` if the kernel refused the program in one of three cases | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token), 2.8.0 (a library that the image's loader does not find), 2.12.0 (the kernel refused the program) | Fails the pack | Do what the warning says, or leave out the object that it names. Replace a program that the kernel refused with one built for the host's architecture |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13`, or a link to the same name in another directory | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
@@ -187,6 +191,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [An upload to a plain `http` address](#https-registry-http-address) that a registry with `https` names, with `--push` | 2.10.0 | Refused | A registry, or a proxy before it, that names `https` addresses |
 | [A read by digest that is redirected to plain `http`](#https-registry-http-address) from a registry with `https`: by `index`, or by `verify` of an image given by digest | 2.10.0 | Refused | A registry, or a proxy before it, that redirects to `https` |
 | [A signature for `pack github --asset-bundle` that is not from the repository of the release](#asset-bundle-other-repository), with the issuer of GitHub Actions | 2.11.0 | Refused | `--asset-certificate-github-workflow-repository` with the repository that signs the file |
+| [A signature for `verify` that is not from the repository that the identity names](#verify-other-repository), with the issuer of GitHub Actions | 2.12.0 | Refused | `--certificate-github-workflow-repository` with the repository that signs the image |
 | [A file name pattern in the `args` input of the GitHub Action](github-action.md#args) that matches files on the runner, such as `--config *.toml` | 2.10.0 | Passed as written, not as the file names | The file names themselves |
 | <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
@@ -337,6 +342,10 @@ If that file is the program that the smoke run starts, or a library that it load
 pack [already fails](security-changes.md#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
 Otherwise, a smoke run that passes only warns until 3.0. That can be an `--add-binary` file, an
 `--include` library, or the binary itself when `--entrypoint` starts another program.
+
+Since 2.12.0, scratchsmith also warns if the kernel refused the program in one of
+[three cases](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and the pack gave any warning before
+the run, other than `no NSS modules staged` for a static program.
 
 </details>
 
@@ -690,6 +699,23 @@ Find out which repository signs the files of the project, for example from its d
 repository, name it with `--asset-certificate-github-workflow-repository`, or with
 `asset-certificate-github-workflow-repository` in `[fetch]`. Then cosign checks that one, and the warning is gone.
 A signature with another issuer, such as Google's, gives no warning, and 3.0 does not change it.
+
+</details>
+
+<details markdown="1" id="verify-other-repository">
+<summary markdown="block">
+
+### An image that another repository signed: the identity does not say which one
+
+</summary>
+
+`verify` warns if cosign does not confirm
+[the repository that the identity names](verifying.md#the-repository-of-the-signer). With `--sbom`, it also checks the
+attestation for it, if the signature passed that check. The image can still be good, if its repository calls a
+signing workflow of another one.
+
+If you trust the repository that signs the image, name it with the option or cosign's variable. Then the warning is
+gone. 3.0 changes nothing for another issuer, or for a pattern that names no single repository.
 
 </details>
 

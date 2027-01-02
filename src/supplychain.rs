@@ -63,7 +63,8 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`; without it syft names the staging directory. Returns what syft could not write or read.
+/// version)`; without it syft takes its own setting, or else names `rootfs`. Returns what syft
+/// could not write or read.
 ///
 /// # Errors
 ///
@@ -74,9 +75,6 @@ pub fn generate_sbom(
     out: &Path,
     source: Option<(&str, Option<&str>)>,
 ) -> Result<Option<Loss>> {
-    // syft names the subject after the path that it gets, so a relative one keeps its name.
-    let given = rootfs.to_string_lossy();
-    let source = source.or_else(|| rootfs.is_relative().then_some((&*given, None)));
     let args = syft_args(&absolute(rootfs), format, &from_here(out), source);
     run_cataloger(Tool::Syft, &args).map(|(_, loss)| loss)
 }
@@ -159,7 +157,8 @@ pub(crate) fn cosign_version_json(limit: Duration) -> Result<Vec<u8>> {
 // registries stay the user's, and for a signature its key too.
 //
 // Another signer than the identity and issuer on the command line (a pattern wins over an exact value),
-// another image, or no comparison with the digest. `certificate` can stay: cosign checks the identity
+// another image, or no comparison with the digest. `certificate-github-workflow-repository` stays the
+// user's, as in `NOT_FOR_VERIFY_BLOB`. `certificate` can stay: cosign checks the identity
 // and the chain of that certificate too, or refuses it (2.6.1 and 3.1.7).
 const NOT_FOR_VERIFY: [&str; 8] = [
     "attachment",
@@ -303,16 +302,57 @@ impl CertificateIdentity {
     }
 }
 
-/// Check the keyless signature on an image, by digest reference, with cosign.
+/// The issuer of each workflow of github.com.
+pub(crate) const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+/// Have `cosign` check `what`, such as a signature, for a workflow run of `repository`. The result says
+/// whether it confirmed that one. If it did not, it checks again without a repository, and only that
+/// run decides if the check passes. So a check that passes at once costs one run, as without
+/// `repository`. `limit` is that of each run.
 ///
 /// # Errors
 ///
-/// Fails when no signature matches `identity` and `issuer`, when cosign reports no signature among
+/// Fails when the second run does, and when the first one takes the whole `limit`, because the second
+/// would take as long.
+pub(crate) fn confirms_repository(
+    what: &str,
+    repository: &str,
+    limit: Duration,
+    cosign: impl Fn(Option<&str>) -> Result<()>,
+) -> Result<bool> {
+    let started = Instant::now();
+    match cosign(Some(repository)) {
+        Ok(()) => return Ok(true),
+        Err(e) if started.elapsed() >= limit => return Err(e),
+        // cosign can also fail for another reason.
+        Err(e) => crate::verbose::line(|| {
+            format!("the {what} is not confirmed for the repository {repository}: {e:#}")
+        }),
+    }
+    cosign(None).map(|()| false)
+}
+
+/// The limit of each run of [`cosign_verify`] and [`cosign_verify_attestation`].
+pub(crate) fn cosign_limit() -> Duration {
+    limit_for(Tool::Cosign)
+}
+
+/// Check the keyless signature on an image, by digest reference, with cosign. With a `repository`, the
+/// signature must come from a workflow run of that GitHub repository.
+///
+/// # Errors
+///
+/// Fails when no signature matches all of these, when cosign reports no signature among
 /// what it checked, and when cosign is missing, fails for another reason, or runs past its time
 /// limit.
-pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &str) -> Result<()> {
+pub fn cosign_verify(
+    image_ref: &str,
+    identity: &CertificateIdentity,
+    issuer: &str,
+    repository: Option<&str>,
+) -> Result<()> {
     let stdout = run_cosign(
-        &cosign_verify_args(image_ref, identity, issuer),
+        &cosign_verify_args(image_ref, identity, issuer, repository),
         &NOT_FOR_VERIFY,
         Io::Captured,
         Reads::Json,
@@ -384,28 +424,32 @@ fn cosign_verify_args(
     image_ref: &str,
     identity: &CertificateIdentity,
     issuer: &str,
+    repository: Option<&str>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["verify".into(), image_ref.into()];
     args.extend(identity_args(identity, issuer));
+    args.extend(repository_args(repository));
     // `COSIGN_OUTPUT` can ask for text, which `require_signature` cannot read.
     args.extend(["--output".into(), "json".into()]);
     args
 }
 
-/// Check an image's attestation of `predicate_type`, by digest reference, with cosign.
+/// Check an image's attestation of `predicate_type`, by digest reference, with cosign. `repository` is
+/// as in [`cosign_verify`].
 ///
 /// # Errors
 ///
-/// Fails when no attestation matches `identity` and `issuer`, and when cosign is missing, fails for
+/// Fails when no attestation matches all of these, and when cosign is missing, fails for
 /// another reason, or runs past its time limit.
 pub fn cosign_verify_attestation(
     image_ref: &str,
     predicate_type: &str,
     identity: &CertificateIdentity,
     issuer: &str,
+    repository: Option<&str>,
 ) -> Result<()> {
     run_cosign(
-        &cosign_verify_attestation_args(image_ref, predicate_type, identity, issuer),
+        &cosign_verify_attestation_args(image_ref, predicate_type, identity, issuer, repository),
         &NOT_FOR_VERIFY,
         Io::Captured,
         Reads::Nothing,
@@ -418,6 +462,7 @@ fn cosign_verify_attestation_args(
     predicate_type: &str,
     identity: &CertificateIdentity,
     issuer: &str,
+    repository: Option<&str>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
         "verify-attestation".into(),
@@ -426,6 +471,7 @@ fn cosign_verify_attestation_args(
         predicate_type.into(),
     ];
     args.extend(identity_args(identity, issuer));
+    args.extend(repository_args(repository));
     args
 }
 
@@ -448,16 +494,20 @@ pub fn cosign_verify_blob(
 ) -> Result<()> {
     let mut args: Vec<OsString> = vec!["verify-blob".into(), "--bundle".into(), bundle.into()];
     args.extend(identity_args(identity, issuer));
-    if let Some(repository) = repository {
-        args.extend([WORKFLOW_REPOSITORY.into(), repository.into()]);
-    }
+    args.extend(repository_args(repository));
     args.push(blob.into());
     let ignored = &NOT_FOR_VERIFY_BLOB;
     run_cosign_within(limit, &args, ignored, Io::Captured, Reads::Nothing).map(|_| ())
 }
 
 // cosign compares the value with upper and lower case.
-const WORKFLOW_REPOSITORY: &str = "--certificate-github-workflow-repository";
+pub(crate) const WORKFLOW_REPOSITORY: &str = "--certificate-github-workflow-repository";
+
+fn repository_args(repository: Option<&str>) -> impl Iterator<Item = OsString> + '_ {
+    repository
+        .into_iter()
+        .flat_map(|repository| [WORKFLOW_REPOSITORY.into(), repository.into()])
+}
 
 /// Whether the user's environment names the repository that cosign must find in a certificate. cosign
 /// reads both spellings, and takes an empty value as none.
@@ -2048,7 +2098,12 @@ mod tests {
     fn cosign_verify_args_carry_the_digest_identity_and_issuer() {
         let exact = CertificateIdentity::Exact("me@example.com".into());
         assert_eq!(
-            cosign_verify_args("reg/img@sha256:abc", &exact, "https://accounts.example.com"),
+            cosign_verify_args(
+                "reg/img@sha256:abc",
+                &exact,
+                "https://accounts.example.com",
+                None
+            ),
             [
                 "verify",
                 "reg/img@sha256:abc",
@@ -2066,7 +2121,8 @@ mod tests {
                 "reg/img@sha256:abc",
                 "spdxjson",
                 &pattern,
-                "https://token.actions.githubusercontent.com",
+                GITHUB_ISSUER,
+                Some("you/app"),
             ),
             [
                 "verify-attestation",
@@ -2077,6 +2133,8 @@ mod tests {
                 "^https://github\\.com/you/",
                 "--certificate-oidc-issuer",
                 "https://token.actions.githubusercontent.com",
+                "--certificate-github-workflow-repository",
+                "you/app",
             ]
         );
     }

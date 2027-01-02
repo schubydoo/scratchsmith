@@ -1827,6 +1827,56 @@ fn archive_of_layer(layer: &[u8]) -> Vec<u8> {
     archive.into_inner().unwrap()
 }
 
+// TASK-1203: an image over --max-size exits 1 and the error names the flag, one of exactly that size
+// unpacks, and a bad value exits 2 before anything is read.
+#[test]
+fn unpack_holds_an_image_to_its_max_size() {
+    let mut layer = tar::Builder::new(Vec::new());
+    append_owned(&mut layer, "a", (0o644, 0, 0), &[0; 5000]);
+    let layer = layer.into_inner().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("image.tar");
+    std::fs::write(&archive, archive_of_layer(&layer)).unwrap();
+    let dest = tmp.path().join("out");
+    let unpack = |size: &str| {
+        let args = ["unpack", "--max-size", size];
+        let paths = [&archive, &dest].map(|path| path.to_str().unwrap());
+        let out = run(&[&args[..], &paths].concat());
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), stderr)
+    };
+    for (size, said) in [
+        ("0", "the limit must be at least 1 byte"),
+        ("0.5", "the limit must be at least 1 byte"),
+        ("big", "invalid size 'big'"),
+        ("1TiB", "invalid size unit 'tib'"),
+    ] {
+        let (code, stderr) = unpack(size);
+        assert_eq!(code, Some(2), "{size}: {stderr}");
+        assert!(stderr.contains(said), "{size}: {stderr}");
+        assert!(stderr.contains("--max-size <SIZE>"), "{size}: {stderr}");
+        assert!(!dest.exists(), "{size}");
+    }
+    let (code, stderr) = unpack(&(layer.len() - 1).to_string());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "error: the image's layers decompress past {} bytes in all; refusing (possible \
+             decompression bomb). If you trust the archive, set a higher --max-size\n",
+            layer.len() - 1
+        )
+    );
+    assert!(!dest.join("a").exists());
+    // The last one is past `u64::MAX`, and the size in bytes saturates.
+    for size in [&layer.len().to_string(), "40GiB", "99999999999GiB"] {
+        let (code, stderr) = unpack(size);
+        assert_eq!(code, Some(0), "{size}: {stderr}");
+        assert!(dest.join("a").exists(), "{size}");
+        std::fs::remove_dir_all(&dest).unwrap();
+    }
+}
+
 #[test]
 fn unpack_shows_file_capabilities_and_exits_0() {
     let mut layer = tar::Builder::new(Vec::new());
@@ -4549,10 +4599,10 @@ fn the_packages_default_records_the_report_and_feeds_sbom_and_scan() {
     assert_eq!(asked, "syft bare\n");
 }
 
-// TASK-396: syft reads the private folder that the pack stages in, and the SBOM still has the name
-// of the output directory and of the files in it.
+// TASK-1215: syft reads the private folder that the pack stages in, and the SBOM names the program and
+// the path of each file in the image.
 #[test]
-fn the_sbom_of_a_rootfs_names_the_output_directory() {
+fn the_sbom_of_a_rootfs_names_the_program_and_no_directory_of_the_host() {
     if small_fixture().is_none() {
         skip_required("no id binary to pack");
         return;
@@ -4563,11 +4613,10 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     let tools = fake_tools(tmp.path(), &[("syft", syft)]);
     let extra = ["--sbom", "--packages", "none"];
     let (_, said, asked) = pack_with_fakes(tmp.path(), &tools, "out", &extra);
-    let out = std::fs::canonicalize(tmp.path().join("out")).unwrap();
-    let named = format!("--source-name {} -vvv\n", tmp.path().join("out").display());
-    assert!(asked.ends_with(&named), "{asked}{said}");
+    // The flag would win over the name that a user set for syft.
+    assert!(!asked.contains("--source-name"), "{asked}{said}");
     let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
-    assert_eq!(sbom, format!("{}/usr/bin/id\n", out.display()));
+    assert_eq!(sbom, "/usr/bin/id\n");
 
     // A pipe gets the same names.
     let pipe = tmp.path().join("piped.sbom.json");
@@ -4578,11 +4627,195 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
         .success());
     let reader = std::thread::spawn(move || std::fs::read_to_string(pipe).unwrap());
     pack_with_fakes(tmp.path(), &tools, "piped", &extra);
-    let out = std::fs::canonicalize(tmp.path().join("piped")).unwrap();
-    assert_eq!(
-        reader.join().unwrap(),
-        format!("{}/usr/bin/id\n", out.display())
-    );
+    assert_eq!(reader.join().unwrap(), "/usr/bin/id\n");
+}
+
+// The namespace of this stand-in names the private folder, in a form that no syft has today: with `$FLAG`
+// set, only without the flag for the name.
+#[test]
+fn a_rootfs_pack_fails_on_an_sbom_that_names_the_private_folder() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = r#"echo run >> "$ASKED"
+folder=$(basename "$(dirname "${1#dir:}")")
+case "$FLAG $*" in "set "*--source-name*) folder=none;; esac
+echo "{\"spdxVersion\":\"x\",\"documentNamespace\":\"$folder\"}" > "${3#*=}""#;
+    let tools = fake_tools(tmp.path(), &[("syft", syft)]);
+    for (flag, deliver, code, runs, named) in [
+        // The SBOM of an image was never checked.
+        ("", &["--oci-archive=image.tar"][..], 0, 1, true),
+        ("set", &["--no-build", "-o", "flagged"], 0, 2, false),
+        ("", &["--no-build", "-o", "named"], 1, 2, true),
+    ] {
+        let asked = tmp.path().join("asked");
+        let _ = std::fs::remove_file(&asked);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--sbom", "--sbom-file"])
+            .arg("s.json")
+            .args(deliver)
+            .arg(bin)
+            .current_dir(tmp.path())
+            .env("PATH", &tools)
+            .env("ASKED", &asked)
+            .env("FLAG", flag)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{deliver:?}: {said}");
+        let says = "error: the SBOM names the private directory of this pack";
+        assert_eq!(said.contains(says), code == 1, "{deliver:?}: {said}");
+        let asked = std::fs::read_to_string(&asked).unwrap();
+        assert_eq!(asked.lines().count(), runs, "{deliver:?}");
+        let sbom = std::fs::read_to_string(tmp.path().join("s.json")).unwrap();
+        assert_eq!(sbom.contains(".tmp"), named, "{deliver:?}: {sbom}");
+    }
+}
+
+// As through 2.11.0, an image pack does not need to read the file that syft wrote at a path of the user.
+#[test]
+fn an_sbom_file_that_cannot_be_read_back_does_not_fail_an_image_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = r#"printf '\377' > "${3#*=}""#;
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--oci-archive", "image.tar"])
+        .args(["--sbom", "--sbom-file", "s.json"])
+        .arg(bin)
+        .current_dir(tmp.path())
+        .env("PATH", fake_tools(tmp.path(), &[("syft", syft)]))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let sbom = std::fs::read(tmp.path().join("s.json")).unwrap();
+    assert_eq!(sbom, b"\xff");
+}
+
+// The name that the user set for syft stays the subject, and the program is it only without one.
+#[allow(clippy::too_many_lines)] // One table of each setting, for each output and format.
+#[test]
+fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !common::syft_available() {
+        skip_required("no syft to generate the SBOM");
+        return;
+    }
+    // The path of the program is in the image, so no `.tmp` in that.
+    let tmp = tempfile::Builder::new().prefix("sbom").tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    // The URL and the id of SPDX write its name in another way.
+    let app = base.join("my app+é");
+    std::fs::copy(bin, &app).unwrap();
+    for (dir, text) in [
+        ("none", ""),
+        ("name", "source: {name: mine}\n"),
+        ("version", "source: {version: v9}\n"),
+    ] {
+        std::fs::create_dir(base.join(dir)).unwrap();
+        std::fs::write(base.join(dir).join(".syft.yaml"), text).unwrap();
+    }
+    let program = ("my app+é", "my%20app+%C3%A9", "my-app--");
+    let mine = ("mine", "mine", "mine");
+    let config = base.join("name/.syft.yaml").display().to_string();
+    let folder = base.display().to_string();
+    let (base, app) = (&base, &app);
+    std::thread::scope(|scope| {
+        for (case, home, var, value, subject, version) in [
+            ("no setting", "none", "SYFT_CONFIG", "", program, None),
+            ("home", "name", "SYFT_CONFIG", "", mine, None),
+            ("named file", "none", "SYFT_CONFIG", &*config, mine, None),
+            ("variable", "none", "SYFT_SOURCE_NAME", "mine", mine, None),
+            ("version", "version", "SYFT_CONFIG", "", program, Some("v9")),
+            (
+                "base",
+                "none",
+                "SYFT_SOURCE_BASE_PATH",
+                &*folder,
+                program,
+                None,
+            ),
+        ] {
+            scope.spawn(move || {
+                let work = &base.join(format!("work {case}"));
+                std::fs::create_dir(work).unwrap();
+                for deliver in ["--oci-archive=image.tar", "--no-build"] {
+                    for format in ["cyclonedx-json", "spdx-json"] {
+                        let case = format!("{case}, {deliver}, {format}");
+                        let _ = std::fs::remove_dir_all(work.join("out"));
+                        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                            .args(["pack", "--packages", "none", "--sbom", deliver])
+                            .args(["--sbom-file", "s.json", "--sbom-format", format])
+                            .args(["-o", "out"].iter().filter(|_| deliver == "--no-build"))
+                            .arg(app)
+                            .current_dir(work)
+                            .env_remove("XDG_CONFIG_HOME")
+                            .env_remove("XDG_CONFIG_DIRS")
+                            .env("XDG_CACHE_HOME", base.join("none"))
+                            .env("SYFT_CHECK_FOR_APP_UPDATE", "false")
+                            .env("TMPDIR", base)
+                            .env("HOME", base.join(home))
+                            .env(var, value)
+                            .output()
+                            .unwrap();
+                        let said = String::from_utf8_lossy(&out.stderr);
+                        // With that setting, syft names the files from there, so with the private
+                        // folder. `--no-build` refuses that, as 2.11.0 did. CycloneDX lists a file
+                        // only for some programs, such as the `id` of Ubuntu 26.04.
+                        let from_base = var == "SYFT_SOURCE_BASE_PATH";
+                        let refusable = from_base && deliver == "--no-build";
+                        if refusable && (format == "spdx-json" || !out.status.success()) {
+                            assert_eq!(out.status.code(), Some(1), "{case}: {said}");
+                            assert!(said.contains("names the private directory"), "{said}");
+                            continue;
+                        }
+                        assert_eq!(out.status.code(), Some(0), "{case}: {said}");
+                        let text = std::fs::read_to_string(work.join("s.json")).unwrap();
+                        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        let (name, url, id) = subject;
+                        let version = serde_json::json!(version);
+                        if format == "cyclonedx-json" {
+                            let root = &json["metadata"]["component"];
+                            assert_eq!(root["name"], name, "{case}");
+                            assert_eq!(root["version"], version, "{case}");
+                        } else {
+                            assert_eq!(json["name"], name, "{case}");
+                            let space = json["documentNamespace"].as_str().unwrap();
+                            let (space, uuid) = space.split_at(space.len() - 37);
+                            assert!(uuid.starts_with('-'), "{case}: no UUID at the end");
+                            assert_eq!(
+                                space,
+                                format!("https://anchore.com/syft/dir/{url}"),
+                                "{case}"
+                            );
+                            let id = format!("SPDXRef-DocumentRoot-Directory-{id}");
+                            let all = json["packages"].as_array().unwrap();
+                            let root = all.iter().find(|package| package["SPDXID"] == *id);
+                            let root = root.unwrap_or_else(|| panic!("{case}: no {id} in {text}"));
+                            assert_eq!(root["name"], name, "{case}");
+                            assert_eq!(root["versionInfo"], version, "{case}");
+                            let all = json["relationships"].as_array().unwrap();
+                            let named = all.iter().filter(|r| r["relatedSpdxElement"] == *id);
+                            assert_eq!(named.count(), 1, "{case}");
+                        }
+                        if !from_base || refusable {
+                            // syft shortens a long path in an id to `-...` and its end.
+                            let text = text.replace("-...", "-");
+                            assert!(!text.contains(".tmp"), "{case}: {text}");
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 // Flags for a link that `--symlinks` keeps, so syft and grype read the view. Its files are in `base`.
@@ -7403,10 +7636,21 @@ esac"#;
 
 // Run `pack --smoke` on `bin` with `FAKE_ENGINE` as `engine`: the output and the logged calls.
 fn fake_smoke(bin: &std::path::Path, engine: &str, envs: &[(&str, &str)]) -> (Output, Vec<String>) {
+    fake_smoke_with(bin, engine, envs, &[])
+}
+
+// `fake_smoke` with more arguments of `pack`.
+fn fake_smoke_with(
+    bin: &std::path::Path,
+    engine: &str,
+    envs: &[(&str, &str)],
+    args: &[&str],
+) -> (Output, Vec<String>) {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("log");
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--smoke", "--packages", "none", "--runtime", engine])
+        .args(args)
         .arg(bin)
         .env("PATH", fake_tools(tmp.path(), &[(engine, FAKE_ENGINE)]))
         .env("FAKE_LOG", &log)
@@ -7533,6 +7777,218 @@ fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
         assert_eq!(stderr.contains("may not have run"), warns, "{case}");
         assert!(calls.iter().any(|c| c.starts_with("rm -f ")), "{calls:?}");
     }
+}
+
+// What the podman of `FAKE_ENGINE` says if the kernel refused the program `app` under crun.
+const REFUSED_BY_CRUN: [(&str, &str); 3] = [
+    ("FAKE_RUN", "1"),
+    (
+        "FAKE_SAYS",
+        "\nexec container process `/usr/bin/app`: Exec format error",
+    ),
+    ("FAKE_STARTED", "2026-12-22 01:13:17.789920954 -0800 PST"),
+];
+const PASSES_REFUSED: &str = "warning: the kernel refused the program, so it did not start. The smoke-run \
+                              passes only because this pack gave a warning before the run. That is deprecated, \
+                              and 3.0 will fail the pack. Its messages:";
+
+// A static program for this host, which no engine runs.
+fn static_elf_of_the_host() -> Vec<u8> {
+    let mut elf = tiny_static_elf();
+    if cfg!(target_arch = "aarch64") {
+        elf[18..20].copy_from_slice(&183u16.to_le_bytes());
+    }
+    elf
+}
+
+// TASK-1207: a program that the kernel refused fails the pack, also if crun names the file that it
+// found for the entrypoint, or if a musl-built tini of `--init` says it. A run that had a warning
+// still passes.
+#[test]
+fn a_program_that_the_kernel_refused_fails_the_smoke_run_under_crun_and_a_musl_tini() {
+    let tmp = tempfile::tempdir().unwrap();
+    let elf = static_elf_of_the_host();
+    let bin = tmp.path().join("app");
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+    std::fs::write(&bin, &elf).unwrap();
+    std::fs::write(root.join("usr/bin/tini-static"), &elf).unwrap();
+    let sysroot = format!("--sysroot={}", root.display());
+    let crun = |path: &str| {
+        format!("\n  \"msg\": \"exec container process `{path}`: Exec format error\",")
+    };
+    let found = crun("/usr/bin/app");
+    let tini = "\n[FATAL tini (7)] exec app failed: Exec format error";
+    let (ran, never) = (
+        "2026-12-22 01:13:17.789920954 -0800 PST",
+        "0001-01-01 00:00:00 +0000 UTC",
+    );
+    let with_init = ["--init", &sysroot, "--entrypoint", "app"];
+    let with_init_as_root = ["--init", &sysroot, "--entrypoint", "app", "--user", "root"];
+    let found_as_root = ["--entrypoint", "/usr/bin/app", "--user", "root"];
+    let bare = ["--entrypoint", "app"];
+    for (args, says, run, started, code) in [
+        (&bare[..], &*found, "1", ran, 1),
+        (
+            &["--entrypoint", "./app"],
+            &crun("/usr/bin/./app"),
+            "1",
+            ran,
+            1,
+        ),
+        (&with_init, tini, "1", ran, 1),
+        (&with_init_as_root, tini, "1", ran, 0),
+        // 2.11.0 failed it too, so a warning changes nothing.
+        (&found_as_root, &found, "1", ran, 1),
+        // The program started: it speaks of another file, or exits 0.
+        (&bare, &crun("/usr/bin/helper"), "1", ran, 0),
+        (&with_init, &tini.replace("app", "/helper"), "1", ran, 0),
+        (&bare, &found, "0", ran, 0),
+        (&with_init, tini, "0", ran, 0),
+        // `--init` added no tini.
+        (&bare, tini, "1", ran, 0),
+        // These had a warning.
+        (&bare, &found, "125", never, 0),
+        (&bare, &found, "1", "none", 0),
+        (&with_init, tini, "1", "none", 0),
+    ] {
+        let envs = [
+            ("FAKE_RUN", run),
+            ("FAKE_SAYS", says),
+            ("FAKE_STARTED", started),
+        ];
+        let (out, _) = fake_smoke_with(&bin, "podman", &envs, args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let case = format!("{args:?} {says:?} {run} {started:?}: {stderr}");
+        assert_eq!(out.status.code(), Some(code), "{case}");
+        let failed = stderr.contains("smoke-run failed: the image could not start the binary");
+        assert_eq!(failed, code == 1, "{case}");
+        let passes = stderr.contains(PASSES_REFUSED);
+        assert_eq!(passes, args == with_init_as_root, "{case}");
+        let ok = String::from_utf8_lossy(&out.stdout).contains("smoke-run ok");
+        assert!(!(ok && passes), "{case}");
+    }
+}
+
+// TASK-1207 (decision-316): in 2.x the run of a refused program passes if the pack gave any warning of its own
+// before it. Only the line about the NSS modules of a static program does not count.
+#[test]
+fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_the_pack() {
+    let Some((dynamic, _)) = common::glibc_fixture() else {
+        return skip_required("no glibc host");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name).display().to_string();
+    std::fs::write(at("static"), static_elf_of_the_host()).unwrap();
+    std::fs::create_dir(at("set-up")).unwrap();
+    std::fs::write(at("set-up/.syft.yaml"), "log: {}\n").unwrap();
+    let syft = format!("echo 'warning: odd' >&2\n{FAKE_SYFT}");
+    let tools = [("podman", FAKE_ENGINE), ("syft", &syft)];
+    let tools = fake_tools(tmp.path(), &tools);
+    let nss = "warning: no NSS modules staged";
+    for (dir, app, args, warning) in [
+        ("", dynamic, &[][..], None),
+        ("", &at("static"), &[], None),
+        // That of a tool.
+        ("", &at("static"), &["--sbom"], None),
+        // On standard error at once.
+        (
+            "",
+            &at("static"),
+            &["--workdir", "data"],
+            Some("a relative --workdir"),
+        ),
+        // For the report.
+        ("", dynamic, &["--user", "root"], Some("as root")),
+        (
+            "set-up",
+            &at("static"),
+            &["--sbom"],
+            Some("syft does not read .syft.yaml"),
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(at(dir))
+            .args(["pack", "--smoke", "--packages", "none", "--format", "json"])
+            .args(["--runtime", "podman", "--entrypoint", "app", app])
+            .args(args)
+            .env("PATH", &tools)
+            .env("FAKE_LOG", at("log"))
+            .envs(REFUSED_BY_CRUN)
+            .output()
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        let case = format!("{app} {args:?}: {stdout}{stderr}");
+        let code = i32::from(warning.is_none());
+        assert_eq!(out.status.code(), Some(code), "{case}");
+        assert_eq!(stderr.contains(PASSES_REFUSED), code == 0, "{case}");
+        assert!(!stdout.contains("the kernel refused"), "{case}");
+        if let Some(warning) = warning {
+            assert!(format!("{stdout}{stderr}").contains(warning), "{case}");
+            assert!(stdout.contains("\"smoke_ok\": true"), "{case}");
+        } else {
+            // No report has the warnings, so they come before the error.
+            let (before, _) = stderr.split_once("error: smoke-run failed").unwrap();
+            assert_eq!(before.contains(nss), app != dynamic, "{case}");
+        }
+    }
+}
+
+// TASK-1207: a warning of one round of `--watch` says nothing of the next one.
+#[test]
+fn a_warning_of_an_earlier_watch_round_does_not_pass_a_refused_program() {
+    let Some((fixture, loader)) = common::glibc_fixture() else {
+        return skip_required("no glibc host");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    let good = std::fs::read(fixture).unwrap();
+    let mut bad = good.clone();
+    let path = format!("{loader}\0");
+    let at = bad.windows(path.len()).position(|w| w == path.as_bytes());
+    // No NUL at the end of the loader path: a warning on standard error.
+    bad[at.unwrap() + loader.len()] = b'x';
+    std::fs::write(&app, bad).unwrap();
+    let stderr_path = tmp.path().join("stderr");
+    let _child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--watch", "--smoke", "--packages", "none"])
+            .args(["--runtime", "podman", "--entrypoint", "app"])
+            .arg(&app)
+            .env("PATH", fake_tools(tmp.path(), &[("podman", FAKE_ENGINE)]))
+            .env("FAKE_LOG", tmp.path().join("log"))
+            .envs(REFUSED_BY_CRUN)
+            .env_remove("GITHUB_ACTIONS")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&stderr_path).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let round = |n: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+            if stderr.matches("press Ctrl-C to stop\n").count() >= n {
+                return stderr;
+            }
+            assert!(std::time::Instant::now() < deadline, "round {n}: {stderr}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    let first = round(1);
+    assert!(
+        first.contains("so the kernel refuses to start it"),
+        "{first}"
+    );
+    assert!(first.contains(PASSES_REFUSED), "{first}");
+    let rebuilt = tmp.path().join("app.new");
+    std::fs::write(&rebuilt, good).unwrap();
+    std::fs::rename(&rebuilt, &app).unwrap();
+    let both = round(2);
+    let second = &both[first.len()..];
+    assert!(second.contains("error: smoke-run failed"), "{second}");
+    assert!(!second.contains("warning: "), "{second}");
 }
 
 // TASK-1179: an exit code that stands for a crash warns, and the pack passes.

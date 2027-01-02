@@ -52,6 +52,12 @@ it. A Go program is listed with its modules, but not with `--upx`. On a host wit
 dpkg or rpm database, or with `--packages report` or `none`, it names
 [almost none of the libraries](#name-the-packages-behind-the-bundled-files).
 
+The subject of the SBOM is the file name of the program in the image, such as `app`. For `pack go` and
+`pack github`, it is the module or repository with its version. To give your own program another
+name, set `SYFT_SOURCE_NAME`, or `source.name` in [a configuration file of syft](#the-configuration-of-syft-and-grype)
+that applies. Files normally have their path in the image, not the one where `pack` staged them. But
+with syft's `source.base-path` (`SYFT_SOURCE_BASE_PATH`), the SBOM can still name that directory.
+
 The default format is CycloneDX. For SPDX, pass `--sbom-format spdx-json`. If `--symlinks` keeps a link of an
 added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
@@ -556,9 +562,8 @@ The records depend on the package manager of the build host, or of the root with
 
 - With `sbom`, those files are in the staged tree only while the SBOM and the scan run. The
   image does not contain them.
-- An SBOM in CycloneDX can list these files as components, by their full path in the staged tree. For an image,
-  that tree is in a temporary directory with a random name, so two SBOMs of one program differ there. With
-  `--no-build`, it is the output directory.
+- An SBOM in CycloneDX can list these files as components, by the path that they have in the staged tree, such
+  as `/var/lib/dpkg/status.d/libc6`.
 - With `image`, they stay, and they count toward `--max-size`. Your image then has an
   `/etc/os-release` that names the build host's distribution. If you add your own
   `/etc/os-release` with `--add-file`, scratchsmith keeps yours. An SBOM of that image names
@@ -689,7 +694,9 @@ These results fail the pack, because the binary did not start:
 - the loader refused to start without a library version (glibc's `version 'GLIBC_2.38' not found`).
   A `weak version` in that message does not stop the program, so it does not count.
 - for musl, a symbol that no loaded library defines
-- the runtime did not exec the entrypoint, or the kernel refused it (`exec format error`)
+- the runtime did not exec the entrypoint, or the kernel refused it or the program behind `--init`
+  (`exec format error`). After a warning of this pack, three of these cases only warn until 3.0, as described
+  below.
 - the engine says that the container never started. If the run exits with code 125, this only warns
   until 3.0, as described below.
 - the run exits with code 126 or 127, which shells use for a command that did not run
@@ -712,9 +719,8 @@ If the run prints no such message, these runs pass:
   not say `smoke-run ok`.
 
 On a busy host, the kernel can refuse the program, but the engine's command has not ended after the 15 seconds.
-From 2.12, the pack fails then too, if the engine says that the container has ended with an error. It only
-warns, with no `smoke-run ok`, if the engine does not say that the container started, or if the pack already
-warned that a file will not start, or that the kernel may not start the program.
+From 2.12.0, the pack fails then too, if the engine says that the container has ended with an error. If the engine
+does not say that the container started, the pack passes, and the warning says that the program did not start.
 
 The run uses a second, random name for the image, `localhost/scratchsmith-smoke:<id>`, so it tests the
 image of this pack. But two programs with the same file name still share the name
@@ -734,7 +740,7 @@ standard error gives the command to run. After a signal, there is no such warnin
 another architecture runs under an emulator, unless the host's CPU runs the program itself, as with
 `386` on amd64. [Pack for another architecture](platforms.md#pack-for-another-architecture) explains it.
 
-Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
+Three smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
 
 - The run exits with code 125, and the engine does not say that the container started. docker and
   podman use that code for most failures of their own. The warning quotes the engine's messages. A
@@ -742,7 +748,12 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
   start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
   name with a `$` token. Since 2.8.0, a warning that a program cannot start because the image's loader
-  does not find a library counts too. The program can start, but that object will not.
+  does not find a library counts too. The program can start, but that object will not. If the kernel refused
+  the program, neither starts.
+- The kernel refused the program in one of the
+  [three cases that fail since 2.12.0](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and this
+  pack gave any other warning before the run. Only the line that a static program gets, `no NSS modules staged`,
+  does not count. The warning quotes the refusal, and the text report does not say `smoke-run ok`.
 
 ## Check the hardening of a binary
 

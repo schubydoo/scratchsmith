@@ -24,7 +24,7 @@ use common::{
     cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
     skip_optional, skip_required, small_fixture, small_fixture_str, small_program,
     static_cc_available, strip_available, syft_available, tool_available, unique_name,
-    upx_available, walk_contains, write_program, DockerCleanup, FAKE_SYFT,
+    upx_available, walk_contains, DockerCleanup, FAKE_SYFT,
 };
 
 // One Docker test of a process at a time: they share the daemon, and the smoke runs have time
@@ -2750,43 +2750,40 @@ run*) echo "exec /app: exec format error" >&2; echo $$ > "$PID"; exec sleep 60 ;
 "inspect running") echo "2026-12-22T09:13:10.379108087Z|running|255" ;;
 "inspect exit-0") echo "2026-12-22T09:13:10.379108087Z|exited|0" ;;
 inspect*) echo "2026-12-22T09:13:10.379108087Z|exited|255" ;;
+"rm not-removed") kill "$(cat "$PID")" 2>/dev/null; echo "the daemon is busy" >&2; exit 1 ;;
 rm*) kill "$(cat "$PID")"; echo "$3" ;;
 esac"#;
     let tmp = tempfile::tempdir().unwrap();
-    let Some(bin) = small_program(tmp.path()).filter(|_| cc_available()) else {
-        return skip_required("no C compiler");
+    let Some(bin) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
     };
-    // No NUL ends its loader path, so the kernel refuses it, and the pack warns of that.
-    let no_nul = tmp.path().join("no-nul");
-    let mut bytes = std::fs::read(&bin).unwrap();
-    let u64_at =
-        |at: usize| usize::try_from(u64::from_le_bytes(bytes[at..][..8].try_into().unwrap()));
-    let mut headers = (0..).map(|i| u64_at(32).unwrap() + i * 56);
-    let interp = headers
-        .find(|at| bytes[*at..][..4] == [3, 0, 0, 0])
-        .unwrap();
-    let end = u64_at(interp + 8).unwrap() + u64_at(interp + 32).unwrap();
-    bytes[end - 1] = b'x';
-    write_program(&no_nul, bytes);
     let tools = fake_tools_dir(tmp.path(), &[("docker", DOCKER)]);
     let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
-    let refused = "did not start: the kernel refused it. Its messages: exec /app";
+    let refused =
+        "warning: the kernel refused the program, so it did not start, but the smoke-run did not \
+                   end within its time limit. Its messages: exec /app";
+    let passes = "warning: the kernel refused the program, so it did not start. The smoke-run passes only \
+                  because this pack gave a warning before the run. That is deprecated, and 3.0 will fail \
+                  the pack. Its messages: exec /app";
     let failed =
         "error: smoke-run failed: the image could not start the binary. Its messages: exec /app";
     let cases = [
-        ("exited", &bin, 1, failed),
-        ("unclear", &bin, 0, refused),
-        ("never", &bin, 0, refused),
-        ("warned", &no_nul, 0, refused),
-        ("exit-0", &bin, 0, ""),
-        ("running", &bin, 0, ""),
-        ("other-file", &bin, 0, ""),
+        ("exited", "65532", 1, failed),
+        // A warning of the run itself does not count.
+        ("not-removed", "65532", 1, failed),
+        ("unclear", "65532", 0, refused),
+        ("never", "65532", 0, refused),
+        // The pack warns of this user.
+        ("warned", "root", 0, passes),
+        ("exit-0", "65532", 0, ""),
+        ("running", "65532", 0, ""),
+        ("other-file", "65532", 0, ""),
     ];
     // Side by side, because each one waits for the limit.
-    let packs = cases.map(|(case, bin, code, says)| {
+    let packs = cases.map(|(case, user, code, says)| {
         let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "--smoke", "--entrypoint", "/app"])
-            .arg(bin)
+            .args(["pack", "--smoke", "--entrypoint", "/app", "--user", user])
+            .arg(&bin)
             .env("PATH", &path)
             .env("PID", tmp.path().join(case))
             .env("CASE", case)
@@ -2802,15 +2799,19 @@ esac"#;
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
         assert!(stderr.contains(says), "{case}: {stderr}");
-        let lines = stderr.matches("smoke-run").count();
-        assert_eq!(lines, usize::from(!says.is_empty()), "{case}: {stderr}");
         assert_eq!(
-            stdout.contains("smoke-run ok"),
-            says.is_empty(),
-            "{case}: {stdout}"
+            stderr.contains("exec /"),
+            !says.is_empty(),
+            "{case}: {stderr}"
         );
-        let warned = stderr.contains("so the kernel refuses to start it");
-        assert_eq!(warned, case == "warned", "{case}: {stderr}");
+        let removal = stderr.contains("did not remove the smoke-run's container");
+        assert_eq!(removal, case == "not-removed", "{case}: {stderr}");
+        let line = match (code, says) {
+            (1, _) => "",
+            (_, "") => "smoke-run ok: ",
+            _ => "smoke-run: the program did not start, may not have started or probably crashed",
+        };
+        assert!(stdout.contains(line), "{case}: {stdout}");
     }
 }
 

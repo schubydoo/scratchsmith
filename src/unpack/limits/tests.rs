@@ -53,8 +53,27 @@ fn a_huge_archive_string_yields_a_short_error() {
 }
 
 #[test]
-fn the_total_budget_error_names_the_real_limit() {
-    assert_eq!(gib(MAX_TOTAL_BYTES), "16 GiB");
+fn an_error_shows_a_limit_in_the_largest_unit_that_divides_it() {
+    for (bytes, shown) in [
+        (MAX_TOTAL_BYTES, "17179869184 bytes (16 GiB)"),
+        (MAX_ENTRY_BYTES, "17196646400 bytes (16400 MiB)"),
+        (MAX_JSON_BYTES, "4194304 bytes (4 MiB)"),
+        (1536, "1536 bytes"),
+        (3 << 10, "3072 bytes (3 KiB)"),
+        (0, "0 bytes"),
+        (u64::MAX, "18446744073709551615 bytes"),
+    ] {
+        assert_eq!(limit_shown(bytes), shown);
+    }
+}
+
+// TASK-1203: the limit of an entry follows `--max-size`, also where adding to it would overflow.
+#[test]
+fn the_limit_of_an_entry_follows_the_max_size() {
+    let entry = |bytes| MaxSize { bytes, flag: true }.entry();
+    assert_eq!(entry(MAX_TOTAL_BYTES), MAX_ENTRY_BYTES);
+    assert_eq!(entry(40 << 30), (40 << 30) + (16 << 20));
+    assert_eq!(entry(u64::MAX), u64::MAX);
 }
 
 // TASK-930: an archive may hold a layer as large as the whole image, and what gzip can add to it.

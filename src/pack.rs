@@ -19,7 +19,7 @@ use self::add_binary::{
 use self::glibc::symbol_version_warnings;
 use self::init_libs::{add_init_libs, Packed};
 use self::locales::{charmap, locale_env_warning, CUtf8};
-use self::output::Output;
+use self::output::{Output, Subject};
 pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
     database_root, drop_unread_sbom, limits_tool_writes, lookup_owners, report_packages, Readers,
@@ -51,10 +51,12 @@ use std::time::Instant;
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
-// write or read. A rootfs that goes to `output` has an SBOM that names that directory, not the private
-// folder. syft reads `view` if there is one. With `sign`, the SBOM stays in the private folder too.
+// write or read. Its subject is the source of the program, or else the name that the user set for syft,
+// or else the file name of the program in the image. The path of a private stage is new in each pack,
+// and a signed SBOM makes it public. syft reads `view` if there is one. With `sign`, the SBOM stays in
+// the private folder too.
 fn maybe_sbom(
-    rootfs: &Path,
+    tree: &StagedTree,
     view: Option<&View>,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
@@ -64,14 +66,22 @@ fn maybe_sbom(
     let Some(req) = sbom else {
         return Ok((None, None));
     };
-    let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
+    let rootfs = &*tree.root;
+    let program = tree.entrypoint.file_name().unwrap_or_default();
+    let program = program.to_string_lossy();
+    let subject = source.map_or(Subject::Program(&program), |s| {
+        Subject::Source(&s.report.name, Some(&s.report.version))
+    });
     let loss = match goes {
-        Goes::To(output) => output.sbom(rootfs, view, req, named)?,
+        Goes::To(output) => output.sbom(rootfs, view, req, subject)?,
         Goes::Stays { within, .. } if req.default_path => {
-            output::default_sbom(rootfs, view, req, named, within.is_some())?
+            output::default_sbom(rootfs, view, req, subject, within.is_some())?
         }
-        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, named)?,
-        Goes::Stays { .. } => view::generate_sbom(rootfs, view, req.format, &req.path, named)?,
+        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, subject)?,
+        Goes::Stays { within, .. } => {
+            let in_place = within.is_some();
+            view::generate_sbom(rootfs, view, req.format, &req.path, subject, in_place)?.0
+        }
     };
     Ok((Some(req.path.clone()), loss))
 }
@@ -359,6 +369,8 @@ struct StagedRootfs {
     /// The warnings that say the loader will refuse to start an object in the image, which
     /// `--smoke` warns on until 3.0 fails the pack. They are in `warnings` too.
     will_not_start: Vec<String>,
+    /// `IncludeReport::routine`.
+    routine: usize,
     /// See `relative_needs`. The image sinks check them once everything is staged.
     relative_needs: Vec<(PathBuf, String)>,
     /// See `token_needs`. Every sink checks them once everything is staged.
@@ -463,7 +475,7 @@ fn build_rootfs(
     }
 
     if !opts.sysroot.is_host() {
-        refuse_for_sysroot(binary, info, opts.sysroot.path())?;
+        refuse_for_sysroot(binary, info)?;
     }
     let strip = if opts.strip {
         Some(strip_program(
@@ -500,6 +512,7 @@ fn build_rootfs(
     tree.machine = Some(info.into());
     default_includes.print_nss_misfits(binary, info);
     added.starts = default_includes.starts;
+    let routine = default_includes.routine;
     warnings.extend(default_includes.warnings);
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
@@ -528,6 +541,7 @@ fn build_rootfs(
         size: sizes,
         warnings,
         will_not_start,
+        routine,
         relative_needs: relative_needs(&resolution),
         token_needs: token_needs(&resolution),
         loads: Loads::new(&start, (&added.binaries, joined.openers), &resolution, opts),
@@ -670,15 +684,20 @@ fn workdir_warnings<'a>(
     })
 }
 
-// As `Loads::warnings`.
+// As `Loads::warnings`. `lost` is `RuntimeResult::lost_libs`.
 fn library_warnings(
     loads: Option<&Loads>,
     dest: &Path,
     workdir: Option<&str>,
     opts: &PackOptions,
+    lost: &HashSet<PathBuf>,
 ) -> (Vec<String>, Vec<String>) {
-    let env = &opts.image.env;
-    let image = Image { dest, workdir, env };
+    let image = Image {
+        dest,
+        workdir,
+        env: &opts.image.env,
+        lost,
+    };
     loads.map_or_else(Default::default, |loads| loads.warnings(&image))
 }
 
@@ -1200,7 +1219,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(opts.sysroot.path()));
     let packed = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
-        Sink::EngineLoad => to_engine(binary, opts),
+        Sink::EngineLoad => to_engine(binary, opts, !warnings.is_empty()),
         Sink::OciArchive(out) => to_oci_archive(binary, opts, &out),
         Sink::Push(reference) => to_push(binary, opts, &reference),
     };
@@ -1235,7 +1254,7 @@ enum Delivered {
     },
     /// `smoked` is true when the smoke-run passed. A failed smoke-run is an error, so the
     /// report's `smoke_ok` is never `Some(false)`. `start_unproven`: it passed with a warning
-    /// that the program may not have run or probably crashed.
+    /// that the program did not start, may not have run or probably crashed.
     EngineLoad {
         tag: String,
         smoked: bool,
@@ -1461,16 +1480,16 @@ fn finish_staging(
     // Last, so it has the records and files that can be read.
     let view = View::for_tools(dest, opts, goes, warnings)?;
     let seen = view.as_ref();
-    let tree = seen.map_or(dest, View::root);
-    let databases = NixDatabases::of(tree);
+    let root = seen.map_or(dest, View::root);
+    let databases = NixDatabases::of(root);
     let ((sbom, loss), ms) = timed(|| {
         let (sbom, source) = (opts.sbom.as_ref(), opts.source.as_ref());
-        let (sbom, loss) = maybe_sbom(dest, seen, sbom, source, goes, opts.sign)?;
+        let (sbom, loss) = maybe_sbom(tree, seen, sbom, source, goes, opts.sign)?;
         Ok((sbom, databases.second_look(Tool::Syft, loss)))
     })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let (scan, ms) = timed(|| maybe_scan(tree, &databases, opts.scan.as_ref(), readers, warnings))?;
+    let (scan, ms) = timed(|| maybe_scan(root, &databases, opts.scan.as_ref(), readers, warnings))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(view.and_then(View::close));
     readable.map_or(Ok(()), Readable::restore)?;
@@ -1872,8 +1891,8 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         mut clock,
         ..
     } = build_rootfs(binary, dest, opts, false)?;
-    // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
+        extras,
         init_libs,
         owners,
         sbom,
@@ -1891,7 +1910,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     size.add(init_libs);
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
-    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts).0);
+    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts, &extras.lost_libs).0);
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
@@ -1918,6 +1937,10 @@ struct StagedImage {
     /// `StagedRootfs::will_not_start`, the `token_warnings` for every CPU, and the second list of
     /// `Loads::warnings`, for the smoke-run.
     will_not_start: Vec<String>,
+    /// `IncludeReport::routine`, for the smoke-run.
+    routine: usize,
+    /// The program that the tini of `--init` starts.
+    behind_init: Option<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
     /// The loader's image path, carried through to every image sink's report.
@@ -1987,6 +2010,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         mut size,
         mut warnings,
         mut will_not_start,
+        routine,
         relative_needs,
         token_needs,
         loads,
@@ -2031,19 +2055,22 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
-    let (unfound, no_start) = library_warnings(loads.as_ref(), &dest, workdir, opts);
+    let (unfound, no_start) =
+        library_warnings(loads.as_ref(), &dest, workdir, opts, &extras.lost_libs);
     warnings.extend(unfound);
     will_not_start.extend(no_start);
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
     let mut cfg = opts.image.clone();
+    let mut behind_init = None;
     if let Some(tini) = &extras.tini_image_path {
         let base = if cfg.entrypoint.is_empty() {
             vec![tree.entrypoint.display().to_string()]
         } else {
             cfg.entrypoint.clone()
         };
+        behind_init = base.first().cloned();
         cfg.entrypoint = init_entrypoint(tini, base);
     }
 
@@ -2069,6 +2096,8 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         size,
         warnings,
         will_not_start,
+        routine,
+        behind_init,
         sbom,
         scan,
         interpreter,
@@ -2089,7 +2118,8 @@ pub fn run(binary: &Path, opts: &PackOptions) -> Result<PackReport> {
     pack(binary, opts, Sink::EngineLoad)
 }
 
-fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
+// `warned`: the caller holds a warning for the report.
+fn to_engine(binary: &Path, opts: &PackOptions, warned: bool) -> Result<(Delivered, Common)> {
     let mut s = stage_for_image(binary, opts)?;
     let smoke_image = opts.smoke.then(|| smoke::SmokeImage::new(opts.runtime));
     let smoke_name = smoke_image.as_ref().map(smoke::SmokeImage::name);
@@ -2102,6 +2132,8 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 
     let (mut smoked, mut start_unproven) = (false, false);
     if let Some(name) = smoke_name {
+        // Before the run, whose own warnings do not count.
+        let warned = warned || crate::stderr::warned() || s.warnings.len() > s.routine;
         let platform = smoke::smoke_platform(s.tree.machine);
         let (outcome, ms) = timed(|| {
             smoke::smoke_run(
@@ -2121,15 +2153,24 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             &outcome,
             platform.as_deref(),
             &entrypoint,
+            s.behind_init.as_deref(),
             &s.will_not_start,
-            outcome.ended_refused(&entrypoint) && warned_of_refusal(&s.tree, &entrypoint),
+            warned,
             opts.runtime,
-        )?;
+        )
+        .inspect_err(|_| {
+            // No report holds them then.
+            for warning in &s.warnings {
+                crate::stderr::line(format_args!("warning: {warning}"));
+            }
+        })?;
         for line in warnings {
             crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
-        start_unproven = outcome.start_unproven(&entrypoint);
+        // A refused program that gets here had a warning.
+        start_unproven = outcome.start_unproven()
+            || outcome.start_refused(&entrypoint, s.behind_init.as_deref());
     }
     let tag = s.tag.clone();
     let delivered = Delivered::EngineLoad {
@@ -2140,61 +2181,48 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     Ok((delivered, s.into_common()))
 }
 
-// Whether the pack warned, outside `will_not_start`, that the kernel can refuse the program: for a
-// machine with no image mark, or by `resolver::warned_of_exec`.
-fn warned_of_refusal(tree: &StagedTree, entrypoint: &str) -> bool {
-    use resolver::LinkInfoSource as _;
-    let read = |path: &Path| {
-        let path = tree.root.join(path.strip_prefix("/").unwrap_or(path));
-        let read = resolver::GoblinSource.read_regular_in(&tree.root, &path);
-        read.ok().flatten()
-    };
-    let unmarked = tree
-        .machine
-        .is_some_and(|machine| image::own_architecture(machine).is_none());
-    let main = read(&tree.entrypoint);
-    let warned = |main| {
-        resolver::warned_of_exec(main, main)
-            || read(Path::new(entrypoint)).is_some_and(|file| resolver::warned_of_exec(&file, main))
-    };
-    unmarked || main.as_ref().is_some_and(warned)
-}
-
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
 // pass may come with warnings for standard error. One is for a run that the engine gave no clear
 // answer about, or had not started at the time limit. One is for a probable crash, also in 3.0
-// (decision-303). One is for a refusal by the kernel that came only at the time limit. It fails the
-// pack if the engine also says that the program ended with an error, unless the pack warned of a file
-// that will not start, by `will_not_start` or `warned` (decision-320). The others are deprecations: an exit code 125 from a container that the engine
+// (decision-303). The others are deprecations: an exit code 125 from a container that the engine
 // does not say has started, or a gap the pack already warned of (`will_not_start`), fails the pack
 // only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an --add-binary
 // file the program never runs leaves a working image, so failing either in a minor would break a
-// pack that works.
+// pack that works. The last deprecation is for a program that the kernel refused in a way that 2.11.0
+// missed (`start_refused`, TASK-1207, TASK-1206): the run passes only if the pack `warned` before it
+// (decision-316, decision-320).
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
     entrypoint: &str,
+    behind_init: Option<&str>,
     will_not_start: &[String],
     warned: bool,
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
-    let ended_refused = outcome.ended_refused(entrypoint) && will_not_start.is_empty() && !warned;
+    let refused = outcome.start_refused(entrypoint, behind_init);
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
     let emulated = platform.filter(|platform| !smoke::host_cpu_runs(platform));
+    let messages = format!(
+        "Its messages:{}",
+        crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+    );
     let no_emulator = |platform: &str| {
         format!(
             "{} cannot run a {platform} image on this host: it has no \
              emulator registered for that architecture. Register a static qemu-user \
              emulator for it with binfmt_misc, such as the qemu-user-static package \
-             installs, or drop --smoke. Its messages:{}",
+             installs, or drop --smoke. {messages}",
             runtime.binary(),
-            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         )
     };
-    if let (Some(platform), true) = (emulated, outcome.exec_format_failed() || ended_refused) {
+    if let (Some(platform), true) = (
+        emulated,
+        outcome.exec_format_failed() || (refused && !warned),
+    ) {
         bail!("smoke-run failed: {}", no_emulator(platform));
     }
-    if outcome.loader_failed() || outcome.exec_refused(entrypoint) || ended_refused {
+    if outcome.loader_failed() || outcome.exec_refused(entrypoint) || (refused && !warned) {
         // Only the end of the messages is quoted, so say what an earlier one was.
         let why = if outcome.version_refused() {
             "the image could not start the binary, because the loader refused a library version"
@@ -2215,20 +2243,20 @@ fn smoke_verdict(
     }
     let mut warnings = Vec::new();
     let refused_at_limit = outcome.refused_at_limit(entrypoint);
-    if refused_at_limit {
-        // Up to 2.11.0, such a run passed with a warning, so it can fail only in 3.0.
-        let why = emulated.map_or_else(
-            || {
-                format!(
-                    "the kernel refused it. Its messages:{}",
-                    crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
-                )
-            },
-            no_emulator,
-        );
-        warnings.push(format!(
-            "the smoke-run did not end within its time limit, but the program did not start: {why}"
-        ));
+    if refused || refused_at_limit {
+        let why = emulated.map_or_else(|| messages.clone(), no_emulator);
+        warnings.push(if refused {
+            format!(
+                "the kernel refused the program, so it did not start. The smoke-run passes only because this \
+                 pack gave a warning before the run. That is deprecated, and 3.0 will fail the pack. {why}"
+            )
+        } else {
+            // 2.11.0 warned of such a run too, so it can fail only in 3.0.
+            format!(
+                "the kernel refused the program, so it did not start, but the smoke-run did not end within \
+                 its time limit. {why}"
+            )
+        });
     } else if outcome.runtime_failed() {
         warnings.push(format!(
             "the smoke-run exited 125, and {} does not say that the container started, so the \
@@ -2268,7 +2296,7 @@ fn smoke_verdict(
     // binary and the libraries it loads, which the check above caught, so what is left is an object
     // the program did not load.
     if !will_not_start.is_empty() {
-        let what = if outcome.start_unproven(entrypoint) {
+        let what = if refused || outcome.start_unproven() {
             "This will not start"
         } else {
             "The program started, but this will not"
@@ -2785,71 +2813,49 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_machine_with_no_image_mark_counts_as_warned() {
-        let tree = |number| StagedTree {
-            root: PathBuf::from("/no-such-root"),
-            entrypoint: PathBuf::from("/app"),
-            loader: None,
-            machine: Some(stager::Machine {
-                number,
-                is_64: true,
-                big_endian: false,
-            }),
-            named: None,
-            named_linked: false,
-        };
-        let warned = |number| warned_of_refusal(&tree(number), "/app");
-        assert!(warned(goblin::elf::header::EM_MIPS));
-        assert!(!warned(goblin::elf::header::EM_AARCH64));
-    }
-
     // TASK-1206: the runtime's refusal came, but its CLI had not ended at the limit.
     #[test]
     fn a_refusal_at_the_time_limit_names_a_missing_emulator_and_fails_only_with_proof() {
         let refused = "exec /app: exec format error";
         for (platform, hint) in [
-            (None, "the kernel refused it"),
+            (None, "its time limit. Its messages:"),
             (Some("linux/arm64"), "cannot run a linux/arm64 image"),
         ] {
+            let verdict = |outcome: &smoke::SmokeOutcome, gaps: &[String], warned| {
+                let runtime = image::Runtime::Docker;
+                smoke_verdict(outcome, platform, "/app", None, gaps, warned, runtime)
+            };
             for says in [smoke::Started::Never, smoke::Started::Unclear] {
                 let mut slow = smoke::SmokeOutcome::of(None, refused);
                 slow.timed_out = true;
                 slow.engine_says_started = Some(says);
-                let lines =
-                    smoke_verdict(&slow, platform, "/app", &[], false, image::Runtime::Docker)
-                        .unwrap();
-                assert_eq!(lines.len(), 1, "{lines:?}");
-                assert!(lines[0].contains("the program did not start"), "{lines:?}");
-                assert!(lines[0].contains(hint), "{lines:?}");
-                assert!(lines[0].contains(refused), "{lines:?}");
+                for warned in [false, true] {
+                    let lines = verdict(&slow, &[], warned).unwrap();
+                    assert_eq!(lines.len(), 1, "{lines:?}");
+                    assert!(
+                        lines[0].contains("did not end within its time limit"),
+                        "{lines:?}"
+                    );
+                    assert!(lines[0].contains(hint), "{lines:?}");
+                    assert!(lines[0].contains(refused), "{lines:?}");
+                }
             }
             // The engine says that the program ended. Only a pack that gave no warning fails.
             let mut ended = smoke::SmokeOutcome::of(None, refused);
             ended.timed_out = true;
             ended.engine_says_started = Some(smoke::Started::Yes);
             ended.code_at_limit = Some(255);
-            let verdict = |outcome: &smoke::SmokeOutcome, gaps: &[String], warned| {
-                smoke_verdict(
-                    outcome,
-                    platform,
-                    "/app",
-                    gaps,
-                    warned,
-                    image::Runtime::Docker,
-                )
-            };
             let error = verdict(&ended, &[], false).unwrap_err().to_string();
-            let why = platform.map_or("the image could not start the binary", |_| hint);
+            let hint = platform.map_or("the image could not start the binary", |_| hint);
             assert!(error.starts_with("smoke-run failed: "), "{error}");
-            assert!(error.contains(why), "{error}");
+            assert!(error.contains(hint), "{error}");
             let gap = ["/x needs `liby.so`, so it will not start".to_string()];
-            let lines = verdict(&ended, &gap, false).unwrap();
+            let lines = verdict(&ended, &gap, true).unwrap();
             assert_eq!(lines.len(), 2, "{lines:?}");
-            assert!(lines[0].contains(hint), "{lines:?}");
+            let passes = "only because this pack gave a warning before the run";
+            assert!(lines[0].contains(passes), "{lines:?}");
+            assert_eq!(lines[0].contains(hint), platform.is_some(), "{lines:?}");
             assert!(lines[1].contains("This will not start: /x"), "{lines:?}");
-            let lines = verdict(&ended, &[], true).unwrap();
-            assert!(lines.len() == 1 && lines[0].contains(hint), "{lines:?}");
             for code in [Some(0), None] {
                 ended.code_at_limit = code;
                 assert!(verdict(&ended, &[], false).unwrap().is_empty(), "{code:?}");
@@ -2863,7 +2869,7 @@ mod tests {
         let ran = smoke::SmokeOutcome::of;
         let runtime = image::Runtime::Docker;
         let verdict = |outcome, gaps: &[String]| {
-            smoke_verdict(&outcome, None, "/app", gaps, false, runtime)
+            smoke_verdict(&outcome, None, "/app", None, gaps, false, runtime)
                 .map_err(|e| format!("{e:#}"))
         };
         // The binary ran and chose to exit non-zero: a pass, with no deprecation.
@@ -2885,15 +2891,9 @@ mod tests {
         // TASK-1104: under an emulator too, a program that exits 0 or still runs started, also if it
         // prints this phrase.
         let on = |platform, code, says| {
-            smoke_verdict(
-                &ran(code, says),
-                Some(platform),
-                "/app",
-                &[],
-                false,
-                runtime,
-            )
-            .map_err(|e| format!("{e:#}"))
+            let outcome = ran(code, says);
+            smoke_verdict(&outcome, Some(platform), "/app", None, &[], false, runtime)
+                .map_err(|e| format!("{e:#}"))
         };
         let phrase = "plugin: exec format error, ignored";
         assert_eq!(on("linux/arm64", Some(0), phrase), Ok(Vec::new()));
@@ -2974,6 +2974,41 @@ mod tests {
                 "{both:?}"
             );
         }
+    }
+
+    // TASK-1207: what 2.11.0 missed fails, unless the pack gave a warning.
+    #[test]
+    fn a_refused_program_fails_the_smoke_run_unless_the_pack_warned() {
+        let says = "[FATAL tini (7)] exec app failed: Exec format error";
+        let verdict = |outcome: &smoke::SmokeOutcome, gaps: &[String], warned| {
+            let runtime = image::Runtime::Docker;
+            smoke_verdict(outcome, None, "/tini", Some("app"), gaps, warned, runtime)
+                .map_err(|e| format!("{e:#}"))
+        };
+        let mut run = smoke::SmokeOutcome::of(Some(1), says);
+        let err = verdict(&run, &[], false).unwrap_err();
+        assert!(err.contains("could not start the binary"), "{err}");
+        assert!(err.contains(says), "{err}");
+        let refused = |lines: &[String]| {
+            let says_so =
+                lines[0].starts_with("the kernel refused the program, so it did not start.");
+            assert!(says_so && lines[0].contains(says), "{lines:?}");
+        };
+        let lines = verdict(&run, &[], true).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        refused(&lines);
+        let gap = "/opt/tool needs GLIBC_2.38, so it will not start".to_string();
+        let lines = verdict(&run, std::slice::from_ref(&gap), true).unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        refused(&lines);
+        assert!(
+            lines[1].contains("This will not start: /opt/tool"),
+            "{lines:?}"
+        );
+        // At the time limit there is no exit code.
+        (run.code, run.timed_out) = (None, true);
+        run.engine_says_started = Some(smoke::Started::Yes);
+        assert_eq!(verdict(&run, &[], false), Ok(Vec::new()));
     }
 
     // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.
@@ -4347,17 +4382,17 @@ mod tests {
     // from the program's place in the image.
     #[test]
     fn a_relative_include_of_a_go_program_is_read_beside_the_build() {
-        relative_includes_of_a_go_program("cc", false);
+        relative_includes_of_a_go_program("cc");
     }
 
     #[test]
     fn a_relative_include_of_a_musl_go_program_is_read_beside_the_build() {
-        relative_includes_of_a_go_program("musl-gcc", true);
+        relative_includes_of_a_go_program("musl-gcc");
     }
 
     // A program at its place in a `$TMPDIR` of `temp`, as `pack go` builds it, with libraries that
     // someone put beside its directory. Returns the roots to pack against.
-    fn plant_libraries_to_include(compiler: &str, musl: bool, temp: &Path) -> Vec<Root> {
+    fn plant_libraries_to_include(compiler: &str, temp: &Path) -> [Root; 2] {
         let root = temp.with_file_name("root");
         for dir in ["scratchsmith-x/bin", "lib", "link"] {
             std::fs::create_dir_all(temp.join(dir)).unwrap();
@@ -4389,24 +4424,19 @@ mod tests {
         let needs_foo = ["-Wl,--no-as-needed", &at("link/libfoo.so")];
         cc(main, &needs_foo, "scratchsmith-x/bin/needs");
 
-        let mut sysroots = vec![Root::default()];
-        // --sysroot refuses a musl program.
-        if !musl {
-            mirror_libraries(&temp.join("scratchsmith-x/bin/tool"), &root);
-            for dir in ["usr/local/bin", "usr/lib"] {
-                std::fs::create_dir_all(root.join(dir)).unwrap();
-            }
-            // At the place in the image that `../../lib` leads to.
-            let there = "../root/usr/lib/libthere.so";
-            cc("int foo(void) { return 1; }", &shared, there);
-            let host = root.join("usr/lib/libhost.so");
-            std::os::unix::fs::symlink(temp.join("lib/libfoo.so"), host).unwrap();
-            sysroots.push(Root::new(root));
+        mirror_libraries(&temp.join("scratchsmith-x/bin/tool"), &root);
+        for dir in ["usr/local/bin", "usr/lib"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        sysroots
+        // At the place in the image that `../../lib` leads to.
+        let there = "../root/usr/lib/libthere.so";
+        cc("int foo(void) { return 1; }", &shared, there);
+        let host = root.join("usr/lib/libhost.so");
+        std::os::unix::fs::symlink(temp.join("lib/libfoo.so"), host).unwrap();
+        [Root::default(), Root::new(root)]
     }
 
-    fn relative_includes_of_a_go_program(compiler: &str, musl: bool) {
+    fn relative_includes_of_a_go_program(compiler: &str) {
         let version = std::process::Command::new(compiler)
             .arg("--version")
             .output();
@@ -4414,7 +4444,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let temp = base.join("temp");
-        let sysroots = plant_libraries_to_include(compiler, musl, &temp);
+        let sysroots = plant_libraries_to_include(compiler, &temp);
         for (n, sysroot) in sysroots.into_iter().enumerate() {
             let packed = |program: &str, include: &str, source| {
                 let opts = PackOptions {
@@ -4557,16 +4587,12 @@ mod tests {
             cc(&args, &program);
 
             let root = base.join("root");
-            let mut sysroots = vec![Root::default()];
-            // --sysroot refuses a musl program.
-            if !musl {
-                // With no library of its own, so the host has every library that it needs.
-                let plain = base.join("plain");
-                std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
-                cc(&[src.to_str().unwrap()], &plain);
-                mirror_libraries(&plain, &root);
-                sysroots.push(Root::new(root.clone()));
-            }
+            // With no library of its own, so the host has every library that it needs.
+            let plain = base.join("plain");
+            std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+            cc(&[src.to_str().unwrap()], &plain);
+            mirror_libraries(&plain, &root);
+            let sysroots = [Root::default(), Root::new(root.clone())];
             for (n, sysroot) in sysroots.into_iter().enumerate() {
                 let opts = |source| PackOptions {
                     sysroot: sysroot.clone(),
@@ -4591,9 +4617,6 @@ mod tests {
                 }
             }
 
-            if musl {
-                continue;
-            }
             // The library at the place that the image's loader reads: found, and not the planted one.
             let at = if finds.flags == ["-Wl,-rpath,$ORIGIN"] {
                 "usr/local/bin/libfoo.so"

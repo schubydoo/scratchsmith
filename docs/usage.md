@@ -444,8 +444,8 @@ If you did not build the program:
        into a default directory there, such as `/usr/lib`. On Debian or Ubuntu, read the note on the multiarch
        directory in the bullet above.
 
-- **You have a root directory with the library.** Pack a glibc program against it, with
-  [`--sysroot`](platforms.md#pack-against-a-sysroot).
+- **You have a root directory with the library.** Pack the program against it, with
+  [`--sysroot`](platforms.md#pack-against-a-sysroot) (for a musl program, from 2.12).
 
 To see where `pack` looked, run `graph` with the same `--include` and `--sysroot` as the pack. It
 marks each library that it did not find `(missing)`:
@@ -641,8 +641,8 @@ musl has no `LD_DEBUG`.
 A pass normally means that the program started. A program that starts and then stops with its own
 error usually still passes. Run the image and test what you need.
 
-If the smoke run printed a warning, read it. It says when the program may
-not have run or probably crashed. See [which results fail it](check-image.md#smoke-run-the-image).
+If the smoke run printed a warning, read it. It says when the program did
+not start, may not have run or probably crashed. See [which results fail it](check-image.md#smoke-run-the-image).
 
 **You want to know at pack time whether the image starts**
 

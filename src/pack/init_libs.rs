@@ -15,7 +15,7 @@ use crate::display::{escape_if_line_breaking, printable};
 use crate::resolver::{self, ElfInfo, Resolution, ResolvedLib, StartFile};
 use crate::stager::{self, SizeEntry};
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -32,7 +32,8 @@ pub(super) struct Packed {
 /// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. A line on standard error tells of
 /// one, also a static one, that `resolver::init_misfit` or `resolver::init_loader_fault` finds.
 /// `bundled` has each file of the image with its source, and gets the new ones. `warnings` gets the one
-/// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell. Returns the sizes of the new files.
+/// of `extras.dynamic_tini` if tini cannot start or `pack` cannot tell, or else those on the loader
+/// configuration that came with tini. Returns the sizes of the new files.
 pub(super) fn add_init_libs(
     dest: &Path,
     opts: &PackOptions,
@@ -48,7 +49,7 @@ pub(super) fn add_init_libs(
         return Ok(Vec::new());
     };
     let mut tried = Tried::default();
-    match add(dest, opts, packed, bundled, &mut tried) {
+    match add(dest, opts, packed, bundled, &extras.lost_libs, &mut tried) {
         Ok((absent, loader_names, sizes)) => {
             // `--deny` judges what ships. The files that were there passed it or are the user's.
             let deny = LibPolicy {
@@ -57,6 +58,7 @@ pub(super) fn add_init_libs(
             };
             check_lib_policy(&absent, &[], &loader_names, deny)?;
             bundled.extend(sources(&absent));
+            warnings.append(&mut tried.warnings);
             Ok(sizes)
         }
         Err(why) => {
@@ -94,6 +96,8 @@ struct Tried {
     made: stager::Made,
     // Whether the image has the loader and each library already.
     has_all: bool,
+    // Those of the loader configuration, which count only if what `add` did stays.
+    warnings: Vec<String>,
 }
 
 // Returns what it added, with the names of an added loader. An error is the reason why tini does not
@@ -103,6 +107,7 @@ fn add(
     opts: &PackOptions,
     packed: &Packed,
     bundled: &[(PathBuf, PathBuf)],
+    lost: &HashSet<PathBuf>,
     tried: &mut Tried,
 ) -> Result<(Resolution, Vec<String>, Vec<SizeEntry>)> {
     let (tini, walk) = resolve_tini(dest, opts, packed)?;
@@ -120,7 +125,8 @@ fn add(
             format!("no private folder in TMPDIR ({temp}), set it to a writable directory")
         })?;
         let (strip, machine) = (packed.strip.as_deref(), tini.object.info.machine);
-        sizes = stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
+        (sizes, tried.warnings) =
+            stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
         let mut config = vec![Path::new("/etc/ld.so.conf"), Path::new("/etc/ld.so.cache")];
         if let Some(search) = &absent.musl {
             config.extend(search.path_files().map(|(file, _)| file));
@@ -129,7 +135,7 @@ fn add(
         let interp = interp.map(|loader| loader.image_path.as_path());
         stager::stage_absent(work.path(), dest, interp, &config, &mut tried.made)?;
     }
-    check_starts(dest, opts, &tini, &walk)?;
+    check_starts(dest, opts, &tini, &walk, lost)?;
     crate::verbose::line(|| {
         let added = sources(&absent).map(|(_, at)| at.display().to_string());
         format!(
@@ -253,12 +259,13 @@ fn check_starts(
     opts: &PackOptions,
     tini: &StartFile,
     walk: &Resolution,
+    lost: &HashSet<PathBuf>,
 ) -> Result<()> {
     let workdir = opts.image.workdir.as_deref();
     let info = &tini.object.info;
     let mut unfound = Vec::new();
-    if walk.musl.is_some() {
-        // `Loads` is not for this: `pack` takes no musl program from a root.
+    if walk.musl.is_some() && opts.sysroot.is_host() {
+        // `Loads` tells nothing of a musl program of the host.
         let dirs = resolver::musl_image_dirs(dest, info);
         let is_found = |name: &str| dirs.iter().any(|d| stager::opens_file(dest, &d.join(name)));
         for lib in walk.libs.iter().filter(|lib| !is_loader(walk, lib)) {
@@ -269,13 +276,14 @@ fn check_starts(
             }
         }
     } else {
-        if let Some(why) = cache_error(dest) {
+        // musl never reads that cache.
+        if let Some(why) = cache_error(dest).filter(|_| walk.musl.is_none()) {
             bail!(
                 "the loader may miss them, as the image's /etc/ld.so.cache is unreadable: {why:#}"
             );
         }
         let loads = Loads::new(tini, (&[], Vec::new()), walk, opts);
-        unfound = library_warnings(loads.as_ref(), dest, workdir, opts).0;
+        unfound = library_warnings(loads.as_ref(), dest, workdir, opts, lost).0;
     }
     let tokens = token_warnings(&token_needs(walk), dest, workdir);
     unfound.extend(tokens.into_iter().map(|(why, _)| why));

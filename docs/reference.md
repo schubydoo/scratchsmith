@@ -97,8 +97,8 @@ the same between releases. Five of its rules matter for a script:
     [Paths in the lines are escaped](#how-scratchsmith-escapes-a-path-in-its-messages), so a file or link name
     cannot forge a line or change the terminal.
 
-- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
-  run or probably crashed, otherwise null.
+- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program did not
+  start, may not have run or probably crashed, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
@@ -139,8 +139,8 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
 - `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them. If
   you gave no issuer with `--asset-attestation`, `issuer` is that of GitHub Actions,
   `https://token.actions.githubusercontent.com`. With `"github-attestation"`, `signer` names the
-  signer of the attestation, which is the workflow that attested the file. It does not have the repository of
-  `--asset-certificate-github-workflow-repository`.
+  signer of the attestation, which is the workflow that attested the file. From 2.12, `signer` also has
+  `github_workflow_repository`, with [the same meaning as in `verify`](verifying.md#the-verify-json-report).
 - `confinement` has `landlock`, the version of
   [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as `6`, and `extra_read`, the
   real paths of the `--cgo-confine-read` folders.
@@ -280,9 +280,9 @@ says what the running tool gets.
 
 `verify` exits `1`, not `2`, if `--certificate-identity` or `--certificate-oidc-issuer` is empty, or if
 the `--certificate-identity-regexp` pattern is not a valid regular expression. A pattern that is empty
-or does not start with `^` exits `2`. So does a run that also has a bad image reference, or `--sbom` on
-an image index. In 3.0, an empty value and a pattern with an unmatched `)`
-[exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
+or does not start with `^` exits `2`. So does a run that also has a bad image reference, a
+`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` on an image index. In 3.0,
+an empty value and a pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
 ## History of the exit codes
 
@@ -400,7 +400,8 @@ never started. From 2.7.7, they exit `1`:
 
 - docker or podman says that the container never started, before the 15 second limit, and its command
   did not end with code `125`
-- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture
+- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture. Some
+  cases exit `1` only [from 2.12.0](#up-to-2110-a-smoke-run-whose-program-the-kernel-refused)
 - glibc's loader refused a library version, and more than 64 KiB of other messages followed
 
 This shipped as a fix under the wrong-exit-`0` rule.
@@ -460,14 +461,26 @@ This shipped as a fix under the wrong-exit-`0` rule.
 <details markdown="1">
 <summary markdown="block">
 
-### Up to 2.11.0: a smoke run that the kernel refused on a busy host
+### Up to 2.11.0: a smoke run whose program the kernel refused
 
 </summary>
 
-Up to 2.11.0, `pack --smoke` could print `smoke-run ok` and exit `0` although the kernel refused the program
-(`exec format error`), if the engine's command had not ended after 15 seconds. From 2.12.0, it exits `1` if
-the engine says that the container has ended with an error. [Some of these runs only
-warn](check-image.md#smoke-run-the-image). This shipped as a fix under the wrong-exit-`0` rule.
+Up to 2.11.0, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the kernel
+refused the program with `Exec format error`. From 2.12.0, they exit `1`:
+
+- for the host's architecture, podman with crun, and an `--entrypoint` that is a bare name or a relative path
+- for the host's architecture, `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
+- on a busy host, for any architecture, the engine's command still runs after the 15 seconds, but the engine says
+  that the container has ended with an error
+
+Such a run still exits `0` in 2.x in these cases, each with a warning:
+
+- The pack gave any warning before the run, other than `no NSS modules staged` for a static program.
+- The engine gives no clear answer whether the container started, or says after the 15 seconds that it has not.
+- The run exits `125`, and the engine does not say that the container started.
+
+With any other exit code, a container that never started exits `1`.
+This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
 
@@ -517,7 +530,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 |---|---|
 | Loading the image (the default) and `--smoke` | Docker, podman or nerdctl, whichever `--runtime` names |
 | `--smoke` for another architecture | Also [an emulator](platforms.md#pack-for-another-architecture), unless the host's CPU runs the program itself, as with `386` on amd64 |
-| A dynamic glibc program | `ldconfig`, but not for an image of another architecture. With a `--sysroot` other than `/` on an x86_64 or arm64 host, only if [a library comes from a `glibc-hwcaps` directory](platforms.md#pack-against-a-sysroot) |
+| A dynamic glibc program | `ldconfig`, but not for an image of another architecture, and not with [a `--sysroot` other than `/`](platforms.md#pack-against-a-sysroot) on an x86_64 or arm64 host |
 | A static program, if `--include`, `--add-binary` or a dynamic glibc tini brings libraries | `ldconfig`, as above |
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
@@ -549,6 +562,8 @@ syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 
 ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For `pack github` with `--asset-bundle`, cosign can run twice to check
 [the repository of the signature](pack-go.md#the-repository-of-a-signature), and each run has the whole limit.
+So can `verify` for [the repository of the signer](verifying.md#the-repository-of-the-signer), with up to three runs
+with `--sbom`.
 For the files of
 [a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,
@@ -848,7 +863,7 @@ is 16 MiB.
 ## Temporary directories
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
-rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
+rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
@@ -882,7 +897,7 @@ rpm database of the records. It has 2 seconds for that, and up to 1 of them can 
 killed tool to end. What it cannot remove in that time stays, and all of them stay after
 another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
 `--output` directory that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file
-or directory beside the default `sbom.json`. Remove the output directory before you pack again. A
+or directory beside the SBOM. Remove the output directory before you pack again. A
 `scratchsmith-github-*` that stayed holds up to 2 GB. A copy of a package
 database that stayed can also be in
 [one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the

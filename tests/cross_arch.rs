@@ -381,10 +381,12 @@ fn a_smoke_run_of_an_arm64_image_runs_it_or_names_the_missing_emulator() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let Some(built) = build(&dir) else { return };
-    let opts = PackOptions {
+    let mut opts = PackOptions {
         smoke: true,
         ..opts()
     };
+    // Else the pack warns of the link of `own_name`, and a warning can turn the error into a pass.
+    opts.image.entrypoint = vec![built.greet.display().to_string()];
     let emulated = Path::new("/proc/sys/fs/binfmt_misc/qemu-aarch64").exists();
     let (_own, greet) = own_name(&built.greet);
     let name = greet.file_name().unwrap().to_str().unwrap();
@@ -392,10 +394,15 @@ fn a_smoke_run_of_an_arm64_image_runs_it_or_names_the_missing_emulator() {
     let at_limit = |report: &scratchsmith::report::PackReport| {
         report.smoke_start_unproven || report.timings.smoke_ms.is_some_and(|ms| ms >= 15_000)
     };
-    let mut packed = scratchsmith::pack::run(&greet, &opts);
+    let run = || {
+        // The warning of an earlier try does not count.
+        scratchsmith::stderr::new_round();
+        scratchsmith::pack::run(&greet, &opts)
+    };
+    let mut packed = run();
     for _ in 0..2 {
         if !emulated && packed.as_ref().is_ok_and(at_limit) {
-            packed = scratchsmith::pack::run(&greet, &opts);
+            packed = run();
         }
     }
     match packed {

@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 // with a highly compressible layer cannot fill the disk (a "decompression bomb"). One layer may take
 // all of it. A manifest can list one small gzip bomb many times, and each listing inflates again and
 // is written to the target. Only the layer being applied is spooled, so an archive file takes about
-// twice this on disk, and a piped one MAX_PIPE_BYTES more. This counts bytes and not disk blocks, so
-// many small files take more.
+// twice this on disk, and a piped one three times. This counts bytes and not disk blocks, so
+// many small files take more. `unpack --max-size` sets another value, and this is its default.
 //
 // Small for the fuzz targets, whose inputs must not fill the disk of the runner. The real value comes
 // last, because scripts/check_doc_lists.py compares the last one with the docs.
@@ -18,10 +18,39 @@ pub(crate) const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 #[cfg(not(fuzzing))]
 pub(crate) const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
-// The most one archive entry may hold: a layer of MAX_TOTAL_BYTES, and room for what gzip can add to
-// it (stored deflate blocks add 5 bytes per 64 KiB). The stored size counts against the total too, so a
-// blob that needs this room is refused later, with the error about the total.
-pub(crate) const MAX_ENTRY_BYTES: u64 = MAX_TOTAL_BYTES + 16 * 1024 * 1024;
+// Room for what gzip can add to a layer of MAX_TOTAL_BYTES (stored deflate blocks add 5 bytes per
+// 64 KiB). The stored size counts against the total too, so a blob that needs this room is refused
+// later, with the error about the total. So a larger `--max-size` needs no more room.
+const GZIP_ROOM: u64 = 16 * 1024 * 1024;
+
+// The most one archive entry may hold, without `--max-size`.
+pub(crate) const MAX_ENTRY_BYTES: u64 = MAX_TOTAL_BYTES + GZIP_ROOM;
+
+// The most all layers may hold together once decompressed, which also bounds one archive entry and a
+// whole pipe.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MaxSize {
+    pub(super) bytes: u64,
+    // The user can set it with `unpack --max-size`, so an error names the flag. `pack` has a
+    // `--max-size` of another meaning.
+    pub(super) flag: bool,
+}
+
+impl MaxSize {
+    // A `--max-size` can be `u64::MAX`, because `parse_size` saturates.
+    pub(super) fn entry(self) -> u64 {
+        self.bytes.saturating_add(GZIP_ROOM)
+    }
+
+    // The end of an error about a limit that follows from this one.
+    pub(super) fn advice(self) -> &'static str {
+        if self.flag {
+            ". If you trust the archive, set a higher --max-size"
+        } else {
+            ""
+        }
+    }
+}
 
 // The most index.json, manifest.json, or an index, manifest or config blob may hold, as `unpack`
 // reads each whole into memory. The distribution registry refuses a manifest or index over 4 MiB,
@@ -50,6 +79,11 @@ pub(super) const MAX_LAYER_PATHS: u64 = 256 * 1024 * 1024;
 // repeat. The scan keeps a record of each in memory, and a short name costs MAX_LAYER_PATHS little. Each
 // takes a block of 512 bytes or more, so a layer of 2050 MiB, the most that 2.10.0 took, holds no more
 // (TASK-930).
+//
+// Small for the fuzz targets, as `MAX_TOTAL_BYTES`, so that `unpack_structured` can go past it.
+#[cfg(fuzzing)]
+pub(super) const MAX_LAYER_RECORDS: u64 = 1024;
+#[cfg(not(fuzzing))]
 pub(super) const MAX_LAYER_RECORDS: u64 = 4_198_400;
 
 // The most files, directories and links all of an image's layers may make together, counting
@@ -68,10 +102,6 @@ pub(super) const MAX_MARKER_DIRS: u64 = 100_000;
 // own (TASK-852), and so are the file capabilities, which only warn past it.
 pub(super) const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 
-// The most a pipe may yield in all. A pipe reports no length to bound the entries by, and every
-// blob is spooled to disk.
-pub(super) const MAX_PIPE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
-
 // The most archive text one error quotes. An honest path is at most PATH_MAX (4096) bytes,
 // so only a hostile string (a tar long name, or a JSON string, can run to the layer cap) is
 // ever cut. tar's own error chain can quote three paths (entry, `--output`, link target).
@@ -87,10 +117,11 @@ pub(super) enum Source {
 }
 
 // What the archive can still hold, and the source that set it, so an error names the limit that
-// was hit.
+// was hit. `max` bounds a pipe.
 pub(super) struct Budget {
     pub(super) left: u64,
     pub(super) source: Source,
+    pub(super) max: MaxSize,
 }
 
 // The most one tar meta entry in an archive or a layer may hold: a GNU long name or long link, a
@@ -172,9 +203,15 @@ impl std::fmt::Write for Head {
     }
 }
 
-// A byte count as GiB, for an error that names a limit.
-pub(super) fn gib(bytes: u64) -> String {
-    format!("{} GiB", bytes >> 30)
+// A limit for an error: its bytes, and the same in the largest binary unit that divides it.
+pub(super) fn limit_shown(bytes: u64) -> String {
+    let unit = [(30, "GiB"), (20, "MiB"), (10, "KiB")]
+        .into_iter()
+        .find(|(shift, _)| bytes > 0 && bytes.trailing_zeros() >= *shift);
+    match unit {
+        Some((shift, unit)) => format!("{bytes} bytes ({} {unit})", bytes >> shift),
+        None => format!("{bytes} bytes"),
+    }
 }
 
 #[cfg(test)]

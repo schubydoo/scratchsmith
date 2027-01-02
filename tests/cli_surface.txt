@@ -90,10 +90,12 @@
 [unpack]
   <archive>  value=true  multiple=false  required=true
   --format  value=true  multiple=false  required=false  default=text  values=[text,json]
+  --max-size  value=true  multiple=false  required=false  default=16GiB
   <output>  value=true  multiple=false  required=true
   --platform  value=true  multiple=false  required=false
 
 [verify]
+  --certificate-github-workflow-repository  value=true  multiple=false  required=false
   --certificate-identity  value=true  multiple=false  required=false
   --certificate-identity-regexp  value=true  multiple=false  required=false
   --certificate-oidc-issuer  value=true  multiple=false  required=true
