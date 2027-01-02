@@ -2527,7 +2527,7 @@ is 16 MiB.</p>
 </details>
 <h2 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h2>
 <p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
-rootfs, the archive it hands the engine, the default <code>sbom.json</code> until it is whole (beside <code>sbom.json</code>, if the pack stages in the output
+rootfs, the archive it hands the engine, the default <code>sbom.json</code> or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
 directory and it can), the SBOM that <code>--sign</code> attests, the rpm database for <code>--packages</code>, the copy of the package
 database under <code>--sysroot</code>, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for <code>pack github</code>, and the program of <code>pack go</code> or <code>pack github</code>. Only your
@@ -2558,7 +2558,7 @@ rpm database of the records. It has 2 seconds for that, and up to 1 of them can 
 killed tool to end. What it cannot remove in that time stays, and all of them stay after
 another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
 <code>--output</code> directory that is empty, partly filled, or complete but not yet scanned, or a <code>.tmp*</code> file
-or directory beside the default <code>sbom.json</code>. Remove the output directory before you pack again. A
+or directory beside the SBOM. Remove the output directory before you pack again. A
 <code>scratchsmith-github-*</code> that stayed holds up to 2 GB. A copy of a package
 database that stayed can also be in
 <a href="../platforms/#packages-from-the-database-of-the-root">one of the other places</a>. You can remove that copy and the
