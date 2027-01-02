@@ -883,6 +883,7 @@ fn added_files(
             path: start.path.clone(),
             info: start.object.info.clone(),
             strip,
+            musl: stager::MuslLate::of(resolution),
         },
         starts: stager::Starts::default(),
     }
@@ -1442,10 +1443,10 @@ enum Goes<'a> {
 const WILL_FAIL: &str = "A pack that goes on like this is deprecated, and 3.0 will fail it";
 
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
-// added files, locales, the locale warning, what a dynamic tini loads, the package lookup, the
-// `--packages image` records, the check for dangling links, the max-size gate, then the SBOM and
-// the scan -- those two last because they read the staged tree, which is temporary for an image
-// sink.
+// added files, locales, the locale warning, what a dynamic tini loads, the late musl links
+// (`add_init_libs` stages them also with no tini), the package lookup, the `--packages image`
+// records, the check for dangling links, the max-size gate, then the SBOM and the scan -- those two
+// last because they read the staged tree, which is temporary for an image sink.
 //
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
 // one: `--locale` and `--symlinks` each had to be added to both, and a third addition that
@@ -3251,13 +3252,23 @@ mod tests {
             system_dirs: dirs.iter().map(PathBuf::from).collect(),
             links,
             other_path_files: Vec::new(),
+            source_dirs: Vec::new(),
+            late_links: Vec::new(),
+            late_dirs: Vec::new(),
         };
         let shared = link("/usr/lib64/libz.so.1", "/usr/lib/libz.so.1");
         let mut into = resolver::Resolution {
             musl: Some(search(&["/usr/lib64"], vec![shared.clone()])),
             ..Default::default()
         };
-        let theirs = resolver::Resolution {
+        // The search path of the source for a path file is the same for each program.
+        let source = |file: &str| (PathBuf::from(file), vec![PathBuf::from("/opt/sys")]);
+        let path_files = [
+            source("/etc/ld-musl-x86_64.path"),
+            source("/opt/etc/ld-musl-x86_64.path"),
+        ];
+        into.musl.as_mut().unwrap().source_dirs = path_files[..1].to_vec();
+        let mut theirs = resolver::Resolution {
             musl: Some(search(
                 &["/usr/lib64", "/opt/sys"],
                 vec![
@@ -3267,8 +3278,16 @@ mod tests {
             )),
             ..Default::default()
         };
+        let late = theirs.musl.as_mut().unwrap();
+        late.source_dirs = path_files.to_vec();
+        late.late_links = vec![link("/opt/libcopy.so", "/lib/ld-musl-x86_64.so.1")];
+        late.late_dirs = vec![link("/etc/ld-musl-x86_64.path", "/opt/late")];
+        let late = late.clone();
         into.merge(theirs);
         let musl = into.musl.unwrap();
+        assert_eq!(musl.source_dirs, path_files);
+        assert_eq!(musl.late_links, late.late_links);
+        assert_eq!(musl.late_dirs, late.late_dirs);
         assert_eq!(
             musl.system_dirs,
             [PathBuf::from("/usr/lib64"), PathBuf::from("/opt/sys")]

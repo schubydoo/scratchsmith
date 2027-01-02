@@ -1070,6 +1070,9 @@ impl Resolution {
                 system_dirs,
                 links,
                 other_path_files,
+                source_dirs,
+                late_links,
+                late_dirs,
             } = theirs;
             for (path_file, dirs) in [(path_file, system_dirs)]
                 .into_iter()
@@ -1087,6 +1090,13 @@ impl Resolution {
                     ours.links.push(link);
                 }
             }
+            for list in source_dirs {
+                if !ours.source_dirs.iter().any(|(file, _)| *file == list.0) {
+                    ours.source_dirs.push(list);
+                }
+            }
+            ours.late_links.extend(late_links);
+            ours.late_dirs.extend(late_dirs);
         }
     }
 }
