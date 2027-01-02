@@ -606,7 +606,10 @@ impl<'a> Output<'a> {
         };
         // `/dev/stdout` is another stream for syft, whose output scratchsmith captures.
         if !req.default_path && meta.as_ref().is_some_and(is_own_stream) {
-            return Ok(view::generate_sbom(rootfs, view, req.format, &req.path, subject, false)?.0);
+            return Ok(view::generate_sbom(
+                rootfs, view, req.format, &req.path, None, subject, false,
+            )?
+            .0);
         }
         // What a pipe gets cannot be changed after it.
         let private = image_path.is_some() || meta.is_some_and(|m| !m.is_file());
@@ -615,7 +618,8 @@ impl<'a> Output<'a> {
         } else {
             req.path.clone()
         };
-        let run = |subject| view::generate_sbom(rootfs, view, req.format, &file, subject, false);
+        let run =
+            |subject| view::generate_sbom(rootfs, view, req.format, &file, None, subject, false);
         let (mut loss, sbom) = run(subject)?;
         let mut sbom = sbom?;
         if let (Subject::Program(name), Err(_)) = (subject, without_private_name(&sbom, rootfs)) {
@@ -673,7 +677,8 @@ fn without_private_name(sbom: &str, rootfs: &Path) -> Result<()> {
     let private = rootfs.parent().and_then(Path::file_name);
     if private.is_some_and(|name| sbom.contains(&*name.to_string_lossy())) {
         bail!(
-            "the SBOM names the private directory of this pack, {}",
+            "the SBOM names the private directory of this pack, {}. The setting `source.base-path` of \
+             syft (SYFT_SOURCE_BASE_PATH) can cause this. If you set it, remove it for this pack",
             printable(rootfs)
         );
     }
@@ -840,18 +845,26 @@ impl PrivateFile {
 
 /// Write the SBOM of `rootfs`, read from `view` if there is one, to the default path. Returns what
 /// syft could not write or read. syft follows a link at the path that it gets, so it writes to a private
-/// file. With `in_place`, `rootfs` is the output directory.
+/// file. With `in_place`, `rootfs` is the output directory. `docker` is for [`docker_sbom`].
 pub(super) fn default_sbom(
     rootfs: &Path,
     view: Option<&View>,
     req: &SbomRequest,
+    docker: Option<&Path>,
     subject: Subject,
     in_place: bool,
 ) -> Result<Option<supplychain::Loss>> {
     let writing = || SbomFile(printable(&req.path));
     let file = PrivateFile::new((!in_place).then_some(rootfs), &req.path).with_context(writing)?;
-    let (loss, sbom) =
-        view::generate_sbom(rootfs, view, req.format, &file.path(), subject, in_place)?;
+    let (loss, sbom) = view::generate_sbom(
+        rootfs,
+        view,
+        req.format,
+        &file.path(),
+        docker,
+        subject,
+        in_place,
+    )?;
     write_default(&req.path, sbom?.into())?;
     Ok(loss)
 }
@@ -863,14 +876,17 @@ pub(super) fn private_sbom(rootfs: &Path) -> PathBuf {
 
 /// Write the SBOM of `rootfs`, read from `view` if there is one, to `private_sbom`, for cosign, and
 /// from there to the path that the user named, as syft would. Returns what syft could not write or read.
+/// `docker` is for [`docker_sbom`].
 pub(super) fn signed_sbom(
     rootfs: &Path,
     view: Option<&View>,
     req: &SbomRequest,
+    docker: Option<&Path>,
     subject: Subject,
 ) -> Result<Option<supplychain::Loss>> {
     let file = private_sbom(rootfs);
-    let (loss, sbom) = view::generate_sbom(rootfs, view, req.format, &file, subject, false)?;
+    let (loss, sbom) =
+        view::generate_sbom(rootfs, view, req.format, &file, docker, subject, false)?;
     let path = view::at_home(&req.path);
     let writing = || SbomFile(printable(&path));
     // scratchsmith captures this stream of syft, so nobody reads the SBOM there.
@@ -884,6 +900,43 @@ pub(super) fn signed_sbom(
         .with_context(writing)?;
     write_within(path, sbom?.into(), true, SBOM_LIMIT)?;
     Ok(loss)
+}
+
+/// Where syft writes the SPDX document for `--push-docker-sbom`, beside the private stage at `rootfs`.
+pub(super) fn docker_sbom_file(rootfs: &Path) -> PathBuf {
+    rootfs.with_file_name("docker-sbom.json")
+}
+
+/// The SPDX document that syft wrote to `docker_sbom_file`, with the same subject as the SBOM of the user
+/// and no path of this host, because the push makes it public. Also returns what syft could not write or
+/// read, if this ran it again.
+pub(super) fn docker_sbom(
+    rootfs: &Path,
+    view: Option<&View>,
+    subject: Subject,
+) -> Result<(String, Option<supplychain::Loss>)> {
+    let file = docker_sbom_file(rootfs);
+    let root = view.map_or(rootfs, View::root);
+    let sbom = std::fs::read_to_string(&file)
+        .with_context(|| format!("reading the SBOM for Docker, {}", printable(&file)))?;
+    let (mut sbom, mut loss) = (sbom, None);
+    if let Subject::Program(name) = subject {
+        sbom = named_in_image(name_program(sbom, root, true, name), root, true);
+        if without_private_name(&sbom, root).is_err() {
+            // As in `Output::sbom`.
+            let (format, subject) = (
+                supplychain::SbomFormat::SpdxJson,
+                Subject::Source(name, None),
+            );
+            let (again, named) =
+                view::generate_sbom(rootfs, view, format, &file, None, subject, false)?;
+            (loss, sbom) = (again, named?);
+        }
+    } else {
+        sbom = named_in_image(sbom, root, true);
+    }
+    without_private_name(&sbom, root)?;
+    Ok((sbom, loss))
 }
 
 // A private directory beside `path`, as `$TMPDIR` may be why the pack is in place, or else in a

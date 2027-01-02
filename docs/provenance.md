@@ -20,7 +20,8 @@ scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --push ghcr.io/you/to
   exits `2` before the build or the download.
 - It needs cosign 2.2.1 or later. With an older one, the pack exits `1` and pushes nothing.
 - If the attestation fails after the push, the pack exits `1`. The image is then pushed and signed.
-- A second pack of the same image adds a second record.
+- A second pack of the same image adds a second record. With `--push-docker-sbom`, it does so only if the index is
+  the same too.
 - The [GitHub Action](github-action.md) has no input for it, because it packs a finished binary, which has no source.
 
 **Who can read a record.** Whoever can read the image in its registry. So with a public image, the path and version
@@ -34,7 +35,7 @@ store and show the whole record.
 ## What a record holds
 
 The record is the predicate of an in-toto statement, of the type `https://slsa.dev/provenance/v1`. cosign writes the
-rest of the statement: the digest of the image, and its name with the registry.
+rest of the statement: the digest of the image, or of its index with `--push-docker-sbom`, and its name with the registry.
 
 ```json
 {
@@ -138,7 +139,9 @@ verified provenance: same identity, issuer and repository
 
 - It exits `1` if cosign confirms no record of `pack --provenance`. It skips a record with another `buildType`, such as
   that of buildx or GitHub, and leaves out one that it cannot read, with a warning.
-- It exits `2` for an image index, which has no record. Check the digest of the image.
+- It exits `2` for an image index, which has no record. Check the digest of the image. The exception is an index
+  that [`pack --push-docker-sbom`](usage.md#push-the-sbom-for-docker) pushed. With `--provenance`, the record is on
+  that index, so give its digest.
 - It does not compare the source with anything. To demand one, read `provenance` in
   [the JSON report](verifying.md#the-verify-json-report). It is a list, because a second pack of the same image, such as from
   another release with the same program, adds a record:

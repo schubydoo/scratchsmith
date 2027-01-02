@@ -144,6 +144,7 @@ fn json_report_schema_is_stable() {
         [
             "apk_packages",
             "archive",
+            "docker_sbom",
             "entrypoint",
             "interpreter",
             "libc",

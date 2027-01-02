@@ -125,6 +125,10 @@ pub struct Config {
     /// Push by digest only, with no tag (`--push-untagged`; needs a push target).
     #[serde(default, rename = "push-untagged")]
     pub push_untagged: bool,
+    /// Also push the SBOM in the form that Docker Hub and docker scout read (`--push-docker-sbom`;
+    /// needs a push target and `sbom`).
+    #[serde(default, rename = "push-docker-sbom")]
+    pub push_docker_sbom: bool,
     /// Push target registry reference.
     pub push: Option<String>,
     /// Fail the pack if the packed image (staged rootfs) exceeds this size, e.g. `"12MB"`.
@@ -409,6 +413,7 @@ impl Config {
             sign: self.sign || over.sign,
             provenance: self.provenance || over.provenance,
             push_untagged: self.push_untagged || over.push_untagged,
+            push_docker_sbom: self.push_docker_sbom || over.push_docker_sbom,
             push: over.push.or(self.push),
             max_size: over.max_size.or(self.max_size),
             runtime: over.runtime.or(self.runtime),
@@ -490,6 +495,7 @@ mod tests {
             sign = true
             provenance = true
             push-untagged = true
+            push-docker-sbom = true
             push = "ghcr.io/me/tool:latest"
             max-size = "12MB"
             runtime = "podman"
@@ -499,7 +505,7 @@ mod tests {
         assert_eq!(cfg.binary, Some(PathBuf::from("/usr/bin/tool")));
         assert_eq!(cfg.cmd, vec!["--serve".to_string()]);
         assert!(cfg.strip && cfg.upx && cfg.smoke && cfg.sbom && cfg.sign && cfg.scan);
-        assert!(cfg.push_untagged && cfg.provenance);
+        assert!(cfg.push_untagged && cfg.push_docker_sbom && cfg.provenance);
         assert_eq!(cfg.sbom_file, Some(PathBuf::from("out.json")));
         assert_eq!(cfg.sbom_format, Some(SbomFormat::SpdxJson));
         assert_eq!(cfg.scan_fail_on, Some(Severity::High));

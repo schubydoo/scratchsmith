@@ -24,15 +24,15 @@ pub struct Request {
 }
 
 /// Run the checks in order and stop at the first that fails. Usage refusals come before
-/// cosign or the registry is touched, except `--sbom` or `--provenance` on an index, which needs the read. Without
-/// `--sbom`, so does the refusal of an empty identity or issuer, and of a pattern with an unmatched
-/// `)`. With it, that waits for the read. cosign refuses any other invalid pattern.
+/// cosign or the registry is touched, except `--sbom` or `--provenance` on an index, which needs the
+/// read. Without these two, so does the refusal of an empty identity or issuer, and of a pattern with
+/// an unmatched `)`. With one, that waits for the read. cosign refuses any other invalid pattern.
 ///
 /// # Errors
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
 /// with no leading `^`, a repository that is not `OWNER/REPO`, or an SBOM or provenance check of an
-/// image index.
+/// image index that `pack --push-docker-sbom` did not push.
 /// Any other error means that a check failed or could not run, that the identity or the issuer is
 /// empty, or that the pattern is not a valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
@@ -44,14 +44,14 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
             .map_err(UsageError)?;
     }
     let reference = crate::registry::parse_image_reference(&req.image)?;
-    // With `--sbom`, the refusal of an index (exit 2) comes before an empty value or a bad pattern
-    // (exit 1).
-    if req.sbom.is_none() {
+    // With `--sbom` or `--provenance`, the refusal of an index (exit 2) comes before an empty value or a
+    // bad pattern (exit 1).
+    if req.sbom.is_none() && !req.provenance {
         signer_to_match(req)?;
     }
     crate::supplychain::check_cosign_to_verify()?;
     let resolved = crate::registry::resolve(&reference)?;
-    check_kind(req, resolved.kind)?;
+    check_kind(req, &resolved)?;
     // cosign gets the digest read above, never the tag, so a tag that moves mid-run cannot
     // make the checked digest differ from the reported one.
     let image = &resolved.digest_ref;
@@ -147,15 +147,18 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
 }
 
 // Refuse what only an image has if the reference names an index. The one place that decides it.
-fn check_kind(req: &Request, kind: ManifestKind) -> Result<()> {
+// `pack --push-docker-sbom` attaches to its index what it attaches to an image. The mark of that index
+// only leads to the checks, which must still pass. Without it, the exit code 2 is contract, also for an
+// index of the same shape.
+fn check_kind(req: &Request, resolved: &crate::registry::Resolved) -> Result<()> {
+    if resolved.kind != ManifestKind::Index || resolved.docker_sbom {
+        return Ok(());
+    }
     let needs_image = [
         (req.sbom.is_some(), "SBOM attestation", "--sbom"),
         (req.provenance, "provenance record", "--provenance"),
     ];
-    if let Some((_, what, flag)) = needs_image
-        .into_iter()
-        .find(|(asked, ..)| *asked && kind == ManifestKind::Index)
-    {
+    if let Some((_, what, flag)) = needs_image.into_iter().find(|(asked, ..)| *asked) {
         bail!(UsageError(format!(
             "{} is an image index. index --sign attaches no {what}, so {flag} does not apply. \
              Drop {flag}.",

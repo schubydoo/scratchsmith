@@ -39,6 +39,16 @@ pub struct Timings {
     pub total_ms: u64,
 }
 
+/// What `--push-docker-sbom` pushed, by digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct DockerSbom {
+    /// The index of the image and its SBOM, which the tag names, if there is one. `--sign` signs it.
+    pub index: String,
+    /// The image alone, with the digest that it has without the option.
+    pub image: String,
+}
+
 /// The outcome of a pack, emitted as text or JSON. Fields are stable so the JSON can
 /// gate CI.
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +97,8 @@ pub struct PackReport {
     pub scan: Option<ScanSummary>,
     /// The signed by-digest reference, if `--sign` signed the pushed image.
     pub signed: Option<String>,
+    /// The index and the image in it, if `--push-docker-sbom` pushed the SBOM in Docker's form.
+    pub docker_sbom: Option<DockerSbom>,
     /// Time per phase. Not shown in the text report.
     pub timings: Timings,
     /// The distribution packages that own the bundled files (`--packages report`, on by
@@ -99,6 +111,11 @@ pub struct PackReport {
     pub apk_packages: Option<Vec<crate::packages::Package>>,
     /// Where a fetched program came from (`pack go`, `pack github`). `None` for a binary on disk.
     pub source: Option<crate::fetch::SourceReport>,
+}
+
+// The digest in `registry/repo@digest`.
+fn digest_in(reference: &str) -> std::borrow::Cow<'_, str> {
+    shown(reference.rsplit_once('@').map_or(reference, |(_, d)| d))
 }
 
 // What a fetched program is, where it came from and who signed it.
@@ -187,6 +204,20 @@ impl TextReport for PackReport {
         }
         if let Some(reference) = &self.pushed {
             let _ = writeln!(out, "pushed {}", shown(reference));
+        }
+        if let Some(DockerSbom { index, image }) = &self.docker_sbom {
+            // `--push-untagged` makes no tag.
+            let names = if self.pushed.as_ref() == Some(index) {
+                "the index is"
+            } else {
+                "the tag names the index"
+            };
+            let _ = writeln!(
+                out,
+                "pushed the SBOM in Docker's form: {names} {}, the image is {}",
+                digest_in(index),
+                digest_in(image)
+            );
         }
         if let Some(dir) = &self.staged_dir {
             let _ = writeln!(out, "staged to {}", shown(dir));

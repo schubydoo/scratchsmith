@@ -134,6 +134,7 @@ pub(super) fn sample_report() -> PackReport {
         sbom: Some("sbom.json".into()),
         scan: None,
         signed: None,
+        docker_sbom: None,
         timings: Timings::default(),
         packages: None,
         apk_packages: None,
@@ -244,6 +245,10 @@ fn pack_and_index_text_escape_every_untrusted_value() {
     pack.staged_dir = Some(evil("staged"));
     pack.sbom = Some(evil("sbom"));
     pack.signed = Some(evil("signed"));
+    pack.docker_sbom = Some(DockerSbom {
+        index: evil("index"),
+        image: evil("image"),
+    });
     pack.source = Some(crate::fetch::SourceReport {
         ecosystem: crate::fetch::Ecosystem::Go,
         spec: evil("spec"),
@@ -274,12 +279,13 @@ fn pack_and_index_text_escape_every_untrusted_value() {
     };
     let honest_lines = sample_report().to_text().lines().count();
     let pack_fields = [
-        "tag", "archive", "pushed", "staged", "sbom", "signed", "spec", "module", "go",
+        "tag", "archive", "pushed", "staged", "sbom", "signed", "spec", "module", "go", "index",
+        "image",
     ];
     for (text, lines, fields) in [
-        // The sample has no archive, pushed, staged, signed or built line.
-        (pack.to_text(), honest_lines + 5, &pack_fields[..]),
-        (other_builder.to_text(), honest_lines + 5, &["builder"][..]),
+        // The sample has no archive, pushed, staged, signed, built or Docker line.
+        (pack.to_text(), honest_lines + 6, &pack_fields[..]),
+        (other_builder.to_text(), honest_lines + 6, &["builder"][..]),
         (
             index.to_text(),
             3,

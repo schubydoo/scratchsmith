@@ -261,12 +261,13 @@ pub(super) fn at_home(path: &Path) -> PathBuf {
 /// As [`supplychain::generate_sbom`], from `view` if there is one, and with the text of the SBOM. The
 /// path of the tree is out of it only in the forms that `name_program` and `named_in_image` know: syft's
 /// `source.base-path` gives another. With `in_place`, `dest` is the output directory and not a private
-/// stage.
+/// stage. `docker` is for [`output::docker_sbom`].
 pub(super) fn generate_sbom(
     dest: &Path,
     view: Option<&View>,
     format: SbomFormat,
     out: &Path,
+    docker: Option<&Path>,
     subject: Subject,
     in_place: bool,
 ) -> Result<(Option<Loss>, Result<String>)> {
@@ -276,7 +277,7 @@ pub(super) fn generate_sbom(
     let meta = std::fs::metadata(out).ok();
     // scratchsmith captures this stream of syft, so nobody reads the SBOM there.
     if meta.as_ref().is_some_and(output::is_own_stream) {
-        let loss = supplychain::generate_sbom(root, format, out, subject.flags())?;
+        let loss = supplychain::generate_sbom(root, format, out, docker, subject.flags())?;
         return Ok((loss, Ok(String::new())));
     }
     let writing = || SbomFile(printable(out));
@@ -289,7 +290,7 @@ pub(super) fn generate_sbom(
     let file = private
         .as_ref()
         .map_or_else(|| out.to_path_buf(), PrivateFile::path);
-    let loss = supplychain::generate_sbom(root, format, &file, subject.flags())?;
+    let loss = supplychain::generate_sbom(root, format, &file, docker, subject.flags())?;
     let sbom = match std::fs::read_to_string(&file) {
         // syft was content with the file. Only a caller that needs the text fails.
         Err(e) if private.is_none() => return Ok((loss, Err(e).with_context(writing))),
@@ -1191,7 +1192,8 @@ mod tests {
             memory.as_raw_fd()
         ));
         let (format, source) = (SbomFormat::CyclonedxJson, Subject::Program("app"));
-        let (_, text) = generate_sbom(&tree, Some(&view), format, &file, source, true).unwrap();
+        let (_, text) =
+            generate_sbom(&tree, Some(&view), format, &file, None, source, true).unwrap();
         let json = std::fs::read(&file).unwrap();
         let text = text.unwrap();
         assert_eq!(String::from_utf8(json).unwrap(), text);

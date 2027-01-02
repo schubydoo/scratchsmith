@@ -200,7 +200,9 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   [get the case of a letter wrong](#cosign-and-the-case-of-a-letter-in-a-pattern).
 - **`--sbom`:** add it if you signed with `--sbom --sign`, with the same `--sbom-format` if you set one
   (`cyclonedx-json` is the default). It also checks the SBOM attestation, so it fails for an image
-  signed with no SBOM. It is refused for an index.
+  signed with no SBOM. It and `--provenance` are refused for an index, but not for one that
+  [`pack --push-docker-sbom`](usage.md#push-the-sbom-for-docker) pushed
+  (from 2.12).
 - **A tag:** verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.
 - **An attestation alone** [does not pass](security-changes.md#an-image-with-an-attestation-and-no-signature),

@@ -2,7 +2,7 @@ use super::*;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-// A digest as `manifest_digest` writes it, and another one a registry might name instead.
+// A digest as `digest_of` writes it, and another one a registry might name instead.
 pub(super) const PUSHED: &str =
     "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
 const EVIL: &str = "sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
@@ -200,6 +200,7 @@ fn a_blob_the_registry_has_is_not_uploaded_again() {
             &format!("{host}/app:1"),
             &ImageConfig::default(),
             false,
+            None,
         )
         .unwrap_or_else(|e| panic!("HEAD {status}: the push succeeds: {e:#}"));
         let requests = block_on(server.received_requests()).unwrap();
@@ -319,6 +320,7 @@ fn a_refused_pull_token_uploads_the_blob_with_the_push_token() {
         &format!("{host}/app:1"),
         &ImageConfig::default(),
         false,
+        None,
     )
     .expect("a refused pull token still pushes");
     let requests = block_on(server.received_requests()).unwrap();
@@ -400,6 +402,7 @@ fn an_anonymous_push_renews_a_refused_token_and_goes_on_without_one() {
             &format!("{host}/app:1"),
             &ImageConfig::default(),
             false,
+            None,
         )
         .unwrap_or_else(|e| panic!("token {status}: the push succeeds: {e:#}"));
         let requests = block_on(server.received_requests()).unwrap();
@@ -565,7 +568,10 @@ fn the_push_manifest_from_known_digests_matches_oci_client_build() {
             olpc_cjson::CanonicalFormatter::new(),
         );
         serde::Serialize::serialize(&OciManifest::Image(m.clone()), &mut ser).unwrap();
-        (body, manifest_digest(&OciManifest::Image(m)).unwrap())
+        (
+            body,
+            digest_of(&manifest_bytes(&OciManifest::Image(m)).unwrap()),
+        )
     };
     let want = canonical(OciImageManifest::build(
         std::slice::from_ref(&layer),
@@ -607,6 +613,7 @@ fn a_push_signs_the_manifest_it_put_never_a_digest_the_registry_names() {
             &format!("{host}/app:1"),
             &ImageConfig::default(),
             false,
+            None,
         )
         .expect("the push itself succeeds whatever digest the registry reports")
         .digest;
@@ -1149,6 +1156,7 @@ fn an_untagged_push_puts_the_manifest_under_its_digest_and_no_tag() {
             &format!("{host}/app"),
             &ImageConfig::default(),
             true,
+            None,
         )
         .expect("an untagged push succeeds");
         let put = received_manifest_digest(&server);
@@ -1191,6 +1199,7 @@ fn a_tagged_push_reports_the_by_digest_reference_it_signs() {
             &format!("{host}/app:1"),
             &ImageConfig::default(),
             false,
+            None,
         )
         .expect("a tagged push succeeds");
         let put = received_manifest_digest(&server);

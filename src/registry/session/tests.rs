@@ -3324,7 +3324,8 @@ fn a_push_an_index_and_a_verify_warn_once_and_succeed() {
     std::thread::scope(|s| {
         s.spawn(|| {
             let config = crate::image::ImageConfig::default();
-            crate::registry::push_to_registry(&staged, &to, &config, false).expect("the push");
+            crate::registry::push_to_registry(&staged, &to, &config, false, None)
+                .expect("the push");
         });
         s.spawn(|| crate::registry::push_index(&app("1"), &sources).expect("the index"));
         let image = image.parse().unwrap();

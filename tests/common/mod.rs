@@ -699,6 +699,25 @@ done
 [ "$type" = "$FAILS" ] && exit 1
 [ "$type" != slsaprovenance1 ] || cp "$record" "$SEEN/record""#;
 
+/// A fake `go` that gives `bin` as the program of `a.com/b@v1.0.0`, with its build information and the
+/// module hash `hash`, so that no module is downloaded.
+pub fn fake_go(bin: &Path, hash: &str) -> String {
+    format!(
+        r#"case "$1 $2" in
+env*) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"{arch}","GOMODCACHE":"/m","GOSUMDB":"sum.golang.org","GOPATH":"/p","GOROOT":"/r"}}' ;;
+'install -n') ;;
+install*) cp '{bin}' "$GOBIN/b" ;;
+version*) printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\t{hash}\n' ;;
+esac"#,
+        arch = if cfg!(target_arch = "x86_64") {
+            "amd64"
+        } else {
+            "arm64"
+        },
+        bin = bin.display(),
+    )
+}
+
 /// `name` with a random end. A pid is no replacement: two containers that share a Docker daemon can
 /// have the same one.
 pub fn unique_name(name: &str) -> String {

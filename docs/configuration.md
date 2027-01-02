@@ -63,6 +63,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Needs a push target. See [Usage](usage.md#sign-the-pushed-image). |
 | `provenance` | `--provenance` | Attach a signed record of the module or release file to the pushed image. Needs `sign`, a push target, and `pack go`, `pack github` or `[fetch]`. See [Provenance](provenance.md#attach-a-record). |
 | `push-untagged` | `--push-untagged` | Push the image by its digest only, with no image tag. Needs a push target that names just the repository. See [Usage](usage.md#push-without-a-tag). |
+| `push-docker-sbom` | `--push-docker-sbom` | Also push the SBOM in the form that Docker Hub and docker scout read. The push is then an index. Needs a push target and `sbom`. See [Usage](usage.md#push-the-sbom-for-docker). |
 | `push` | `--push` | Push the image straight to this registry reference, daemonless. A sink on the command line replaces this key. See [Usage](usage.md#push-to-a-registry). |
 | `max-size` | `--max-size` | If the packed image exceeds this size, such as `12MB` or `512KiB`, the pack fails. See [Configure the image](configure-image.md#limit-the-size-of-the-image). |
 | `runtime` | `--runtime` | Container engine for the default load and the `--smoke` run: `docker` (default), `podman`, or `nerdctl`. The other sinks ignore it. See [Usage](usage.md#load-the-image-into-a-container-engine). |
@@ -120,6 +121,7 @@ require = ["libseccomp.so.2"]
 sign = true
 push = "ghcr.io/you/app:latest"
 # push-untagged = true        # needs a `push` reference with no tag, so not this one
+push-docker-sbom = true
 max-size = "50MB"
 runtime = "docker"
 ```

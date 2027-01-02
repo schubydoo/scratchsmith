@@ -71,6 +71,7 @@ the end is dropped. If no letter or digit is left, `<name>` is `image`.
 | Load with podman or nerdctl (`--runtime`) | [Load the image into a container engine](#load-the-image-into-a-container-engine) |
 | Write a directory or an archive, with no Docker (`--no-build`, `--oci-archive`) | [Stage a rootfs directory](#stage-a-rootfs-directory-and-build-no-image), [Write an OCI archive](#write-an-oci-archive) |
 | Push and sign (`--push`, `--sign`, `--push-untagged`) | [Push to a registry](#push-to-a-registry), [Sign the pushed image](#sign-the-pushed-image), [Push without a tag](#push-without-a-tag) |
+| Show the packages on Docker Hub and in docker scout (`--push-docker-sbom`) | [Push the SBOM for Docker](#push-the-sbom-for-docker) |
 | Attach a signed record of the Go module or release file (`--provenance`) | [Provenance](provenance.md#attach-a-record) |
 | Check that the image starts (`--smoke`) | [Smoke-run the image](check-image.md#smoke-run-the-image) |
 | Write an SBOM, or scan the image | [Write an SBOM](check-image.md#write-an-sbom), [Scan for vulnerabilities](check-image.md#scan-for-vulnerabilities) |
@@ -100,7 +101,7 @@ rootfs directory.
 | A container engine, which is the default | None for Docker, or `--runtime` for podman or nerdctl | [Load the image into a container engine](#load-the-image-into-a-container-engine) |
 | A rootfs directory, with no image | `--no-build --output` | [Stage a rootfs directory and build no image](#stage-a-rootfs-directory-and-build-no-image) |
 | An OCI archive | `--oci-archive` | [Write an OCI archive](#write-an-oci-archive) |
-| A registry | `--push`, with `--sign` and `--push-untagged` as options | [Push to a registry](#push-to-a-registry) |
+| A registry | `--push`, with `--sign`, `--push-untagged` and `--push-docker-sbom` as options | [Push to a registry](#push-to-a-registry) |
 
 ### Load the image into a container engine
 
@@ -283,8 +284,8 @@ Scratchsmith checks the `--push` reference before it stages anything. A malforme
 exits 2. `index` checks its target and source references the same way.
 
 In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-archive` or `--no-build`
-on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
-push target, and the pack exits `2`.
+on the command line replaces it. With one of the last two, a `sign`, `push-untagged` or
+`push-docker-sbom` key has no push target, and the pack exits `2`.
 
 [Registry connections](reference.md#registry-connections) has the time limits, the token rules and the
 certificate rules of `--push`, `index` and `verify`.
@@ -379,6 +380,33 @@ signs that digest. cosign still stores the signature, and any attestation,
 under a `sha256-<hex>` tag in the same repository, so `--sign` adds those tags. No image tag is
 created or moved. A tag or a digest in the reference is a usage error with exit code 2. Tag
 the image later, for example after a review, with `crane tag` or `oras tag`.
+
+### Push the SBOM for Docker
+
+Docker Hub and docker scout read an SBOM only in the form that BuildKit gives it. To push that form too, add
+`--push-docker-sbom` (from 2.12):
+
+```sh
+scratchsmith pack --push docker.io/you/app:1.0 --sbom --push-docker-sbom ./app
+```
+
+Use it to show the packages there. It proves nothing: anyone who can push to the repository can replace it. To
+let others check the SBOM, add [`--sign`](#sign-the-pushed-image) too. The reference cannot name a digest.
+
+- **The tag names an index** of the image and its SBOM. With `--push-untagged`, there is no tag, so use
+  the digest of the index. `docker pull` takes the image from the index. `unpack` needs `--platform` for an
+  archive of it.
+- **The image keeps the digest** that it has without the option. For a service that takes no index, such as
+  AWS Lambda, use `docker_sbom.image` of the [JSON report](reference.md#the-pack-json-report).
+- **`--sign` signs the index** and attests the SBOM to it, and with `--provenance` the record. So give
+  `verify` the tag or the digest of the index, not that of the image.
+- **The same pack gives the same index.** Another version of syft or of a package can change the digest of the
+  index, also if the image stays the same.
+
+This SBOM is always SPDX, with a fixed time in it, and your own SBOM file does not change. The index goes to
+the registry last, so if an upload before it fails, the tag stays as it was. If the registry refuses this kind
+of manifest, the pack exits `1`. So does a pack with syft's `source.base-path`, if the SBOM then
+[names a folder of the host](check-image.md#write-an-sbom).
 
 ## Troubleshooting
 

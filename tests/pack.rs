@@ -3795,20 +3795,7 @@ fn a_provenance_record_is_attached_with_a_local_key() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let go = format!(
-        r#"case "$1 $2" in
-env*) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"{arch}","GOMODCACHE":"/m","GOSUMDB":"sum.golang.org","GOPATH":"/p","GOROOT":"/r"}}' ;;
-'install -n') ;;
-install*) cp '{bin}' "$GOBIN/b" ;;
-version*) printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\t{HASH}\n' ;;
-esac"#,
-        arch = if cfg!(target_arch = "x86_64") {
-            "amd64"
-        } else {
-            "arm64"
-        },
-        bin = bin.display(),
-    );
+    let go = common::fake_go(bin, HASH);
     let tools = local_key_cosign(dir, &cosign, &[("go", &go)]);
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_scratchsmith"))

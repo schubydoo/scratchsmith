@@ -102,6 +102,9 @@ Use `args` for the push, as above. The `push` input cannot sign. The action inst
     such as v1.4.3 after v2.0.0, this step moves `latest` back to the older version. For such a tag, remove the
     step in the commit that you tag.
 
+- To [show the packages on Docker Hub](usage.md#push-the-sbom-for-docker), first [install syft](#write-an-sbom-in-the-workflow)
+  in the job. Then add `--sbom --push-docker-sbom` to `args` (from 2.12), or only `--push-docker-sbom` if you set
+  `sbom: true`, because `--sbom` given twice exits `2`.
 - `smoke` does not work with `--push`. To test the image first, add this step before the one that pushes:
 
     ```yaml

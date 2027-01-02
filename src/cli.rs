@@ -448,6 +448,10 @@ pub struct PackArgs {
     /// a `sha256-<hex>` tag.
     #[arg(long = "push-untagged")]
     pub push_untagged: bool,
+    /// Also push the SBOM in the form that Docker Hub and docker scout read (needs --push and
+    /// --sbom). The push is then an image index, which the tag names if there is one.
+    #[arg(long = "push-docker-sbom")]
+    pub push_docker_sbom: bool,
     /// Image entrypoint (defaults to the packed binary's real path, after symlinks).
     #[arg(long, value_name = "PATH")]
     pub entrypoint: Option<String>,
@@ -1053,6 +1057,8 @@ struct SinkFlags {
     sign: bool,
     push_untagged: bool,
     file_push_untagged: bool,
+    push_docker_sbom: bool,
+    file_push_docker_sbom: bool,
 }
 
 // A pack after the config merge.
@@ -1309,6 +1315,8 @@ fn sink_flags(args: &mut PackArgs, file: &mut crate::config::Config) -> SinkFlag
         sign: args.sign,
         push_untagged: args.push_untagged,
         file_push_untagged: file.push_untagged,
+        push_docker_sbom: args.push_docker_sbom,
+        file_push_docker_sbom: file.push_docker_sbom,
     }
 }
 
@@ -1361,6 +1369,7 @@ fn merge_pack_options(
         sign: file_sign,
         provenance: file_provenance,
         push_untagged: file_push_untagged,
+        push_docker_sbom: file_push_docker_sbom,
         max_size: file_max_size,
         runtime: file_runtime,
         // Already applied: select_profile layered the chosen profile over the base.
@@ -1368,6 +1377,7 @@ fn merge_pack_options(
     } = file;
     let image = args.sysroot_image.or(file_sysroot_image);
     let (sysroot, sysroot_image) = root_of(args.sysroot.or(file_sysroot), image)?;
+    let confine = args.packages_confine.or(file_packages_confine);
     let opts = crate::pack::PackOptions {
         smoke: args.smoke || file_smoke,
         strip: args.strip || file_strip, // either source enabling an option is enough
@@ -1411,16 +1421,14 @@ fn merge_pack_options(
         sign: args.sign || file_sign,
         provenance: args.provenance || file_provenance,
         push_untagged: args.push_untagged || file_push_untagged,
+        push_docker_sbom: args.push_docker_sbom || file_push_docker_sbom,
         max_size: max_size(args.max_size.or(file_max_size))?,
         runtime: args.runtime.or(file_runtime).unwrap_or_default(),
         notes,
         nss_set_in: trace.nss_set_in.clone(),
         locale_set_in: trace.locale_set_in.clone(),
         packages: packages_for(&args.packages.or_base(file_packages), args.format)?,
-        packages_confine: args
-            .packages_confine
-            .or(file_packages_confine)
-            .unwrap_or_default(),
+        packages_confine: confine.unwrap_or_default(),
         // Set after the build, once every refusal has run.
         source: None,
     };
@@ -1584,7 +1592,7 @@ fn select_sink(flags: &SinkFlags, request: &PackRequest) -> Result<crate::pack::
     // Parse the push reference now: the sink parses it again, but only after staging
     // the whole rootfs, and a typo should not cost a full pack to find.
     if let crate::pack::Sink::Push(reference) = &sink {
-        reference
+        let parsed = reference
             .parse::<oci_client::Reference>()
             .with_context(|| {
                 format!(
@@ -1595,6 +1603,9 @@ fn select_sink(flags: &SinkFlags, request: &PackRequest) -> Result<crate::pack::
             .map_err(usage)?;
         if request.opts.push_untagged {
             crate::registry::untagged_reference(reference).map_err(usage)?;
+        }
+        if request.opts.push_docker_sbom {
+            crate::registry::index_reference(&parsed).map_err(usage)?;
         }
     }
     // Every sink and --watch rule, before any staging. clap catches the flag pairs it
@@ -1649,19 +1660,20 @@ fn conflict_message(
         // As for --sign: a CLI sink beats a config `push`, so that advice is only
         // for the engine-load sink (`Sink::EngineLoad`). The last part names where the flag is set.
         Conflict::UntaggedWithoutPush => {
-            let drop_it = match (flags.push_untagged, flags.file_push_untagged) {
-                (true, true) => "drop --push-untagged and remove `push-untagged = true`",
-                (true, false) => "drop --push-untagged",
-                _ => "remove `push-untagged = true`",
-            };
-            match sink {
-                Sink::OciArchive(_) => cli_sink_untagged("--oci-archive", drop_it),
-                Sink::Rootfs(_) => cli_sink_untagged("--no-build and -o", drop_it),
-                _ => format!(
-                    "--push-untagged needs a push target. Pass --push or set `push` \
-                     in the config, or {drop_it}"
-                ),
-            }
+            let set_in = (flags.push_untagged, flags.file_push_untagged);
+            no_push_target("push-untagged", sink, &drop_option("push-untagged", set_in))
+        }
+        Conflict::DockerSbomWithoutPush => {
+            let set_in = (flags.push_docker_sbom, flags.file_push_docker_sbom);
+            let drop_it = drop_option("push-docker-sbom", set_in);
+            no_push_target("push-docker-sbom", sink, &drop_it)
+        }
+        Conflict::DockerSbomWithoutSbom => {
+            let set_in = (flags.push_docker_sbom, flags.file_push_docker_sbom);
+            format!(
+                "--push-docker-sbom needs --sbom. Pass --sbom or set `sbom = true`, or {}",
+                drop_option("push-docker-sbom", set_in)
+            )
         }
         other => other.to_string(),
     }
@@ -1813,11 +1825,31 @@ fn cli_sink_sign(flag: &str, drop: &str, set_in: &str) -> String {
     )
 }
 
-// The --push-untagged form of `cli_sink_sign`. `sink` is the flag or flags to drop.
-fn cli_sink_untagged(sink: &str, drop_it: &str) -> String {
+// How to turn off the option `name`, set on the command line, in the config, or in both.
+fn drop_option(name: &str, set_in: (bool, bool)) -> String {
+    match set_in {
+        (true, true) => format!("drop --{name} and remove `{name} = true`"),
+        (true, false) => format!("drop --{name}"),
+        _ => format!("remove `{name} = true`"),
+    }
+}
+
+// The refusal of the option `name`, which only a push can honour.
+fn no_push_target(name: &str, sink: &crate::pack::Sink, drop_it: &str) -> String {
+    use crate::pack::Sink;
+    // The flag or flags to drop.
+    let sink = match sink {
+        Sink::OciArchive(_) => "--oci-archive",
+        Sink::Rootfs(_) => "--no-build and -o",
+        _ => {
+            return format!(
+            "--{name} needs a push target. Pass --push or set `push` in the config, or {drop_it}"
+        )
+        }
+    };
     format!(
-        "--push-untagged needs a push target, and {sink} on the command line takes the place of \
-         any `push` in the config. Drop {sink}, and pass --push, or {drop_it}"
+        "--{name} needs a push target, and {sink} on the command line takes the place of any `push` \
+         in the config. Drop {sink}, and pass --push, or {drop_it}"
     )
 }
 
@@ -2031,6 +2063,7 @@ mod tests {
             sbom: None,
             scan: None,
             signed: None,
+            docker_sbom: None,
             timings: crate::report::Timings::default(),
             packages: None,
             apk_packages: None,

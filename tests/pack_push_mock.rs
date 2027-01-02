@@ -2500,3 +2500,489 @@ fn a_token_that_cannot_be_renewed_fails_the_push_and_never_drops_the_login() {
         }
     }
 }
+
+// A syft that writes an SPDX document, whose time and namespace change with each run, and `{}` in any other
+// format. It logs its arguments to `$SYFT_ASKED`. `$NAMED` puts the private folder of the pack in the
+// namespace: with `always`, or with `unflagged` only if it got no name for the source.
+const SPDX_SYFT: &str = r#"echo "$*" >> "$SYFT_ASKED"
+folder=x
+pack=$(basename "$(dirname "${1#dir:}")")
+case "$NAMED $*" in "always "*) folder=$pack;; "unflagged "*--source-name*) ;; "unflagged "*) folder=$pack;; esac
+for a; do case "$a" in
+    spdx-json=*) printf '{"spdxVersion":"SPDX-2.3","name":"n","documentNamespace":"https://s/%s-%s","creationInfo":{"created":"%s"},"packages":[]}' \
+        "$folder" "$(date +%s%N)" "$(date +%s%N)" > "${a#*=}" ;;
+    *=*) echo '{}' > "${a#*=}" ;;
+esac; done"#;
+
+// One pack to `server` from `dir` with `SPDX_SYFT` and a cosign that logs to `asked`.
+fn push_spdx(dir: &std::path::Path, server: &wiremock::MockServer, args: &[&str]) -> Command {
+    let tools = [("cosign", r#"echo "$*" >> "$ASKED""#), ("syft", SPDX_SYFT)];
+    let path = fake_tools(dir, &tools);
+    let untagged = args.contains(&"--push-untagged");
+    let private = dir.join("private");
+    std::fs::create_dir_all(&private).unwrap();
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    pack.args(["pack", "--packages", "none", "--push"])
+        .arg(format!(
+            "{}/app{}",
+            server.address(),
+            if untagged { "" } else { ":1" }
+        ))
+        .args(args)
+        .arg(small_fixture().unwrap())
+        .current_dir(dir)
+        .env("PATH", path)
+        .env("HOME", dir)
+        .env("DOCKER_CONFIG", dir)
+        .env("TMPDIR", private)
+        .env("ASKED", dir.join("asked"))
+        .env("SYFT_ASKED", dir.join("syft-asked"));
+    pack
+}
+
+// The last part of the path and the body of each manifest that `server` got.
+fn manifests(
+    rt: &tokio::runtime::Runtime,
+    server: &wiremock::MockServer,
+) -> Vec<(String, Vec<u8>)> {
+    let requests = rt.block_on(server.received_requests()).unwrap();
+    let puts = requests.iter().filter(|r| r.method.as_str() == "PUT");
+    puts.filter_map(|r| {
+        let name = r.url.path().strip_prefix("/v2/app/manifests/")?;
+        Some((name.to_string(), r.body.clone()))
+    })
+    .collect()
+}
+
+fn digest_of(body: &[u8]) -> String {
+    format!("sha256:{}", common::sha256_hex(body))
+}
+
+// decision-315. The image keeps the digest that it has without the option, two packs give one index, and
+// the tag is the last thing that is written.
+#[test]
+fn a_push_with_the_sbom_for_docker_names_the_same_index_each_time() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let push = |args: &[&str]| {
+        let (rt, server) = mock_registry();
+        let out = push_spdx(tmp.path(), &server, args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
+        let repo = format!("{}/app", server.address());
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        (manifests(&rt, &server), stdout, repo)
+    };
+    let (plain, stdout, _) = push(&["--sbom", "--format", "json"]);
+    let [(tag, image)] = &plain[..] else {
+        panic!("not one manifest: {plain:?}");
+    };
+    assert_eq!(tag, "1");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(report["docker_sbom"].is_null(), "{report}");
+    let asked = std::fs::read_to_string(tmp.path().join("syft-asked")).unwrap();
+    assert!(!asked.contains("spdx-json"), "{asked}");
+
+    let (first, stdout, repo) = push(&["--sbom", "--push-docker-sbom", "--format", "json"]);
+    let names: Vec<&str> = first.iter().map(|(name, _)| name.as_str()).collect();
+    let [_, (_, attestation), (_, index)] = &first[..] else {
+        panic!("not three manifests: {names:?}");
+    };
+    assert_eq!(names, [&digest_of(image), &digest_of(attestation), "1"]);
+    assert_eq!(&first[0].1, image);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["pushed"], format!("{repo}:1"));
+    assert_eq!(
+        report["docker_sbom"],
+        serde_json::json!({
+            "index": format!("{repo}@{}", digest_of(index)),
+            "image": format!("{repo}@{}", digest_of(image)),
+        })
+    );
+    let listed: serde_json::Value = serde_json::from_slice(index).unwrap();
+    for (at, body) in [(0, image), (1, attestation)] {
+        let entry = &listed["manifests"][at];
+        assert_eq!(entry["digest"], digest_of(body));
+        assert_eq!(entry["size"], body.len());
+    }
+    assert_eq!(listed["manifests"][0]["platform"]["os"], "linux");
+
+    let (second, text, _) = push(&["--sbom", "--push-docker-sbom"]);
+    assert_eq!(second, first);
+    let (index, image) = (digest_of(index), digest_of(image));
+    let line = format!(
+        "pushed the SBOM in Docker's form: the tag names the index {index}, the image is {image}\n"
+    );
+    assert!(text.contains(&line), "{text}");
+
+    // From the config, and with no tag.
+    std::fs::write(
+        tmp.path().join("scratchsmith.toml"),
+        "sbom = true\npush-docker-sbom = true\n",
+    )
+    .unwrap();
+    let (untagged, text, _) = push(&["--push-untagged", "--config", "scratchsmith.toml"]);
+    let names: Vec<&str> = untagged.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, [&image, &digest_of(attestation), &index]);
+    let line = format!("Docker's form: the index is {index}, the image is {image}\n");
+    assert!(text.contains(&line), "{text}");
+}
+
+// What is refused, the request, the status, if the push has no tag, and what stderr says and does not say.
+type Refusal<'a> = (
+    &'a str,
+    Box<dyn Fn(&wiremock::Request) -> bool + Send + Sync>,
+    u16,
+    bool,
+    &'a [&'a str],
+    &'a [&'a str],
+);
+
+// Each thing that the option adds, and the image itself, refused in turn. It is certain that the tag stays
+// only if the push fails before the index, or if the registry answers the index with a 4xx.
+#[allow(clippy::too_many_lines)] // One table.
+#[test]
+fn a_registry_that_refuses_a_part_of_the_docker_sbom_keeps_its_tag() {
+    use wiremock::{Mock, Request, ResponseTemplate};
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let docker = "error: pushing the SBOM in Docker's form to";
+    let (kept, hint) = (
+        ". The tag was not changed",
+        ". Some registries do not take this kind of manifest: drop --push-docker-sbom to push the \
+         image alone\n",
+    );
+    let statement = |r: &Request| {
+        r.method.as_str() == "PATCH" && r.body.starts_with(br#"{"_type":"https://in-toto.io/"#)
+    };
+    let manifest = |r: &Request, what: &str| {
+        let body = String::from_utf8_lossy(&r.body);
+        r.url.path().contains("/manifests/") && r.method.as_str() == "PUT" && body.contains(what)
+    };
+    let image = move |r: &Request| manifest(r, "rootfs") || manifest(r, "image.layer.v1.tar+gzip");
+    let attestation = move |r: &Request| manifest(r, "in-toto");
+    let index = move |r: &Request| manifest(r, "image.index.v1+json");
+    let empty = |r: &Request| r.method.as_str() == "PATCH" && r.body == b"{}";
+    let cases: [Refusal; 9] = [
+        (
+            "empty config",
+            Box::new(empty),
+            400,
+            false,
+            &[docker, kept, hint],
+            &[],
+        ),
+        (
+            "SBOM",
+            Box::new(statement),
+            400,
+            false,
+            &[docker, kept, hint],
+            &[],
+        ),
+        (
+            "image",
+            Box::new(image),
+            400,
+            false,
+            &["error: pushing to "],
+            &[docker, kept, hint],
+        ),
+        (
+            "attestation",
+            Box::new(attestation),
+            400,
+            false,
+            &[docker, kept, hint],
+            &[],
+        ),
+        // About the login, not the kind of manifest.
+        (
+            "attestation",
+            Box::new(attestation),
+            403,
+            false,
+            &[docker, kept],
+            &[hint],
+        ),
+        (
+            "attestation",
+            Box::new(attestation),
+            500,
+            false,
+            &[docker, kept, hint],
+            &[],
+        ),
+        (
+            "index",
+            Box::new(index),
+            404,
+            false,
+            &[docker, kept, hint],
+            &[],
+        ),
+        // The registry can have stored the index before it failed.
+        (
+            "index",
+            Box::new(index),
+            500,
+            false,
+            &[docker, hint],
+            &[kept],
+        ),
+        (
+            "index",
+            Box::new(index),
+            400,
+            true,
+            &[docker, hint],
+            &[kept],
+        ),
+    ];
+    for (what, refused, status, untagged, says, not) in cases {
+        let (rt, server) = mock_registry();
+        rt.block_on(
+            Mock::given(refused)
+                .respond_with(ResponseTemplate::new(status).set_body_string("no"))
+                .with_priority(1)
+                .mount(&server),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let mut args = vec!["--sbom", "--push-docker-sbom", "--sign"];
+        args.extend(untagged.then_some("--push-untagged"));
+        let out = push_spdx(tmp.path(), &server, &args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{what} {status}: {said}");
+        for text in says {
+            assert!(said.contains(text), "{what} {status}: {text}: {said}");
+        }
+        for text in not {
+            assert!(!said.contains(text), "{what} {status}: {text}: {said}");
+        }
+        let tagged = manifests(&rt, &server).iter().any(|(name, _)| name == "1");
+        assert_eq!(tagged, what == "index" && !untagged, "{what} {status}");
+        let asked = std::fs::read_to_string(tmp.path().join("asked")).unwrap_or_default();
+        assert!(!asked.contains("sign "), "{what} {status}: {asked}");
+    }
+}
+
+// An answer that names another digest counts for each of the three manifests.
+#[test]
+fn another_digest_for_a_part_of_the_docker_sbom_fails_sign_and_warns_without_it() {
+    use wiremock::{Mock, Request, ResponseTemplate};
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let other = format!("sha256:{}", "0".repeat(64));
+    for part in ["image.layer.v1.tar+gzip", "in-toto", "image.index.v1+json"] {
+        for sign in [false, true] {
+            let (rt, server) = mock_registry();
+            let about = move |r: &Request| {
+                r.url.path().contains("/manifests/")
+                    && String::from_utf8_lossy(&r.body).contains(part)
+            };
+            let answer = ResponseTemplate::new(201).insert_header("Docker-Content-Digest", &*other);
+            rt.block_on(
+                Mock::given(about)
+                    .respond_with(answer)
+                    .with_priority(1)
+                    .mount(&server),
+            );
+            let tmp = tempfile::tempdir().unwrap();
+            let mut args = vec!["--sbom", "--push-docker-sbom"];
+            args.extend(sign.then_some("--sign"));
+            let out = push_spdx(tmp.path(), &server, &args).output().unwrap();
+            let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+            assert_eq!(out.status.code(), Some(i32::from(sign)), "{part}: {said}");
+            let says = if sign {
+                "cannot sign: the registry reported digest"
+            } else {
+                "warning: the registry reported digest"
+            };
+            assert!(said.contains(says), "{part}: {said}");
+            let asked = std::fs::read_to_string(tmp.path().join("asked")).unwrap_or_default();
+            assert!(!asked.contains("sign "), "{part}: {asked}");
+        }
+    }
+}
+
+// TASK-1057: `--sign` signs and attests the index, and `verify` takes the digest that `signed` names.
+#[test]
+fn a_signed_push_with_the_sbom_for_docker_passes_verify() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let (rt, server) = mock_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let args = ["--sbom", "--push-docker-sbom", "--sign", "--format", "json"];
+    let out = push_spdx(tmp.path(), &server, &args).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let signed = report["signed"].as_str().unwrap();
+    assert_eq!(report["docker_sbom"]["index"], signed);
+    let asked = std::fs::read_to_string(tmp.path().join("asked")).unwrap();
+    assert!(asked.contains(&format!("sign --yes {signed}\n")), "{asked}");
+    let attest = asked.lines().find(|l| l.starts_with("attest ")).unwrap();
+    assert!(attest.ends_with(signed), "{asked}");
+
+    let pushed = manifests(&rt, &server);
+    for (name, body) in [&pushed[2], &(digest_of(&pushed[2].1), pushed[2].1.clone())] {
+        rt.block_on(
+            wiremock::Mock::given(wiremock::matchers::path(format!(
+                "/v2/app/manifests/{name}"
+            )))
+            .and(wiremock::matchers::method("GET"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_raw(body.clone(), "application/vnd.oci.image.index.v1+json"),
+            )
+            .mount(&server),
+        );
+    }
+    for sbom in [false, true] {
+        let mut args = vec!["verify", signed];
+        args.extend([
+            "--certificate-identity",
+            "me",
+            "--certificate-oidc-issuer",
+            "https://i",
+        ]);
+        args.extend(sbom.then_some("--sbom"));
+        let (code, stderr, _) = run_with_login(&rt, &server, &args);
+        assert_eq!(code, Some(0), "--sbom {sbom}: {stderr}");
+    }
+}
+
+// A cosign that keeps each attestation under `$SEEN`, by its type and digest, and confirms only those.
+const KEEPING_COSIGN: &str = r#"case $1 in
+verify) echo '[{"critical":{"type":"https://sigstore.dev/cosign/sign/v1"}}]' ;;
+attest) cp "$6" "$SEEN/$4-${7##*@}" ;;
+verify-attestation)
+    kept="$SEEN/$4-${2##*@}"
+    [ -f "$kept" ] || { echo 'Error: none of the attestations matched' >&2; exit 1; }
+    statement="{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":$(cat "$kept")}"
+    printf '{"payload":"%s"}\n' "$(printf %s "$statement" | base64 | tr -d '\n')" ;;
+esac"#;
+
+// The SBOM and the record go to the index, which is what `verify` resolves the tag to.
+#[test]
+fn both_attestations_of_a_push_with_the_sbom_for_docker_pass_verify() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let go = common::fake_go(bin, "h1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=");
+    let tools = [("cosign", KEEPING_COSIGN), ("syft", SPDX_SYFT), ("go", &go)];
+    let path = fake_tools(tmp.path(), &tools);
+    let tag = format!("{}/app:1", server.address());
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .args(["--format", "json"])
+            .current_dir(tmp.path())
+            .env("PATH", &path)
+            .env("HOME", tmp.path())
+            .env("DOCKER_CONFIG", tmp.path())
+            .env("SEEN", tmp.path())
+            .env("SYFT_ASKED", tmp.path().join("syft-asked"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), out.stdout, said)
+    };
+    let pack = ["pack", "go", "a.com/b@v1.0.0", "--packages", "none"];
+    let with = ["--sbom", "--push-docker-sbom", "--sign", "--provenance"];
+    let (code, stdout, said) = run(&[&pack[..], &["--push", &tag], &with].concat());
+    assert_eq!(code, Some(0), "{said}");
+    let packed: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(packed["docker_sbom"]["index"], packed["signed"]);
+
+    let pushed = manifests(&rt, &server);
+    let (image, index) = (&pushed[0].1, &pushed[2].1);
+    for (name, body, media_type) in [
+        ("1", index, "application/vnd.oci.image.index.v1+json"),
+        (
+            &digest_of(image),
+            image,
+            "application/vnd.oci.image.manifest.v1+json",
+        ),
+    ] {
+        let at = format!("/v2/app/manifests/{name}");
+        rt.block_on(
+            wiremock::Mock::given(wiremock::matchers::path(at))
+                .and(wiremock::matchers::method("GET"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200).set_body_raw(body.clone(), media_type),
+                )
+                .mount(&server),
+        );
+    }
+    let signer = [
+        "--certificate-identity",
+        "me",
+        "--certificate-oidc-issuer",
+        "https://i",
+    ];
+    let (code, stdout, said) =
+        run(&[&["verify", &tag, "--sbom", "--provenance"], &signer[..]].concat());
+    assert_eq!(code, Some(0), "{said}");
+    let report: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(report["image"], packed["signed"]);
+    assert_eq!(report["attestation"], "cyclonedx");
+    assert_eq!(report["provenance"][0]["source"], "a.com/b@v1.0.0");
+    // The image alone has neither.
+    let image = packed["docker_sbom"]["image"].as_str().unwrap();
+    for flag in ["--sbom", "--provenance"] {
+        let (code, _, said) = run(&[&["verify", image, flag], &signer[..]].concat());
+        assert_eq!(code, Some(1), "{flag}: {said}");
+        assert!(said.contains("none of the attestations matched"), "{said}");
+    }
+}
+
+// The push makes the document public, so a syft that puts the folder of the pack in it gets a name for the
+// source. The file of the user stays as syft wrote it first.
+#[test]
+fn the_sbom_for_docker_names_no_directory_of_the_host() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    for (named, code, runs) in [("never", 0, 1), ("unflagged", 0, 2), ("always", 1, 2)] {
+        let (rt, server) = mock_registry();
+        let tmp = tempfile::tempdir().unwrap();
+        let args = ["--sbom", "--sbom-format", "spdx-json", "--push-docker-sbom"];
+        let out = push_spdx(tmp.path(), &server, &args)
+            .env("NAMED", named)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{named}: {said}");
+        let asked = std::fs::read_to_string(tmp.path().join("syft-asked")).unwrap();
+        assert_eq!(asked.lines().count(), runs, "{named}: {asked}");
+        let says = "error: the SBOM names the private directory of this pack, ";
+        assert_eq!(said.contains(says), code == 1, "{named}: {said}");
+        let way_out =
+            "/rootfs. The setting `source.base-path` of syft (SYFT_SOURCE_BASE_PATH) can \
+                       cause this. If you set it, remove it for this pack\n";
+        assert_eq!(said.contains(way_out), code == 1, "{named}: {said}");
+        let private = "https://s/.tmp";
+        let sbom = std::fs::read_to_string(tmp.path().join("sbom.json")).unwrap();
+        assert_eq!(sbom.contains(private), named != "never", "{named}: {sbom}");
+        for request in rt.block_on(server.received_requests()).unwrap() {
+            let body = String::from_utf8_lossy(&request.body);
+            assert!(!body.contains(private), "{named}: {body}");
+        }
+        let pushed = manifests(&rt, &server).len();
+        assert_eq!(pushed, if code == 0 { 3 } else { 0 }, "{named}");
+    }
+}

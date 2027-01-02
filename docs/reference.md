@@ -69,7 +69,7 @@ the same between releases. Five of its rules matter for a script:
   reference, or the `--no-build` directory.
   `pushed` holds the reference as you gave it, or with
   [`--push-untagged`](usage.md#push-without-a-tag) the one with the digest. After a push with a tag, only
-  `signed` has the digest, so it needs `--sign`.
+  `signed` and `docker_sbom` have the digest, so it needs `--sign` or `--push-docker-sbom`.
 - `entrypoint`: the packed binary's real path in the image, after symlinks
   (`/usr/local/bin/<name>` for a program from a source). It does not change with `--entrypoint` or
   `--init`.
@@ -105,6 +105,8 @@ the same between releases. Five of its rules matter for a script:
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
 - `signed`: the by-digest reference that `--sign` signed, otherwise null.
+- `docker_sbom` (from 2.12): with [`--push-docker-sbom`](usage.md#push-the-sbom-for-docker), two by-digest
+  references: `index`, which the tag names if there is one and `--sign` signs, and `image`, the image in it. Otherwise null.
 - `packages`: the packages that own the bundled files. It is an empty list if no package owns one, and null if it
   is not reported, for example on a host with no dpkg or rpm database. See
   [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).
@@ -285,8 +287,9 @@ says what the running tool gets.
 `verify` exits `1`, not `2`, if `--certificate-identity` or `--certificate-oidc-issuer` is empty, or if
 the `--certificate-identity-regexp` pattern is not a valid regular expression. A pattern that is empty
 or does not start with `^` exits `2`. So does a run that also has a bad image reference, a
-`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` on an image index. In 3.0,
-an empty value and a pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
+`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` or
+`--provenance` on an image index that `pack --push-docker-sbom` did not push. In 3.0, an empty value and a
+pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
 ## History of the exit codes
 
@@ -880,7 +883,7 @@ is 16 MiB.
 `graph --sysroot-image` puts the download and the root of the image in directories under `$TMPDIR` (or
 `/tmp`). `pack` puts these files there: the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
-directory and it can), the SBOM and the provenance record that `--sign` attests, the rpm database for `--packages`, the copy of the package
+directory and it can), the SBOM and the provenance record that `--sign` attests, the SBOM that `--push-docker-sbom` pushes, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, the download and the root of `--sysroot-image`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for

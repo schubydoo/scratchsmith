@@ -732,8 +732,9 @@ gone. 3.0 changes nothing for another issuer, or for a pattern that names no sin
 `verify` already refuses the input below and exits `1`, the same code as for an image that is not signed.
 Since 2.10.0 it also prints a warning with that refusal. 3.0 exits `2`, before any request to the registry.
 
-With `--sbom`, 2.x first looks for cosign and reads the image. If that fails, `verify` exits `1` with that
-error and no warning, but 3.0 exits `2` there too. A command that already exits `2` gives no warning.
+With `--sbom` or `--provenance`, 2.x first looks for cosign and reads the image. If that fails, `verify`
+exits `1` with that error and no warning, but 3.0 exits `2` there too. A command that already exits `2`
+gives no warning.
 
 | Input of `verify` | Write this instead |
 |---|---|

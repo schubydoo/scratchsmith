@@ -206,6 +206,7 @@ fn an_index_of_one_image_and_its_attestation_is_read() {
             digest: MANIFEST_DIGEST.into(),
             size: 831,
         }],
+        marked: false,
     };
     assert_eq!(one_image_index(INDEX.as_bytes()), Some(want(OCI_INDEX)));
     // The order in the index does not matter, nor does the image's type.
@@ -217,6 +218,38 @@ fn an_index_of_one_image_and_its_attestation_is_read() {
         one_image_index(index.to_string().as_bytes()),
         Some(want(DOCKER_INDEX))
     );
+}
+
+#[test]
+fn only_the_mark_of_this_option_counts() {
+    let platform = "linux/arm/v7".parse().unwrap();
+    let ours = index(&image(), &platform, MANIFEST.as_bytes()).unwrap();
+    assert!(one_image_index(&ours).unwrap().marked);
+    let ours: Value = serde_json::from_slice(&ours).unwrap();
+    let marked = |annotations: Value| {
+        let mut index = ours.clone();
+        index["annotations"] = annotations;
+        one_image_index(index.to_string().as_bytes())
+            .unwrap()
+            .marked
+    };
+    assert!(marked(json!({ MARK: "1", "other": "x" })));
+    // Go merges the two objects, and serde_json takes one of them.
+    for key in ["Annotations", "annotations"] {
+        let end = format!(",\"{key}\":{{}}}}");
+        let raw = ours.to_string();
+        let raw = raw.strip_suffix('}').unwrap().to_owned() + &end;
+        assert!(serde_json::from_str::<Value>(&raw).is_ok(), "{raw}");
+        assert_eq!(one_image_index(raw.as_bytes()), None, "{key}");
+    }
+    for odd in [json!({ MARK: "2" }), json!({ MARK: 1 }), json!([MARK, "1"])] {
+        assert!(!marked(odd.clone()), "{odd}");
+    }
+    // On an entry, it is no mark of the index.
+    let mut index: Value = serde_json::from_str(INDEX).unwrap();
+    index["manifests"][0]["annotations"] = json!({ MARK: "1" });
+    let read = one_image_index(index.to_string().as_bytes()).unwrap();
+    assert!(!read.marked);
 }
 
 #[test]
@@ -308,6 +341,48 @@ fn any_other_index_is_refused_in_the_same_words_as_before() {
         let mut index = index.clone();
         *index.pointer_mut(at).unwrap() = value.clone();
         refused(&format!("{at} = {value}"), &index);
+    }
+}
+
+// Docker takes a key in any case, and the last of a repeated one, so it could run another image than the
+// one that `index` lists.
+#[test]
+fn an_index_that_go_reads_another_way_is_refused() {
+    let other = format!("sha256:{}", "a".repeat(64));
+    let digest = format!(r#""digest": "{IMAGE_DIGEST}""#);
+    let image = r#""size": 475"#;
+    let unknown = r#""os": "unknown""#;
+    for (at, more) in [
+        ("\"manifests\": [", r#""Manifests": [], "#),
+        ("\"manifests\": [", r#""manifests": [], "#),
+        ("\"manifests\": [", r#""manifest\u017f": [], "#),
+        ("\"schemaVersion\": 2", r#""MediaType": "x", "#),
+        (&digest, &format!(r#""Digest": "{other}", "#)),
+        (&digest, &format!(r#""digest": "{other}", "#)),
+        (image, r#""Size": 1, "#),
+        (image, r#""\u017fize": 1, "#),
+        (image, r#""size": 1, "#),
+        (image, r#""MediaType": "x", "#),
+        (image, r#""Platform": {}, "#),
+        (image, r#""Annotations": {}, "#),
+        (r#""size": 831"#, r#""Size": 1, "#),
+        (unknown, r#""OS": "linux", "#),
+        (unknown, r#""Architecture": "amd64", "#),
+    ] {
+        let raw = replaced(INDEX, at, &format!("{more}{at}"));
+        assert!(serde_json::from_str::<Value>(&raw).is_ok(), "{raw}");
+        assert_eq!(one_image_index(raw.as_bytes()), None, "{more}");
+    }
+    // The names of annotations are exact for Docker too, and nobody reads `urls`.
+    for (at, more) in [
+        (
+            r#""vnd.docker.reference.type""#,
+            r#""VND.docker.reference.type": "x", "#,
+        ),
+        (image, r#""urls": [], "URLs": [], "#),
+    ] {
+        let raw = replaced(INDEX, at, &format!("{more}{at}"));
+        assert!(one_image_index(raw.as_bytes()).is_some(), "{more}");
     }
 }
 
