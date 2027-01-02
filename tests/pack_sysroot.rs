@@ -3464,6 +3464,79 @@ fn a_warning_of_a_library_gives_no_command_for_a_path_that_a_shell_would_run() {
     }
 }
 
+// TASK-1175. `pack` writes /etc/passwd over the library at that path, so the image does not have it. A
+// second program brings a library of the same name, which the loader of the first one can find.
+#[test]
+fn a_library_that_a_generated_file_replaced_is_not_said_to_be_in_the_image() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    mirror_libraries(Path::new(bin), &base.join("root"));
+    let r = base.join("root").display().to_string();
+    let (lib, other) = (format!("{r}/etc/passwd"), format!("{r}/opt/m/f.so"));
+    let (prog, second) = (format!("{r}/opt/prog"), format!("{r}/opt/second"));
+    let link = |dirs: &str| format!("-Wl,--enable-new-dtags,-rpath,{dirs}");
+    link_with(
+        Path::new(&second),
+        Path::new(&other),
+        "f.so",
+        &link("/opt/m"),
+    );
+    link_with(
+        Path::new(&prog),
+        Path::new(&lib),
+        "f.so",
+        &link("/opt/l:/opt/m"),
+    );
+    std::fs::create_dir(format!("{r}/opt/l")).unwrap();
+    std::os::unix::fs::symlink("../../etc/passwd", format!("{r}/opt/l/f.so")).unwrap();
+    let replaced = format!(
+        "the image does not have {lib}: the generated /etc/passwd has the same path there, /etc/passwd, \
+         and replaced it. A program that needs the first one gets the other one"
+    );
+    let missed = format!(
+        "/opt/prog needs `f.so`. In the image, another file replaced it at /etc/passwd, so /opt/prog \
+         cannot start. Put it where the loader looks: `--add-file {lib}:/opt/l/f.so`"
+    );
+    let loads_other = format!(
+        "in the image, /opt/prog loads /opt/m/f.so for `f.so`, not {lib} on this machine, which `pack` \
+         found for it, because another file replaced that one in the image. To change that, put a copy \
+         of that file, named `f.so`, in another directory, and list that directory first in the RPATH \
+         of {prog}, or in its RUNPATH if it has one."
+    );
+    let out = base.join("out");
+    let add_second = ["--add-binary".to_string(), format!("{second}:/opt/second")];
+    let add_lib = ["--add-file".to_string(), format!("{lib}:/opt/l/f.so")];
+    for (args, want, code) in [
+        (&[][..], &[&replaced, &missed][..], 127),
+        (&add_lib, &[&replaced], 7),
+        (&add_second, &[&replaced, &loads_other], 7),
+    ] {
+        let _ = std::fs::remove_dir_all(&out);
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json", "-n", "--packages", "none", "-o"])
+            .args([&out, Path::new("--sysroot"), Path::new(&r)])
+            .args(args)
+            .arg(&prog)
+            .output()
+            .unwrap();
+        assert_eq!(packed.status.code(), Some(0), "{}", text(&packed));
+        let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+        assert_eq!(report["warnings"], serde_json::json!(want), "{args:?}");
+        std::fs::create_dir_all(out.join("proc")).unwrap();
+        let ran = in_rootfs(&out, Path::new("/opt/prog")).output().unwrap();
+        assert_eq!(ran.status.code(), Some(code), "{args:?}: {}", text(&ran));
+    }
+}
+
 // As above, for what a library needs: one that the program loads at its start, and one that a
 // program can open later (`--include`, `--add-binary`).
 #[test]

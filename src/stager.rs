@@ -161,25 +161,21 @@ impl Starts {
     // A warning for each of them that another file has replaced for good. For use after the last copy, as a
     // later one can put the first file back.
     fn warnings(&self) -> impl Iterator<Item = String> + '_ {
-        self.watched.iter().filter_map(|watched| {
-            let (last, digest) = watched.taken.as_ref()?;
-            if watched.digest.is_some() && watched.digest == *digest {
-                return None;
-            }
+        self.lost().map(|(watched, last)| {
             let (source, image) = (printable(&watched.source), printable(&watched.image));
             let (what, then) = match watched.what {
                 Start::Library => {
-                    return Some(format!(
+                    return format!(
                         "the image does not have {source}: {last} has the same path there, {image}, \
                          and replaced it. A program that needs the first one gets the other one"
-                    ))
+                    )
                 }
                 // The library is still at its own path.
                 Start::LibraryLink => {
-                    return Some(format!(
+                    return format!(
                         "in the image, {image} is {last}, which replaced a link there to {source}. A \
                          program that needs the library of that link gets the other one"
-                    ))
+                    )
                 }
                 Start::Program => ("program", "Running that path does not start the program"),
                 Start::ProgramLink => (
@@ -191,10 +187,19 @@ impl Starts {
                     "A program with that path as its loader does not get that loader",
                 ),
             };
-            Some(format!(
+            format!(
                 "{last} replaced the {what} {source} in the image, because both have the path {image} \
                  there. {then}"
-            ))
+            )
+        })
+    }
+
+    // Each of them that another file has replaced for good, and that file.
+    fn lost(&self) -> impl Iterator<Item = (&Watched, &str)> {
+        self.watched.iter().filter_map(|watched| {
+            let (last, digest) = watched.taken.as_ref()?;
+            let is_back = watched.digest.is_some() && watched.digest == *digest;
+            (!is_back).then_some((watched, last.as_str()))
         })
     }
 }
@@ -232,6 +237,8 @@ pub struct RuntimeResult {
     pub copied: Vec<(PathBuf, PathBuf)>,
     /// Where the CA bundle was read: under `--sysroot`, or the host's.
     pub ca_source: Option<PathBuf>,
+    /// The real path of each library whose place in the image another file took.
+    pub(crate) lost_libs: HashSet<PathBuf>,
 }
 
 /// Where [`stage_runtime_extras_in`] reads: the host's `/` or a `--sysroot` root, and the
@@ -408,6 +415,10 @@ pub(crate) fn stage_runtime_extras_over(
 ) -> Result<RuntimeResult> {
     let mut result = stage_runtime_extras_with(dest, extras, from, starts, &mut |_: &Path| {})?;
     result.warnings.extend(starts.warnings());
+    let libs = starts
+        .lost()
+        .filter(|(lost, _)| lost.what == Start::Library);
+    result.lost_libs = libs.map(|(lost, _)| lost.source.clone()).collect();
     Ok(result)
 }
 
