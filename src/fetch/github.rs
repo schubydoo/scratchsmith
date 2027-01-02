@@ -83,8 +83,8 @@ pub fn parse_release_spec(spec: &str) -> std::result::Result<ReleaseSpec, String
     })
 }
 
-// The owner and the name in `<owner>/<repo>`.
-fn repository_parts(path: &str) -> Option<(&str, &str)> {
+/// The owner and the name in `<owner>/<repo>`.
+pub(crate) fn repository_parts(path: &str) -> Option<(&str, &str)> {
     let name = |s: &str, more: &str| {
         !s.is_empty()
             && !matches!(s, "." | "..")
@@ -93,6 +93,21 @@ fn repository_parts(path: &str) -> Option<(&str, &str)> {
     };
     path.split_once('/')
         .filter(|(owner, repo)| name(owner, "-_") && name(repo, "-_."))
+}
+
+/// Check a `repository` that the user named for a signature. `flag` names the option.
+///
+/// # Errors
+///
+/// The error is the message to show, when it is not `OWNER/REPO`.
+pub(crate) fn check_repository(repository: &str, flag: &str) -> std::result::Result<(), String> {
+    if repository_parts(repository).is_none() {
+        return Err(format!(
+            "{flag} takes a GitHub repository as OWNER/REPO, such as cli/cli, not {}",
+            quoted(repository)
+        ));
+    }
+    Ok(())
 }
 
 // The rules of `git check-ref-format` for text that is printable ASCII already. No release can
@@ -555,10 +570,11 @@ fn fetch_from(
     let signer = match &request.signature {
         Some(check) => {
             let proof = proof.context("the proof of the signer was not downloaded")?;
-            let (verified_by, warning) = proof.check(server, check, asset, &digest, &mut file)?;
+            let (verified_by, signer, warning) =
+                proof.check(server, check, asset, &digest, &mut file)?;
             verified.push(verified_by.to_string());
             warnings.extend(warning);
-            Some(check.signer.clone())
+            Some(signer)
         }
         None => None,
     };
@@ -687,7 +703,7 @@ enum Proof {
 
 impl Proof {
     // Have cosign check it for the release file `asset`, with its content and its SHA-256. The result is
-    // the report's name for the check, and a warning.
+    // the report's name for the check, the signer, and a warning.
     fn check(
         &self,
         server: &Server,
@@ -695,7 +711,7 @@ impl Proof {
         asset: &str,
         digest: &str,
         file: &mut File,
-    ) -> Result<(&'static str, Option<String>)> {
+    ) -> Result<(&'static str, Signer, Option<String>)> {
         let limit = server.check_limit;
         match self {
             Self::Bundle {
@@ -703,12 +719,12 @@ impl Proof {
                 json,
                 repository,
             } => {
-                let warning = check.run(asset, file, name, json, repository, limit)?;
-                Ok(("cosign-identity", warning))
+                let (signer, warning) = check.run(asset, file, name, json, repository, limit)?;
+                Ok(("cosign-identity", signer, warning))
             }
             Self::Attestations(found) => {
-                check.run_attestations(asset, digest, found, limit)?;
-                Ok(("github-attestation", None))
+                let signer = check.run_attestations(asset, digest, found, limit)?;
+                Ok(("github-attestation", signer, None))
             }
         }
     }

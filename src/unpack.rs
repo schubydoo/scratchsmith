@@ -36,7 +36,7 @@ use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 pub(crate) use self::limits::{
     escape_tar_err, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_LAYERS, MAX_TOTAL_BYTES,
 };
-use self::limits::{gib, shown, Budget, Source, SHOWN_MAX};
+use self::limits::{limit_shown, shown, Budget, MaxSize, Source, SHOWN_MAX};
 use self::tar_guard::TarGuard;
 pub(crate) use self::walk::remove_deep;
 use crate::display::printable;
@@ -72,18 +72,26 @@ pub fn run_for(archive: &Path, dest: &Path, platform: Option<&Platform>) -> Resu
 /// its owner, as `/usr/bin` with 0555 in Fedora, stays open to them. A user who is not root could
 /// not remove what it holds.
 pub(crate) fn run_open_to_owner(archive: &Path, dest: &Path) -> Result<UnpackReport> {
-    apply_image(archive, dest, None, MAX_TOTAL_BYTES).map(|(report, ..)| report)
+    let max = MaxSize {
+        bytes: MAX_TOTAL_BYTES,
+        flag: false,
+    };
+    apply_image(archive, dest, None, max).map(|(report, ..)| report)
 }
 
-// As `run_for`, with `total` as the most all layers may hold once decompressed, so a test can
-// reach the limit without 16 GiB of layers.
-fn run_within(
+/// As [`run_for`], with `max_size`, the value of `unpack --max-size`, as the most bytes that all layers
+/// may hold once decompressed.
+pub(crate) fn run_within(
     archive: &Path,
     dest: &Path,
     platform: Option<&Platform>,
-    total: u64,
+    max_size: u64,
 ) -> Result<UnpackReport> {
-    let (report, dest, modes) = apply_image(archive, dest, platform, total)?;
+    let max = MaxSize {
+        bytes: max_size,
+        flag: true,
+    };
+    let (report, dest, modes) = apply_image(archive, dest, platform, max)?;
     restore_dir_modes(&dest, &modes)?;
     Ok(report)
 }
@@ -94,7 +102,7 @@ fn apply_image(
     archive: &Path,
     dest: &Path,
     platform: Option<&Platform>,
-    total: u64,
+    max: MaxSize,
 ) -> Result<(UnpackReport, PathBuf, BTreeMap<PathBuf, u32>)> {
     // A missing archive is named as such, not as a spool file a read-only directory refused.
     std::fs::metadata(archive).with_context(|| format!("opening {}", printable(archive)))?;
@@ -103,7 +111,7 @@ fn apply_image(
         blobs,
         index,
         docker_manifest,
-    } = read_archive(archive, first)?;
+    } = read_archive(archive, first, max)?;
     #[cfg(test)]
     if let Some(hook) = BETWEEN_PASSES.take() {
         hook(archive);
@@ -152,8 +160,8 @@ fn apply_image(
     let mut stored = StoredLayers {
         blobs: &blobs,
         spool: &spool,
-        total,
-        left: total,
+        max,
+        left: max.bytes,
     };
     for (i, layer) in layers.iter().enumerate() {
         // `diff_ids` checked the length, so this refuses only if that check changes.
@@ -257,7 +265,7 @@ struct StoredLayers<'a> {
     blobs: &'a Blobs,
     // Where a layer's own spool file goes.
     spool: &'a Path,
-    total: u64,
+    max: MaxSize,
     left: u64,
 }
 
@@ -303,12 +311,13 @@ impl StoredLayers<'_> {
         }
         // Each listing costs at least the blob as stored, which unpack reads through again, so
         // a gzip layer that inflates to nothing is not free (TASK-362).
-        let total = self.total;
+        let max = self.max;
         let over = || {
             format!(
-                "the image's layers decompress past {total} bytes ({}) in all; refusing \
-                 (possible decompression bomb)",
-                gib(total)
+                "the image's layers decompress past {} in all; refusing (possible decompression \
+                 bomb){}",
+                limit_shown(max.bytes),
+                max.advice()
             )
         };
         if stored_len > self.left {
@@ -388,6 +397,10 @@ pub(crate) fn shown_archive_text(text: &str) -> String {
 const NO_BUDGET: Budget = Budget {
     left: u64::MAX,
     source: Source::File,
+    max: MaxSize {
+        bytes: u64::MAX,
+        flag: false,
+    },
 };
 
 /// `tar`, a downloaded archive, with its extension entries bounded: the tar crate reads each long name

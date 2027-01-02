@@ -107,7 +107,7 @@ If no row explains a failure, look for a rarer case:
 | 2.4.0 | `podman load` of an `--oci-archive` file names the image `docker.io/scratchsmith/<name>:packed`, not `localhost/scratchsmith/<name>:packed` | Use the short name, `scratchsmith/<name>:packed` |
 | 2.1.0 | [`diff --exit-code`](inspect.md#diff-two-builds) also compares modes and empty directories. Two staged trees from builders with different umasks now differ | Stage both builds on one builder, or `unpack` both images and compare those trees |
 | 2.0.3 | With a login that is an identity token, `--push` and `index` fail if the token server [has only `http`, or redirects](security-changes.md#an-identity-token-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http` | Give the token server an `https` address that does not redirect |
-| 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | `unpack` has no way around the limit |
+| 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | Since 2.12.0, set a higher [`--max-size`](inspect.md#unpack-an-image) for an image that you trust |
 
 To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 
@@ -117,7 +117,8 @@ The main new features, newest first. The [changelog](https://github.com/schubydo
 has all of them.
 
 - **2.12:** `pack --sysroot` takes [musl programs](platforms.md#pack-against-a-sysroot) too, also on a host of the
-  other architecture.
+  other architecture. `verify` can check
+  [which repository a signature comes from](verifying.md#the-repository-of-the-signer).
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.
@@ -189,6 +190,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [An upload to a plain `http` address](#https-registry-http-address) that a registry with `https` names, with `--push` | 2.10.0 | Refused | A registry, or a proxy before it, that names `https` addresses |
 | [A read by digest that is redirected to plain `http`](#https-registry-http-address) from a registry with `https`: by `index`, or by `verify` of an image given by digest | 2.10.0 | Refused | A registry, or a proxy before it, that redirects to `https` |
 | [A signature for `pack github --asset-bundle` that is not from the repository of the release](#asset-bundle-other-repository), with the issuer of GitHub Actions | 2.11.0 | Refused | `--asset-certificate-github-workflow-repository` with the repository that signs the file |
+| [A signature for `verify` that is not from the repository that the identity names](#verify-other-repository), with the issuer of GitHub Actions | 2.12.0 | Refused | `--certificate-github-workflow-repository` with the repository that signs the image |
 | [A file name pattern in the `args` input of the GitHub Action](github-action.md#args) that matches files on the runner, such as `--config *.toml` | 2.10.0 | Passed as written, not as the file names | The file names themselves |
 | <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
@@ -692,6 +694,23 @@ Find out which repository signs the files of the project, for example from its d
 repository, name it with `--asset-certificate-github-workflow-repository`, or with
 `asset-certificate-github-workflow-repository` in `[fetch]`. Then cosign checks that one, and the warning is gone.
 A signature with another issuer, such as Google's, gives no warning, and 3.0 does not change it.
+
+</details>
+
+<details markdown="1" id="verify-other-repository">
+<summary markdown="block">
+
+### An image that another repository signed: the identity does not say which one
+
+</summary>
+
+`verify` warns if cosign does not confirm
+[the repository that the identity names](verifying.md#the-repository-of-the-signer). With `--sbom`, it also checks the
+attestation for it, if the signature passed that check. The image can still be good, if its repository calls a
+signing workflow of another one.
+
+If you trust the repository that signs the image, name it with the option or cosign's variable. Then the warning is
+gone. 3.0 changes nothing for another issuer, or for a pattern that names no single repository.
 
 </details>
 
