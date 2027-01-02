@@ -324,7 +324,7 @@ scratchsmith warns, and 3.0 fails the pack.
 <details markdown="1" id="smoke-version-gap">
 <summary markdown="block">
 
-### A `--smoke` run after a warning that a file will not start, or of a refused program: the pack only warns
+### A `--smoke` run after a warning that a file will not start: the pack only warns
 
 </summary>
 
