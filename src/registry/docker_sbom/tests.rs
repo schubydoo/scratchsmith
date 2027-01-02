@@ -311,6 +311,48 @@ fn any_other_index_is_refused_in_the_same_words_as_before() {
     }
 }
 
+// Docker takes a key in any case, and the last of a repeated one, so it could run another image than the
+// one that `index` lists.
+#[test]
+fn an_index_that_go_reads_another_way_is_refused() {
+    let other = format!("sha256:{}", "a".repeat(64));
+    let digest = format!(r#""digest": "{IMAGE_DIGEST}""#);
+    let image = r#""size": 475"#;
+    let unknown = r#""os": "unknown""#;
+    for (at, more) in [
+        ("\"manifests\": [", r#""Manifests": [], "#),
+        ("\"manifests\": [", r#""manifests": [], "#),
+        ("\"manifests\": [", r#""manifest\u017f": [], "#),
+        ("\"schemaVersion\": 2", r#""MediaType": "x", "#),
+        (&digest, &format!(r#""Digest": "{other}", "#)),
+        (&digest, &format!(r#""digest": "{other}", "#)),
+        (image, r#""Size": 1, "#),
+        (image, r#""\u017fize": 1, "#),
+        (image, r#""size": 1, "#),
+        (image, r#""MediaType": "x", "#),
+        (image, r#""Platform": {}, "#),
+        (image, r#""Annotations": {}, "#),
+        (r#""size": 831"#, r#""Size": 1, "#),
+        (unknown, r#""OS": "linux", "#),
+        (unknown, r#""Architecture": "amd64", "#),
+    ] {
+        let raw = replaced(INDEX, at, &format!("{more}{at}"));
+        assert!(serde_json::from_str::<Value>(&raw).is_ok(), "{raw}");
+        assert_eq!(one_image_index(raw.as_bytes()), None, "{more}");
+    }
+    // The names of annotations are exact for Docker too, and nobody reads `urls`.
+    for (at, more) in [
+        (
+            r#""vnd.docker.reference.type""#,
+            r#""VND.docker.reference.type": "x", "#,
+        ),
+        (image, r#""urls": [], "URLs": [], "#),
+    ] {
+        let raw = replaced(INDEX, at, &format!("{more}{at}"));
+        assert!(one_image_index(raw.as_bytes()).is_some(), "{more}");
+    }
+}
+
 #[test]
 fn the_limits_of_an_index_hold_at_their_edge() {
     assert_eq!((MAX_INDEX_BYTES, MAX_ATTESTATIONS), (65_536, 16));

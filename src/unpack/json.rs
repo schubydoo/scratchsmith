@@ -170,7 +170,7 @@ impl<'de> Keys<'de> {
 
 // Whether Go's `bytes.EqualFold` takes `key` for the ASCII `field`. Besides ASCII case, Unicode
 // folds the Kelvin sign to `k` and the long s to `s`. No other character folds to ASCII.
-fn go_fold_eq(key: &str, field: &str) -> bool {
+pub(crate) fn go_fold_eq(key: &str, field: &str) -> bool {
     let mut field = field.bytes();
     for c in key.chars() {
         let folded = match c {

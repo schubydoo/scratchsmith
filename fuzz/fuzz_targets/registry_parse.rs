@@ -66,6 +66,13 @@ fn check_one_image(data: &[u8]) -> bool {
     let listed = source["manifests"].as_array().expect("a list");
     assert_eq!(listed.len(), 1 + index.attestations.len());
     assert!((1..=16).contains(&index.attestations.len()));
+    // Docker must read the same entries. `checked_json` does not look at a size.
+    assert!(image_json_oracle::compare(data)[0]);
+    let is_size = |key: &&String| key.replace('\u{17f}', "s").eq_ignore_ascii_case("size");
+    for entry in listed {
+        let keys = entry.as_object().expect("an entry").keys();
+        assert_eq!(keys.filter(is_size).count(), 1, "{entry}");
+    }
     for attestation in &index.attestations {
         well_formed(&attestation.digest);
         assert!(attestation.size <= 4 << 20, "{}", attestation.size);

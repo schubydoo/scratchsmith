@@ -6,7 +6,7 @@
 use super::pull::Blob;
 use crate::image::{hex, OCI_INDEX, OCI_MANIFEST};
 use crate::platform::Platform;
-use crate::unpack::MAX_JSON_BYTES;
+use crate::unpack::{checked_json, go_fold_eq, Doc, MAX_JSON_BYTES};
 use anyhow::{Context, Result};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
@@ -60,6 +60,9 @@ pub fn one_image_index(raw: &[u8]) -> Option<OneImage> {
     if raw.len() > MAX_INDEX_BYTES {
         return None;
     }
+    // From a key that Go takes in another way, Docker could read another image. `checked_json` keeps too
+    // few annotations, so the text is parsed again.
+    checked_json(raw, Doc::Manifest).ok()?;
     let index: Value = serde_json::from_slice(raw).ok()?;
     let media_type = one_of(&index, &[OCI_INDEX, DOCKER_INDEX])?;
     let (attestations, images): (Vec<&Value>, Vec<&Value>) = index["manifests"]
@@ -98,12 +101,22 @@ pub fn one_image_index(raw: &[u8]) -> Option<OneImage> {
 
 fn descriptor(entry: &Value) -> Option<Attestation> {
     let media_type = one_of(entry, &[OCI_MANIFEST, DOCKER_MANIFEST])?;
+    // `unpack` reads no size, so `checked_json` takes this key in any case.
+    if in_another_case(entry, "size") {
+        return None;
+    }
     let blob = Blob::of(entry, MAX_JSON_BYTES).ok()?;
     Some(Attestation {
         media_type,
         digest: blob.digest(),
         size: blob.size,
     })
+}
+
+// Whether Go would take another key of `object` for `field`.
+fn in_another_case(object: &Value, field: &str) -> bool {
+    let mut keys = object.as_object().into_iter().flat_map(|o| o.keys());
+    keys.any(|key| key != field && go_fold_eq(key, field))
 }
 
 fn one_of(value: &Value, media_types: &[&'static str]) -> Option<&'static str> {
