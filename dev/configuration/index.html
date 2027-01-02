@@ -799,6 +799,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Provenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../comparison/" class="md-nav__link">
         
   
@@ -1274,6 +1301,11 @@ and the error lists the valid keys. For a small file to start from, see <a href=
 <td><code>sign</code></td>
 <td><code>--sign</code></td>
 <td>cosign-sign the pushed image (keyless, by digest). Needs a push target. See <a href="../usage/#sign-the-pushed-image">Usage</a>.</td>
+</tr>
+<tr>
+<td><code>provenance</code></td>
+<td><code>--provenance</code></td>
+<td>Attach a signed record of the module or release file to the pushed image. Needs <code>sign</code>, a push target, and <code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>. See <a href="../provenance/#attach-a-record">Provenance</a>.</td>
 </tr>
 <tr>
 <td><code>push-untagged</code></td>

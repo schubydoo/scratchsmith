@@ -1040,6 +1040,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Provenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../comparison/" class="md-nav__link">
         
   
@@ -1591,6 +1618,10 @@ the end is dropped. If no letter or digit is left, <code>&lt;name&gt;</code> is 
 <td><a href="#push-to-a-registry">Push to a registry</a>, <a href="#sign-the-pushed-image">Sign the pushed image</a>, <a href="#push-without-a-tag">Push without a tag</a></td>
 </tr>
 <tr>
+<td>Attach a signed record of the Go module or release file (<code>--provenance</code>)</td>
+<td><a href="../provenance/#attach-a-record">Provenance</a></td>
+</tr>
+<tr>
 <td>Check that the image starts (<code>--smoke</code>)</td>
 <td><a href="../check-image/#smoke-run-the-image">Smoke-run the image</a></td>
 </tr>
@@ -1869,7 +1900,7 @@ attestation:</p>
 </code></pre></div>
 <p><code>--sign</code> signs the digest of the manifest that scratchsmith sent:</p>
 <ul>
-<li>Before anything is pushed, <code>--sign</code> checks that cosign runs.</li>
+<li>Before anything is pushed, <code>--sign</code> checks that cosign runs, and with <code>--provenance</code> that it is 2.2.1 or later.</li>
 <li>If the registry reports no digest, scratchsmith still signs the digest it sent.</li>
 <li>If the registry reports a different <code>sha256:</code> digest, in the <code>Location</code> or the
   <code>Docker-Content-Digest</code> header of its answer, <code>--sign</code> refuses to sign. Without <code>--sign</code>, a
@@ -1880,8 +1911,9 @@ attestation:</p>
   SBOM path does not change the attestation. The copy is in a
   <a href="../reference/#temporary-directories">private folder</a> in <code>$TMPDIR</code>, which cosign must be able to read.</li>
 <li>cosign gets your <code>COSIGN_*</code> variables, such as <code>COSIGN_KEY</code>, but not <code>COSIGN_UPLOAD</code>,
-  <code>COSIGN_PAYLOAD</code> and <code>COSIGN_ATTACHMENT</code>, or for the SBOM attestation <code>COSIGN_NO_UPLOAD</code>.</li>
+  <code>COSIGN_PAYLOAD</code> and <code>COSIGN_ATTACHMENT</code>, or for an attestation <code>COSIGN_NO_UPLOAD</code>.</li>
 </ul>
+<p>With <code>pack go</code> and <code>pack github</code>, <code>--provenance</code> also attaches <a href="../provenance/">a signed record of the source</a>.</p>
 <p><code>index --sign</code> works the same way. Give <code>index --sign</code> its sources by digest: a tag source warns,
 as <a href="../platforms/#multi-arch-images">Multi-arch images</a> explains.</p>
 <p>cosign signs and attests with your terminal's standard input, and scratchsmith shows its messages on
@@ -1899,7 +1931,7 @@ creating or moving an image tag, add <code>--push-untagged</code> and name only 
 </code></pre></div>
 <p>The manifest goes up under its own digest. The report gives the pushed
 <code>ghcr.io/you/app@sha256:...</code> reference (the <code>pushed</code> field in <code>--format json</code>), and <code>--sign</code>
-signs that digest. cosign still stores the signature, and the SBOM attestation if there is one,
+signs that digest. cosign still stores the signature, and any attestation,
 under a <code>sha256-&lt;hex&gt;</code> tag in the same repository, so <code>--sign</code> adds those tags. No image tag is
 created or moved. A tag or a digest in the reference is a usage error with exit code 2. Tag
 the image later, for example after a review, with <code>crane tag</code> or <code>oras tag</code>.</p>

@@ -18,7 +18,7 @@
         <link rel="prev" href="../security-changes/">
       
       
-        <link rel="next" href="../comparison/">
+        <link rel="next" href="../provenance/">
       
       
         
@@ -921,6 +921,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Provenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../comparison/" class="md-nav__link">
         
   
@@ -1461,8 +1488,10 @@ cosign 3 made. The command takes cosign's names for the identity and issuer flag
   report prints it and notes that a tag can move.</li>
 <li><strong>An attestation alone</strong> <a href="../security-changes/#an-image-with-an-attestation-and-no-signature">does not pass</a>,
   whatever version of cosign you have.</li>
+<li><strong>The source of the program:</strong> from 2.12, <code>--provenance</code> also checks
+  <a href="../provenance/#check-a-record">the record of <code>pack --provenance</code></a> and reports what it says.</li>
 <li><strong>An index</strong> that <code>index --sign</code> signed: verify checks the signature on the index. It does not
-  check the images that the index lists, and <code>--sbom</code> is refused. The signature covers the child
+  check the images that the index lists, and <code>--sbom</code> and <code>--provenance</code> are refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
   <a href="../platforms/#multi-arch-images">Multi-arch images</a> explains. To check the images before you sign, see
   <a href="../platforms/#check-the-child-images-before-you-sign-the-index">Check the child images</a>.</li>
@@ -1477,8 +1506,8 @@ cosign 3 made. The command takes cosign's names for the identity and issuer flag
 the image is not found), when the identity or issuer is empty, or when the pattern is not a valid
 regular expression. It exits <code>2</code> when the command line is refused for another reason. In 3.0, an empty
 value and a pattern with an unmatched <code>)</code> <a href="../deprecations/#an-exit-code-that-changes-in-30">exit <code>2</code> too</a>.</p>
-<p>A pass proves who signed that image digest. It does not prove that the image is safe, or that
-the SBOM is complete.</p>
+<p>A pass proves who signed that image digest. It does not prove that the image is safe, that
+the SBOM is complete or that the provenance record is true.</p>
 <details>
 <summary>
 <h4 id="cosign-and-the-case-of-a-letter-in-a-pattern">cosign and the case of a letter in a pattern<a class="headerlink" href="#cosign-and-the-case-of-a-letter-in-a-pattern" title="Permanent link">&para;</a></h4>
@@ -1494,7 +1523,7 @@ the check itself, still use <a href="#verifying-releases">a version from the top
 <p>If repositories share a reusable workflow, the identity
 <a href="../pack-go/#the-repository-of-a-signature">does not say which one</a> the signature comes from.</p>
 <p>From 2.12, <code>--certificate-github-workflow-repository you/app</code> has cosign check that a workflow run of <code>you/app</code>
-signed the image and, with <code>--sbom</code>, the attestation. Another repository, or none, exits <code>1</code>. A value that is not
+signed the image and, with <code>--sbom</code> or <code>--provenance</code>, the attestation. Another repository, or none, exits <code>1</code>. A value that is not
 <code>OWNER/REPO</code> exits <code>2</code>. Use GitHub's upper and lower case, and the name that the repository had when it signed.
 Before 2.12, set <code>COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY</code>, which 2.12 reads too if you do not pass the option.</p>
 <p>Without both, if the issuer is that of GitHub Actions, cosign first checks the repository that the identity names.
@@ -1549,6 +1578,10 @@ gets no such check and no warning, so add the option.</p>
 <td><code>attestation</code></td>
 <td>the type of the attestation that <code>--sbom</code> checked, <code>"cyclonedx"</code> or <code>"spdxjson"</code>, or null without <code>--sbom</code></td>
 </tr>
+<tr>
+<td><code>provenance</code> (from 2.12)</td>
+<td>null without <code>--provenance</code>, else a list of what <a href="../provenance/#check-a-record">the records of the signer</a> say, each claim once: <code>build_type</code> and <code>builder</code> (URIs, <strong><a href="../reference/#for-scripts">open to new values</a></strong>), <code>source</code> as the packer gave it, and <code>digest</code>, in the form of <code>source.digest</code> in <a href="../reference/#the-pack-json-report">the <code>pack</code> report</a>, or null if Go's checksum database did not check the module</td>
+</tr>
 </tbody>
 </table>
 <h3 id="with-cosign-directly">With cosign directly<a class="headerlink" href="#with-cosign-directly" title="Permanent link">&para;</a></h3>
@@ -1581,6 +1614,8 @@ the packer gave to <code>pack github</code> proves which file was packed. Neithe
 off on the build. The packer can also have cosign
 <a href="../pack-go/#check-who-signed-the-file">check who signed the release file</a>, or
 <a href="../pack-go/#check-githubs-attestation-of-the-file">which workflow attested it</a>.</p>
+<p>With <code>--provenance</code>, the packer attaches <a href="../provenance/">a signed record of the source</a> to the image, and
+<code>verify --provenance</code> checks it.</p>
 
 
 

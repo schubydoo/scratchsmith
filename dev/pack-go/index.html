@@ -883,6 +883,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Provenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../comparison/" class="md-nav__link">
         
   
@@ -1283,6 +1310,8 @@ named.</p>
   the <code>label</code> key. With <code>--sbom</code>, the SBOM names the module and version as its subject. The
   text report names the module, the version and the Go that built it. The JSON report gains a
   <code>source</code> object, and <code>timings.fetch_ms</code> counts the build.</li>
+<li><strong>A signed record of the source.</strong> With <code>--push --sign</code>, <code>--provenance</code> attaches
+  <a href="../provenance/">a record that names the module</a> to the image. Whoever can read the image can read it.</li>
 <li><strong>Not with <code>--watch</code>.</strong> A program from a source has no file to watch, so <code>--watch</code>
   with <code>pack go</code> or <code>[fetch]</code> exits <code>2</code>.</li>
 <li><strong>Only <code>post-pack</code> hooks.</strong> A <code>post-pack</code> <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hook</a>

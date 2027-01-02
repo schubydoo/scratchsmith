@@ -1235,6 +1235,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Provenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../comparison/" class="md-nav__link">
         
   
@@ -2302,6 +2329,8 @@ has all of them.</p>
   other architecture. <code>pack</code> and <code>graph</code> can take the root from
   <a href="../platforms/#a-root-from-a-distro-image">a distro image</a> with <code>--sysroot-image</code>. <code>verify</code> can check
   <a href="../verifying/#the-repository-of-the-signer">which repository a signature comes from</a>.</li>
+<li><strong>2.12:</strong> <code>pack go</code> and <code>pack github</code> can attach <a href="../provenance/">a signed record of the source</a> to the pushed image,
+  with <code>--provenance</code>. <code>verify --provenance</code> checks it.</li>
 <li><strong>2.11:</strong> <code>pack</code> takes <a href="../platforms/#pack-a-musl-binary">musl programs</a> on arm64 too. <code>post-pack</code>
   <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> run with <code>pack go</code> and <code>pack github</code>.
   <a href="../pack-go/#confine-the-build"><code>--cgo-confine</code></a> also confines a <code>pack go</code> build with cgo off.
@@ -2923,8 +2952,9 @@ A signature with another issuer, such as Google's, gives no warning, and 3.0 doe
 <h3 id="an-image-that-another-repository-signed-the-identity-does-not-say-which-one">An image that another repository signed: the identity does not say which one<a class="headerlink" href="#an-image-that-another-repository-signed-the-identity-does-not-say-which-one" title="Permanent link">&para;</a></h3>
 </summary>
 <p><code>verify</code> warns if cosign does not confirm
-<a href="../verifying/#the-repository-of-the-signer">the repository that the identity names</a>. With <code>--sbom</code>, it also checks the
-attestation for it, if the signature passed that check. The image can still be good, if its repository calls a
+<a href="../verifying/#the-repository-of-the-signer">the repository that the identity names</a>. With <code>--sbom</code> or <code>--provenance</code>,
+it also checks the attestation for it, if the signature passed that check. With both, it stops at the first that
+fails. The image can still be good, if its repository calls a
 signing workflow of another one.</p>
 <p>If you trust the repository that signs the image, name it with the option or cosign's variable. Then the warning is
 gone. 3.0 changes nothing for another issuer, or for a pattern that names no single repository.</p>
