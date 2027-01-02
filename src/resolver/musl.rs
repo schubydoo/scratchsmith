@@ -48,6 +48,14 @@ pub struct MuslSearch {
     pub links: Vec<(PathBuf, PathBuf)>,
     /// `path_file` and `system_dirs` of each added program that gives the loader another name in memory.
     pub other_path_files: Vec<(PathBuf, Vec<PathBuf>)>,
+    /// For each path file, the system search path of the source, in order: each directory that is there,
+    /// and musl's defaults if they are on it. A path file with no entry here counts as missing there.
+    pub source_dirs: Vec<(PathBuf, Vec<PathBuf>)>,
+    /// As `links` and `system_dirs` (here with their path file), for what the image did not get up to
+    /// 2.11.0: a musl libc copy, and another name of a loaded file. A user could give it with
+    /// `--add-file`, so it must come after those files and yield to them.
+    pub late_links: Vec<(PathBuf, PathBuf)>,
+    pub late_dirs: Vec<(PathBuf, PathBuf)>,
 }
 
 impl MuslSearch {
@@ -56,6 +64,36 @@ impl MuslSearch {
         let others = self.other_path_files.iter();
         let others = others.map(|(file, dirs)| (file.as_path(), dirs.as_slice()));
         std::iter::once((self.path_file.as_path(), self.system_dirs.as_slice())).chain(others)
+    }
+
+    /// Each path file that the image needs, with the directories to list: those of `path_files` in the
+    /// order of the source, and musl's defaults, because the loader then searches only what the file lists.
+    /// A default that the source does not search comes last. The flag says whether the image got the file
+    /// up to 2.11.0 too: if one of `path_files` is outside the defaults. Another one yields to a file of
+    /// the user, as `late_links` does.
+    pub(crate) fn image_lists(&self) -> impl Iterator<Item = (&Path, Vec<PathBuf>, bool)> {
+        self.path_files().filter_map(|(file, used)| {
+            let defaults = MUSL_DEFAULT_DIRS.map(PathBuf::from);
+            let mut source = self.source_dirs.iter();
+            let source = source.find(|(path_file, _)| path_file == file);
+            let source = source.map_or(&defaults[..], |(_, dirs)| dirs);
+            let late = self.late_dirs.iter().filter(|(of, _)| of == file);
+            let all_used: Vec<&PathBuf> = used.iter().chain(late.map(|(_, dir)| dir)).collect();
+            let wanted: HashSet<&PathBuf> = all_used.iter().copied().chain(&defaults).collect();
+            let in_source = source.iter().filter(|dir| wanted.contains(dir));
+            let mut seen = HashSet::new();
+            let dirs = in_source.chain(all_used.iter().copied()).chain(&defaults);
+            let dirs: Vec<PathBuf> = dirs.filter(|dir| seen.insert(*dir)).cloned().collect();
+            let is_other = |dir: &PathBuf| !defaults.contains(dir);
+            // With no file, the loader searches a default after those before it in `defaults`.
+            let at = |dir| dirs.iter().position(|d| d == dir);
+            let mut pairs = defaults.iter().enumerate();
+            let is_late = pairs.any(|(i, dir)| {
+                all_used.contains(&dir) && defaults[..i].iter().any(|before| at(before) > at(dir))
+            });
+            let needed = is_late || all_used.iter().any(|dir| is_other(dir));
+            needed.then(|| (file, dirs, used.iter().any(is_other)))
+        })
     }
 
     // The directories for `path_file`.
@@ -1253,11 +1291,19 @@ fn walk_musl(
     let host = |i: usize| Some(system[i].0.clone());
     let system_dirs = Dirs::new(sysroot.root.path(), 0..system.len(), host);
     let listed = system.iter().map(|(_, image)| image.clone()).collect();
+    let there: HashSet<usize> = system_dirs.places.iter().map(|(i, _)| *i).collect();
+    let source_dirs = system.iter().enumerate().filter(|(i, (_, image))| {
+        there.contains(i) || MUSL_DEFAULT_DIRS.iter().any(|d| Path::new(d) == image)
+    });
+    let source_dirs = source_dirs.map(|(_, (_, image))| image.clone()).collect();
     let search = MuslSearch {
+        source_dirs: vec![(path_file.clone(), source_dirs)],
         path_file,
         system_dirs: Vec::new(),
         links: Vec::new(),
         other_path_files: Vec::new(),
+        late_links: Vec::new(),
+        late_dirs: Vec::new(),
     };
 
     let loader = load_interpreter(&mut resolution, sysroot, interp, root_path, source, false)?
@@ -1581,29 +1627,32 @@ impl<'a> MuslWalk<'a> {
             self.note_miss(object, declared, name);
             return Ok(());
         };
-        self.link(name, &hit);
         let opened = self.opened_in(object, name, &hit, &via);
+        // A system dir that led to a file is in the image's path file.
+        let system_dir = match via {
+            Via::System(image) => Some(image),
+            _ => None,
+        };
         let names_it = object.loaded && declared;
         if self.already_loaded(object, name, &hit, names_it) {
+            self.note_late_dir(system_dir);
             return Ok(());
         }
         let child = match self.refuse_and_pin(object, name, &hit.real, declared)? {
             MuslRead::LibcCopy => {
-                self.libc_copy(object, name, hit.real);
+                self.libc_copies.insert(hit.real.clone());
+                self.libc_copy(object, name, &hit.found);
+                self.note_late_dir(system_dir);
                 return Ok(());
             }
             MuslRead::File(child) => child,
         };
+        self.link(name, &hit);
         self.record_type(&hit.real, child.as_ref());
         self.note_misfit(name, &hit, child.as_ref());
         // The program can open an --include by its path, so its name here answers no other. Its
         // file does.
         let loaded = self.order == Order::AsLoaded || names_it;
-        // A system dir that led to a library is in the image's path file.
-        let system_dir = match via {
-            Via::System(image) => Some(image),
-            _ => None,
-        };
         self.record(object, name, &hit, system_dir, (names_it, loaded));
         if let Some(child) = child {
             self.queue_child(object, hit, child, loaded, opened);
@@ -1821,6 +1870,19 @@ impl<'a> MuslWalk<'a> {
         }
     }
 
+    fn link_late(&mut self, found: &Path, to: &Path) {
+        let late = &mut self.search.late_links;
+        if found.is_absolute() && found != to && !late.iter().any(|(at, _)| at == found) {
+            late.push((found.into(), to.into()));
+        }
+    }
+
+    fn note_late_dir(&mut self, dir: Option<PathBuf>) {
+        let late = dir.map(|dir| (self.search.path_file.clone(), dir));
+        let late = late.filter(|late| !self.search.late_dirs.contains(late));
+        self.search.late_dirs.extend(late);
+    }
+
     // A file musl has loaded already, with its edge: under another name (rule 7), or
     // earlier in this walk.
     fn already_loaded(
@@ -1840,17 +1902,23 @@ impl<'a> MuslWalk<'a> {
                     .entry(name.to_owned())
                     .or_insert_with(|| loaded.clone());
             }
+            if loaded == *real {
+                self.link(name, hit);
+            } else {
+                // The image has one copy of a file with two hard links.
+                self.link_late(found, &loaded);
+            }
             let edge = object.found_edge(name, found, loaded);
             self.resolution.edges.push(edge);
             return true;
         }
         if !self.visited.insert(real.clone()) {
-            // A musl libc copy is never staged, so a later request for it is the loader too.
-            let edge = if self.libc_copies.contains(real) {
-                object.edge(name, self.loader.clone())
-            } else {
-                object.found_edge(name, found, real.clone())
-            };
+            if self.libc_copies.contains(real) {
+                self.libc_copy(object, name, found);
+                return true;
+            }
+            self.link(name, hit);
+            let edge = object.found_edge(name, found, real.clone());
             self.resolution.edges.push(edge);
             return true;
         }
@@ -1893,10 +1961,12 @@ impl<'a> MuslWalk<'a> {
         Ok(MuslRead::File(child))
     }
 
-    // A musl libc copy is never staged: its edge goes to the loader, and so does any later
-    // request for it.
-    fn libc_copy(&mut self, object: &MuslObject, name: &str, real: PathBuf) {
-        self.libc_copies.insert(real);
+    // musl opens a copy of its libc and then uses the loader in its place, so the image has a link to the
+    // loader where musl opens the copy.
+    fn libc_copy(&mut self, object: &MuslObject, name: &str, found: &Path) {
+        if let Some(loader) = self.loader.clone() {
+            self.link_late(found, &loader);
+        }
         let edge = object.edge(name, self.loader.clone());
         self.resolution.edges.push(edge);
     }
@@ -1992,7 +2062,8 @@ impl<'a> MuslWalk<'a> {
         self.resolution.arch_warnings = self.arch_warnings();
         // The image's path file lists the system dirs that the walk used, so musl searches them.
         let is_found = |held: &Misread| {
-            let mut dirs = self.search.system_dirs.iter();
+            let late = self.search.late_dirs.iter().map(|(_, dir)| dir);
+            let mut dirs = self.search.system_dirs.iter().chain(late);
             dirs.any(|dir| dir.as_os_str().len() <= held.max && held.dirs.contains(dir))
         };
         let misread = self.misread.iter().filter(|held| !is_found(held));

@@ -3170,6 +3170,183 @@ fn a_sysroot_pack_warns_of_a_program_that_gets_the_copy_of_another_one() {
     }
 }
 
+// A root with a musl program at `/app/prog`, for the two tests below.
+struct MuslRoot {
+    _tmp: tempfile::TempDir,
+    base: PathBuf,
+    root: PathBuf,
+    // PT_INTERP of the program.
+    loader: String,
+}
+
+impl MuslRoot {
+    fn new() -> Option<Self> {
+        if !tool_available("musl-gcc") {
+            skip_required("no musl-gcc");
+            return None;
+        }
+        if !chroot_available() {
+            skip_required("no unprivileged user namespace for `unshare -r chroot`");
+            return None;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        for dir in ["app", "etc", "proc", "lib", "usr/lib", "opt/a", "opt/b"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let mut made = Self {
+            _tmp: tmp,
+            base,
+            root,
+            loader: String::new(),
+        };
+        made.program("int main(void){return 7;}", &[]);
+        let info = scratchsmith::resolver::read_elf_info(&made.at("/app/prog")).unwrap();
+        made.loader = info.interpreter.unwrap();
+        std::fs::copy(&made.loader, made.at(&made.loader)).unwrap();
+        Some(made)
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path.trim_start_matches('/'))
+    }
+
+    fn source(&self, name: &str, text: &str) -> String {
+        let path = self.base.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+
+    // A library at `at`, whose function `name` returns `value`.
+    fn library(&self, at: &str, soname: &str, name: &str, value: i32) -> String {
+        let code = format!("int {name}(void){{return {value};}}");
+        let (path, code) = (
+            self.at(at).display().to_string(),
+            self.source("lib.c", &code),
+        );
+        let soname = format!("-Wl,-soname,{soname}");
+        musl_gcc(&["-shared", "-fPIC", &soname, "-o", &path, &code]);
+        path
+    }
+
+    fn program(&self, code: &str, libs: &[&str]) {
+        let (prog, main) = (self.at("/app/prog"), self.source("main.c", code));
+        let args = ["-Wl,--no-as-needed", "-o", prog.to_str().unwrap(), &main];
+        musl_gcc(&[&args, libs].concat());
+    }
+
+    // What the program exits with in the root and in the image. The pack warns only if they differ.
+    fn runs(&self, args: &[String]) -> [Option<i32>; 2] {
+        let out = self.base.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--format", "json"])
+            .args([Path::new("--sysroot"), &self.root, Path::new("-o"), &out])
+            .args(args)
+            .arg(self.at("/app/prog"))
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(0), "{}", text(&run));
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        std::fs::create_dir_all(out.join("proc")).unwrap();
+        let ran = [&self.root, &out].map(|root| {
+            let ran = in_rootfs(root, Path::new("/app/prog")).output().unwrap();
+            ran.status.code()
+        });
+        let warnings = report["warnings"].as_array().unwrap();
+        assert_eq!(warnings.is_empty(), ran[0] == ran[1], "{report:#}");
+        ran
+    }
+}
+
+// TASK-1225. Of two libraries with one name, the image loads the one that the root loads.
+#[test]
+fn a_musl_image_loads_the_library_that_the_root_loads() {
+    let Some(root) = MuslRoot::new() else {
+        return;
+    };
+    let list = root.loader.replace("/lib/", "/etc/");
+    let list = list.replace(".so.1", ".path");
+    let libs = ["f", "g"].map(|name| {
+        let soname = format!("lib{name}.so");
+        root.library(&format!("/opt/b/{soname}"), &soname, name, 0)
+    });
+    let code = "int f(void),g(void);int main(void){return f()+g();}";
+    root.program(code, &[&libs[0], &libs[1]]);
+    // The list of the root, the folder of its pick, and the one of the other file and of `libg.so`.
+    for (dirs, first, second) in [
+        ("/opt/b:/opt/a:/lib", "/opt/b", "/opt/a"),
+        ("/lib:/usr/lib:/opt/a", "/usr/lib", "/opt/a"),
+        ("/usr/lib:/lib", "/usr/lib", "/lib"),
+    ] {
+        std::fs::write(root.at(&list), dirs).unwrap();
+        for dir in ["/lib", "/usr/lib", "/opt/a", "/opt/b"] {
+            for name in ["libf.so", "libg.so"] {
+                let _ = std::fs::remove_file(root.at(&format!("{dir}/{name}")));
+            }
+        }
+        root.library(&format!("{first}/libf.so"), "libf.so", "f", 2);
+        root.library(&format!("{second}/libf.so"), "libf.so", "f", 3);
+        root.library(&format!("{second}/libg.so"), "libg.so", "g", 0);
+        let include = ["--include".to_string(), format!("{second}/libf.so")];
+        assert_eq!(root.runs(&include), [Some(2); 2], "{dirs}");
+        // The user's own file stays where 2.11.0 wrote none.
+        if dirs == "/usr/lib:/lib" {
+            let theirs = format!("{}:{list}", root.source("list", "/lib:/usr/lib"));
+            let args = [&include[..], &["--add-file".into(), theirs]].concat();
+            assert_eq!(root.runs(&args), [Some(2), Some(3)]);
+        }
+    }
+}
+
+// TASK-1225. musl's loader opens a copy of its libc, and then uses itself in its place.
+#[test]
+fn a_musl_program_that_needs_a_copy_of_the_libc_starts() {
+    let Some(root) = MuslRoot::new() else {
+        return;
+    };
+    let needs = |soname: &str| {
+        let copy = root.library("/opt/b/libcopy.so", soname, "f", 0);
+        let rpath = "-Wl,--enable-new-dtags,-rpath,/opt/b";
+        root.program("int main(void){return 7;}", &[&copy, rpath]);
+    };
+    let (copy, loader) = (root.at("/opt/b/libcopy.so"), root.at(&root.loader));
+    let place = |how: &str| {
+        std::fs::remove_file(&copy).unwrap();
+        match how {
+            "hard" => std::fs::hard_link(&loader, &copy).unwrap(),
+            "link" => std::os::unix::fs::symlink(&root.loader, &copy).unwrap(),
+            _ => drop(std::fs::copy(&loader, &copy).unwrap()),
+        }
+    };
+    for soname in ["libcopy.so", "/opt/b/libcopy.so"] {
+        needs(soname);
+        for how in ["copy", "hard", "link"] {
+            place(how);
+            assert_eq!(root.runs(&[]), [Some(7); 2], "{soname} {how}");
+        }
+    }
+    // What a user could do up to 2.11.0, which had a link only for a name with a path.
+    needs("libcopy.so");
+    for how in ["copy", "hard"] {
+        place(how);
+        let theirs = format!("{}:/opt/b/libcopy.so", copy.display());
+        assert_eq!(
+            root.runs(&["--add-file".into(), theirs]),
+            [Some(7); 2],
+            "{how}"
+        );
+    }
+    // The loader of the root has another path than PT_INTERP.
+    std::fs::rename(root.at("lib"), root.at("usr/real")).unwrap();
+    std::os::unix::fs::symlink("usr/real", root.at("lib")).unwrap();
+    for how in ["copy", "link"] {
+        place(how);
+        assert_eq!(root.runs(&[]), [Some(7); 2], "a folder link, {how}");
+    }
+}
+
 // TASK-1172. As above for musl, which has no cache: the directory that the root's path names is not in the
 // image, so the loader searches on and can get the library of another program.
 #[test]

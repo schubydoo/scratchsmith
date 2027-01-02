@@ -403,6 +403,7 @@ struct Added {
     packed: Packed,
     /// What a file of `--ca-certs`, `--tz` or `--init` can replace.
     starts: stager::Starts,
+    musl: stager::MuslLate,
 }
 
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
@@ -881,6 +882,7 @@ fn added_files(
             strip,
         },
         starts: stager::Starts::default(),
+        musl: stager::MuslLate::of(resolution),
     }
 }
 
@@ -1464,6 +1466,7 @@ fn finish_staging(
     };
     let (extras, said) = stage_requested_files(dest, opts, &mut added, from)?;
     warnings.extend(said);
+    warnings.extend(std::mem::take(&mut added.musl).stage(dest));
     // Each refusal of the command line comes before this, and syft and grype have not run yet.
     if let Some(why) = &opts.project_error {
         bail!("{why}");
@@ -3247,13 +3250,23 @@ mod tests {
             system_dirs: dirs.iter().map(PathBuf::from).collect(),
             links,
             other_path_files: Vec::new(),
+            source_dirs: Vec::new(),
+            late_links: Vec::new(),
+            late_dirs: Vec::new(),
         };
         let shared = link("/usr/lib64/libz.so.1", "/usr/lib/libz.so.1");
         let mut into = resolver::Resolution {
             musl: Some(search(&["/usr/lib64"], vec![shared.clone()])),
             ..Default::default()
         };
-        let theirs = resolver::Resolution {
+        // The search path of the source for a path file is the same for each program.
+        let source = |file: &str| (PathBuf::from(file), vec![PathBuf::from("/opt/sys")]);
+        let path_files = [
+            source("/etc/ld-musl-x86_64.path"),
+            source("/opt/etc/ld-musl-x86_64.path"),
+        ];
+        into.musl.as_mut().unwrap().source_dirs = path_files[..1].to_vec();
+        let mut theirs = resolver::Resolution {
             musl: Some(search(
                 &["/usr/lib64", "/opt/sys"],
                 vec![
@@ -3263,8 +3276,16 @@ mod tests {
             )),
             ..Default::default()
         };
+        let late = theirs.musl.as_mut().unwrap();
+        late.source_dirs = path_files.to_vec();
+        late.late_links = vec![link("/opt/libcopy.so", "/lib/ld-musl-x86_64.so.1")];
+        late.late_dirs = vec![link("/etc/ld-musl-x86_64.path", "/opt/late")];
+        let late = late.clone();
         into.merge(theirs);
         let musl = into.musl.unwrap();
+        assert_eq!(musl.source_dirs, path_files);
+        assert_eq!(musl.late_links, late.late_links);
+        assert_eq!(musl.late_dirs, late.late_dirs);
         assert_eq!(
             musl.system_dirs,
             [PathBuf::from("/usr/lib64"), PathBuf::from("/opt/sys")]

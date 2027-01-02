@@ -6,7 +6,7 @@ use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{
     advice_on, forget_unread, meta_of, note_unread, root_option, tell_unread, DepEdge, Pin,
-    Resolution, ResolvedLib, StartFile, Unread, MUSL_DEFAULT_DIRS,
+    Resolution, ResolvedLib, StartFile, Unread,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -2610,6 +2610,7 @@ pub(crate) fn stage_without_program(
     let mut warnings = Vec::new();
     if resolution.musl.is_some() {
         warnings = configure_loader(dest, resolution)?;
+        warnings.extend(MuslLate::of(resolution).stage(dest));
     } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
         // `resolution` has no loader if the image has it, so that cannot name the machine.
         let foreign = (machine != crate::resolver::host_machine()).then_some(machine);
@@ -3036,8 +3037,8 @@ fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<Vec<String>>
     match &resolution.musl {
         Some(search) => {
             let mut warnings = Vec::new();
-            for (path_file, system_dirs) in search.path_files() {
-                warnings.extend(write_musl_path_file(dest, path_file, system_dirs)?);
+            for (path_file, dirs, _) in search.image_lists().filter(|(.., before)| *before) {
+                warnings.extend(write_musl_path_file(dest, path_file, dirs)?);
             }
             Ok(warnings)
         }
@@ -3089,24 +3090,68 @@ fn lines(dirs: &[PathBuf]) -> Vec<u8> {
         .collect()
 }
 
-// Write musl's search path file only when the system search found a library outside musl's
-// default directories. Once the file exists, musl searches only what it lists, so it lists
-// those directories and the defaults, sorted, one per line. A library found through the
-// binary's own search path needs no entry, because that search path works in the image too.
-fn write_musl_path_file(
-    dest: &Path,
-    path_file: &Path,
-    system_dirs: &[PathBuf],
-) -> Result<Vec<String>> {
-    let defaults: Vec<PathBuf> = MUSL_DEFAULT_DIRS.iter().map(PathBuf::from).collect();
-    if system_dirs.iter().all(|dir| defaults.contains(dir)) {
-        return Ok(Vec::new());
+/// What a musl image did not get up to 2.11.0: `MuslSearch::late_links`, and the path files that
+/// `MuslSearch::image_lists` does not flag. It comes after the files of the user and yields to them, and a
+/// failure is only a warning, so that no pack fails that did not before.
+#[derive(Default)]
+pub(crate) struct MuslLate {
+    links: Vec<(PathBuf, PathBuf)>,
+    lists: Vec<(PathBuf, Vec<PathBuf>)>,
+}
+
+impl MuslLate {
+    pub(crate) fn of(resolution: &Resolution) -> Self {
+        let Some(search) = &resolution.musl else {
+            return Self::default();
+        };
+        // The image can have the loader only at the path of PT_INTERP.
+        let interp = resolution.interpreter.as_ref();
+        let is_loader = |real: &PathBuf| interp.is_some_and(|interp| interp.source == *real);
+        let in_image = |real: &PathBuf| match interp {
+            Some(interp) if is_loader(real) => Path::new("/").join(&interp.image_path),
+            _ => resolution.image_path(real),
+        };
+        // A link to the loader comes here too if the image does not have it where its real file is.
+        let early = search.links.iter().filter(|(_, real)| is_loader(real));
+        let links = search.late_links.iter().chain(early);
+        let lists = search.image_lists().filter(|(.., before)| !before);
+        Self {
+            links: links
+                .map(|(at, real)| (resolution.image_path(at), in_image(real)))
+                .collect(),
+            lists: lists.map(|(file, dirs, _)| (file.into(), dirs)).collect(),
+        }
     }
-    let dirs = system_dirs
-        .iter()
-        .chain(&defaults)
-        .cloned()
-        .collect::<BTreeSet<_>>();
+
+    pub(crate) fn stage(self, dest: &Path) -> Vec<String> {
+        let lacks = |at: &Path, error: &anyhow::Error| {
+            let error = format!("{error:#}");
+            format!(
+                "the image has no {}, so the program may not start, or can load another copy of a \
+                 library than here: {}",
+                printable(at),
+                crate::display::escape_if_line_breaking(&error)
+            )
+        };
+        let mut warnings = Vec::new();
+        for (at, to) in self.links {
+            if let Err(error) = link_found_path(dest, &at, &to) {
+                warnings.push(lacks(&at, &error));
+            }
+        }
+        for (file, dirs) in self.lists {
+            if !is_staged(dest, &file) {
+                let written = write_musl_path_file(dest, &file, dirs);
+                warnings.extend(written.unwrap_or_else(|error| vec![lacks(&file, &error)]));
+            }
+        }
+        warnings
+    }
+}
+
+// Write musl's search path file with `dirs`, one per line. A library found through the
+// binary's own search path needs no entry, because that search path works in the image too.
+fn write_musl_path_file(dest: &Path, path_file: &Path, dirs: Vec<PathBuf>) -> Result<Vec<String>> {
     let (dirs, left_out) = listable(dirs);
     let warnings = left_out_warnings(&left_out, path_file);
     write_into(dest, path_file, &lines(&dirs))?;
@@ -3852,8 +3897,8 @@ fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<(
 // directory link (`/usr/lib64 -> lib`) or a link into another directory. The value is relative,
 // so it stays valid once the tree becomes the image root. `at` can come from a raw DT_NEEDED
 // string, so `image_dir` walks it inside the image and a `..` cannot leave the staging root. A
-// path already staged is left alone, and so is a file that was never staged (a musl libc copy,
-// which the loader replaces). Returns whether it made a link.
+// path already staged is left alone, and so is a file that was never staged. Returns whether it made a
+// link.
 fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<bool> {
     let name = at.file_name().context("a found library has no file name")?;
     if is_staged(root, at) || !is_staged(root, real_abs) {

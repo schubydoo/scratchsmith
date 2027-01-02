@@ -1438,6 +1438,9 @@ fn musl_res(src: &Path, system_dirs: &[&str]) -> Resolution {
         system_dirs: system_dirs.iter().map(PathBuf::from).collect(),
         links: Vec::new(),
         other_path_files: Vec::new(),
+        source_dirs: Vec::new(),
+        late_links: Vec::new(),
+        late_dirs: Vec::new(),
     });
     res
 }
@@ -1494,20 +1497,77 @@ fn a_static_stage_builds_no_cache() {
     assert!(dest.join("etc/nsswitch.conf").is_file());
 }
 
-// D3: a library outside the defaults puts its dir and the defaults, sorted, in the file.
+// D3: a library outside the defaults puts its dir and the defaults in the file, in the order of the source.
 #[test]
 fn a_musl_library_outside_the_defaults_writes_the_path_file() {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("src");
     let dest = tmp.path().join("dest");
     let binary = make_file(&src.join("app"), b"binary");
-    let res = musl_res(&src, &["/usr/lib", "/opt/sys", "/lib"]);
+    let mut res = musl_res(&src, &["/usr/lib", "/opt/sys", "/lib"]);
+    let path_file = PathBuf::from("/etc/ld-musl-x86_64.path");
+    let source = ["/usr/lib", "/opt/unused", "/opt/sys", "/lib"];
+    res.musl.as_mut().unwrap().source_dirs = vec![(path_file, source.map(PathBuf::from).into())];
     stage(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
     assert_eq!(
         fs::read_to_string(dest.join("etc/ld-musl-x86_64.path")).unwrap(),
-        "/lib\n/opt/sys\n/usr/lib\n/usr/local/lib\n"
+        "/usr/lib\n/opt/sys\n/lib\n/usr/local/lib\n"
     );
     assert!(!dest.join("etc/ld.so.cache").exists());
+}
+
+// TASK-1225. 2.11.0 wrote no path file for another order of the defaults and no link for a musl libc copy, so
+// these cannot fail a pack, and a file of the user stays.
+#[test]
+fn what_a_musl_image_gets_since_2_12_yields_to_what_is_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut res = musl_res(&tmp.path().join("src"), &["/usr/lib"]);
+    let search = res.musl.as_mut().unwrap();
+    let source = vec![PathBuf::from("/usr/lib")];
+    search.source_dirs = vec![(search.path_file.clone(), source)];
+    let loader = res.interpreter.as_ref().unwrap().source.clone();
+    search.late_links = vec![(PathBuf::from("/opt/libcopy.so"), loader)];
+    let order = |dest: &Path| MuslLate::of(&res).stage(dest);
+    let at = "etc/ld-musl-x86_64.path";
+
+    let (dest, copy) = (tmp.path().join("new"), "opt/libcopy.so");
+    make_file(&dest.join("lib/ld-musl-x86_64.so.1"), b"MUSL");
+    assert_eq!(configure_loader(&dest, &res).unwrap(), Vec::<String>::new());
+    assert!(!dest.join(at).exists());
+    assert_eq!(order(&dest), Vec::<String>::new());
+    let listed = fs::read_to_string(dest.join(at)).unwrap();
+    assert_eq!(listed, "/usr/lib\n/lib\n/usr/local/lib\n");
+    assert_eq!(fs::read(dest.join(copy)).unwrap(), b"MUSL");
+
+    // As when only tini brings the file.
+    let (dest, image) = (tmp.path().join("tini"), tmp.path().join("image"));
+    stage_without_program(&res, 62, &dest, &image, None).unwrap();
+    assert_eq!(fs::read_to_string(dest.join(at)).unwrap(), listed);
+
+    let dest = tmp.path().join("users");
+    make_file(&dest.join("lib/ld-musl-x86_64.so.1"), b"MUSL");
+    for file in [at, copy] {
+        make_file(&dest.join(file), b"/theirs\n");
+    }
+    assert_eq!(order(&dest), Vec::<String>::new());
+    for file in [at, copy] {
+        assert_eq!(fs::read(dest.join(file)).unwrap(), b"/theirs\n");
+    }
+
+    let dest = tmp.path().join("blocked");
+    make_file(&dest.join("lib/ld-musl-x86_64.so.1"), b"MUSL");
+    for file in ["etc", "opt"] {
+        make_file(&dest.join(file), b"a file");
+    }
+    let warnings = order(&dest);
+    for (file, warning) in [copy, at].iter().zip(&warnings) {
+        let start = format!(
+            "the image has no /{file}, so the program may not start, or can load another copy of a \
+             library than here: "
+        );
+        assert!(warning.starts_with(&start), "{warnings:?}");
+    }
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
 }
 
 // musl opens a library by the path its search found. A path away from the staged file is
@@ -1611,7 +1671,7 @@ fn a_musl_path_file_keeps_a_non_utf8_dir() {
     stage(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
     assert_eq!(
         fs::read(dest.join("etc/ld-musl-x86_64.path")).unwrap(),
-        b"/lib\n/opt/\xff\n/usr/lib\n/usr/local/lib\n"
+        b"/lib\n/usr/local/lib\n/usr/lib\n/opt/\xff\n"
     );
 }
 
@@ -4353,7 +4413,7 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_the_musl_path_file() {
     let warnings = configure_loader(&dest, &res).unwrap();
     assert_eq!(
         fs::read_to_string(dest.join("etc/ld-musl-x86_64.path")).unwrap(),
-        "/lib\n/opt/sys\n/usr/lib\n/usr/local/lib\n"
+        "/lib\n/usr/local/lib\n/usr/lib\n/opt/sys\n"
     );
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     // As with a static program, when only tini brings that file.

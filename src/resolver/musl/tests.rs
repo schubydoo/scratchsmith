@@ -1711,6 +1711,136 @@ fn a_glibc_libc_fails_and_a_musl_libc_is_the_loader() {
     assert!(copy_edges.iter().all(|e| e.to == loader), "{res:?}");
 }
 
+// TASK-1225. musl opens a copy of its libc before it takes the loader in its place, so the image needs a
+// file at each path where it opens one.
+#[test]
+fn a_musl_libc_copy_links_to_the_loader_where_musl_opens_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let mut musl = elf(&[], &[], &[], None);
+    musl.libc = Some(Libc::Musl);
+    let (copy, other) = (root.join("a/libcopy.so"), root.join("b/libother.so"));
+    touch(&copy);
+    fs::create_dir(root.join("b")).unwrap();
+    std::os::unix::fs::symlink("../a/libcopy.so", &other).unwrap();
+    let infos = HashMap::from([
+        (
+            canonical(&exe),
+            bin(&["libcopy.so", "libother.so"], &[], &["/a:/b"]),
+        ),
+        (copy.clone(), musl),
+    ]);
+    let res = resolve(&exe, root, infos);
+    assert!(res.libs.is_empty(), "{res:?}");
+    let loader = root.join(LOADER.trim_start_matches('/'));
+    let links = [(copy, loader.clone()), (other, loader)];
+    assert_eq!(res.musl.unwrap().late_links, links);
+}
+
+// TASK-1225. The image has one copy of a file with two names, and a link where musl opens the other one.
+#[test]
+fn a_loaded_file_under_another_name_keeps_its_link_and_its_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    fs::create_dir_all(root.join("etc")).unwrap();
+    fs::write(root.join("etc/ld-musl-x86_64.path"), "/lib\n/b\n").unwrap();
+    let (file, other) = (root.join("lib/libz.so"), root.join("b/liby.so"));
+    for hard in [true, false] {
+        touch(&file);
+        fs::create_dir_all(root.join("b")).unwrap();
+        if hard {
+            fs::hard_link(&file, &other).unwrap();
+        } else {
+            fs::remove_file(&other).unwrap();
+            std::os::unix::fs::symlink("../lib/libz.so", &other).unwrap();
+        }
+        let infos = HashMap::from([(canonical(&exe), bin(&["libz.so", "liby.so"], &[], &[]))]);
+        let search = resolve(&exe, root, infos).musl.unwrap();
+        // 2.11.0 had the link to a file that it staged.
+        let (links, none) = if hard {
+            (&search.late_links, &search.links)
+        } else {
+            (&search.links, &search.late_links)
+        };
+        assert_eq!(*links, [(other.clone(), file.clone())], "{hard}");
+        assert!(none.is_empty(), "{none:?}");
+        // 2.11.0 wrote no path file here.
+        let lists: Vec<_> = search.image_lists().collect();
+        let dirs = ["/lib", "/b", "/usr/local/lib", "/usr/lib"].map(PathBuf::from);
+        let path_file = Path::new("/etc/ld-musl-x86_64.path");
+        assert_eq!(lists, [(path_file, dirs.to_vec(), false)]);
+        assert_eq!(search.system_dirs, [PathBuf::from("/lib")]);
+    }
+}
+
+// The same for a file that no name has loaded, because an --include names it by its path.
+#[test]
+fn an_included_file_under_another_name_keeps_its_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let (file, other) = (root.join("a/libz.so"), root.join("b/liby.so"));
+    let plug = root.join("c/plug.so");
+    touch(&file);
+    touch(&plug);
+    fs::create_dir(root.join("b")).unwrap();
+    std::os::unix::fs::symlink("../a/libz.so", &other).unwrap();
+    let source = with_leaves(
+        root,
+        HashMap::from([(plug, elf(&["liby.so"], &[], &[], None))]),
+    );
+    let source = OnceSource::new(&source);
+    // The two names are of --include, as the program declares none.
+    let program = bin(&["/a/libz.so", "/c/plug.so"], &[], &["/b"]);
+    for order in [Order::AsLoaded, Order::Merged] {
+        let start = MuslStart::program(Vec::new(), order);
+        let walked = resolve_musl(&exe, &program, 0, &start, &Sysroot::new(root), &source);
+        let (res, _) = walked.unwrap();
+        assert_eq!(res.libs.len(), 2, "{res:?}");
+        assert_eq!(res.musl.unwrap().links, [(other.clone(), file.clone())]);
+    }
+}
+
+// TASK-1225. The image searches the directories in the order of the source.
+#[test]
+fn the_path_file_of_the_image_keeps_the_order_of_the_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    for lib in ["opt/b/libb.so", "opt/a/liba.so", "usr/lib/libu.so"] {
+        touch(&root.join(lib));
+    }
+    fs::create_dir_all(root.join("opt/unused")).unwrap();
+    fs::create_dir_all(root.join("etc")).unwrap();
+    for (listed, needed, want) in [
+        (
+            "/opt/b:/opt/unused:/usr/lib:/opt/a:/lib",
+            &["liba.so", "libb.so"][..],
+            Some(("/opt/b:/usr/lib:/opt/a:/lib:/usr/local/lib", true)),
+        ),
+        (
+            "/usr/lib:/opt/b",
+            &["libu.so"],
+            Some(("/usr/lib:/lib:/usr/local/lib", false)),
+        ),
+        // The loader searches these in the same order with no file.
+        ("/lib:/usr/local/lib:/usr/lib:/opt/b", &["libu.so"], None),
+        ("/usr/lib:/lib", &[], None),
+    ] {
+        fs::write(root.join("etc/ld-musl-x86_64.path"), listed).unwrap();
+        let infos = HashMap::from([(canonical(&exe), bin(needed, &[], &[]))]);
+        let search = resolve(&exe, root, infos).musl.unwrap();
+        let lists: Vec<_> = search.image_lists().collect();
+        let want = want.map(|(dirs, has_other)| {
+            let dirs = dirs.split(':').map(PathBuf::from).collect();
+            (Path::new("/etc/ld-musl-x86_64.path"), dirs, has_other)
+        });
+        assert_eq!(lists, Vec::from_iter(want), "{listed}");
+    }
+}
+
 #[test]
 fn the_first_file_of_a_name_is_used_even_of_another_class() {
     let tmp = tempfile::tempdir().unwrap();

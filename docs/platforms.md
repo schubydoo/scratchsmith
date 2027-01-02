@@ -24,8 +24,8 @@ What changes for a dynamic musl binary:
 
 - **No loader cache.** musl reads no `ld.so.cache`, so `pack` writes none and does not need
   `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When musl's system path
-  finds a library outside its defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets a
-  path file that lists the directory: `/etc/ld-musl-<arch>.path`, or
+  finds a library outside its defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), or searches these in
+  another order, the image gets a path file that keeps the order: `/etc/ld-musl-<arch>.path`, or
   `<prefix>/etc/ld-musl-<arch>.path` for a loader in `<prefix>/lib`. `<arch>` is `x86_64` or `aarch64`.
 - **No NSS.** musl reads `/etc/passwd` and `/etc/group` itself, so the image always gets the
   minimal pair and no NSS module. `--nss`, or an `nss` key in `scratchsmith.toml`, exits `2`.
