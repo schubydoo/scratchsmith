@@ -2129,8 +2129,8 @@ it does not, list the files that the program opens on the host, as in
 <li>any other file with <a href="../configure-image/#add-a-host-file"><code>--add-file</code></a></li>
 <li>a <code>/tmp</code> with <a href="../configure-image/#add-a-writable-tmp"><code>--tmp</code></a></li>
 </ul>
-<p>If <code>pack</code> warned that a program, or a library that it opens, loads another library than the one it found,
-follow the fix in that warning.</p>
+<p>If <code>pack</code> warned that a program, or a library that it opens, loads another library than the one it found, or
+that the name of an <code>--include</code> library is another file in the image, follow the fix in that warning.</p>
 <p>If the program uses glibc and opens the library by its name, the loader can also show which library it looks
 for in the image:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
