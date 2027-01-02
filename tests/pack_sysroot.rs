@@ -3261,7 +3261,7 @@ fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
     }
 }
 
-// A root with a musl program at `/app/prog`, for the four tests below.
+// A root with a musl program at `/app/prog`, for the five tests below.
 struct MuslRoot {
     _tmp: tempfile::TempDir,
     base: PathBuf,
@@ -3572,6 +3572,38 @@ fn a_musl_image_finds_the_libraries_of_the_program_and_of_tini() {
         for (program, code) in [("/app/prog", 7), ("/tini", 9)] {
             let ran = in_rootfs(&out, Path::new(program)).output().unwrap();
             assert_eq!(ran.status.code(), Some(code), "{of} {program}");
+        }
+    }
+}
+
+// TASK-1225. With the path file of the user, the program would open a link that only tini needs in place of
+// its own library of that name. As with 2.11.0, the image has no such link, and both start.
+#[test]
+fn a_link_for_a_musl_tini_hides_no_library_of_the_program() {
+    let Some(root) = MuslRoot::new() else {
+        return;
+    };
+    let list = root.loader.replace("/lib/", "/etc/");
+    let list = list.replace(".so.1", ".path");
+    std::fs::write(root.at(&list), "/usr/lib:/opt/b").unwrap();
+    std::fs::create_dir(root.at("usr/bin")).unwrap();
+    let copy = root.library("/opt/b/libf.so", "libf.so", "f", 0);
+    let rpath = "-Wl,--enable-new-dtags,-rpath,/opt/b";
+    root.program("int main(void){return 9;}", &[&copy, rpath]);
+    std::fs::rename(root.at("app/prog"), root.at("usr/bin/tini")).unwrap();
+    std::fs::copy(root.at(&root.loader), &copy).unwrap();
+    let lib = root.library("/usr/lib/libf.so", "libf.so", "f", 7);
+    root.program("int f(void);int main(void){return f();}", &[&lib]);
+    let theirs = format!("{}:{list}", root.source("list", "/opt/b:/usr/lib"));
+    let theirs = ["--add-file".to_string(), theirs];
+    for (args, has_link) in [(&theirs[..], false), (&[], true)] {
+        let (out, warnings) = root.pack(&[&["--init".into()], args].concat());
+        assert_eq!(warnings, serde_json::json!([]), "{args:?}");
+        let link = out.join("opt/b/libf.so");
+        assert_eq!(link.is_symlink(), has_link, "{args:?}");
+        for (program, code) in [("/app/prog", 7), ("/tini", 9)] {
+            let ran = in_rootfs(&out, Path::new(program)).output().unwrap();
+            assert_eq!(ran.status.code(), Some(code), "{args:?} {program}");
         }
     }
 }

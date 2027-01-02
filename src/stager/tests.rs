@@ -4414,7 +4414,7 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_the_musl_path_file() {
     // As with a static program, when only tini brings that file.
     let dest = tmp.path().join("tini");
     let of_tini = MuslLate::default()
-        .with_tini(&res)
+        .with_tini(&res, &dest)
         .stage(&dest, &mut Made::default());
     assert_eq!(of_tini, warnings);
 }
@@ -4448,7 +4448,10 @@ fn the_musl_path_file_lists_the_directories_of_the_program_and_of_tini() {
             || fs::read_to_string(dest.join("etc/ld-musl-x86_64.path")).unwrap_or_default();
         assert_eq!(listed(), own, "{used}");
         let mut made = Made::default();
-        assert_eq!(program.with_tini(&tini).stage(&dest, &mut made), none);
+        assert_eq!(
+            program.with_tini(&tini, &dest).stage(&dest, &mut made),
+            none
+        );
         let both = match used {
             "/opt/a" => "/opt/b\n/usr/lib\n/opt/a\n/lib\n/usr/local/lib\n",
             _ => "/opt/b\n/usr/lib\n/lib\n/usr/local/lib\n",
@@ -4462,7 +4465,9 @@ fn the_musl_path_file_lists_the_directories_of_the_program_and_of_tini() {
             let file = dest.join("etc/ld-musl-x86_64.path");
             fs::remove_file(&file).unwrap();
             fs::create_dir(&file).unwrap();
-            let warnings = program.with_tini(&tini).stage(&dest, &mut Made::default());
+            let warnings = program
+                .with_tini(&tini, &dest)
+                .stage(&dest, &mut Made::default());
             let [warning] = &warnings[..] else {
                 panic!("{warnings:?}");
             };

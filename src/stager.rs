@@ -3142,15 +3142,32 @@ impl MuslLate {
     }
 
     /// The links of `tini`, and one value for each path file from its search and this one. The loader reads
-    /// that file for the program and for tini.
-    pub(crate) fn with_tini(&self, tini: &Resolution) -> Self {
+    /// that file for the program and for tini. With a path file of the user in the image `dest`, a program can
+    /// open such a link in place of its own library of that name, so that link is left out.
+    pub(crate) fn with_tini(&self, tini: &Resolution, dest: &Path) -> Self {
         let mut both = Resolution {
             musl: self.search.clone().or_else(|| tini.musl.clone()),
             ..Resolution::default()
         };
         both.merge(tini.clone());
+        let mut links = Self::of(tini).links;
+        let is_users = |(file, _): (&Path, _)| is_staged(dest, file) && !self.own.contains(file);
+        let search = both.musl.iter();
+        if search.flat_map(MuslSearch::path_files).any(is_users) {
+            links.retain(|(at, to)| {
+                let to = opened_file(dest, to);
+                let mut named = crate::walk(dest)
+                    .into_iter()
+                    .flatten()
+                    .filter(|entry| Some(entry.file_name()) == at.file_name());
+                !named.any(|entry| {
+                    let image = Path::new("/").join(entry.path().strip_prefix(dest).unwrap_or(at));
+                    !self.has_made(&image) && opened_file(dest, &image) != to
+                })
+            });
+        }
         Self {
-            links: Self::of(tini).links,
+            links,
             search: both.musl,
             own: self.own.clone(),
         }

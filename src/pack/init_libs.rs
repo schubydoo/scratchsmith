@@ -137,7 +137,7 @@ fn add(
         stager::stage_absent(work.path(), dest, interp, &config, &mut tried.made)?;
     }
     // Of the whole walk, because the image can have the loader that a link leads to.
-    let mut late = packed.musl.with_tini(&walk);
+    let mut late = packed.musl.with_tini(&walk, dest);
     tried.warnings.extend(late.stage(dest, &mut tried.made));
     check_starts(dest, opts, &tini, &walk, lost)?;
     crate::verbose::line(|| {
