@@ -249,8 +249,8 @@ It checks only a signature that carries an identity.
 
 The [`:toolbox` image](#run-pack-in-a-container-the-toolbox-image) has the tools that `pack` uses,
 but not the libraries of your program. So use it for a static program, for one whose libraries the
-toolbox also has, or with `--sysroot`. Its entrypoint is `scratchsmith`, and a CI job runs a shell. So clear the entrypoint first. In
-GitLab:
+toolbox also has, or with `--sysroot` or `--sysroot-image`. Its entrypoint is `scratchsmith`, and a CI job
+runs a shell. So clear the entrypoint first. In GitLab:
 
 ```yaml
 image:
@@ -550,8 +550,9 @@ variable.
 
 The `:toolbox` image bundles the `pack` toolchain (ldconfig, strip, syft, grype, cosign,
 upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a container.
-Wolfi is glibc-based and has no musl loader, so without `--sysroot` the toolbox packs no dynamic musl
-program. From 2.12, it can with a [musl root](platforms.md#pack-against-a-sysroot). The toolbox
+Wolfi is glibc-based and has no musl loader, so without `--sysroot` or `--sysroot-image` the toolbox packs no
+dynamic musl program. From 2.12, it can with a [musl root](platforms.md#pack-against-a-sysroot) or a
+[musl image](platforms.md#a-root-from-a-distro-image). The toolbox
 has no dpkg and no rpm database, so `--packages` has no data there. The `packages` field is `null`.
 An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom` output that you set fails
 too. With a scan gate, the default warns about the apk database of

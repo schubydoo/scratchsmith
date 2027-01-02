@@ -11,8 +11,9 @@ A dynamic musl program, such as one built on Alpine or with `musl-gcc`, packs th
 glibc one. Scratchsmith sees musl in the binary's loader (`/lib/ld-musl-x86_64.so.1`, or
 `/lib/ld-musl-aarch64.so.1` on arm64) and resolves the libraries by musl's rules, which
 [Architecture](architecture.md#the-musl-backend) lists. Only x86_64 and arm64 are supported, and arm64
-needs scratchsmith v2.11.0 or later. The libraries come from the host, such as Alpine, or from a root that you
-name with [`--sysroot`](#pack-against-a-sysroot) (from 2.12).
+needs scratchsmith v2.11.0 or later. The libraries come from the host, such as Alpine, or from 2.12 from a root
+that you name with [`--sysroot`](#pack-against-a-sysroot) or
+[`--sysroot-image`](#a-root-from-a-distro-image).
 
 ```sh
 scratchsmith pack ./app                      # on Alpine, or with musl's libraries in the host root

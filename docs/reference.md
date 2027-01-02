@@ -505,7 +505,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 |---|---|
 | Loading the image (the default) and `--smoke` | Docker, podman or nerdctl, whichever `--runtime` names |
 | `--smoke` for another architecture | Also [an emulator](platforms.md#pack-for-another-architecture), unless the host's CPU runs the program itself, as with `386` on amd64 |
-| A dynamic glibc program | `ldconfig`, but not for an image of another architecture, and not with [a `--sysroot` other than `/`](platforms.md#pack-against-a-sysroot) on an x86_64 or arm64 host |
+| A dynamic glibc program | `ldconfig`, but not for an image of another architecture, and not with `--sysroot-image` or [a `--sysroot` other than `/`](platforms.md#pack-against-a-sysroot) on an x86_64 or arm64 host |
 | A static program, if `--include`, `--add-binary` or a dynamic glibc tini brings libraries | `ldconfig`, as above |
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
@@ -708,7 +708,9 @@ anonymous access and the plain HTTP rule.
   `timeout 10m scratchsmith pack ...`.
 
 The pull of `--sysroot-image` has the same limits for a connection and a token. But if the registry sends
-nothing for 60 seconds, the pull ends with exit code `1`. A manifest or image config can have up to 4 MiB.
+nothing for 60 seconds during a request, the pull ends with exit code `1`. Without a login for the registry,
+one that is silent from the start gets a warning first, and the pull ends after about 2 minutes. A manifest
+or image config can have up to 4 MiB.
 
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
 config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.

@@ -534,7 +534,8 @@ See [For scripts](reference.md#for-scripts) and [Exit codes](reference.md#exit-c
 The program was built against a newer library than the one in the image. The libraries in the image
 come from the host that ran `pack`. Pack on a host whose libraries are as new as the ones that the
 program was built with. Or pack against a newer root, with
-[`--sysroot`](platforms.md#pack-against-a-sysroot).
+[`--sysroot`](platforms.md#pack-against-a-sysroot) or, from 2.12,
+[`--sysroot-image`](platforms.md#a-root-from-a-distro-image).
 
 The pack already warned about this. The text report prints it on standard output as `warning: …`, and
 `--format json` lists it in `warnings`. The pack still succeeds, unless `--smoke` finds that the
