@@ -2207,7 +2207,7 @@ no input on standard input. So choose <code>--cmd</code> defaults that are safe 
   A <code>weak version</code> in that message does not stop the program, so it does not count.</li>
 <li>for musl, a symbol that no loaded library defines</li>
 <li>the runtime did not exec the entrypoint, or the kernel refused it or the program behind <code>--init</code>
-  (<code>exec format error</code>). After a warning of this pack, two of these cases only warn until 3.0, as described
+  (<code>exec format error</code>). After a warning of this pack, three of these cases only warn until 3.0, as described
   below.</li>
 <li>the engine says that the container never started. If the run exits with code 125, this only warns
   until 3.0, as described below.</li>
@@ -2229,6 +2229,9 @@ cause this.</p>
   not have run, so a warning on standard error quotes the engine's messages, and the text report does
   not say <code>smoke-run ok</code>.</li>
 </ul>
+<p>On a busy host, the kernel can refuse the program, but the engine's command has not ended after the 15 seconds.
+From 2.12.0, the pack fails then too, if the engine says that the container has ended with an error. If the engine
+does not say that the container started, the pack passes, and the warning says that the program did not start.</p>
 <p>The run uses a second, random name for the image, <code>localhost/scratchsmith-smoke:&lt;id&gt;</code>, so it tests the
 image of this pack. But two programs with the same file name still share the name
 <code>scratchsmith/&lt;name&gt;:packed</code>, and it stays with the image that was loaded last. So give the files
@@ -2254,7 +2257,7 @@ another architecture runs under an emulator, unless the host's CPU runs the prog
   does not find a library counts too. The program can start, but that object will not. If the kernel refused
   the program, neither starts.</li>
 <li>The kernel refused the program in one of the
-  <a href="../reference/#up-to-2110-a-smoke-run-whose-program-the-kernel-refused">two cases that fail since 2.12.0</a>, and this
+  <a href="../reference/#up-to-2110-a-smoke-run-whose-program-the-kernel-refused">three cases that fail since 2.12.0</a>, and this
   pack gave any other warning before the run. Only the line that a static program gets, <code>no NSS modules staged</code>,
   does not count. The warning quotes the refusal, and the text report does not say <code>smoke-run ok</code>.</li>
 </ul>

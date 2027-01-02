@@ -2144,7 +2144,7 @@ never started. From 2.7.7, they exit <code>1</code>:</p>
 <ul>
 <li>docker or podman says that the container never started, before the 15 second limit, and its command
   did not end with code <code>125</code></li>
-<li>the kernel refused the entrypoint with <code>exec format error</code>, in an image for the host's architecture. Two
+<li>the kernel refused the entrypoint with <code>exec format error</code>, in an image for the host's architecture. Some
   cases exit <code>1</code> only <a href="#up-to-2110-a-smoke-run-whose-program-the-kernel-refused">from 2.12.0</a></li>
 <li>glibc's loader refused a library version, and more than 64 KiB of other messages followed</li>
 </ul>
@@ -2190,19 +2190,22 @@ This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 <h3 id="up-to-2110-a-smoke-run-whose-program-the-kernel-refused">Up to 2.11.0: a smoke run whose program the kernel refused<a class="headerlink" href="#up-to-2110-a-smoke-run-whose-program-the-kernel-refused" title="Permanent link">&para;</a></h3>
 </summary>
 <p>Up to 2.11.0, <code>pack --smoke</code> could print <code>smoke-run ok</code> and exit <code>0</code> in these cases, although the kernel
-refused the program with <code>Exec format error</code>, in an image for the host's architecture. From 2.12.0, they
-exit <code>1</code>:</p>
+refused the program with <code>Exec format error</code>. From 2.12.0, they exit <code>1</code>:</p>
 <ul>
-<li>podman with crun, and an <code>--entrypoint</code> that is a bare name or a relative path</li>
-<li><code>--init</code> with a tini that was built with musl, such as the <code>tini-static</code> of Alpine</li>
+<li>for the host's architecture, podman with crun, and an <code>--entrypoint</code> that is a bare name or a relative path</li>
+<li>for the host's architecture, <code>--init</code> with a tini that was built with musl, such as the <code>tini-static</code> of Alpine</li>
+<li>on a busy host, for any architecture, the engine's command still runs after the 15 seconds, but the engine says
+  that the container has ended with an error</li>
 </ul>
 <p>Such a run still exits <code>0</code> in 2.x in these cases, each with a warning:</p>
 <ul>
 <li>The pack gave any warning before the run, other than <code>no NSS modules staged</code> for a static program.</li>
-<li>The engine gives no clear answer whether the container started.</li>
+<li>The engine gives no clear answer whether the container started, or says after the 15 seconds that it has not.</li>
 <li>The run exits <code>125</code>, and the engine does not say that the container started.</li>
 </ul>
-<p>With any other exit code, a container that never started exits <code>1</code>.
+<p>If the engine still reports the container as running after the 15 seconds, the run passes as <code>smoke-run ok</code>,
+with no warning, because a program that runs can print such a line itself.
+With any other exit code, a container that never started exits <code>1</code>.
 This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
