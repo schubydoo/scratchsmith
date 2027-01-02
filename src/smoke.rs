@@ -70,6 +70,9 @@ pub struct SmokeOutcome {
     pub timed_out: bool,
     /// `None`: not asked, because the exit code settles it (0, 126 or 127).
     pub engine_says_started: Option<Started>,
+    /// The exit code that the engine gives for a container that had ended at the time limit, although
+    /// the engine's CLI had not.
+    pub(crate) code_at_limit: Option<i32>,
 }
 
 impl SmokeOutcome {
@@ -85,6 +88,7 @@ impl SmokeOutcome {
             versions,
             timed_out: false,
             engine_says_started: None,
+            code_at_limit: None,
         }
     }
 
@@ -114,18 +118,43 @@ impl SmokeOutcome {
                 .any(|line| exec_format_line(line.trim_end(), entrypoint))
     }
 
-    /// As `exec_refused`, for the two lines that 2.11.0 missed (TASK-1207): crun's for a bare or
-    /// relative `entrypoint`, and the one of the tini of `--init`, which starts `behind_init`. A run
-    /// that has a warning passed with it in 2.x, so it does not count before 3.0.
+    /// The kernel refused the program, but the run was stopped at the time limit, and the engine does
+    /// not say that the container started: on a busy host, the engine's CLI can still run long after
+    /// the refusal. `start_refused` has the other runs.
+    #[must_use]
+    pub fn refused_at_limit(&self, entrypoint: &str, behind_init: Option<&str>) -> bool {
+        // Mostly there is no exit code then, and this only words a warning.
+        let tini_code = self.code_at_limit.is_none_or(|code| code == 1);
+        self.timed_out
+            && self.engine_says_started != Some(Started::Yes)
+            && self.says_refused(entrypoint, behind_init.filter(|_| tini_code))
+    }
+
+    /// The kernel refused the program, by the line of the runtime or by that of the tini of `--init`,
+    /// which starts `behind_init`. 2.11.0 missed some: crun's line for a bare or relative
+    /// `entrypoint` and tini's (TASK-1207), and each one from a container that had ended when the
+    /// run was stopped at the time limit (TASK-1206). A run that has a warning passed with it in
+    /// 2.x, so it does not count before 3.0.
     #[must_use]
     pub fn start_refused(&self, entrypoint: &str, behind_init: Option<&str>) -> bool {
-        let behind_init = behind_init.filter(|_| self.code == Some(1));
-        !self.start_unproven()
-            && self.code.is_some_and(|code| code != 0)
-            && self.stderr.lines().any(|line| {
-                crun_found_line(line, entrypoint)
-                    || behind_init.is_some_and(|program| tini_line(line.trim_end(), program))
-            })
+        let (code, started) = if self.timed_out {
+            let started = self.engine_says_started == Some(Started::Yes);
+            (self.code_at_limit, started)
+        } else {
+            (self.code, !self.start_unproven())
+        };
+        started
+            && code.is_some_and(|code| code != 0)
+            && self.says_refused(entrypoint, behind_init.filter(|_| code == Some(1)))
+    }
+
+    // Any line that says so, for the program of `start_refused`.
+    fn says_refused(&self, entrypoint: &str, behind_init: Option<&str>) -> bool {
+        self.stderr.lines().any(|line| {
+            exec_format_line(line.trim_end(), entrypoint)
+                || crun_found_line(line, entrypoint)
+                || behind_init.is_some_and(|program| tini_line(line.trim_end(), program))
+        })
     }
 
     /// True when the dynamic loader failed to start the binary — a missing library,
@@ -179,7 +208,8 @@ impl SmokeOutcome {
         })
     }
 
-    /// For a run that passes: it has a warning that the program may not have started or probably crashed.
+    /// For a run that passes: it has a warning that the program did not start, may not
+    /// have started or probably crashed.
     #[must_use]
     pub fn start_unproven(&self) -> bool {
         self.runtime_failed()
@@ -352,7 +382,7 @@ fn run_container(
     timeout_secs: u32,
 ) -> Result<SmokeOutcome> {
     let container = Container::new(runtime);
-    // Not `--rm`: `started` needs the container.
+    // Not `--rm`: `state` needs the container.
     let mut cmd = container.engine(&["run"]);
     cmd.args(pull).args(["--name", &container.name]);
     if runtime != Runtime::Nerdctl {
@@ -370,17 +400,20 @@ fn run_container(
     // Ask first: after the removal there is no answer.
     let mut at_limit = None;
     let stop = || {
-        at_limit = Some(container.started(""));
+        at_limit = Some(container.state(""));
         container.stop();
     };
     let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, true, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
     // nerdctl exits 1 for its own failure, where docker and podman mostly exit 125, 126 or 127.
     // `loader_failed` takes the last two. Docker also exits 1 when its daemon does not answer.
-    outcome.engine_says_started = match outcome.code {
-        _ if at_limit.is_some() => at_limit,
-        Some(0 | 126 | 127) => None,
-        _ => Some(container.started(&outcome.stderr)),
+    outcome.engine_says_started = match (at_limit, outcome.code) {
+        (Some((started, code)), _) => {
+            outcome.code_at_limit = code;
+            Some(started)
+        }
+        (None, Some(0 | 126 | 127)) => None,
+        _ => Some(container.state(&outcome.stderr).0),
     };
     Ok(outcome)
 }
@@ -414,13 +447,14 @@ impl Container {
         cmd
     }
 
-    // Ask the engine whether the container started. `run_stderr` is what its `run` printed.
-    fn started(&self, run_stderr: &str) -> Started {
+    // Ask the engine whether the container started, and for its exit code if it has ended.
+    // `run_stderr` is what its `run` printed.
+    fn state(&self, run_stderr: &str) -> (Started, Option<i32>) {
         let nerdctl = self.runtime == Runtime::Nerdctl;
         let format = if nerdctl {
-            "{{.State.Status}}|{{.State.Error}}"
+            "{{.State.Status}}|{{.State.Error}}|{{.State.ExitCode}}"
         } else {
-            "{{.State.StartedAt}}"
+            "{{.State.StartedAt}}|{{.State.Status}}|{{.State.ExitCode}}"
         };
         let cmd = self.engine(&[
             "inspect",
@@ -431,9 +465,19 @@ impl Container {
             &self.name,
         ]);
         match ask_engine(cmd) {
-            Ok(got) if nerdctl => nerdctl_started(&got, run_stderr),
-            Ok(got) if got.code == Some(0) => start_time(&got.stdout),
-            _ => Started::Unclear,
+            Ok(mut got) => {
+                let (rest, code) = split_code(&got.stdout, nerdctl);
+                let started = if nerdctl {
+                    got.stdout = rest.to_owned();
+                    nerdctl_started(&got, run_stderr)
+                } else if got.code == Some(0) {
+                    start_time(rest)
+                } else {
+                    Started::Unclear
+                };
+                (started, code)
+            }
+            Err(_) => (Started::Unclear, None),
         }
     }
 
@@ -553,6 +597,20 @@ fn unique() -> String {
     format!("{}-{random:016x}", std::process::id())
 }
 
+// Split the exit code from the end of an engine's answer. `None` unless the container has ended. The
+// error of nerdctl before it can hold a `|`.
+fn split_code(answer: &str, nerdctl: bool) -> (&str, Option<i32>) {
+    let answer = answer.trim();
+    let split = answer.rsplit_once('|');
+    let Some((rest, code)) = split.and_then(|(rest, code)| Some((rest, code.parse().ok()?))) else {
+        return (answer, None);
+    };
+    // podman says `stopped` until it has cleaned up.
+    let status = rest.split('|').nth(usize::from(!nerdctl));
+    let ended = matches!(status, Some("exited" | "stopped"));
+    (rest, ended.then_some(code))
+}
+
 // Read docker's or podman's `State.StartedAt`. A container that never started has Go's zero time,
 // `0001-01-01T00:00:00Z` from docker and `0001-01-01 00:00:00 +0000 UTC` from podman.
 fn start_time(answer: &str) -> Started {
@@ -666,6 +724,7 @@ fn run_bounded(
         versions,
         timed_out,
         engine_says_started: None,
+        code_at_limit: None,
     })
 }
 
@@ -909,7 +968,6 @@ mod tests {
             ("/usr/bin/helper", "app"),
             ("/usr/bin/my-app", "app"),
             ("/usr/sbin/app", "bin/app"),
-            ("app", "app"),
         ] {
             assert!(!refused(Some(1), &crun(path), entrypoint, None), "{path}");
         }
@@ -935,6 +993,75 @@ mod tests {
             let mut warned = outcome(Some(code), &crun("/usr/bin/app"));
             warned.engine_says_started = Some(says);
             assert!(!warned.start_refused("app", None), "{code} {says:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_at_the_time_limit_counts_unless_the_container_runs() {
+        // TASK-1206. Docker gives a start time for a refused program too.
+        let crun = "exec container process `/usr/bin/app`: Exec format error";
+        let tini = "[FATAL tini (7)] exec app failed: Exec format error";
+        for (line, entrypoint, init) in [
+            ("exec /app: exec format error\n", "/app", None),
+            (crun, "app", None),
+            (tini, "/tini", Some("app")),
+        ] {
+            for (says, code, unproven, proven) in [
+                (Started::Unclear, None, true, false),
+                (Started::Never, None, true, false),
+                // Tini exits 1 then.
+                (Started::Unclear, Some(255), init.is_none(), false),
+                (Started::Yes, Some(1), false, true),
+                (Started::Yes, Some(255), false, init.is_none()),
+                (Started::Yes, Some(0), false, false),
+                (Started::Yes, None, false, false),
+            ] {
+                let case = format!("{line} {says:?} {code:?}");
+                let mut slow = outcome(None, line);
+                slow.engine_says_started = Some(says);
+                slow.code_at_limit = code;
+                assert!(!slow.refused_at_limit(entrypoint, init), "in time: {case}");
+                slow.timed_out = true;
+                let found = slow.refused_at_limit(entrypoint, init);
+                assert_eq!(found, unproven, "{case}");
+                let found = slow.start_refused(entrypoint, init);
+                assert_eq!(found, proven, "{case}");
+                // Another program, and a tini that `--init` did not add.
+                let other = init.map_or("/other", |_| entrypoint);
+                assert!(!slow.refused_at_limit(other, None), "{case}");
+                assert!(!slow.start_refused(other, None), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_exit_code_of_an_ended_container_is_split_from_the_answer() {
+        for (nerdctl, answer, rest, code) in [
+            (
+                false,
+                "2026-12-22T09:13:10Z|exited|255\n",
+                "2026-12-22T09:13:10Z|exited",
+                Some(255),
+            ),
+            (
+                false,
+                "2026-12-22 01:13:17 -0800 PST|stopped|1",
+                "2026-12-22 01:13:17 -0800 PST|stopped",
+                Some(1),
+            ),
+            (
+                false,
+                "2026-12-22T09:13:10Z|running|1",
+                "2026-12-22T09:13:10Z|running",
+                None,
+            ),
+            (false, "2026-12-22T09:13:10Z", "2026-12-22T09:13:10Z", None),
+            (true, "exited||255\n", "exited|", Some(255)),
+            (true, "running||1\n", "running|", None),
+            (true, "|a|b|0", "|a|b", None),
+            (true, "|no users found", "|no users found", None),
+        ] {
+            assert_eq!(split_code(answer, nerdctl), (rest, code), "{answer:?}");
         }
     }
 

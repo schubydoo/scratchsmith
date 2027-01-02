@@ -211,7 +211,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       names the link, unless the root has another database whose tool this host does not
       have. If the pack reads an rpm database, it warns only about a link of the dpkg one. If it reads an apk
       database, the warning names the link in each case, and an explicit `sbom` or `image` fails for a link of
-      either. It also warns if
+      either. With no other database, it names such a link of the apk database too. It also warns if
       another part of the dpkg database is behind such a chain. If only relative links lead to that other
       link, such as `status` to `../st` and that one to `/opt/st`, the database is refused.
       A link to a file in `DIR` is fine, also an absolute one since 2.8.0. If the database directory, or a
@@ -283,7 +283,8 @@ hold here too.
 - **The pull.** It comes after the read of the binary and the `pre-pack` hook, and uses the
   [login for a push](usage.md#push-to-a-registry). If it fails, the command exits `1`.
 - **Disk use.** `$TMPDIR` holds the packed layers and the unpacked image: about 112 MiB for `debian:13-slim`,
-  about 1.2 GiB for `rust:1-slim-trixie`, and never more than about 48 GiB.
+  about 1.2 GiB for `rust:1-slim-trixie`, and never more than about 48 GiB. With `--no-build`, it cannot be the
+  output directory.
 - **Refused images.** An image with a zstd layer, or of more than 16 GiB. For a larger one,
   [unpack it once](#unpack-the-image-once), with [`unpack --max-size`](inspect.md#unpack-an-image).
 - **Files of the image.** `--add-file` and `--add-binary` cannot name one. A program copied out of the
@@ -348,7 +349,8 @@ name what to install:
   architecture with binfmt_misc, such as the `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
   sets up. A `FROM scratch` image holds no emulator, so a dynamic one (as some
   `qemu-user-binfmt` packages register) cannot start in it. With none, the smoke run fails
-  with exit code `1` and names the platform.
+  with exit code `1` and names the platform. On a busy host, if the
+  engine does not say that the container started, it [only warns](check-image.md#smoke-run-the-image).
 
 With cgo off, `pack go` builds a static program, so it needs no root:
 [`--platform`](pack-go.md#build-for-another-platform) names the other architecture.

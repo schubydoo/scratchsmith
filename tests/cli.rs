@@ -7928,6 +7928,74 @@ fn a_program_that_the_kernel_refused_fails_the_smoke_run_under_crun_and_a_musl_t
     }
 }
 
+// TASK-1206: as above, but the engine's command has not ended at the time limit. Here it ends when the
+// container is removed.
+#[test]
+fn a_program_that_crun_or_a_musl_tini_refused_fails_the_smoke_run_at_the_time_limit_too() {
+    const PODMAN: &str = r#"case "$1" in
+run) echo "$SAYS" >&2; echo $$ > "$PID"; exec sleep 60 ;;
+inspect) [ -n "$STATE" ] || exit 1; echo "2026-12-22 01:13:17.789920954 -0800 PST|$STATE" ;;
+rm) kill "$(cat "$PID")"; echo "$3" ;;
+esac"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let elf = static_elf_of_the_host();
+    let bin = tmp.path().join("app");
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+    std::fs::write(&bin, &elf).unwrap();
+    std::fs::write(root.join("usr/bin/tini-static"), &elf).unwrap();
+    let sysroot = format!("--sysroot={}", root.display());
+    let path = fake_tools(tmp.path(), &[("podman", PODMAN)]);
+    let crun = "exec container process `/usr/bin/app`: Exec format error";
+    let tini = "[FATAL tini (7)] exec app failed: Exec format error";
+    let failed = "error: smoke-run failed: the image could not start the binary. Its messages:";
+    let unclear =
+        "warning: the kernel refused the program, so it did not start, but the smoke-run did \
+                   not end within its time limit. Its messages:";
+    // Side by side, because each one waits for the limit.
+    let mut packs = Vec::new();
+    for (says, init) in [(crun, &[][..]), (tini, &["--init", &sysroot])] {
+        for (user, state, code, line) in [
+            ("65532", "exited|1", 1, failed),
+            // The pack warns of this user.
+            ("root", "exited|1", 0, PASSES_REFUSED),
+            ("65532", "", 0, unclear),
+            ("65532", "running|1", 0, ""),
+        ] {
+            let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args([
+                    "pack",
+                    "--smoke",
+                    "--packages",
+                    "none",
+                    "--runtime",
+                    "podman",
+                ])
+                .args(["--entrypoint", "app", "--user", user])
+                .args(init)
+                .arg(&bin)
+                .env("PATH", &path)
+                .env("PID", tmp.path().join(packs.len().to_string()))
+                .env("SAYS", says)
+                .env("STATE", state)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            packs.push((format!("{says} {user} {state:?}"), code, line, says, pack));
+        }
+    }
+    for (case, code, line, says, pack) in packs {
+        let out = pack.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
+        assert!(stderr.contains(line), "{case}: {stderr}");
+        assert_eq!(stderr.contains(says), !line.is_empty(), "{case}: {stderr}");
+        let ok = String::from_utf8_lossy(&out.stdout).contains("smoke-run ok");
+        assert_eq!(ok, line.is_empty(), "{case}");
+    }
+}
+
 // TASK-1207 (decision-316): in 2.x the run of a refused program passes if the pack gave any warning of its own
 // before it. Only the line about the NSS modules of a static program does not count.
 #[test]
@@ -9382,10 +9450,10 @@ fn a_database_that_is_not_read_beside_an_apk_one() {
         ),
         (
             "rpm",
-            "--sysroot ROOT has a rpm database beside the apk one, but no `rpm` here reads it, so \
+            "--sysroot ROOT has an rpm database beside the apk one, but no `rpm` here reads it, so \
              the report, the SBOM and the scan can miss its packages. With rpm, scratchsmith reads \
              the rpm database in place of the apk one",
-            "--sysroot ROOT has a rpm database beside the apk one, but no `rpm` here reads it. \
+            "--sysroot ROOT has an rpm database beside the apk one, but no `rpm` here reads it. \
              Install rpm on this host, or remove OUTPUT from --packages to pack without it",
         ),
         (

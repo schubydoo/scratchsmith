@@ -1,5 +1,5 @@
 //! The apk half of `--packages` (Alpine, Wolfi). The installed database is one text file, so it is read
-//! here, and no `apk` is needed. A `--sysroot` root can bring any file in its place.
+//! here, and no `apk` is needed. A `--sysroot` root or an image can bring any file in its place.
 
 use super::{in_db, same_file, Owners, Package, Records};
 use crate::display::printable;
@@ -9,7 +9,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-const INSTALLED: &str = "lib/apk/db/installed";
+pub(super) const INSTALLED: &str = "lib/apk/db/installed";
 
 // Alpine's base image has 15 KB, and a desktop some megabytes.
 const MAX_BYTES: u64 = 64 << 20;

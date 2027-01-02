@@ -407,7 +407,7 @@ never started. From 2.7.7, they exit `1`:
 
 - docker or podman says that the container never started, before the 15 second limit, and its command
   did not end with code `125`
-- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture. Two
+- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture. Some
   cases exit `1` only [from 2.12.0](#up-to-2110-a-smoke-run-whose-program-the-kernel-refused)
 - glibc's loader refused a library version, and more than 64 KiB of other messages followed
 
@@ -473,18 +473,21 @@ This shipped as a fix under the wrong-exit-`0` rule.
 </summary>
 
 Up to 2.11.0, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the kernel
-refused the program with `Exec format error`, in an image for the host's architecture. From 2.12.0, they
-exit `1`:
+refused the program with `Exec format error`. From 2.12.0, they exit `1`:
 
-- podman with crun, and an `--entrypoint` that is a bare name or a relative path
-- `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
+- for the host's architecture, podman with crun, and an `--entrypoint` that is a bare name or a relative path
+- for the host's architecture, `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
+- on a busy host, for any architecture, the engine's command still runs after the 15 seconds, but the engine says
+  that the container has ended with an error
 
 Such a run still exits `0` in 2.x in these cases, each with a warning:
 
 - The pack gave any warning before the run, other than `no NSS modules staged` for a static program.
-- The engine gives no clear answer whether the container started.
+- The engine gives no clear answer whether the container started, or says after the 15 seconds that it has not.
 - The run exits `125`, and the engine does not say that the container started.
 
+If the engine still reports the container as running after the 15 seconds, the run passes as `smoke-run ok`,
+with no warning, because a program that runs can print such a line itself.
 With any other exit code, a container that never started exits `1`.
 This shipped as a fix under the wrong-exit-`0` rule.
 

@@ -597,10 +597,10 @@ pub struct PackArgs {
     /// only). Default: this host's. Another platform than the host's does not go with --cgo.
     #[arg(long, value_name = "OS/ARCH")]
     pub platform: Option<Platform>,
-    /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot).
-    /// Needs the C compiler Go uses, and gives a dynamic binary linked against this host's
-    /// libc, packed with its libraries. The module's C code can copy any file you can read
-    /// into the image: use it only for code you trust.
+    /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot or
+    /// --sysroot-image). Needs the C compiler Go uses, and gives a dynamic binary linked against
+    /// this host's libc, packed with its libraries. The module's C code can copy any file you can
+    /// read into the image: use it only for code you trust.
     #[arg(long)]
     pub cgo: bool,
     /// Confine the Go build with Landlock, with or without --cgo: it reads little more than the

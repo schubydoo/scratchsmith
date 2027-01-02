@@ -13,8 +13,8 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 ```
 
 To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci). In the scan recipe,
-`--packages sbom` needs a [package database](#hosts-with-no-package-database) on the host or in the
-`--sysroot` root. Without this flag, the gate can pass
+`--packages sbom` needs a [package database](#hosts-with-no-package-database) on the host, in the
+`--sysroot` root or in the image of `--sysroot-image`. Without this flag, the gate can pass
 [without a check of the libc](#what-the-scan-gate-can-miss).
 [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
 
@@ -717,7 +717,7 @@ These results fail the pack, because the binary did not start:
   A `weak version` in that message does not stop the program, so it does not count.
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint, or the kernel refused it or the program behind `--init`
-  (`exec format error`). After a warning of this pack, two of these cases only warn until 3.0, as described
+  (`exec format error`). After a warning of this pack, three of these cases only warn until 3.0, as described
   below.
 - the engine says that the container never started. If the run exits with code 125, this only warns
   until 3.0, as described below.
@@ -739,6 +739,10 @@ If the run prints no such message, these runs pass:
   because its daemon stopped, or whose container had not started after the 15 seconds. The program may
   not have run, so a warning on standard error quotes the engine's messages, and the text report does
   not say `smoke-run ok`.
+
+On a busy host, the kernel can refuse the program, but the engine's command has not ended after the 15 seconds.
+From 2.12.0, the pack fails then too, if the engine says that the container has ended with an error. If the engine
+does not say that the container started, the pack passes, and the warning says that the program did not start.
 
 The run uses a second, random name for the image, `localhost/scratchsmith-smoke:<id>`, so it tests the
 image of this pack. But two programs with the same file name still share the name
@@ -769,7 +773,7 @@ Three smoke runs pass with a deprecation warning on standard error, and 3.0 fail
   does not find a library counts too. The program can start, but that object will not. If the kernel refused
   the program, neither starts.
 - The kernel refused the program in one of the
-  [two cases that fail since 2.12.0](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and this
+  [three cases that fail since 2.12.0](reference.md#up-to-2110-a-smoke-run-whose-program-the-kernel-refused), and this
   pack gave any other warning before the run. Only the line that a static program gets, `no NSS modules staged`,
   does not count. The warning quotes the refusal, and the text report does not say `smoke-run ok`.
 
