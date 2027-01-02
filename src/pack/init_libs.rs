@@ -269,7 +269,8 @@ fn check_starts(
             }
         }
     } else {
-        if let Some(why) = cache_error(dest) {
+        // musl never reads that cache.
+        if let Some(why) = cache_error(dest).filter(|_| walk.musl.is_none()) {
             bail!(
                 "the loader may miss them, as the image's /etc/ld.so.cache is unreadable: {why:#}"
             );

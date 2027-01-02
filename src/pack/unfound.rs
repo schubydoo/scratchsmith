@@ -1090,9 +1090,9 @@ impl<'a> Search<'a> {
             (printable(&beside), why)
         } else if is_musl && !moved && leads.is_some() && leads == there {
             let why = format!(
-                "because musl's loader does not search the same directories in the image as on this \
-                 machine. To change that, list {} first in the RPATH of {of}, or in its RUNPATH if it \
-                 has one.",
+                "because the directories that musl's loader searches in the image, or the links in them, \
+                 are not the same as on this machine. To change that, list {} first in the RPATH of \
+                 {of}, or in its RUNPATH if it has one.",
                 printable(dir)
             );
             (printable(&beside), why)

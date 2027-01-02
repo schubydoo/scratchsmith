@@ -3142,6 +3142,8 @@ fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
     for (search, other, other_search, wrong) in [
         (prefixed.as_str(), "/usr/local/lib/libf.so", "/none", true),
         (&pair, "/opt/b/libf.so", "/opt/b", true),
+        // The same directories, but only the image has this link, which `pack` made.
+        ("/opt/c:/opt/a", "/opt/c/libf.so", "/none", true),
         // What the warning says to do, and a path that the image has.
         ("/opt/a", "/usr/local/lib/libf.so", "/none", false),
         ("$ORIGIN", "/opt/b/libf.so", "/opt/b", false),
@@ -3151,10 +3153,16 @@ fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
         link("/opt/b/prog", other, other_search);
         let so = ["-shared", "-fPIC", "-Wl,-soname,libf.so", "-o"].map(Path::new);
         musl_gcc(&[&so[..], &[Path::new(&format!("{r}{other}")), &nine]].concat());
+        if other == "/opt/c/libf.so" {
+            std::fs::rename(root.join("opt/c/libf.so"), root.join("opt/c/libf.so.1.2")).unwrap();
+            std::fs::create_dir_all(root.join("usr/local/lib")).unwrap();
+            let link = root.join("usr/local/lib/libf.so");
+            std::os::unix::fs::symlink("/opt/c/libf.so.1.2", link).unwrap();
+        }
         let warning = format!(
             "in the image, /opt/a/prog loads {other} for `libf.so`, not {a}, which `pack` found for it, \
-             because musl's loader does not search the same directories in the image as on this machine. \
-             To change that, list /opt/a first in the RPATH of {r}/opt/a/prog, or in its RUNPATH if it has \
+             because the directories that musl's loader searches in the image, or the links in them, are \
+             not the same as on this machine. To change that, list /opt/a first in the RPATH of {r}/opt/a/prog, or in its RUNPATH if it has \
              one."
         );
         // The packed program, and the added one.
@@ -5800,6 +5808,13 @@ fn init_adds_what_a_musl_tini_loads() {
         let run = run.args(["--", "/app/prog"]).output().unwrap();
         assert_eq!(run.status.code(), Some(7), "{}", text(&run));
     };
+    starts(&staged);
+
+    // musl never reads the cache of glibc.
+    let junk = format!("{}:/etc/ld.so.cache", root.source("junk", "junk"));
+    let args = ["--init", "--add-file", &junk];
+    let (staged, _, warning) = root.rootfs("junk-cache", "app/prog", &args);
+    assert_eq!(warning, "");
     starts(&staged);
 
     // A tini that finds the library by a search path of its own.
