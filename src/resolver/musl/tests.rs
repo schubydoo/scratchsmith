@@ -2483,6 +2483,117 @@ fn the_musl_loader_refusal_escapes_the_interpreter() {
     assert!(err.contains("which does not have the form"), "{err}");
 }
 
+// TASK-1239. Each message of this file, with an ESC in each name that it shows. `count` is the number of
+// those, so a message that stops showing a name fails too.
+#[test]
+fn every_musl_message_escapes_each_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path()).join("r\x1b");
+    let exe = &setup(root);
+    let check = |text: &str, says: &str, count: usize| {
+        assert!(!text.chars().any(breaks_a_line), "{text:?}");
+        assert!(text.contains(says), "{says}: {text}");
+        assert_eq!(text.matches("\\u{1b}").count(), count, "{text}");
+    };
+    let error = |error: anyhow::Error| format!("{error:#}");
+
+    let forged = |loader: &str| {
+        let info = elf(&[], &[], &[], Some(loader));
+        error(ensure_packable_musl(exe, &info).unwrap_err())
+    };
+    check(&forged("/lib/ld-musl\x1b"), "does not have the form", 2);
+    check(&forged("/ld-musl-\x1b.so.1"), "uses musl on", 2);
+    let other = forged("/\x1b/ld-musl-aarch64.so.1");
+    check(&other, "but its loader", 2);
+    for (machine, big_endian) in [
+        (goblin::elf::header::EM_RISCV, false),
+        (goblin::elf::header::EM_AARCH64, true),
+    ] {
+        let info = ElfInfo {
+            machine,
+            big_endian,
+            ..bin(&[], &[], &[])
+        };
+        let refused = ensure_packable_musl(exe, &info).unwrap_err();
+        check(&error(refused), "binaries only", 1);
+    }
+    let foreign = ElfInfo {
+        machine: goblin::elf::header::EM_RISCV,
+        ..bin(&[], &[], &[])
+    };
+    let hint = other_host_hint(exe, &foreign).unwrap();
+    check(&hint, "and this host is", 1);
+
+    // What a walk from `exe` says or fails with. `lib` is the one file that the source knows more of.
+    let walk = |exe: &Path, info: ElfInfo, lib: Option<(&Path, ElfInfo)>| {
+        let lib = lib.map(|(path, info)| (path.to_path_buf(), info));
+        let infos = HashMap::from_iter([(exe.to_path_buf(), info)].into_iter().chain(lib));
+        let res = resolve_with(exe, &Sysroot::new(root), &[], &with_leaves(root, infos))?;
+        let lines = res.notes.iter().chain(&res.hints).chain(&res.arch_warnings);
+        let lines: Vec<String> = lines.map(ToString::to_string).collect();
+        let [line] = &lines[..] else {
+            panic!("{lines:?}");
+        };
+        Ok::<_, anyhow::Error>(line.clone())
+    };
+    let token = walk(exe, bin(&[], &[], &["/\x1b/${\x1b}"]), None).unwrap();
+    check(&token, "musl ignores the search path", 4);
+    let named = walk(exe, bin(&["\x1b$ORIGIN"], &[], &[]), None).unwrap();
+    check(&named, "musl expands no `$` token", 1);
+    let long = "$ORIGIN/../".repeat(1000);
+    let skipped = walk(exe, bin(&["libno.so"], &[], &[&long]), None).unwrap();
+    check(&skipped, "an entry of the search path in", 1);
+
+    let lib = &root.join("lib/lib\x1b.so");
+    touch(lib);
+    let needs = || bin(&["lib\x1b.so"], &[], &[]);
+    let mut glibc = elf(&[], &[], &[], None);
+    glibc.libc = Some(Libc::Glibc);
+    let refused = walk(exe, needs(), Some((lib, glibc))).unwrap_err();
+    check(&error(refused), "is a glibc libc", 3);
+    let mut misfit = elf(&[], &[], &[], None);
+    misfit.machine = goblin::elf::header::EM_AARCH64;
+    let warned = walk(exe, needs(), Some((lib, misfit))).unwrap();
+    check(&warned, "the first file of that name", 4);
+    fs::remove_file(lib).unwrap();
+
+    // Only the walk finds these: the entry is too long for musl, and musl reads `$ORIGIN` in another way.
+    let long = format!("/d{}", "/".repeat(600));
+    touch(&root.join("d/lib\x1b.so"));
+    let warned = walk(exe, bin(&["lib\x1b.so"], &[], &[&long]), None).unwrap();
+    check(&warned, "skips that entry of the search path", 3);
+    let (host, deep) = (root.join("app/\x1b"), root.join("app/\x1b/exe"));
+    touch(&deep);
+    touch(&root.join(format!("x{}/lib\x1b.so", host.display())));
+    let info = bin(&["lib\x1b.so"], &[], &["/x$ORIGIN"]);
+    let warned = walk(&deep, info, None).unwrap();
+    check(&warned, "reads that entry as", 7);
+
+    let library = root.join("plug.so");
+    touch(&library);
+    let added = |source: MapSource| {
+        let sysroot = Sysroot::new(root);
+        error(resolve_musl_library_with(&library, exe, &sysroot, &source).unwrap_err())
+    };
+    let infos = HashMap::new();
+    check(&added(MapSource { infos }), "is not a valid ELF binary", 1);
+    let refused = added(with_leaves(root, HashMap::new()));
+    check(&refused, "does not load through musl", 1);
+    let program = elf(&[], &[], &[], Some("/\x1b"));
+    let infos = HashMap::from([
+        (exe.clone(), bin(&[], &[], &[])),
+        (library.clone(), program),
+    ]);
+    let refused = added(with_leaves(root, infos));
+    check(&refused, "names its own loader", 2);
+
+    fs::create_dir(root.join("etc")).unwrap();
+    let path_file = root.join("etc/ld-musl-x86_64.path");
+    fs::write(path_file, vec![b'/'; PATH_FILE_MAX + 1]).unwrap();
+    let refused = walk(exe, bin(&[], &[], &[]), None).unwrap_err();
+    check(&error(refused), "holds more than 1 MiB", 1);
+}
+
 // TASK-563. musl's path file is read inside the root.
 #[test]
 fn the_musl_path_file_is_read_in_the_root() {
