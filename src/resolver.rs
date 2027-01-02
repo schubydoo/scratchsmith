@@ -12,6 +12,7 @@
 
 mod elf_info;
 mod glibc;
+mod ld_conf;
 mod musl;
 mod root;
 
@@ -21,6 +22,7 @@ pub use self::elf_info::{
     OTHER_LOADS_MAX,
 };
 pub(crate) use self::elf_info::{passed_over, read_elf, release_after, TwoReadings};
+pub use self::ld_conf::{parse_ld_conf, LdConfLine};
 pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,
@@ -48,6 +50,7 @@ use self::elf_info::{Copied, COPIED_NAMES_MAX, NAME_MAX};
 use self::glibc::{cache_miss, walk_glibc, GlibcObject, LoadedAtStart, Outside, OwnName};
 #[cfg(test)]
 use self::glibc::{find_cached, NotTaken, PASSED_SHOWN};
+use self::ld_conf::LdConf;
 use self::musl::{resolve_musl, MuslStart};
 #[cfg(test)]
 use self::root::{both_ways, read_bounded, OPENAT2_ERRNO};
@@ -161,6 +164,8 @@ pub(crate) fn is_host(root: &Path) -> bool {
 pub struct Sysroot {
     root: Root,
     default_dirs: Vec<PathBuf>,
+    // Read when a glibc walk first asks for it.
+    ld_conf: OnceCell<LdConf>,
 }
 
 impl Sysroot {
@@ -201,7 +206,15 @@ impl Sysroot {
             [&lib64[..], &lib, &multiarch].concat()
         };
         let default_dirs = rel.iter().map(|d| root.path().join(d)).collect();
-        Sysroot { root, default_dirs }
+        Sysroot {
+            root,
+            default_dirs,
+            ld_conf: OnceCell::new(),
+        }
+    }
+
+    fn ld_conf(&self) -> &LdConf {
+        self.ld_conf.get_or_init(|| LdConf::read(self.root.path()))
     }
 
     /// The loader's default search dirs, as the image names them.
@@ -4595,8 +4608,9 @@ const OTHER_FLOAT: &str = "a library of another ARM float type than tini";
 const LOADER_SLASH: &str = "a loader path that ends in a slash, which 3.0 will refuse,";
 const NOT_TAKEN: &str = "a loader path that the kernel does not take";
 const NO_LOADER: &str = "a loader path that probably leads to no loader";
+const LD_CONF: &str = "a library that the loader takes from a folder of ld.so.conf";
 // Those that 2.9.5 did not have.
-const SINCE_295: [&str; 3] = [OTHER_ABI, NOT_TAKEN, NO_LOADER];
+const SINCE_295: [&str; 4] = [OTHER_ABI, NOT_TAKEN, NO_LOADER, LD_CONF];
 
 const LINK_LOADER: &str = "Link it with the absolute path of its loader";
 const OTHER_TINI: &str = "Install another tini, or drop --init";

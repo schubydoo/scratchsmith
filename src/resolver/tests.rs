@@ -8940,6 +8940,7 @@ fn a_large_file_that_is_no_elf_is_refused_after_its_first_bytes() {
     let sysroot = Sysroot {
         root: Root::host(),
         default_dirs: vec![root.clone()],
+        ld_conf: OnceCell::new(),
     };
     let err = format!("{:#}", resolve(&exe, &sysroot).unwrap_err());
     assert!(
@@ -9473,5 +9474,186 @@ fn the_names_that_ldconfig_caches_are_those_of_the_host_ldconfig() {
                 assert!(!held || theirs(dir), "{case}");
             }
         }
+    }
+}
+
+// A program that needs `libfoo.so.1`, in a root whose `ld.so.conf` names `/usr/local/lib`.
+struct ConfRoot {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    infos: HashMap<PathBuf, ElfInfo>,
+}
+
+impl ConfRoot {
+    fn new(app: ElfInfo, libs: &[(&str, ElfInfo)]) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let mut infos = HashMap::new();
+        for (at, info) in [("app/app", app)].iter().chain(libs) {
+            touch(&root.join(at));
+            infos.insert(root.join(at), info.clone());
+        }
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+        Self {
+            _tmp: tmp,
+            root,
+            infos,
+        }
+    }
+
+    fn walk(&self, image: bool, includes: &[String]) -> Resolution {
+        let sysroot = if image {
+            Sysroot::of(Root::of_image(self.root.clone(), "img@sha256:0"))
+        } else {
+            Sysroot::new(&self.root)
+        };
+        let source = MapSource {
+            infos: self.infos.clone(),
+        };
+        resolve_with(&self.root.join("app/app"), &sysroot, includes, &source).unwrap()
+    }
+
+    fn libs(&self, walk: &Resolution) -> Vec<String> {
+        let libs = walk
+            .libs
+            .iter()
+            .map(|lib| lib.path.strip_prefix(&self.root));
+        libs.map(|lib| lib.unwrap().to_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+fn needs(names: &[&str]) -> ElfInfo {
+    elf(names, &[], &[], None)
+}
+
+const LOCAL: &str = "usr/local/lib/libfoo.so.1";
+const SYSTEM: &str = "usr/lib/libfoo.so.1";
+
+// TASK-1111.
+#[test]
+fn a_library_in_a_folder_of_ld_so_conf_is_found() {
+    let tree = ConfRoot::new(
+        needs(&["libfoo.so.1"]),
+        &[
+            (LOCAL, needs(&["libbar.so.1"])),
+            ("usr/local/lib/libbar.so.1", needs(&[])),
+            ("usr/local/lib/libplug.so", needs(&[])),
+        ],
+    );
+    for image in [false, true] {
+        let walk = tree.walk(image, &["libplug.so".into()]);
+        let want = [
+            LOCAL,
+            "usr/local/lib/libbar.so.1",
+            "usr/local/lib/libplug.so",
+        ];
+        assert_eq!(tree.libs(&walk), want);
+        assert_eq!(walk.missing, [""; 0]);
+        assert_eq!(walk.arch_warnings, [""; 0]);
+        assert_eq!(walk.hints, [""; 0]);
+        assert_eq!(walk.notes, [""; 0]);
+    }
+    fs::remove_file(tree.root.join("etc/ld.so.conf")).unwrap();
+    for image in [false, true] {
+        assert_eq!(tree.walk(image, &[]).missing, ["libfoo.so.1"]);
+    }
+}
+
+#[test]
+fn the_pick_of_a_sysroot_stays_and_that_of_an_image_is_the_loaders() {
+    let tree = ConfRoot::new(
+        needs(&["libfoo.so.1"]),
+        &[(LOCAL, needs(&[])), (SYSTEM, needs(&["libgone.so"]))],
+    );
+    let walk = tree.walk(false, &[]);
+    assert_eq!(tree.libs(&walk), [SYSTEM]);
+    let want = "the loader of the root takes libfoo.so.1 from /usr/local/lib (named in \
+                /etc/ld.so.conf), and the image gets the one in /usr/lib. 3.0 will follow the loader";
+    assert_eq!(walk.arch_warnings, [want]);
+    assert_eq!(walk.deprecated, [want]);
+    // It must not change what ships with an added file or a tini.
+    assert_eq!(walk.warnings_of_295().count(), 0);
+    let walk = tree.walk(true, &[]);
+    assert_eq!(tree.libs(&walk), [LOCAL]);
+    assert_eq!(walk.missing, [""; 0]);
+    assert_eq!(walk.arch_warnings, [""; 0]);
+    // The same file by two names.
+    fs::remove_file(tree.root.join(LOCAL)).unwrap();
+    std::os::unix::fs::symlink("/usr/lib/libfoo.so.1", tree.root.join(LOCAL)).unwrap();
+    assert_eq!(tree.walk(false, &[]).arch_warnings, [""; 0]);
+}
+
+#[test]
+fn an_entry_that_the_loader_searches_comes_before_ld_so_conf() {
+    // The loader does not search the second one.
+    for (entry, image_takes, warnings) in [("/opt", "opt/libfoo.so.1", 0), ("opt", LOCAL, 1)] {
+        let app = ElfInfo {
+            runpaths: vec![entry.into()],
+            ..needs(&["libfoo.so.1"])
+        };
+        let opt = if entry == "opt" { "app/opt" } else { "opt" }.to_owned() + "/libfoo.so.1";
+        let tree = ConfRoot::new(app, &[(LOCAL, needs(&[])), (&opt, needs(&[]))]);
+        let walk = tree.walk(false, &[]);
+        assert_eq!(tree.libs(&walk), [&*opt]);
+        assert_eq!(walk.arch_warnings.len(), warnings);
+        assert_eq!(tree.libs(&tree.walk(true, &[])), [image_takes]);
+    }
+}
+
+// The loader reads only the last list, and finds the folder of the first one through the cache.
+#[test]
+fn a_folder_of_ld_so_conf_that_a_dead_list_names_too_gives_no_note() {
+    let app = ElfInfo {
+        runpaths: vec!["/usr/local/lib".into(), "/opt".into()],
+        ..needs(&["libfoo.so.1"])
+    };
+    let tree = ConfRoot::new(app, &[(LOCAL, needs(&[]))]);
+    for (image, notes) in [(true, 0), (false, 1)] {
+        let walk = tree.walk(image, &[]);
+        assert_eq!(tree.libs(&walk), [LOCAL]);
+        assert_eq!(walk.notes.len(), notes, "{:?}", walk.notes);
+        assert_eq!(walk.arch_warnings, [""; 0]);
+    }
+}
+
+#[test]
+fn a_folder_of_ld_so_conf_gives_only_what_the_loader_takes_from_the_cache() {
+    let soname = |name: &str| ElfInfo {
+        soname: Some(name.into()),
+        ..needs(&[])
+    };
+    let app = || needs(&["libfoo.so.1"]);
+    for image in [false, true] {
+        let tree = ConfRoot::new(app(), &[(LOCAL, soname("libother.so.1"))]);
+        let walk = tree.walk(image, &[]);
+        assert_eq!(walk.missing, ["libfoo.so.1"]);
+        assert_eq!(
+            walk.hints,
+            ["`libfoo.so.1` is in /usr/local/lib, which /etc/ld.so.conf names, and ldconfig does \
+              not cache it under that name: it lists the file by its SONAME `libother.so.1`. So the \
+              loader does not find it there."]
+        );
+        // For another architecture, and no ELF.
+        let tree = ConfRoot::new(app(), &[(LOCAL, elf_32())]);
+        assert_eq!(tree.walk(image, &[]).missing, ["libfoo.so.1"]);
+        let mut tree = ConfRoot::new(app(), &[(LOCAL, needs(&[]))]);
+        tree.infos.remove(&tree.root.join(LOCAL));
+        assert_eq!(tree.walk(image, &[]).missing, ["libfoo.so.1"]);
+        // musl reads no such file.
+        let musl = ElfInfo {
+            interpreter: Some("/lib/ld-musl-x86_64.so.1".into()),
+            ..app()
+        };
+        let loader = ("lib/ld-musl-x86_64.so.1", needs(&[]));
+        let tree = ConfRoot::new(musl, &[loader, ("opt/lib/libfoo.so.1", needs(&[]))]);
+        fs::write(tree.root.join("etc/ld.so.conf"), "/opt/lib\n").unwrap();
+        assert_eq!(tree.walk(image, &[]).missing, ["libfoo.so.1"]);
+        // 2.11.0 took a copy that the loader skips only because it found no other.
+        let tree = ConfRoot::new(app(), &[(SYSTEM, elf_32()), (LOCAL, needs(&[]))]);
+        let walk = tree.walk(image, &[]);
+        assert_eq!(tree.libs(&walk), [LOCAL]);
+        assert_eq!(walk.arch_warnings, [""; 0]);
     }
 }

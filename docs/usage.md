@@ -413,7 +413,8 @@ If you did not build the program:
 
 - **A package has the library.** Install that package on the host. The library must be in a default
   directory: `/lib`, `/usr/lib`, `/lib64`, `/usr/lib64`, or the multiarch directory below `/lib` or
-  `/usr/lib`, such as `/usr/lib/x86_64-linux-gnu`. For a glibc program, `/usr/local/lib` does not count.
+  `/usr/lib`, such as `/usr/lib/x86_64-linux-gnu`. For a glibc program, `/usr/local/lib` does not count,
+  except with [a root that names it](platforms.md#the-folders-of-ld-so-conf).
   For a musl program, the defaults are `/lib`, `/usr/local/lib` and `/usr/lib`.
 - **The program has its own library directory, and a start script sets `LD_LIBRARY_PATH`.** Write that
   directory into a copy of the program with `patchelf`, a separate tool. Install it first, for example with

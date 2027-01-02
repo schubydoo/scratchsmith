@@ -12,7 +12,11 @@
 //! would cache. An `--include` file there counts as in 1.x. Some entries that ld.so does not search count
 //! too (`GapKind`). In a needed name with a slash, only a leading `$ORIGIN/` is expanded, when no file
 //! has the name as written.
+//!
+//! The folders of a root's `/etc/ld.so.conf` come where the loader has them for the root of an image: before
+//! the default dirs. For a `--sysroot` directory they come last, until 3.0 (`walk_glibc`).
 
+use super::ld_conf::in_image;
 #[cfg(test)]
 use super::tests;
 use super::{
@@ -24,7 +28,7 @@ use super::{
     refuse_unless_regular, search_entries, surely_lacks, walk_real, DepEdge, ElfInfo, Entries,
     Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line, LinkInfoSource, Order,
     Origin, Resolution, ResolvedLib, RpathLink, RpathView, SearchDir, SearchPath, Sysroot,
-    WalkItem, Way, Which, GLIBC_HWCAPS, PATH_MAX, REFUSED_LIBRARY,
+    WalkItem, Way, Which, GLIBC_HWCAPS, LD_CONF, PATH_MAX, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use crate::ldcache::cached_name;
@@ -177,13 +181,14 @@ pub(super) fn walk_glibc(
     start: &LoadedAtStart,
     source: &dyn LinkInfoSource,
 ) -> Result<(Resolution, LoadedAtStart)> {
-    let walk = |rules, why: &str| {
+    let walk = |rules, why: &str, conf| {
         let how = How {
             keeps_host_dir,
             quiet,
             order,
             rules,
             why,
+            conf,
             round: WhichRound::First,
         };
         walk_rounds(root, how, sysroot, build_includes, start.clone(), source)
@@ -196,7 +201,8 @@ pub(super) fn walk_glibc(
     let reports_again = |rules, first: &Round, again: &Round| {
         rules == Rules::Of293 && first.walked.is_err() && again.walked.is_ok()
     };
-    let mut round = walk(Rules::Loader, "")?;
+    let conf = sysroot.root.image().map(|_| Conf::First);
+    let mut round = walk(Rules::Loader, "", conf)?;
     // A program that one of these releases could pack must pack within 2.x (COMPATIBILITY.md).
     let mut differs = round.differs;
     let mut why = None;
@@ -211,9 +217,21 @@ pub(super) fn walk_glibc(
                     .to_owned()
             });
         }
-        let again = walk(rules, why)?;
+        let again = walk(rules, why, conf)?;
         differs = differs.or(again.differs);
         if found_all(&again) || reports_again(rules, &round, &again) {
+            round = again;
+        }
+    }
+    // The picks of 2.11.0 stay until 3.0, so only a walk that lacks a library looks in those folders.
+    if conf.is_none() && lacks(&round) > 0 && !sysroot.ld_conf().folders().is_empty() {
+        let again = walk(Rules::Loader, "", Some(Conf::Last))?;
+        let counts = if found_all(&round) {
+            found_all(&again) && lacks(&again) < lacks(&round)
+        } else {
+            round.walked.is_ok() && again.walked.is_ok()
+        };
+        if counts {
             round = again;
         }
     }
@@ -221,6 +239,14 @@ pub(super) fn walk_glibc(
         crate::verbose::line(|| line);
     }
     round.walked
+}
+
+// How many libraries a walk did not find, or found only for another CPU.
+fn lacks(round: &Round) -> usize {
+    round.walked.as_ref().map_or(0, |(resolution, _)| {
+        let misfits = resolution.arch_warnings.iter();
+        resolution.missing.len() + misfits.filter(|line| line.misfit.is_some()).count()
+    })
 }
 
 // Why a walk of `program` does not count, for `kept_warning`.
@@ -297,7 +323,16 @@ struct How<'a> {
     rules: Rules,
     // Why the walk by the rules of the loader does not count, if `rules` are others.
     why: &'a str,
+    // Where the walk looks in the folders of the root's `ld.so.conf`, if it does.
+    conf: Option<Conf>,
     round: WhichRound<'a>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Conf {
+    // As the loader does: before the default dirs. What only Scratchsmith searches comes after both.
+    First,
+    Last,
 }
 
 // What the search takes in its place although glibc's loader does not. Each one adds to the one before.
@@ -489,6 +524,7 @@ fn walk_glibc_once(
         misfits: Vec::new(),
         kept: Vec::new(),
         kept_all: HashSet::new(),
+        conf_picks: Vec::new(),
         differs: Cell::new(Differs::start(other_lib.is_some())),
         other_lib,
         outside: Outside {
@@ -503,12 +539,7 @@ fn walk_glibc_once(
         named: RefCell::default(),
         default_dirs: OnceCell::new(),
     };
-    walk.log(|| {
-        format!(
-            "the default library dirs are {}",
-            dirs_for_display(&sysroot.default_dirs)
-        )
-    });
+    walk.log_dirs();
     let walked = walk.program(WalkItem {
         obj_path: root_path.to_path_buf(),
         found_at: root_path.to_path_buf(),
@@ -575,6 +606,8 @@ struct GlibcWalk<'a> {
     // of each.
     kept: Vec<String>,
     kept_all: HashSet<(String, PathBuf)>,
+    // Each library that the root's loader takes from a folder of `ld.so.conf`, and the walk from another.
+    conf_picks: Vec<Line>,
     // For `kept_warning`, if 2.9.3 read `$LIB` in another way.
     other_lib: Option<String>,
     outside: Outside,
@@ -816,6 +849,24 @@ impl<'a> GlibcWalk<'a> {
         }
     }
 
+    // The directories that hold for each object.
+    fn log_dirs(&self) {
+        self.log(|| {
+            format!(
+                "the default library dirs are {}",
+                dirs_for_display(&self.sysroot.default_dirs)
+            )
+        });
+        if !is_host(self.root()) && !self.root_info.needed.is_empty() {
+            self.log(|| {
+                format!(
+                    "the library dirs of /etc/ld.so.conf are {}",
+                    dirs_for_display(self.sysroot.ld_conf().folders())
+                )
+            });
+        }
+    }
+
     // The whole walk, from the program or the added library at its root. Returns the RPATH that the
     // root hands on.
     fn program(&mut self, root: WalkItem<RpathView<SearchPath>>) -> Result<RpathView<SearchPath>> {
@@ -992,7 +1043,66 @@ impl<'a> GlibcWalk<'a> {
             dir.gap.is_none() && opens(self.root())
         });
         let own = own.map(|dir| dir.path);
-        own.chain(self.default_dirs(names))
+        let conf = |at| {
+            let conf = (self.how.conf == Some(at)).then(|| self.sysroot.ld_conf().with(names));
+            conf.into_iter().flatten().map(Path::to_path_buf)
+        };
+        let first = own.chain(conf(Conf::First));
+        first
+            .chain(self.default_dirs(names))
+            .chain(conf(Conf::Last))
+    }
+
+    // The copy of the bare `soname` that the loader takes from the folders of `ld.so.conf`. It finds
+    // them only through the cache, so this asks what ldconfig would list.
+    fn in_conf_dirs(&self, soname: &str) -> Option<PathBuf> {
+        let (source, root) = (self.source, self.root());
+        self.sysroot.ld_conf().with(&[soname]).find_map(|dir| {
+            let at = dir.join(soname);
+            let real = real_in(root, &at).filter(|real| real.is_file())?;
+            let takes = || {
+                let is_elf = matches!(source.read_regular_in(root, &real), Ok(Some(_)));
+                is_elf
+                    && cache_miss(soname, &at, source, root).is_none()
+                    && loader_takes(source, root, &real, self.root_info)
+            };
+            if takes() {
+                return Some(at);
+            }
+            source.release(root, &at);
+            None
+        })
+    }
+
+    // A warning if the root's loader takes `soname` from a folder of `ld.so.conf`, and `hit` is another
+    // file.
+    fn note_conf_pick(&mut self, object: &GlibcObject, soname: &str, hit: &Hit) {
+        let none = self.sysroot.ld_conf().folders().is_empty();
+        if none || self.how.conf == Some(Conf::First) || !is_bare(soname) {
+            return;
+        }
+        // The loader looks there first.
+        let mut dirs = object.dirs(self.expand_at(soname, &hit.found));
+        if dirs.any(|dir| dir.gap.is_none() && dir.path.join(soname) == hit.found) {
+            return;
+        }
+        let root = self.root();
+        let Some(at) = self.in_conf_dirs(soname) else {
+            return;
+        };
+        if canonical_in(root, &at).is_none_or(|real| real == hit.real) {
+            return;
+        }
+        self.source.release(root, &at);
+        let dir = |path: &Path| printable(&in_image(root, path.parent().unwrap_or(path)));
+        let text = format!(
+            "the loader of the root takes {} from {} (named in /etc/ld.so.conf), and the image gets the \
+             one in {}. 3.0 will follow the loader",
+            escape_for_display(soname),
+            dir(&at),
+            dir(&hit.found),
+        );
+        push_unique(&mut self.conf_picks, Line::new(LD_CONF, text));
     }
 
     // The default directories that can have a file with one of the bare `names`.
@@ -1123,6 +1233,9 @@ impl<'a> GlibcWalk<'a> {
         if !self.how.scouts() {
             self.note_kept(soname, fitting.as_deref(), hit.as_ref());
             self.note_misfit(soname, (matched, fitting.is_some()), hit.as_ref());
+            if let Some(hit) = hit.as_ref().filter(|_| !matched) {
+                self.note_conf_pick(object, soname, hit);
+            }
         }
         let Some(hit) = hit else {
             if !self.how.scouts() {
@@ -1373,42 +1486,47 @@ impl<'a> GlibcWalk<'a> {
             }
             may(&list.owner, &list.origin_dir, dir.join(soname)).then_some(dir)
         };
+        let in_split = |dirs: &mut dyn Iterator<Item = SearchDir>, not_taken: &mut NotTaken| {
+            let dirs = dirs.filter_map(split);
+            find_fitting(soname, dirs, root, &fits, &mut not_taken.skipped)
+        };
+        let in_whole = |dirs: &mut dyn Iterator<Item = _>, not_taken: &mut NotTaken| {
+            let mut dirs = dirs.filter_map(whole);
+            self.in_whole_dirs(declared, soname, &mut dirs, &fits_cached, not_taken)
+        };
+        let in_default = |not_taken: &mut NotTaken| {
+            let dirs = self.default_dirs(&names);
+            find_fitting(soname, dirs, root, &fits, &mut not_taken.skipped)
+        };
+        let in_conf = |at| (self.how.conf == Some(at)).then(|| self.in_conf_dirs(soname));
+        let as_loader = self.how.conf == Some(Conf::First);
         let found = already
             .or_else(|| {
-                let dirs = object.dirs(by).filter(in_place).filter_map(split);
-                find_fitting(soname, dirs, root, &fits, &mut not_taken.skipped)
+                let mut dirs = object.dirs(by).filter(in_place);
+                if !as_loader {
+                    return in_split(&mut dirs, &mut not_taken);
+                }
+                let mut searched = object.dirs(by).filter(|dir| dir.gap.is_none());
+                in_split(&mut searched, &mut not_taken)
+                    .or_else(|| in_conf(Conf::First).flatten())
+                    .or_else(|| in_default(&mut not_taken))
+                    .or_else(|| in_split(&mut dirs.filter(|dir| dir.gap.is_some()), &mut not_taken))
             })
             .or_else(|| {
-                let dirs = object.whole_dirs(|list| &list.last_whole, by);
-                let dirs = dirs.filter_map(whole);
-                self.in_whole_dirs(declared, soname, dirs, &fits_cached, &mut not_taken)
+                let mut dirs = object.whole_dirs(|list| &list.last_whole, by);
+                in_whole(&mut dirs, &mut not_taken)
             })
+            .or_else(|| (!as_loader).then(|| in_default(&mut not_taken)).flatten())
+            .or_else(|| in_split(&mut object.earlier_dirs(by), &mut not_taken))
             .or_else(|| {
-                let dirs = self.default_dirs(&names);
-                find_fitting(soname, dirs, root, &fits, &mut not_taken.skipped)
+                let mut dirs = object.whole_dirs(|list| &list.earlier_whole, by);
+                in_whole(&mut dirs, &mut not_taken)
             })
-            .or_else(|| {
-                let earlier = object.earlier_dirs(by).filter_map(split);
-                find_fitting(soname, earlier, root, &fits, &mut not_taken.skipped)
-            })
-            .or_else(|| {
-                let dirs = object.whole_dirs(|list| &list.earlier_whole, by);
-                let dirs = dirs.filter_map(whole);
-                self.in_whole_dirs(declared, soname, dirs, &fits_cached, &mut not_taken)
-            })
-            .or_else(|| {
-                let twice = object.twice_dirs(by).filter_map(split);
-                find_fitting(soname, twice, root, &fits, &mut not_taken.skipped)
-            })
-            .or_else(|| {
-                let dirs = object.twice_whole_dirs(by).filter_map(whole);
-                self.in_whole_dirs(declared, soname, dirs, &fits_cached, &mut not_taken)
-            })
+            .or_else(|| in_split(&mut object.twice_dirs(by), &mut not_taken))
+            .or_else(|| in_whole(&mut object.twice_whole_dirs(by), &mut not_taken))
             // Up to 2.7.6 the walk searched it in its place.
-            .or_else(|| {
-                let dirs = object.dirs(by).filter(through_file).filter_map(split);
-                find_fitting(soname, dirs, root, &fits, &mut not_taken.skipped)
-            });
+            .or_else(|| in_split(&mut object.dirs(by).filter(through_file), &mut not_taken))
+            .or_else(|| in_conf(Conf::Last).flatten());
         let found = (found, matched);
         self.choose(
             (declared, soname),
@@ -1532,7 +1650,9 @@ impl<'a> GlibcWalk<'a> {
         let hit = entries.find(|dir| dir.path.join(soname) == found)?;
         let gap = hit.describe_gap(by)?;
         let mut searched = object.searched_dirs(by, &self.sysroot.default_dirs);
-        (!searched.any(|dir| dir == hit.path)).then_some(gap)
+        let in_conf =
+            self.how.conf.is_some() && self.sysroot.ld_conf().folders().contains(&hit.path);
+        (!in_conf && !searched.any(|dir| dir == hit.path)).then_some(gap)
     }
 
     // A walk that fails inside the sysroot is a missing library, never a host one. The
@@ -1693,6 +1813,19 @@ impl<'a> GlibcWalk<'a> {
         ));
         let searched = self.searched(object, &[GLIBC_HWCAPS]);
         hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
+        if self.how.conf.is_some() && is_bare(soname) {
+            for dir in self.sysroot.ld_conf().with(&names) {
+                if let Some(why) = cache_miss(soname, &dir.join(soname), source, root) {
+                    let hint = format!(
+                        "`{}` is in {}, which /etc/ld.so.conf names, and ldconfig does not cache it \
+                         under that name: {why}. So the loader does not find it there.",
+                        escape_for_display(soname),
+                        printable(&in_image(root, dir)),
+                    );
+                    hints.push(Line::new("a folder of ld.so.conf", hint));
+                }
+            }
+        }
         let opened = at_origin(soname, &object.origin_dir);
         if opened.is_none() && names_token(soname) {
             let fix = if declared {
@@ -1954,6 +2087,7 @@ impl<'a> GlibcWalk<'a> {
     // then the glibc-hwcaps notes.
     fn finish(self) -> Resolution {
         let mut arch_warnings = self.arch_warnings();
+        arch_warnings.extend(self.conf_picks.iter().cloned());
         let deprecated = arch_warnings.clone();
         let passed = self.passed_warnings();
         arch_warnings

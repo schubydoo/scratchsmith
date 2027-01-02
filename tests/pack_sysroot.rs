@@ -4319,6 +4319,87 @@ fn the_images_loader_takes_the_copy_for_its_cpu_from_the_cache_of_a_sysroot_pack
     }
 }
 
+// TASK-1111. The pack of 2.11.0 failed without the copy in the system folder, and took it with one.
+#[test]
+fn a_sysroot_pack_takes_a_library_from_a_folder_of_ld_so_conf() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let system = libc_dir(&mirror_libraries(Path::new(bin), &root));
+    let prog = root.join("opt/prog");
+    link_with(
+        &prog,
+        &root.join("usr/local/lib/libv.so.1"),
+        "libv.so.1",
+        "-Wl,--as-needed",
+    );
+    std::fs::create_dir_all(root.join("etc/ld.so.conf.d")).unwrap();
+    std::fs::write(root.join("etc/ld.so.conf"), "include ld.so.conf.d/*.conf\n").unwrap();
+    std::fs::write(root.join("etc/ld.so.conf.d/a.conf"), "/usr/local/lib\n").unwrap();
+    let run = |command: &str, more: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args([command, "--format=json", "--sysroot"])
+            .args([&root, &prog])
+            .args(more)
+            .output()
+            .unwrap()
+    };
+    let rootfs = base.join("rootfs");
+    let pack = |want: i32| {
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let out = run(
+            "pack",
+            &["-n", "--packages=none", "-o", rootfs.to_str().unwrap()],
+        );
+        assert!(out.status.success(), "{}", text(&out));
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let ran = in_rootfs(&rootfs, Path::new("/opt/prog")).output().unwrap();
+        assert_eq!(ran.status.code(), Some(want), "{ran:?}");
+        out
+    };
+    let told = |out: &std::process::Output| {
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let reported = report["warnings"].as_array().unwrap().iter();
+        let reported = reported.filter_map(|line| line.as_str().map(str::to_owned));
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let said = said
+            .lines()
+            .filter_map(|line| line.strip_prefix("warning: "));
+        let [reported, said] = [reported.collect(), said.map(str::to_owned).collect()];
+        let about = |lines: Vec<String>| {
+            let lines = lines.into_iter().filter(|line| line.contains("ld.so.conf"));
+            lines.collect::<Vec<_>>()
+        };
+        [about(reported), about(said)]
+    };
+    assert_eq!(told(&pack(7)), [vec![], Vec::<String>::new()]);
+    let decoy = system.strip_prefix("/").unwrap().join("libv.so.1");
+    build(
+        &root.join(decoy),
+        "libv.so.1",
+        "int f(void){return 3;}",
+        &[],
+    );
+    let want = format!(
+        "the loader of the root takes libv.so.1 from /usr/local/lib (named in /etc/ld.so.conf), and \
+         the image gets the one in {}. 3.0 will follow the loader",
+        system.display()
+    );
+    assert_eq!(told(&pack(3)), [vec![], vec![want.clone()]]);
+    let graph = run("graph", &[]);
+    assert!(graph.status.success(), "{}", text(&graph));
+    assert_eq!(told(&graph), [vec![want.clone()], vec![want]]);
+}
+
 // The programs of the next test, each of which exits with 7.
 fn build_prefix_programs(root: &str) {
     let at = |path: &str| Path::new(&root).join(path);

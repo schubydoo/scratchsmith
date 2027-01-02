@@ -14,7 +14,11 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod common;
-use common::{glibc_fixture, mock_server, musl_gcc, sha256_hex, skip_required, tool_available};
+use common::differential::{chroot_available, in_rootfs};
+use common::{
+    cc, cc_available, glibc_fixture, mock_server, musl_gcc, sha256_hex, skip_required,
+    tool_available,
+};
 
 const HOST: &str = if cfg!(target_arch = "x86_64") {
     "amd64"
@@ -47,10 +51,16 @@ impl Distro {
             skip_required("no dynamic glibc /usr/bin/id to pack");
             return None;
         };
-        Some(Self::of(bin.to_owned(), change, private))
+        Some(Self::of(bin.to_owned(), &[], change, private))
     }
 
-    fn of(bin: String, change: fn(ResponseTemplate) -> ResponseTemplate, private: bool) -> Self {
+    // `add` is for the pack that makes the image.
+    fn of(
+        bin: String,
+        add: &[String],
+        change: fn(ResponseTemplate) -> ResponseTemplate,
+        private: bool,
+    ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         for dir in ["tmp", "login", "layout"] {
             std::fs::create_dir(tmp.path().join(dir)).unwrap();
@@ -61,13 +71,14 @@ impl Distro {
             let out = scratchsmith(tmp.path()).args(args).output().unwrap();
             assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
         };
-        run(&[
+        let pack: [&OsStr; 5] = [
             "pack".as_ref(),
             "--packages=none".as_ref(),
             "--oci-archive".as_ref(),
             archive.as_ref(),
             bin.as_ref(),
-        ]);
+        ];
+        run(&[&pack[..], &add.iter().map(OsStr::new).collect::<Vec<_>>()].concat());
         run(&["unpack".as_ref(), archive.as_ref(), root.as_ref()]);
         tar::Archive::new(std::fs::File::open(&archive).unwrap())
             .unpack(&layout)
@@ -500,7 +511,7 @@ fn a_musl_program_reads_the_image() {
     std::fs::write(&source, "int main(void) { return 0; }\n").unwrap();
     musl_gcc(&[&source, Path::new("-o"), &program]);
     let program = program.to_str().unwrap().to_owned();
-    let distro = Distro::of(program, |answer| answer, false);
+    let distro = Distro::of(program, &[], |answer| answer, false);
     let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
     let args = ["pack", "-n", "--nss=files", "-o", &out, "--sysroot-image"];
     let run = distro.run(&[&args[..], &[&image, &distro.bin]].concat());
@@ -509,4 +520,58 @@ fn a_musl_program_reads_the_image() {
     assert_eq!(distro.requests(), 0);
 
     packs_as_against_its_root(&distro, "musl");
+}
+
+// TASK-1111. Of two copies, the image gets the one that its own loader takes.
+#[test]
+fn a_library_comes_from_the_folder_that_ld_so_conf_names_first() {
+    let Some(base) = Distro::new() else { return };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+    let (local, system, program) = (at("local.so"), at("system.so"), at("prog"));
+    for (lib, value) in [(&local, 7), (&system, 3)] {
+        std::fs::write(at("v.c"), format!("int f(void){{return {value};}}")).unwrap();
+        cc(&[
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname,libv.so.1",
+            "-o",
+            lib,
+            &at("v.c"),
+        ]);
+    }
+    std::fs::write(at("main.c"), "int f(void);int main(void){return f();}").unwrap();
+    cc(&["-o", &program, &at("main.c"), &local]);
+    // The image has an `ld.so.conf` for the folder in which this pack finds the library.
+    std::fs::create_dir_all(base.root.join("usr/local/lib")).unwrap();
+    std::fs::copy(&local, base.root.join("usr/local/lib/libv.so.1")).unwrap();
+    std::fs::write(base.root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    let add = [
+        format!("--sysroot={}", base.root.display()),
+        format!("--add-file={system}:/usr/lib/libv.so.1"),
+    ];
+    let distro = Distro::of(program.clone(), &add, |answer| answer, false);
+    let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
+    let pack = ["pack", "-n", "--format=json", "--packages=none", "-o", &out];
+    for (flag, root, want) in [
+        ("--sysroot-image", &*image, 7),
+        ("--sysroot", distro.root.to_str().unwrap(), 3),
+    ] {
+        let _ = std::fs::remove_dir_all(&out);
+        let run = distro.run(&[&pack[..], &[flag, root, &program]].concat());
+        report(&run);
+        let warns = stderr(&run).contains("3.0 will follow the loader");
+        assert_eq!(warns, want == 3, "{}", stderr(&run));
+        std::fs::create_dir_all(Path::new(&out).join("proc")).unwrap();
+        let ran = in_rootfs(Path::new(&out), Path::new(&program))
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(want), "{flag}: {ran:?}");
+    }
 }

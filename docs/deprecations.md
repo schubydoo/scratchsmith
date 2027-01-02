@@ -183,6 +183,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A library directory whose name holds a line break](security-changes.md#library-directory-with-a-line-break), which `pack` leaves out of the image's list | 2.8.0 | Refused, but not for an image of another architecture | A directory name without a line break, also in the `RPATH` or `RUNPATH` that names it |
 | [A library that the program needs to start and that only an `--include` library finds](#start-library-of-an-include) | 2.8.0 | Refused if the program cannot start | A copy in a directory that the loader searches for the object that needs it |
 | [A library that musl's loader can miss](architecture.md#the-search-rules-of-musls-loader), because it reads the search path in another way | 2.8.0 | Fails if musl's own search finds no copy | What the warning says: a short absolute directory in place of `$ORIGIN`, or a shorter path |
+| [A library that the loader takes from a folder of `ld.so.conf`](#library-of-ld-so-conf), with `--sysroot`, when a default directory has another file of that name | 2.12.0 | The image gets the file that the loader takes | `--sysroot-image`, which follows the loader now, or only one of the two files in the root |
 | [A library of another architecture](#library-of-another-architecture) than the program | 2.8.0 | Refused by `pack` and `graph` | A copy for the program's architecture where the warning says |
 | [A library of another byte order, or of the other ARM float type](#library-of-another-byte-order) (hard or soft), than the program. Also a program from `--add-binary` or a tini from `--init` of another byte order or, if it and the program are dynamic, of the other float type | 2.10.0 | Refused by `pack` and `graph` | A copy of the program's byte order and float type where the warning says |
 | [A needed name that ends in `/` or `/.` after a file](#needed-name-that-ends-in-a-slash), such as `/opt/lib/libx.so/`, with `--sysroot` | 2.10.0 | Refused by `pack` and `graph` | The name without that end, in the program or library that the warning names |
@@ -567,6 +568,20 @@ Nor does a failed update of grype's database if grype can go on with the one tha
 A program loads all that it needs before it opens an `--include` library, so it cannot use the search path
 of that library. [An example](configure-image.md#library-only-an-include-finds) is with `--include`. 3.0
 still packs a program that starts, as when the image's `/etc/ld.so.cache` leads to the library.
+
+</details>
+
+<details markdown="1" id="library-of-ld-so-conf">
+<summary markdown="block">
+
+### A library in a folder of `ld.so.conf`: the image gets another file than the root's loader takes
+
+</summary>
+
+The loader looks in the folders that `/etc/ld.so.conf` names, such as `/usr/local/lib`, before its default
+directories. Up to 2.11, `pack` did not read that file. In 2.x it keeps the library of the default
+directory, so the program in the image can get another version than in the root. The warning names both
+folders. [The rule](platforms.md#the-folders-of-ld-so-conf) is with `--sysroot`.
 
 </details>
 
