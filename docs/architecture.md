@@ -146,10 +146,10 @@ Each RPATH or RUNPATH string is a `:` list, and its entries are searched in orde
 - An empty entry in a list means the directory the program starts in. A build cannot know that
   directory, so Scratchsmith does not search it.
 - If the split entries miss, a string that holds `:` is also tried whole as one directory, before
-  the default directories (after them for an earlier list, and with `--sysroot-image`). The loader finds a `DT_NEEDED` library
-  (one that an ELF lists as needed) there only through the `ld.so.cache` of the image. So
-  Scratchsmith takes only a library that `ldconfig` caches under the needed name, with one exception
-  [below](#skipped-by-ldconfig). An `--include` file there stages with no such check.
+  the default directories (after them for an earlier list, and with `--sysroot-image`). The loader finds
+  a `DT_NEEDED` library (one that an ELF lists as needed) there only through the `ld.so.cache` of the
+  image. So Scratchsmith takes only a library that `ldconfig` caches under the needed name, with one
+  exception [below](#skipped-by-ldconfig). An `--include` file there stages with no such check.
 
 `ldconfig` looks at each file and link whose name starts with `lib` or `ld-` and holds `.so`, or starts
 with `ld.so.` or `ld64.so.`. It skips a name that holds `;` or ends as a temporary file of prelink, rpm or

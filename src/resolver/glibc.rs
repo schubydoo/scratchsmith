@@ -7,11 +7,11 @@
 //! own `DT_RUNPATH`, then in the sysroot default dirs. A `DT_NEEDED` name that a loaded library answers
 //! to is not searched. The program's own `DT_SONAME` counts only after the search (`OwnName`). After all
 //! split entries miss, a string that holds ':' is also tried whole as one directory, before the default
-//! dirs, or after them if a later string of the same object replaces it or the root is an image's. ld.so finds a library there
-//! only through the image's ld.so.cache, so `find_cached` asks for a `DT_NEEDED` name what ldconfig
-//! would cache. An `--include` file there counts as in 1.x. Some entries that ld.so does not search count
-//! too (`GapKind`), for an image's root after the default dirs. In a needed name with a slash, only a leading `$ORIGIN/` is expanded, when no file
-//! has the name as written.
+//! dirs, or after them if a later string of the same object replaces it or the root is an image's. ld.so
+//! finds a library there only through the image's ld.so.cache, so `find_cached` asks for a `DT_NEEDED`
+//! name what ldconfig would cache. An `--include` file there counts as in 1.x. Some entries that ld.so
+//! does not search count too (`GapKind`), for an image's root after the default dirs. In a needed name
+//! with a slash, only a leading `$ORIGIN/` is expanded, when no file has the name as written.
 //!
 //! The folders of a root's `/etc/ld.so.conf` come where the loader has them for the root of an image: before
 //! the default dirs. For a `--sysroot` directory they come last, until 3.0 (`walk_glibc`).
@@ -183,16 +183,17 @@ pub(super) enum OwnName {
 
 // `walk_from` for a glibc binary. `root_info.needed` already holds the --include entries after its
 // first `declared_needed` names. Returns also what a library finds that the root opens later, if there
-// is no --include.
+// is no --include. Without `fills`, a name that is missing stays so, whatever `ld.so.conf` of a
+// `--sysroot` root leads to, because the caller has another order to try first.
 pub(super) fn walk_glibc(
     root: (&Path, &ElfInfo, usize),
-    (keeps_host_dir, quiet, order): (bool, bool, Order),
+    (keeps_host_dir, quiet, order, fills): (bool, bool, Order, bool),
     sysroot: &Sysroot,
     build_includes: &[(String, PathBuf)],
     start: &LoadedAtStart,
     source: &dyn LinkInfoSource,
 ) -> Result<(Resolution, LoadedAtStart)> {
-    let walk = |rules, why: &str, conf| {
+    let walk = |rules, why: &str, conf, old: Option<&OldPicks>| {
         let how = How {
             keeps_host_dir,
             quiet,
@@ -200,6 +201,7 @@ pub(super) fn walk_glibc(
             rules,
             why,
             conf,
+            old,
             round: WhichRound::First,
         };
         walk_rounds(root, how, sysroot, build_includes, start.clone(), source)
@@ -213,7 +215,7 @@ pub(super) fn walk_glibc(
         rules == Rules::Of293 && first.walked.is_err() && again.walked.is_ok()
     };
     let conf = sysroot.root.image().map(|_| Conf::First);
-    let mut round = walk(Rules::Loader, "", conf)?;
+    let (mut round, mut kept) = (walk(Rules::Loader, "", conf, None)?, Rules::Loader);
     // A program that one of these releases could pack must pack within 2.x (COMPATIBILITY.md).
     let mut differs = round.differs;
     let mut why = None;
@@ -228,15 +230,18 @@ pub(super) fn walk_glibc(
                     .to_owned()
             });
         }
-        let again = walk(rules, why, conf)?;
+        let again = walk(rules, why, conf, None)?;
         differs = differs.or(again.differs);
         if found_all(&again) || reports_again(rules, &round, &again) {
-            round = again;
+            (round, kept) = (again, rules);
         }
     }
-    // The picks of 2.11.0 stay until 3.0, so only a walk that lacks a library looks in those folders.
-    if conf.is_none() && lacks(&round) > 0 && !sysroot.ld_conf().folders().is_empty() {
-        let again = walk(Rules::Loader, "", Some(Conf::Last))?;
+    // The picks of 2.11.0 stay until 3.0, so only a walk that lacks a library looks in those folders, and
+    // only for that library (`keep_old`).
+    let looks = conf.is_none() && (fills || found_all(&round)) && lacks(&round) > 0;
+    if looks && !sysroot.ld_conf().folders().is_empty() {
+        let why = why.as_deref().unwrap_or_default();
+        let again = walk(kept, why, Some(Conf::Last), Some(&round.picks))?;
         let counts = if found_all(&round) {
             found_all(&again) && lacks(&again) < lacks(&round)
         } else {
@@ -336,7 +341,19 @@ struct How<'a> {
     why: &'a str,
     // Where the walk looks in the folders of the root's `ld.so.conf`, if it does.
     conf: Option<Conf>,
+    // With `Conf::Last`, what the walk without those folders picked.
+    old: Option<&'a OldPicks>,
     round: WhichRound<'a>,
+}
+
+// Each pick of a walk, by the object, the name and its `declared`.
+type OldPicks = HashMap<(PathBuf, String, bool), Vec<OldPick>>;
+
+struct OldPick {
+    // As in `GlibcWalk`.
+    turn: usize,
+    hit: Option<Hit>,
+    matched: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -443,6 +460,8 @@ struct Round {
     differs: Differs,
     // The `--verbose` lines under a `--sysroot` root, where only one round prints.
     lines: Vec<String>,
+    // Empty if no walk asks for them.
+    picks: OldPicks,
 }
 
 // The `$LIB` values by `rules`. If 2.9.3 read `$LIB` in another way, also a text for `kept_warning`.
@@ -536,6 +555,8 @@ fn walk_glibc_once(
         kept: Vec::new(),
         kept_all: HashSet::new(),
         conf_picks: Vec::new(),
+        turn: 0,
+        picks: HashMap::new(),
         differs: Cell::new(Differs::start(other_lib.is_some())),
         other_lib,
         outside: Outside {
@@ -561,6 +582,7 @@ fn walk_glibc_once(
     });
     let outside = std::mem::take(&mut walk.outside);
     let (differs, lines) = (walk.differs.get(), walk.lines.take());
+    let picks = std::mem::take(&mut walk.picks);
     let walked = walk.held.take().map_or(walked, Err);
     let walked = walked.map(|inherited| {
         let at_start = LoadedAtStart {
@@ -577,6 +599,7 @@ fn walk_glibc_once(
         outside,
         differs,
         lines,
+        picks,
     })
 }
 
@@ -619,6 +642,9 @@ struct GlibcWalk<'a> {
     kept_all: HashSet<(String, PathBuf)>,
     // Each library that the root's loader takes from a folder of `ld.so.conf`, and the walk from another.
     conf_picks: Vec<Line>,
+    // The `--include` being walked, from 1 on, or 0 for what the program loads at its start.
+    turn: usize,
+    picks: OldPicks,
     // For `kept_warning`, if 2.9.3 read `$LIB` in another way.
     other_lib: Option<String>,
     outside: Outside,
@@ -915,6 +941,7 @@ impl<'a> GlibcWalk<'a> {
         let mut seen = HashSet::new();
         for (i, soname) in includes.iter().enumerate() {
             (self.visited, self.loaded) = at_start.clone();
+            self.turn = i + 1;
             let edges = self.resolution.edges.len();
             self.needed(&object, declared.len() + i, soname)?;
             self.drain()?;
@@ -1232,6 +1259,7 @@ impl<'a> GlibcWalk<'a> {
     fn needed(&mut self, object: &std::rc::Rc<GlibcObject>, i: usize, soname: &str) -> Result<()> {
         let declared = i < object.declared;
         let (pick, hit) = self.pick(object, i, soname);
+        let (pick, hit) = self.keep_old(object, (declared, soname), pick, hit);
         if !self.how.scouts() {
             self.note_gap(object, soname, &pick);
         }
@@ -1269,6 +1297,14 @@ impl<'a> GlibcWalk<'a> {
                 self.note_conf_pick(object, soname, hit);
             }
         }
+        if self.how.conf.is_none() && !self.sysroot.ld_conf().folders().is_empty() {
+            let key = (object.obj_path.clone(), soname.to_owned(), declared);
+            self.picks.entry(key).or_default().push(OldPick {
+                turn: self.turn,
+                hit: hit.clone(),
+                matched,
+            });
+        }
         let Some(hit) = hit else {
             if !self.how.scouts() {
                 self.note_miss(object, declared, soname, not_cached);
@@ -1295,6 +1331,52 @@ impl<'a> GlibcWalk<'a> {
             Err(error) => return self.hold(error, &hit.real),
         }
         Ok(())
+    }
+
+    // For `Conf::Last`: a file of the walk before stays for the same need if it fits the program. Else the
+    // folders of `ld.so.conf` give the library, unless this walk finds one that fits without them.
+    fn keep_old(
+        &self,
+        object: &GlibcObject,
+        (declared, soname): (bool, &str),
+        pick: Pick,
+        hit: Option<Hit>,
+    ) -> (Pick, Option<Hit>) {
+        let Some(old) = self.how.old else {
+            return (pick, hit);
+        };
+        let root = self.root();
+        let fits = |hit: &Hit| loader_takes(self.source, root, &hit.real, self.root_info);
+        let key = (object.obj_path.clone(), soname.to_owned(), declared);
+        let old = old.get(&key).map(Vec::as_slice).unwrap_or_default();
+        let same_turn = old.iter().find(|old| old.turn == self.turn);
+        let old = same_turn.or(old.first());
+        let old = old.and_then(|old| Some((old.hit.clone().filter(fits)?, old.matched)));
+        let (new, matched, fitting) = if let Some((old, matched)) = old {
+            (old, matched, pick.fitting)
+        } else {
+            let build = from_build(&self.resolution.build_includes, soname, declared);
+            if hit.as_ref().is_some_and(fits) || build.is_some() || !is_bare(soname) {
+                return (pick, hit);
+            }
+            let found = self.in_conf_dirs(soname);
+            let Some((found, real)) =
+                found.and_then(|at| Some((at.clone(), canonical_in(root, &at)?)))
+            else {
+                return (pick, hit);
+            };
+            (Hit { real, found }, false, None)
+        };
+        if let Some(hit) = hit.filter(|hit| hit.real != new.real) {
+            self.source.release(root, &hit.found);
+        }
+        let pick = Pick {
+            found: Some(new.found.clone()),
+            matched,
+            fitting,
+            ..pick
+        };
+        (pick, Some(new))
     }
 
     // What the search for one name finds, and the file that the walk takes for it.
@@ -1531,7 +1613,6 @@ impl<'a> GlibcWalk<'a> {
             let dirs = self.default_dirs(&names);
             find_fitting(soname, dirs, root, &fits, &mut not_taken.skipped)
         };
-        let in_conf = |at| (self.how.conf == Some(at)).then(|| self.in_conf_dirs(soname));
         let as_loader = self.how.conf == Some(Conf::First);
         let found = already
             .or_else(|| {
@@ -1541,7 +1622,7 @@ impl<'a> GlibcWalk<'a> {
                 }
                 let mut searched = object.dirs(by).filter(|dir| dir.gap.is_none());
                 in_split(&mut searched, &mut not_taken)
-                    .or_else(|| in_conf(Conf::First).flatten())
+                    .or_else(|| self.in_conf_dirs(soname))
                     .or_else(|| in_default(&mut not_taken))
                     .or_else(|| in_split(&mut dirs.filter(|dir| dir.gap.is_some()), &mut not_taken))
             })
@@ -1558,8 +1639,7 @@ impl<'a> GlibcWalk<'a> {
             .or_else(|| in_split(&mut object.twice_dirs(by), &mut not_taken))
             .or_else(|| in_whole(&mut object.twice_whole_dirs(by), &mut not_taken))
             // Up to 2.7.6 the walk searched it in its place.
-            .or_else(|| in_split(&mut object.dirs(by).filter(through_file), &mut not_taken))
-            .or_else(|| in_conf(Conf::Last).flatten());
+            .or_else(|| in_split(&mut object.dirs(by).filter(through_file), &mut not_taken));
         let found = (found, matched);
         self.choose(
             (declared, soname),

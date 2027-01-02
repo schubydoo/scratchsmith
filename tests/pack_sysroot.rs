@@ -4458,6 +4458,89 @@ fn a_sysroot_pack_takes_a_library_from_a_folder_of_ld_so_conf() {
     assert_eq!(told(&graph), [vec![want.clone()], vec![want]]);
 }
 
+// The folder of ld.so.conf gives `libm1.so`, which was of another machine, and no other library. ldconfig
+// caches the program's own `libv.so` only by its link.
+#[test]
+fn a_library_from_ld_so_conf_replaces_no_other_one() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let system = libc_dir(&mirror_libraries(Path::new(bin), &root));
+    let (own, conf) = (root.join("opt:x"), root.join("usr/local/lib"));
+    let m1 = conf.join("libm1.so");
+    for (lib, soname, text) in [
+        (own.join("libv.so.1"), "libv.so.1", "int f(void){return 7;}"),
+        (conf.join("libv.so"), "libv.so", "int f(void){return 3;}"),
+        (m1.clone(), "libm1.so", "int g(void){return 0;}"),
+    ] {
+        build(&lib, soname, text, &[]);
+    }
+    std::os::unix::fs::symlink("libv.so.1", own.join("libv.so")).unwrap();
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    let other = dso_bytes(if host_machine() == 62 { 183 } else { 62 }, [], vec![0]);
+    let misfit = root
+        .join(system.strip_prefix("/").unwrap())
+        .join("libm1.so");
+    std::fs::write(misfit, other).unwrap();
+    let source = base.join("q.c");
+    std::fs::write(
+        &source,
+        "int f(void);int g(void);int main(void){return f();}",
+    )
+    .unwrap();
+    for needs_it in [true, false] {
+        let prog = root.join("opt/q");
+        std::fs::create_dir_all(root.join("opt")).unwrap();
+        let mut cc = Command::new("cc");
+        cc.args([&source, Path::new("-o"), &prog, &conf.join("libv.so")]);
+        cc.args(["-Wl,--no-as-needed,--enable-new-dtags,-rpath,/opt:x"]);
+        let more = if needs_it {
+            cc.arg(&m1);
+            &[][..]
+        } else {
+            &["--include", "libm1.so"]
+        };
+        assert!(cc.status().unwrap().success());
+        let rootfs = base.join(format!("rootfs-{needs_it}"));
+        let pack = [
+            "pack",
+            "-n",
+            "--packages=none",
+            "-o",
+            rootfs.to_str().unwrap(),
+        ];
+        for command in [&pack[..], &["graph"]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(command)
+                .arg("--sysroot")
+                .args([&root, &prog])
+                .args(more)
+                .output()
+                .unwrap();
+            let said = text(&out);
+            assert!(out.status.success(), "{said}");
+            let want =
+                "warning: the loader of the root takes libv.so from /usr/local/lib (named in \
+                        /etc/ld.so.conf), and the image gets the one in /opt:x. ";
+            assert!(said.contains(want), "{said}");
+        }
+        for (at, is_there) in [
+            ("opt:x/libv.so.1", true),
+            ("usr/local/lib/libv.so", false),
+            ("usr/local/lib/libm1.so", true),
+        ] {
+            assert_eq!(rootfs.join(at).exists(), is_there, "{at}");
+        }
+    }
+}
+
 // The programs of the next test, each of which exits with 7.
 fn build_prefix_programs(root: &str) {
     let at = |path: &str| Path::new(&root).join(path);

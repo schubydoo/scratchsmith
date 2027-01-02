@@ -9698,6 +9698,119 @@ fn a_folder_of_ld_so_conf_that_a_dead_list_names_too_gives_no_note() {
     }
 }
 
+// A name with no file, or one of another machine, starts the walk that looks in those folders.
+#[test]
+fn a_walk_for_another_library_keeps_each_pick_that_fits() {
+    let named = |name: &str, needed: &[&str]| ElfInfo {
+        soname: Some(name.into()),
+        ..needs(needed)
+    };
+    let (own, conf) = ("opt/x:y/libv.so", "usr/local/lib/libv.so");
+    let warns = |walk: &Resolution, name: &str| {
+        let [warning] = &walk.arch_warnings[..] else {
+            panic!("{:?}", walk.arch_warnings);
+        };
+        let start = format!("the loader of the root takes {name} from /usr/local/lib ");
+        assert!(warning.to_string().starts_with(&start), "{warning}");
+    };
+    // ldconfig caches the program's copy only by its link, which the search takes last.
+    for misfit in [false, true] {
+        for included in [false, true] {
+            let needed = ["libv.so", "libm1.so"];
+            let app = ElfInfo {
+                runpaths: vec!["/opt/x:y".into()],
+                ..needs(&needed[..if included { 1 } else { 2 }])
+            };
+            let mut libs = vec![
+                ("opt/x:y/libv.so.1", named("libv.so.1", &[])),
+                (conf, needs(&[])),
+                ("usr/local/lib/libm1.so", needs(&[])),
+            ];
+            if misfit {
+                libs.push(("usr/lib/libm1.so", elf_32()));
+            }
+            let tree = ConfRoot::new(app, &libs);
+            std::os::unix::fs::symlink("libv.so.1", tree.root.join(own)).unwrap();
+            let includes = if included {
+                vec!["libm1.so".into()]
+            } else {
+                vec![]
+            };
+            let walk = tree.walk(false, &includes);
+            let want = ["opt/x:y/libv.so.1", "usr/local/lib/libm1.so"];
+            assert_eq!(tree.libs(&walk), want, "{misfit} {included}");
+            assert_eq!(walk.missing, [""; 0]);
+            warns(&walk, "libv.so");
+        }
+    }
+    // The library from such a folder has the name of the other one, and is loaded first.
+    let tree = ConfRoot::new(
+        needs(&["libm1.so", "libuser.so"]),
+        &[
+            ("usr/local/lib/libm1.so", needs(&["libw.so"])),
+            ("usr/local/lib/libw.so", named("libw.so", &[])),
+            ("usr/lib/libuser.so", needs(&["libw.so"])),
+            ("usr/lib/libw.so", named("libw.so", &[])),
+        ],
+    );
+    fs::write(tree.root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    let walk = tree.walk(false, &[]);
+    let found = |from: &str| {
+        let from = tree.root.join(from);
+        let edge = walk
+            .edges
+            .iter()
+            .find(|e| e.from == from && e.soname == "libw.so");
+        edge.unwrap().to.clone().unwrap()
+    };
+    assert_eq!(
+        found("usr/lib/libuser.so"),
+        tree.root.join("usr/lib/libw.so")
+    );
+    // The program itself answers to the name.
+    let app = named("libself.so", &["libplug.so", "libm1.so"]);
+    let tree = ConfRoot::new(
+        app,
+        &[
+            ("usr/lib/libplug.so", needs(&["libself.so"])),
+            ("usr/local/lib/libself.so", needs(&[])),
+            ("usr/local/lib/libm1.so", needs(&[])),
+        ],
+    );
+    let libs = ["usr/lib/libplug.so", "usr/local/lib/libm1.so"];
+    assert_eq!(tree.libs(&tree.walk(false, &[])), libs);
+}
+
+// What only a walk of the program and all `--include` libraries together finds.
+#[test]
+fn a_pick_of_the_old_order_comes_before_ld_so_conf() {
+    let first = ElfInfo {
+        rpaths: vec!["/opt/private".into()],
+        ..needs(&["libshared.so"])
+    };
+    let shared = needs(&["libdeep.so"]);
+    let (deep, conf) = ("opt/private/libdeep.so", "usr/local/lib/libdeep.so");
+    let mut libs = vec![
+        ("usr/lib/libone.so", first),
+        ("usr/lib/libtwo.so", needs(&["libshared.so"])),
+        ("usr/lib/libshared.so", shared),
+        (deep, needs(&[])),
+        (conf, needs(&[])),
+    ];
+    let includes = ["libone.so".to_owned(), "libtwo.so".to_owned()];
+    let tree = ConfRoot::new(needs(&[]), &libs);
+    let walk = tree.walk(false, &includes);
+    let found = tree.libs(&walk);
+    assert!(found.contains(&deep.to_owned()), "{found:?}");
+    assert!(!found.contains(&conf.to_owned()), "{found:?}");
+    assert!(walk.start_refused || !walk.arch_warnings.is_empty());
+    // No order finds it elsewhere.
+    libs.retain(|(at, _)| *at != deep);
+    let walk = ConfRoot::new(needs(&[]), &libs).walk(false, &includes);
+    assert_eq!(walk.missing, [""; 0]);
+    assert!(walk.libs.iter().any(|lib| lib.path.ends_with(conf)));
+}
+
 #[test]
 fn a_folder_of_ld_so_conf_gives_only_what_the_loader_takes_from_the_cache() {
     let soname = |name: &str| ElfInfo {

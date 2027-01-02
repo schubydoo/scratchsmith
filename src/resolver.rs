@@ -1532,7 +1532,7 @@ impl Opener {
     pub(crate) fn new(program: &StartFile, sysroot: &Sysroot) -> Result<Self> {
         let once = started(program);
         let info = &program.object.info;
-        let how = (program.keeps_host_dir, true, Order::AsLoaded);
+        let how = (program.keeps_host_dir, true, Order::AsLoaded, true);
         let root = (program.path.as_path(), info, info.needed.len());
         let start = LoadedAtStart::default();
         let (_, at_start) = walk_glibc(root, how, sysroot, &[], &start, &once)?;
@@ -1565,7 +1565,7 @@ impl Opener {
             interpreter: None,
             ..library.object.info.clone()
         };
-        let how = (library.keeps_host_dir, false, Order::AsLoaded);
+        let how = (library.keeps_host_dir, false, Order::AsLoaded, true);
         let root = (library.path.as_path(), &info, info.needed.len());
         let mut start = LoadedAtStart {
             own_name: OwnName::First,
@@ -1857,14 +1857,16 @@ enum Order {
 // must pack until 3.0 (COMPATIBILITY.md). None of the loader's order joins that image. The missing
 // name can load a library that this walk never saw, so one more file can stop a program that ran
 // without it. `cached` says whether the image's ld.so.cache leads the loader to a library of the
-// walk by a name.
+// walk by a name. The flag of `walk` is `fills` of `walk_glibc`, and `has_conf` says whether it changes a
+// walk: what the old order finds comes before the folders of `ld.so.conf`, as in 2.11.0.
 fn walk_in_order(
     root_path: &Path,
     includes: bool,
     cached: impl Fn(&Resolution, &str) -> bool,
-    walk: impl Fn(Order) -> Result<Resolution>,
+    has_conf: bool,
+    walk: impl Fn(Order, bool) -> Result<Resolution>,
 ) -> Result<Resolution> {
-    let resolution = walk(Order::AsLoaded);
+    let resolution = walk(Order::AsLoaded, !includes);
     if !includes || resolution.as_ref().is_ok_and(|r| r.missing.is_empty()) {
         return resolution;
     }
@@ -1878,8 +1880,16 @@ fn walk_in_order(
              program too"
         )
     });
-    let Some(mut merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
-        return resolution;
+    let merged = walk(Order::Merged, false);
+    let Some(mut merged) = merged.ok().filter(|r| r.missing.is_empty()) else {
+        if !has_conf || resolution.is_err() {
+            return resolution;
+        }
+        crate::verbose::line(|| {
+            "a library is missing in both orders, so look in the folders of /etc/ld.so.conf too"
+                .into()
+        });
+        return walk(Order::AsLoaded, true);
     };
     // Each with whether 3.0 refuses the pack.
     let warnings = match &resolution {
@@ -2967,37 +2977,42 @@ fn walk_from(
     let cached = |walk: &Resolution, name: &str| {
         !root_info.is_musl() && is_bare(name) && caches(walk, name, &root_info, source)
     };
-    let mut resolution = walk_in_order(root_path, has_includes, cached, |order| {
-        let build_includes = includes.from_build.clone();
-        // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
-        // musl walk and none of the glibc one.
-        if root_info.is_musl() {
-            let start = MuslStart::program(build_includes, order);
-            let walked = resolve_musl(
-                root_path,
-                &root_info,
-                declared_needed,
-                &start,
-                sysroot,
-                source,
-            );
-            return walked.map(|(resolution, _)| resolution);
-        }
-        let how = (keeps_host_dir, quiet, order);
-        let root = (root_path, &root_info, declared_needed);
-        // With an --include, a name that is missing here can still come from `Order::Merged`.
-        let own_name = if quiet || has_includes {
-            OwnName::Unused
-        } else {
-            OwnName::Fallback
-        };
-        let start = LoadedAtStart {
-            own_name,
-            ..LoadedAtStart::default()
-        };
-        let walked = walk_glibc(root, how, sysroot, &build_includes, &start, source);
-        walked.map(|(resolution, _)| resolution)
-    })?;
+    let has_conf = has_includes
+        && !root_info.is_musl()
+        && sysroot.root.image().is_none()
+        && !sysroot.ld_conf().folders().is_empty();
+    let mut resolution =
+        walk_in_order(root_path, has_includes, cached, has_conf, |order, fills| {
+            let build_includes = includes.from_build.clone();
+            // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
+            // musl walk and none of the glibc one.
+            if root_info.is_musl() {
+                let start = MuslStart::program(build_includes, order);
+                let walked = resolve_musl(
+                    root_path,
+                    &root_info,
+                    declared_needed,
+                    &start,
+                    sysroot,
+                    source,
+                );
+                return walked.map(|(resolution, _)| resolution);
+            }
+            let how = (keeps_host_dir, quiet, order, fills);
+            let root = (root_path, &root_info, declared_needed);
+            // With an --include, a name that is missing here can still come from `Order::Merged`.
+            let own_name = if quiet || has_includes {
+                OwnName::Unused
+            } else {
+                OwnName::Fallback
+            };
+            let start = LoadedAtStart {
+                own_name,
+                ..LoadedAtStart::default()
+            };
+            let walked = walk_glibc(root, how, sysroot, &build_includes, &start, source);
+            walked.map(|(resolution, _)| resolution)
+        })?;
     note_loader_path(&mut resolution, root_path, &root_info, source);
     Ok(resolution)
 }
