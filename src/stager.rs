@@ -2585,26 +2585,28 @@ fn link_library(
 
 /// Stage what `resolution`, for `machine`, loads and the loader's configuration under `dest`, an empty
 /// directory, but not the program itself, and strip it with the program `strip`. The image `image`
-/// keeps an `ld.so.cache` that it has. Returns the sizes, by the paths that the report shows.
+/// keeps an `ld.so.cache` that it has. Returns the sizes, by the paths that the report shows, and the
+/// warnings for the report.
 pub(crate) fn stage_without_program(
     resolution: &Resolution,
     machine: u16,
     dest: &Path,
     image: &Path,
     strip: Option<&str>,
-) -> Result<Vec<SizeEntry>> {
+) -> Result<(Vec<SizeEntry>, Vec<String>)> {
     // No library of tini replaces another: all come from the root, where `resolve_tini` places it.
     let loader = stage_loader_and_libs(resolution, dest, &mut Starts::default())?;
+    let mut warnings = Vec::new();
     if resolution.musl.is_some() {
-        configure_loader(dest, resolution)?;
+        warnings = configure_loader(dest, resolution)?;
     } else if !is_staged(image, Path::new("/etc/ld.so.cache")) {
         // `resolution` has no loader if the image has it, so that cannot name the machine.
         let foreign = (machine != crate::resolver::host_machine()).then_some(machine);
-        generate_ld_cache_for(dest, resolution, foreign)?;
+        warnings = generate_ld_cache_for(dest, resolution, foreign)?;
     }
     let targets = lib_targets(dest, loader.as_deref(), resolution)?;
     let sizes_before = measure_and_strip(&targets, strip)?;
-    size_entries(targets, sizes_before)
+    Ok((size_entries(targets, sizes_before)?, warnings))
 }
 
 /// What [`stage_absent`] made, in that order: each host path with its device and inode.

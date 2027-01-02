@@ -14,6 +14,13 @@
 "application/vnd.oci.image.index.v1+json"
 "application/vnd.oci.image.manifest.v1+json"
 "application/vnd.oci.image.layer.v1.tar+gzip"
+# The platform of an index entry or of an image config, and the layer digests that a config lists.
+"platform"
+"os"
+"architecture"
+"variant"
+"rootfs"
+"diff_ids"
 # A PAX record key that marks a sparse entry, which unpack refuses.
 "GNU.sparse."
 # A `..` part, which unpack cleans out of an entry's name.

@@ -205,6 +205,7 @@ struct Tree {
     types: Vec<i32>,
     // What stands before a cache, such as one of the old format, and the bytes after the magic.
     before: Vec<u8>,
+    // These bytes also pick the marks of `check_without_level`.
     cache: Vec<u8>,
 }
 
@@ -343,6 +344,50 @@ fn check_missed(cache: &[u8], entries: &[Entry], machine: u16) {
     // If all paths lead to one file, no name gets a wrong library.
     want.retain(|_, other| other.is_none());
     assert_eq!(missed(true), want, "{entries:?}");
+}
+
+// Values of the `hwcap` field of an entry. From ldconfig: nothing, a level with the number of its name, as
+// from glibc 2.33 on, and at index 4 an old bit for a directory such as `tls`, which is no level. Made up: a
+// level with each bit of the ISA level, and two that are no level, bit 62 with the old bit, and with the
+// first bit above the ISA level.
+const MARKS: [u64; 7] = [
+    0,
+    1 << 62,
+    1 << 62 | 1,
+    1 << 62 | 0x3ff << 32 | 2,
+    1 << 63,
+    1 << 63 | 1 << 62,
+    1 << 62 | 1 << 42,
+];
+
+// `dl_cache_hwcap_extension` in glibc's dl-cache.h.
+fn is_level(mark: u64) -> bool {
+    const ISA_LEVEL_MASK: u64 = (1 << 10) - 1;
+    (mark >> 32) & !ISA_LEVEL_MASK == (1 << 62) >> 32
+}
+
+// `without_level` gives the first entry of each name that has no level, or else the first one.
+fn check_without_level(mut cache: Vec<u8>, before: &[u8], marks: &[u8], machine: u16) {
+    let entries = ldcache::parse(&cache).expect("the cache reads back");
+    let mut want: BTreeMap<Vec<u8>, (Vec<u8>, bool)> = BTreeMap::new();
+    for (at, entry) in entries.into_iter().enumerate() {
+        let i = marks.get(at % marks.len().max(1)).copied().unwrap_or(0);
+        let mark = pick(&MARKS, i);
+        // The last field of a row of 24 bytes, after a header of 48.
+        let field = 48 + 24 * at + 16;
+        cache[field..field + 8].copy_from_slice(&mark.to_le_bytes());
+        if entry.flags != own_type(machine) {
+            continue;
+        }
+        let held = want.get(&entry.soname);
+        if held.is_none_or(|(_, only_level)| *only_level && !is_level(mark)) {
+            want.insert(entry.soname, (entry.path, is_level(mark)));
+        }
+    }
+    // The first magic starts the cache.
+    let before = before.iter().copied().filter(|b| *b != b'g');
+    let shifted: Vec<u8> = before.chain(cache).collect();
+    assert_eq!(ldcache::without_level(&shifted, machine), want);
 }
 
 // `cache` with the extension that ldconfig writes from glibc 2.33 on.
@@ -789,6 +834,33 @@ fn check_long_numbers(host: bool, aarch64: bool, before: &[u8]) {
     assert!(zeros.values().any(Option::is_some), "{zeros:?}");
 }
 
+// One name in three directories, with these marks.
+fn check_marks(host: bool, aarch64: bool, marks: [u8; 3]) {
+    let files = [0, 1, 2].map(|dir| File {
+        dir,
+        name: Name::Known(0),
+        content: Content::Library {
+            wide: true,
+            machine: u8::from(aarch64),
+            soname: None,
+        },
+    });
+    let cache = check(&Tree {
+        host,
+        aarch64,
+        files: files.into(),
+        numbers: Vec::new(),
+        links: Vec::new(),
+        conf: vec![0, 1, 2],
+        wishes: Vec::new(),
+        types: Vec::new(),
+        before: b"x".to_vec(),
+        cache: marks.to_vec(),
+    });
+    let entries = ldcache::parse(&cache.expect("a plain tree has a cache").0);
+    assert_eq!(entries.expect("the cache reads back").len(), 3);
+}
+
 fn before_the_first_run() {
     check_a_level();
     for (host, before) in [(false, &b""[..]), (true, b""), (true, b"x")] {
@@ -817,6 +889,18 @@ fn before_the_first_run() {
         before: Vec::new(),
         cache: Vec::new(),
     });
+    for (host, aarch64) in [(false, false), (false, true), (true, false), (true, true)] {
+        for marks in [
+            [1, 3, 0],
+            [2, 4, 0],
+            [1, 5, 0],
+            [3, 6, 0],
+            [1, 2, 3],
+            [0, 1, 0],
+        ] {
+            check_marks(host, aarch64, marks);
+        }
+    }
 }
 
 fuzz_target!(init: before_the_first_run(), |tree: Tree| {
@@ -887,6 +971,9 @@ fn check(tree: &Tree) -> Option<(Vec<u8>, Vec<Entry>)> {
         });
         cache.ok().map(|cache| (cache, Vec::new()))
     };
+    if let Some((cache, _)) = &cache {
+        check_without_level(cache.clone(), &tree.before, &tree.cache, machine);
+    }
     // Nothing was made beside the root.
     let beside: Vec<_> = std::fs::read_dir(&base)
         .into_iter()

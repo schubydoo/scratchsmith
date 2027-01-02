@@ -25,6 +25,9 @@ use std::path::Path;
 #[path = "common/registry_oracle.rs"]
 mod registry_oracle;
 
+#[path = "common/image_json_oracle.rs"]
+mod image_json_oracle;
+
 fn corpus(name: &str) -> Vec<Vec<u8>> {
     fs::read_dir(Path::new("fuzz/corpus").join(name))
         .into_iter()
@@ -67,6 +70,7 @@ fn replay_unpack() {
 fn replay_registry_parse() {
     for b in corpus("registry_parse") {
         registry_oracle::compare(&b);
+        image_json_oracle::compare(&b);
         let _ = scratchsmith::registry::select_token(&b, "fuzz");
         let _ = scratchsmith::supplychain::require_signature(&b);
     }
@@ -204,6 +208,8 @@ fn replay_github_release() {
     for b in corpus("github_release") {
         if let Ok(release) = scratchsmith::fetch::github::parse_release(&b) {
             let _ = release.asset("tool");
+            let spec = scratchsmith::fetch::github::parse_release_spec("Owner/repo@v1").unwrap();
+            let _ = release.repository(&spec);
         }
     }
 }
