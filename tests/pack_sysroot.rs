@@ -715,6 +715,43 @@ fn the_report_lists_its_warnings_in_the_order_of_the_pack_steps() {
     }
 }
 
+// The data of `en_US` tells its character map, so glibc loads it for `en_US.UTF-8` or refuses it.
+#[test]
+fn a_staged_locale_is_checked_by_the_character_map_of_its_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let root = tmp.path().join("root");
+    mirror_libraries(&bin, &root);
+    let locale = root.join("usr/lib/locale/en_US");
+    std::fs::create_dir_all(&locale).unwrap();
+    for (charmap, warns) in [("UTF-8", false), ("ISO-8859-1", true)] {
+        // As `localedef` writes it: the magic, a count, two offsets, and the two values.
+        let head = b"\x0d\x11\x03\x20\x02\0\0\0\x10\0\0\0\x11\0\0\0\x02";
+        let file = [&head[..], charmap.as_bytes(), b"\0"].concat();
+        std::fs::write(locale.join("LC_MEASUREMENT"), file).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--format", "json"])
+            .args([
+                "--locale",
+                "en_US",
+                "--env",
+                "LANG=en_US.UTF-8",
+                "--sysroot",
+            ])
+            .args([&root, Path::new("-o"), &tmp.path().join(charmap), &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let told = report["warnings"].to_string().contains("en_US");
+        assert_eq!(told || stderr.contains("en_US"), warns, "{report} {stderr}");
+    }
+}
+
 // TASK-286: the recipe in docs/platforms.md ("Unpack the image once") without the network.
 // An image stands in for the distro image: `pack --oci-archive` writes one that holds this
 // host's libraries, `unpack` extracts it, and a pack against that root stages the same tree
@@ -1121,7 +1158,9 @@ const RPM_IN_ROOT: &str = r#"  "--root "*" --whatprovides rpm") echo rpm ;;
 // the end.
 #[test]
 fn a_root_s_package_database_needs_no_tmpdir() {
-    let tmp = tempfile::tempdir().unwrap();
+    // The output directory gets the copy only if no other user can replace a directory above it, and
+    // with umask 002 the group can do that in a folder for `$TMPDIR`.
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     let Some(bin) = small_program(&base) else {
         skip_required("no program to pack");
@@ -1261,7 +1300,8 @@ fn the_rpm_records_of_a_root_are_at_a_path_of_a_distribution() {
             let there = out.join(dir).join("rpmdb.sqlite").is_file();
             assert_eq!(there, dir == in_image, "{host_path}: {dir}");
         }
-        assert!(!out.join("home").exists(), "{host_path}");
+        // The program can be below `/home` itself.
+        assert!(!out.join("home/me").exists(), "{host_path}");
     }
 }
 
