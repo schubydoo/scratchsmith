@@ -263,28 +263,12 @@ fn check_starts(
 ) -> Result<()> {
     let workdir = opts.image.workdir.as_deref();
     let info = &tini.object.info;
-    let mut unfound = Vec::new();
-    if walk.musl.is_some() && opts.sysroot.is_host() {
-        // `Loads` tells nothing of a musl program of the host.
-        let dirs = resolver::musl_image_dirs(dest, info);
-        let is_found = |name: &str| dirs.iter().any(|d| stager::opens_file(dest, &d.join(name)));
-        for lib in walk.libs.iter().filter(|lib| !is_loader(walk, lib)) {
-            let mut edges = walk.edges.iter();
-            if edges.any(|edge| edge.to.as_ref() == Some(&lib.path) && !is_found(&edge.soname)) {
-                let at = printable(&lib.path);
-                bail!("musl's loader does not find {at} in the directories that it searches");
-            }
-        }
-    } else {
-        // musl never reads that cache.
-        if let Some(why) = cache_error(dest).filter(|_| walk.musl.is_none()) {
-            bail!(
-                "the loader may miss them, as the image's /etc/ld.so.cache is unreadable: {why:#}"
-            );
-        }
-        let loads = Loads::new(tini, (&[], Vec::new()), walk, opts);
-        unfound = library_warnings(loads.as_ref(), dest, workdir, opts, lost).0;
+    // musl never reads that cache.
+    if let Some(why) = cache_error(dest).filter(|_| walk.musl.is_none()) {
+        bail!("the loader may miss them, as the image's /etc/ld.so.cache is unreadable: {why:#}");
     }
+    let loads = Loads::of_tini(tini, walk, opts);
+    let mut unfound = library_warnings(loads.as_ref(), dest, workdir, opts, lost).0;
     let tokens = token_warnings(&token_needs(walk), dest, workdir);
     unfound.extend(tokens.into_iter().map(|(why, _)| why));
     unfound.extend(workdir_warnings(&relative_needs(walk), dest, workdir));
@@ -337,6 +321,7 @@ fn sources(resolution: &Resolution) -> impl Iterator<Item = (PathBuf, PathBuf)> 
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
 
     #[test]
     fn a_relative_loader_path_must_lead_to_the_loader_from_the_working_directory() {
@@ -353,6 +338,56 @@ mod tests {
         for (workdir, at) in [("/app", "/app/lib/ld.so"), ("/srv", "/srv/lib/ld.so")] {
             let want = format!("{at} does not lead to its loader");
             assert_eq!(warning("lib/ld.so", Some(workdir)), Some(want));
+        }
+    }
+
+    // TASK-1226. In a pack from the host, as in one from a root.
+    #[test]
+    fn a_musl_tini_of_the_host_finds_its_libraries_by_its_own_search_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (dest, source) = (base.join("dest"), base.join("tini.c"));
+        let (own, lib) = (base.join("own"), base.join("own/libown.so.1"));
+        for dir in [&dest, &own] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(&source, "int main(void){return 0;}").unwrap();
+        let compile = |args: &[&OsStr]| {
+            let mut cc = std::process::Command::new("musl-gcc");
+            cc.args(args).arg(&source).status()
+        };
+        let library = ["-shared", "-fPIC", "-Wl,-soname,libown.so.1", "-o"].map(OsStr::new);
+        let built = compile(&[&library[..], &[lib.as_os_str()]].concat());
+        assert!(required!(built.ok(), "musl-gcc is not installed").success());
+        let tini = dest.join("tini");
+        for origin in ["", "$ORIGIN"] {
+            let search = format!("-Wl,--enable-new-dtags,-rpath,{origin}{}", own.display());
+            let args = ["-Wl,--no-as-needed", &search, "-o"].map(OsStr::new);
+            let args = [&args[..], &[tini.as_os_str(), lib.as_os_str()]].concat();
+            assert!(compile(&args).unwrap().success());
+            let packed = Packed {
+                path: PathBuf::from("/app"),
+                info: resolver::ElfInfo {
+                    interpreter: None,
+                    ..resolver::read_elf_info(&tini).unwrap()
+                },
+                strip: None,
+            };
+            let (opts, lost) = (PackOptions::default(), HashSet::new());
+            let mut tried = Tried {
+                made: stager::Made::default(),
+                has_all: false,
+                warnings: Vec::new(),
+            };
+            let (added, ..) = add(&dest, &opts, &packed, &[], &lost, &mut tried).unwrap();
+            assert_eq!(added.libs[0].path, lib, "{origin}");
+            assert!(stager::opens_file(&dest, &lib), "{origin}");
+            // It still tells of a library that the loader does not find.
+            tried.made.undo().unwrap();
+            let (tini, walk) = resolve_tini(&dest, &opts, &packed).unwrap();
+            let why = check_starts(&dest, &opts, &tini, &walk, &lost).unwrap_err();
+            let why = why.to_string();
+            assert!(why.contains("libown.so.1"), "{why}");
         }
     }
 }

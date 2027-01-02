@@ -21,6 +21,8 @@
 #    both.
 # 5. `pack --strip` with a 200 KB environment runs strip once, not once per file: the budget for
 #    one call comes from the stack limit, not from musl's sysconf, which always says 128 KiB.
+# 6. `pack --init` with a dynamic tini that finds a library by its own RUNPATH: it starts in the
+#    image of a static program (TASK-1226).
 set -eu
 
 bin=${1:?usage: alpine-musl-check.sh <scratchsmith> <out-dir>}
@@ -150,3 +152,18 @@ if [ "$calls" -ne 1 ] || [ "$files" -lt 2 ]; then
     exit 1
 fi
 echo "pack --strip with a large environment ran strip once for $files files"
+
+# Any program serves as tini here: this one exits with the 7 of its library.
+own=$(mktemp -d)
+echo 'int own(void) { return 7; }' >"$own/own.c"
+echo 'int own(void); int main(void) { return own(); }' >"$own/tini.c"
+gcc -shared -fPIC -Wl,-soname,libown.so -o "$own/libown.so" "$own/own.c"
+gcc -o /usr/bin/tini "$own/tini.c" "$own/libown.so" -Wl,-rpath,"$own"
+"$bin" pack --init --no-build --output "$own/rootfs" "$bin" >/dev/null
+code=0
+chroot "$own/rootfs" /tini || code=$?
+if [ "$code" -ne 7 ]; then
+    echo "a tini with a RUNPATH exited $code in the image, not 7"
+    exit 1
+fi
+echo "pack --init with a tini that has a RUNPATH starts it in the image"
