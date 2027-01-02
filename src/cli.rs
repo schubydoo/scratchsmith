@@ -437,8 +437,9 @@ pub struct PackArgs {
     #[arg(long)]
     pub sign: bool,
     /// Attach a signed SLSA provenance record of the module or release file to the pushed image. Needs
-    /// --push, --sign, and `pack go`, `pack github` or `[fetch]`. By default cosign sends the record
-    /// to a public log, so the path of a private module or repository becomes public.
+    /// --push, --sign, and `pack go`, `pack github` or `[fetch]`. Whoever can read the image can read
+    /// the record, also the path of a private module or repository. By default, cosign's public log
+    /// gets the signer's identity and hashes, not the record.
     #[arg(long)]
     pub provenance: bool,
     /// Push the image by its digest only, creating or moving no image tag. The push
@@ -763,8 +764,9 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
-    /// Check the keyless cosign signature on a registry image, and with --sbom its SBOM
-    /// attestation, against the signer identity and issuer you expect (needs cosign).
+    /// Check the keyless cosign signature on a registry image, with --sbom its SBOM attestation and
+    /// with --provenance its provenance record, against the signer identity and issuer you expect
+    /// (needs cosign).
     #[command(group(
         clap::ArgGroup::new("identity")
             .required(true)
@@ -786,8 +788,8 @@ pub enum Command {
         #[arg(long = "certificate-oidc-issuer", value_name = "URL")]
         certificate_oidc_issuer: String,
         /// The GitHub repository whose workflow run must have made the signature, and with --sbom
-        /// and --provenance the attestations, in the upper and lower case of GitHub. The identity of a reusable
-        /// workflow is the same for each repository that calls it. If the issuer is that of GitHub
+        /// and --provenance the attestations, in the upper and lower case of GitHub. The identity of a
+        /// reusable workflow is the same for each repository that calls it. If the issuer is that of GitHub
         /// Actions, 3.0 will check the repository that the identity names by default.
         #[arg(
             long = "certificate-github-workflow-repository",

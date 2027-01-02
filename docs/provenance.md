@@ -18,13 +18,18 @@ scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --push ghcr.io/you/to
 - It needs `--push`, `--sign` and a program from a source: [`pack go`](pack-go.md#fetch-and-pack-a-go-module),
   [`pack github`](pack-go.md#fetch-and-pack-a-github-release-file) or `[fetch]`. Without one of these, the pack
   exits `2` before the build or the download.
+- It needs cosign 2.2.1 or later. With an older one, the pack exits `1` and pushes nothing.
 - If the attestation fails after the push, the pack exits `1`. The image is then pushed and signed.
 - A second pack of the same image adds a second record.
 - The [GitHub Action](github-action.md) has no input for it, because it packs a finished binary, which has no source.
 
-**A record can be public for good.** By default, cosign sends it to Sigstore's public transparency log. So the path
-and version of a private module, or the name of a private repository and its release file, become public. Do not use
-`--provenance` for those, unless your cosign signs without the public log.
+**Who can read a record.** Whoever can read the image in its registry. So with a public image, the path and version
+of a private module, or the name of a private repository and its release file, become public.
+
+By default, cosign also makes an entry in Sigstore's public transparency log, which stays there for good. The entry
+holds the identity of the signer, the signature and hashes, but not the record. Someone who guesses the whole record can
+confirm it with the hash. Do not set `COSIGN_REKOR_ENTRY_TYPE=intoto`: some versions of cosign, from 2.2.3 on, then
+send the whole record to the log.
 
 ## What a record holds
 
@@ -103,13 +108,14 @@ scratchsmith, on the machine of the one who signed. Nothing but the signature vo
 
 ## What a record does not say
 
-- **What was checked.** scratchsmith checked the hash of the module, the hash of the release file and the digest of
-  the `--sysroot-image` image. It only reports the rest, such as the version of Go.
+- **What was checked.** scratchsmith checked the hash of the release file, the digest of the `--sysroot-image` image
+  and, if the record has one, the hash of the module. With `GOSUMDB=off` or for a module that `GOPRIVATE` matches, it
+  has none. scratchsmith only reports the rest, such as the version of Go.
 - **Other files in the image.** The record is about the program. The [SBOM](check-image.md#write-an-sbom) lists the
   libraries.
 - **Who made the release file.** With [`--asset-bundle`](pack-go.md#check-who-signed-the-file) or
   [`--asset-attestation`](pack-go.md#check-githubs-attestation-of-the-file), `pack github` checks that. The result is
-  in the JSON report of the pack only.
+  in the report of the pack, and not in the record.
 - **Where and when it was packed.** The record holds no time, no host or user name, no path of the machine, no
   environment variable, and no value of `--env` or `--label`.
 

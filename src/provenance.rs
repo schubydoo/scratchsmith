@@ -2,8 +2,9 @@
 //! packed program came, and the reader of these records for `verify --provenance`.
 //! `docs/provenance.md` explains each field to those who read a record.
 //!
-//! The record can go to a public log for good, so nothing of the host goes in: no path, host name, user
-//! name, environment value or time, and no `--label` or `--env` value.
+//! Whoever can read the image can read the record, and a public log can hold its hash for good. So nothing
+//! of the host goes in: no path, host name, user name, environment value or time, and no `--label` or
+//! `--env` value.
 
 use crate::fetch::{Ecosystem, PackedSource};
 use crate::report::ProvenanceClaim;
@@ -93,15 +94,15 @@ struct Builder {
     version: BTreeMap<&'static str, String>,
 }
 
-/// The record of the program from `source`, whose bytes in the image are `program`. `sysroot_image` is
-/// the value of `--sysroot-image`.
+/// The record of the program from `source`, whose file in the image has the SHA-256 `program`, in hex.
+/// `sysroot_image` is the value of `--sysroot-image`.
 ///
 /// # Errors
 ///
 /// Fails when `source` lacks a value that its ecosystem always sets, or has a hash in another form.
 pub(crate) fn record(
     source: &PackedSource,
-    program: &[u8],
+    program: String,
     sysroot_image: Option<&str>,
 ) -> Result<Record> {
     let report = &source.report;
@@ -172,10 +173,7 @@ pub(crate) fn record(
         // Its place in the image, never on this host.
         name: source.image_path.to_string_lossy().into_owned(),
         uri: None,
-        digest: BTreeMap::from([(
-            "sha256",
-            crate::image::hex(crate::resolver::sha256(program)),
-        )]),
+        digest: BTreeMap::from([("sha256", program)]),
     };
     Ok(Record {
         build_definition: BuildDefinition {
@@ -203,9 +201,10 @@ pub(crate) fn write(
 ) -> Result<()> {
     let program = source.image_path.strip_prefix("/");
     let program = rootfs.join(program.unwrap_or(&source.image_path));
-    let program = std::fs::read(&program)
+    let program = std::fs::File::open(&program)
+        .and_then(crate::image::sha256_of)
         .with_context(|| format!("reading {}", crate::display::printable(&program)))?;
-    let record = record(source, &program, sysroot_image)?;
+    let record = record(source, program, sysroot_image)?;
     std::fs::write(to, serde_json::to_vec_pretty(&record)?)
         .with_context(|| format!("writing {}", crate::display::printable(to)))
 }
@@ -240,7 +239,8 @@ pub struct Records {
     pub claims: BTreeSet<ProvenanceClaim>,
     /// How many are of another kind, such as those of buildx, GitHub or a later scratchsmith.
     pub foreign: usize,
-    /// How many say that they are of scratchsmith, or are no statement at all, and cannot be read.
+    /// How many cannot be read: one of scratchsmith that lacks a value, and of any kind, one that is no
+    /// statement or has a key that readers can take in two ways.
     pub unreadable: usize,
 }
 

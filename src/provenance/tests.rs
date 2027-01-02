@@ -52,14 +52,18 @@ fn github() -> PackedSource {
     }
 }
 
-fn built(source: &PackedSource, sysroot_image: Option<&str>) -> Value {
-    serde_json::to_value(record(source, b"program", sysroot_image).unwrap()).unwrap()
+fn program_hash() -> String {
+    crate::image::hex(crate::resolver::sha256(b"program"))
 }
 
-// Each record in full, so that a new value in one fails here. It can go to a public log for good.
+fn built(source: &PackedSource, sysroot_image: Option<&str>) -> Value {
+    serde_json::to_value(record(source, program_hash(), sysroot_image).unwrap()).unwrap()
+}
+
+// Each record in full, so that a new value in one fails here. Whoever can read the image can read it.
 #[test]
 fn a_record_holds_these_values_and_no_other() {
-    let program = crate::image::hex(crate::resolver::sha256(b"program"));
+    let program = program_hash();
     let run = |versions: Value| {
         json!({
             "builder": {
@@ -144,11 +148,25 @@ fn a_record_leaves_out_what_was_not_checked_or_not_there() {
 }
 
 #[test]
+fn the_hash_is_that_of_the_program_in_the_tree() {
+    let tmp = crate::tempdir::private_tempdir("test").unwrap();
+    let program = tmp.path().join("root/usr/local/bin/tool");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "program").unwrap();
+    let to = tmp.path().join("record");
+    write(&go(), &tmp.path().join("root"), None, &to).unwrap();
+    let written: Value = serde_json::from_slice(&std::fs::read(to).unwrap()).unwrap();
+    assert_eq!(written, built(&go(), None));
+}
+
+#[test]
 fn a_hash_in_another_form_gives_no_record() {
     for hash in ["h2:AAEC", "h1:not base64"] {
         let mut source = go();
         source.report.digest = Some(hash.into());
-        let err = record(&source, b"", None).unwrap_err().to_string();
+        let err = record(&source, String::new(), None)
+            .unwrap_err()
+            .to_string();
         assert_eq!(err, "the hash of the module has another form");
     }
 }

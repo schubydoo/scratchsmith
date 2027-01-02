@@ -109,6 +109,32 @@ pub fn check_cosign() -> Result<()> {
     cosign_runs().context("--sign needs cosign, so nothing was pushed")
 }
 
+/// As [`check_cosign`], and that cosign knows the type of a provenance record, which 2.2.1 added.
+///
+/// # Errors
+///
+/// As [`check_cosign`], and when the version is an older one. One that cannot be read passes, because a
+/// build of cosign's sources can name none.
+pub(crate) fn check_cosign_for_provenance() -> Result<()> {
+    let needs = "--provenance needs cosign 2.2.1 or later, so nothing was pushed";
+    let json = cosign_version_json(limit_for(Tool::Cosign)).context(needs)?;
+    if let Some((version, _)) = cosign_release(&json).filter(|(_, release)| *release < [2, 2, 1]) {
+        bail!("{needs}. The installed cosign is {version}");
+    }
+    Ok(())
+}
+
+// The version in the output of `cosign version --json`, such as `v2.2.1`, and its numbers.
+fn cosign_release(json: &[u8]) -> Option<(String, [u32; 3])> {
+    let json: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let version = json["gitVersion"].as_str()?;
+    let release = version.strip_prefix('v').unwrap_or(version);
+    let mut numbers = release.split(['-', '+']).next()?.split('.').map(str::parse);
+    let mut next = || numbers.next()?.ok();
+    let release = [next()?, next()?, next()?];
+    Some((crate::display::escape_for_display(version), release))
+}
+
 /// Check that cosign runs, before `verify` reads the registry.
 ///
 /// # Errors
@@ -244,14 +270,15 @@ fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
     vec!["sign".into(), "--yes".into(), image_ref.into()]
 }
 
-/// Attach a signed SBOM attestation to an image (by registry reference) with cosign.
+/// Attach the file `predicate` to an image (by registry reference) as a signed attestation of
+/// `predicate_type`, with cosign.
 ///
 /// # Errors
 ///
 /// As [`cosign_sign`].
-pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Result<()> {
+pub fn cosign_attest(image_ref: &str, predicate: &Path, predicate_type: &str) -> Result<()> {
     run_cosign(
-        &cosign_attest_args(image_ref, sbom, predicate_type),
+        &cosign_attest_args(image_ref, predicate, predicate_type),
         &NOT_FOR_ATTEST,
         Io::Terminal,
         Reads::Nothing,
@@ -259,14 +286,14 @@ pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Resu
     .map(|_| ())
 }
 
-fn cosign_attest_args(image_ref: &str, sbom: &Path, predicate_type: &str) -> Vec<OsString> {
+fn cosign_attest_args(image_ref: &str, predicate: &Path, predicate_type: &str) -> Vec<OsString> {
     vec![
         "attest".into(),
         "--yes".into(),
         "--type".into(),
         predicate_type.into(),
         "--predicate".into(),
-        sbom.into(),
+        predicate.into(),
         image_ref.into(),
     ]
 }
@@ -2010,6 +2037,24 @@ mod tests {
             "cyclonedx"
         );
         assert_eq!(SbomFormat::SpdxJson.cosign_predicate_type(), "spdxjson");
+    }
+
+    #[test]
+    fn the_version_of_cosign_is_read_if_it_names_a_release() {
+        for (version, release) in [
+            ("v2.2.0", Some([2, 2, 0])),
+            ("2.2.1", Some([2, 2, 1])),
+            ("v3.1.7-rc.1+a", Some([3, 1, 7])),
+            ("v10.0.0", Some([10, 0, 0])),
+            ("devel", None),
+            ("v2.2", None),
+            ("", None),
+        ] {
+            let json = serde_json::json!({ "gitVersion": version }).to_string();
+            let read = cosign_release(json.as_bytes());
+            assert_eq!(read, release.map(|r| (version.to_string(), r)));
+        }
+        assert_eq!(cosign_release(b"GitVersion: v2.2.0"), None);
     }
 
     #[test]

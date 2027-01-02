@@ -2401,7 +2401,9 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
     let mut s = stage_for_image(binary, opts)?;
     // After staging, so a bad binary or option is reported first; before the push, which
     // would make the image public.
-    if opts.sign {
+    if opts.provenance {
+        supplychain::check_cosign_for_provenance()?;
+    } else if opts.sign {
         supplychain::check_cosign()?;
     }
     // Before the push too: what the record cannot say must not leave a public image without one.
@@ -2453,9 +2455,9 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
 }
 
 // cosign-sign the pushed image by digest, and — if an SBOM was generated — attach it as a
-// signed attestation, and the record at `provenance` too. Signing by digest (not tag) pins the exact image just pushed. Returns
-// the signed digest reference for the report. The image is public by now, so each failure says
-// how far signing got. The attested SBOM is the private one of the stage at `rootfs`: the file at the
+// signed attestation, and the record at `provenance` too. Signing by digest (not tag) pins the exact
+// image just pushed. Returns the signed digest reference for the report. The image is public by now, so
+// each failure says how far signing got. The attested SBOM is the private one of the stage at `rootfs`: the file at the
 // user's path can have changed since.
 fn sign_pushed(
     reference: &str,

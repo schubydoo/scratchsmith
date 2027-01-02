@@ -112,7 +112,8 @@ fn check_pull(data: &[u8]) {
     }
 }
 
-// The same record as in `.clusterfuzzlite/build.sh`, in which the input takes the place of a part.
+// A record of `pack go`, in which the input takes the place of the source. The seed in
+// `.clusterfuzzlite/build.sh` is one of `pack github`.
 fn record(source: &str) -> String {
     let page = "https://schubydoo.github.io/scratchsmith/latest/provenance/";
     format!(

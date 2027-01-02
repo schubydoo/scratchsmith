@@ -541,6 +541,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
 | `--sign`, `verify` | cosign |
+| `--provenance` of `pack` and `verify` | cosign 2.2.1 or later |
 | `pack github` with [a check of the signer](pack-go.md#check-who-signed-the-file) or [of GitHub's attestation](pack-go.md#check-githubs-attestation-of-the-file) | cosign 2.6 or later |
 | `--strip` | `strip`. For a program of another architecture, its own, such as `aarch64-linux-gnu-strip`, or `llvm-strip` |
 | `--upx` | upx |

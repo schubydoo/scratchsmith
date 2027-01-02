@@ -642,7 +642,7 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
     );
 }
 
-// The record can go to a public log for good. So beside the values that the test lists, it holds
+// Whoever can read the image can read the record. So beside the values that the test lists, it holds
 // nothing of this host or of the command line.
 #[test]
 #[allow(clippy::too_many_lines)] // one record, whole
@@ -654,7 +654,7 @@ fn the_provenance_record_names_the_module_and_nothing_of_the_host() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let proxy = file_proxy(&dir.join("proxy"));
-    let (_rt, server) = common::mock_registry();
+    let (rt, server) = common::mock_registry();
     let reference = format!("{}/app:1", server.address());
     let path = fake_tools(
         dir,
@@ -697,6 +697,23 @@ fn the_provenance_record_names_the_module_and_nothing_of_the_host() {
         asked.contains("sign --yes") && !asked.contains("slsaprovenance"),
         "{asked}"
     );
+
+    // That needs no special cosign, and a record does.
+    let puts = || {
+        let all = rt.block_on(server.received_requests()).unwrap();
+        all.iter().filter(|r| r.method.as_str() == "PUT").count()
+    };
+    let (out, _) = pack("old", &["--sign"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let before = puts();
+    let (out, asked) = pack("old", &["--sign", "--provenance"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let said =
+        "error: --provenance needs cosign 2.2.1 or later, so nothing was pushed. The installed \
+                cosign is v2.2.0\n";
+    assert!(stderr(&out).ends_with(said), "{}", stderr(&out));
+    assert_eq!((asked.as_str(), puts()), ("version --json\n", before));
+    assert!(before > 0);
 
     let (out, asked) = pack("", &["--config", config.to_str().unwrap(), "--strip"]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -766,7 +783,10 @@ fn the_provenance_record_names_the_module_and_nothing_of_the_host() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name());
     let left: Vec<_> = left
-        .filter(|name| name.as_bytes().starts_with(b"scratchsmith"))
+        .filter(|name| {
+            let name = name.as_bytes();
+            name.starts_with(b"scratchsmith") || name.starts_with(b".tmp")
+        })
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
