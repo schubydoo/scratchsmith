@@ -1827,6 +1827,56 @@ fn archive_of_layer(layer: &[u8]) -> Vec<u8> {
     archive.into_inner().unwrap()
 }
 
+// TASK-1203: an image over --max-size exits 1 and the error names the flag, one of exactly that size
+// unpacks, and a bad value exits 2 before anything is read.
+#[test]
+fn unpack_holds_an_image_to_its_max_size() {
+    let mut layer = tar::Builder::new(Vec::new());
+    append_owned(&mut layer, "a", (0o644, 0, 0), &[0; 5000]);
+    let layer = layer.into_inner().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("image.tar");
+    std::fs::write(&archive, archive_of_layer(&layer)).unwrap();
+    let dest = tmp.path().join("out");
+    let unpack = |size: &str| {
+        let args = ["unpack", "--max-size", size];
+        let paths = [&archive, &dest].map(|path| path.to_str().unwrap());
+        let out = run(&[&args[..], &paths].concat());
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), stderr)
+    };
+    for (size, said) in [
+        ("0", "the limit must be at least 1 byte"),
+        ("0.5", "the limit must be at least 1 byte"),
+        ("big", "invalid size 'big'"),
+        ("1TiB", "invalid size unit 'tib'"),
+    ] {
+        let (code, stderr) = unpack(size);
+        assert_eq!(code, Some(2), "{size}: {stderr}");
+        assert!(stderr.contains(said), "{size}: {stderr}");
+        assert!(stderr.contains("--max-size <SIZE>"), "{size}: {stderr}");
+        assert!(!dest.exists(), "{size}");
+    }
+    let (code, stderr) = unpack(&(layer.len() - 1).to_string());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "error: the image's layers decompress past {} bytes in all; refusing (possible \
+             decompression bomb). If you trust the archive, set a higher --max-size\n",
+            layer.len() - 1
+        )
+    );
+    assert!(!dest.join("a").exists());
+    // The last one is past `u64::MAX`, and the size in bytes saturates.
+    for size in [&layer.len().to_string(), "40GiB", "99999999999GiB"] {
+        let (code, stderr) = unpack(size);
+        assert_eq!(code, Some(0), "{size}: {stderr}");
+        assert!(dest.join("a").exists(), "{size}");
+        std::fs::remove_dir_all(&dest).unwrap();
+    }
+}
+
 #[test]
 fn unpack_shows_file_capabilities_and_exits_0() {
     let mut layer = tar::Builder::new(Vec::new());
@@ -1871,6 +1921,34 @@ fn unpack_shows_file_capabilities_and_exits_0() {
         }])
     );
     assert_eq!(report["file_capabilities_complete"], false);
+}
+
+#[test]
+fn unpack_warns_of_a_root_mode_that_keeps_out_a_user_and_exits_0() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (mode, want) in [
+        (
+            0o700,
+            "warning: some container runtimes, such as podman 5.8.9 and 6.2, give the root directory of \
+             a container the mode 0700 of the layer entry \"./\", so a user who is not root can get \
+             \"Permission denied\" for every file\n",
+        ),
+        (0o755, ""),
+    ] {
+        let mut layer = tar::Builder::new(Vec::new());
+        let mut root = tar::Header::new_gnu();
+        root.set_entry_type(tar::EntryType::Directory);
+        root.set_mode(mode);
+        root.set_size(0);
+        layer.append_data(&mut root, "./", &b""[..]).unwrap();
+        append_owned(&mut layer, "app", (0o755, 0, 0), b"x");
+        let archive = tmp.path().join("image.tar");
+        std::fs::write(&archive, archive_of_layer(&layer.into_inner().unwrap())).unwrap();
+        let out = tmp.path().join(format!("out-{mode:o}"));
+        let out = run(&["unpack", archive.to_str().unwrap(), out.to_str().unwrap()]);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), want);
+        assert_eq!(out.status.code(), Some(0));
+    }
 }
 
 #[test]
@@ -4521,10 +4599,10 @@ fn the_packages_default_records_the_report_and_feeds_sbom_and_scan() {
     assert_eq!(asked, "syft bare\n");
 }
 
-// TASK-396: syft reads the private folder that the pack stages in, and the SBOM still has the name
-// of the output directory and of the files in it.
+// TASK-1215: syft reads the private folder that the pack stages in, and the SBOM names the program and
+// the path of each file in the image.
 #[test]
-fn the_sbom_of_a_rootfs_names_the_output_directory() {
+fn the_sbom_of_a_rootfs_names_the_program_and_no_directory_of_the_host() {
     if small_fixture().is_none() {
         skip_required("no id binary to pack");
         return;
@@ -4535,11 +4613,10 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     let tools = fake_tools(tmp.path(), &[("syft", syft)]);
     let extra = ["--sbom", "--packages", "none"];
     let (_, said, asked) = pack_with_fakes(tmp.path(), &tools, "out", &extra);
-    let out = std::fs::canonicalize(tmp.path().join("out")).unwrap();
-    let named = format!("--source-name {} -vvv\n", tmp.path().join("out").display());
-    assert!(asked.ends_with(&named), "{asked}{said}");
+    // The flag would win over the name that a user set for syft.
+    assert!(!asked.contains("--source-name"), "{asked}{said}");
     let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
-    assert_eq!(sbom, format!("{}/usr/bin/id\n", out.display()));
+    assert_eq!(sbom, "/usr/bin/id\n");
 
     // A pipe gets the same names.
     let pipe = tmp.path().join("piped.sbom.json");
@@ -4550,11 +4627,195 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
         .success());
     let reader = std::thread::spawn(move || std::fs::read_to_string(pipe).unwrap());
     pack_with_fakes(tmp.path(), &tools, "piped", &extra);
-    let out = std::fs::canonicalize(tmp.path().join("piped")).unwrap();
-    assert_eq!(
-        reader.join().unwrap(),
-        format!("{}/usr/bin/id\n", out.display())
-    );
+    assert_eq!(reader.join().unwrap(), "/usr/bin/id\n");
+}
+
+// The namespace of this stand-in names the private folder, in a form that no syft has today: with `$FLAG`
+// set, only without the flag for the name.
+#[test]
+fn a_rootfs_pack_fails_on_an_sbom_that_names_the_private_folder() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = r#"echo run >> "$ASKED"
+folder=$(basename "$(dirname "${1#dir:}")")
+case "$FLAG $*" in "set "*--source-name*) folder=none;; esac
+echo "{\"spdxVersion\":\"x\",\"documentNamespace\":\"$folder\"}" > "${3#*=}""#;
+    let tools = fake_tools(tmp.path(), &[("syft", syft)]);
+    for (flag, deliver, code, runs, named) in [
+        // The SBOM of an image was never checked.
+        ("", &["--oci-archive=image.tar"][..], 0, 1, true),
+        ("set", &["--no-build", "-o", "flagged"], 0, 2, false),
+        ("", &["--no-build", "-o", "named"], 1, 2, true),
+    ] {
+        let asked = tmp.path().join("asked");
+        let _ = std::fs::remove_file(&asked);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--sbom", "--sbom-file"])
+            .arg("s.json")
+            .args(deliver)
+            .arg(bin)
+            .current_dir(tmp.path())
+            .env("PATH", &tools)
+            .env("ASKED", &asked)
+            .env("FLAG", flag)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{deliver:?}: {said}");
+        let says = "error: the SBOM names the private directory of this pack";
+        assert_eq!(said.contains(says), code == 1, "{deliver:?}: {said}");
+        let asked = std::fs::read_to_string(&asked).unwrap();
+        assert_eq!(asked.lines().count(), runs, "{deliver:?}");
+        let sbom = std::fs::read_to_string(tmp.path().join("s.json")).unwrap();
+        assert_eq!(sbom.contains(".tmp"), named, "{deliver:?}: {sbom}");
+    }
+}
+
+// As through 2.11.0, an image pack does not need to read the file that syft wrote at a path of the user.
+#[test]
+fn an_sbom_file_that_cannot_be_read_back_does_not_fail_an_image_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = r#"printf '\377' > "${3#*=}""#;
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--oci-archive", "image.tar"])
+        .args(["--sbom", "--sbom-file", "s.json"])
+        .arg(bin)
+        .current_dir(tmp.path())
+        .env("PATH", fake_tools(tmp.path(), &[("syft", syft)]))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let sbom = std::fs::read(tmp.path().join("s.json")).unwrap();
+    assert_eq!(sbom, b"\xff");
+}
+
+// The name that the user set for syft stays the subject, and the program is it only without one.
+#[allow(clippy::too_many_lines)] // One table of each setting, for each output and format.
+#[test]
+fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !common::syft_available() {
+        skip_required("no syft to generate the SBOM");
+        return;
+    }
+    // The path of the program is in the image, so no `.tmp` in that.
+    let tmp = tempfile::Builder::new().prefix("sbom").tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    // The URL and the id of SPDX write its name in another way.
+    let app = base.join("my app+é");
+    std::fs::copy(bin, &app).unwrap();
+    for (dir, text) in [
+        ("none", ""),
+        ("name", "source: {name: mine}\n"),
+        ("version", "source: {version: v9}\n"),
+    ] {
+        std::fs::create_dir(base.join(dir)).unwrap();
+        std::fs::write(base.join(dir).join(".syft.yaml"), text).unwrap();
+    }
+    let program = ("my app+é", "my%20app+%C3%A9", "my-app--");
+    let mine = ("mine", "mine", "mine");
+    let config = base.join("name/.syft.yaml").display().to_string();
+    let folder = base.display().to_string();
+    let (base, app) = (&base, &app);
+    std::thread::scope(|scope| {
+        for (case, home, var, value, subject, version) in [
+            ("no setting", "none", "SYFT_CONFIG", "", program, None),
+            ("home", "name", "SYFT_CONFIG", "", mine, None),
+            ("named file", "none", "SYFT_CONFIG", &*config, mine, None),
+            ("variable", "none", "SYFT_SOURCE_NAME", "mine", mine, None),
+            ("version", "version", "SYFT_CONFIG", "", program, Some("v9")),
+            (
+                "base",
+                "none",
+                "SYFT_SOURCE_BASE_PATH",
+                &*folder,
+                program,
+                None,
+            ),
+        ] {
+            scope.spawn(move || {
+                let work = &base.join(format!("work {case}"));
+                std::fs::create_dir(work).unwrap();
+                for deliver in ["--oci-archive=image.tar", "--no-build"] {
+                    for format in ["cyclonedx-json", "spdx-json"] {
+                        let case = format!("{case}, {deliver}, {format}");
+                        let _ = std::fs::remove_dir_all(work.join("out"));
+                        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                            .args(["pack", "--packages", "none", "--sbom", deliver])
+                            .args(["--sbom-file", "s.json", "--sbom-format", format])
+                            .args(["-o", "out"].iter().filter(|_| deliver == "--no-build"))
+                            .arg(app)
+                            .current_dir(work)
+                            .env_remove("XDG_CONFIG_HOME")
+                            .env_remove("XDG_CONFIG_DIRS")
+                            .env("XDG_CACHE_HOME", base.join("none"))
+                            .env("SYFT_CHECK_FOR_APP_UPDATE", "false")
+                            .env("TMPDIR", base)
+                            .env("HOME", base.join(home))
+                            .env(var, value)
+                            .output()
+                            .unwrap();
+                        let said = String::from_utf8_lossy(&out.stderr);
+                        // With that setting, syft names the files from there, so with the private
+                        // folder. `--no-build` refuses that, as 2.11.0 did. CycloneDX lists a file
+                        // only for some programs, such as the `id` of Ubuntu 26.04.
+                        let from_base = var == "SYFT_SOURCE_BASE_PATH";
+                        let refusable = from_base && deliver == "--no-build";
+                        if refusable && (format == "spdx-json" || !out.status.success()) {
+                            assert_eq!(out.status.code(), Some(1), "{case}: {said}");
+                            assert!(said.contains("names the private directory"), "{said}");
+                            continue;
+                        }
+                        assert_eq!(out.status.code(), Some(0), "{case}: {said}");
+                        let text = std::fs::read_to_string(work.join("s.json")).unwrap();
+                        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        let (name, url, id) = subject;
+                        let version = serde_json::json!(version);
+                        if format == "cyclonedx-json" {
+                            let root = &json["metadata"]["component"];
+                            assert_eq!(root["name"], name, "{case}");
+                            assert_eq!(root["version"], version, "{case}");
+                        } else {
+                            assert_eq!(json["name"], name, "{case}");
+                            let space = json["documentNamespace"].as_str().unwrap();
+                            let (space, uuid) = space.split_at(space.len() - 37);
+                            assert!(uuid.starts_with('-'), "{case}: no UUID at the end");
+                            assert_eq!(
+                                space,
+                                format!("https://anchore.com/syft/dir/{url}"),
+                                "{case}"
+                            );
+                            let id = format!("SPDXRef-DocumentRoot-Directory-{id}");
+                            let all = json["packages"].as_array().unwrap();
+                            let root = all.iter().find(|package| package["SPDXID"] == *id);
+                            let root = root.unwrap_or_else(|| panic!("{case}: no {id} in {text}"));
+                            assert_eq!(root["name"], name, "{case}");
+                            assert_eq!(root["versionInfo"], version, "{case}");
+                            let all = json["relationships"].as_array().unwrap();
+                            let named = all.iter().filter(|r| r["relatedSpdxElement"] == *id);
+                            assert_eq!(named.count(), 1, "{case}");
+                        }
+                        if !from_base || refusable {
+                            // syft shortens a long path in an id to `-...` and its end.
+                            let text = text.replace("-...", "-");
+                            assert!(!text.contains(".tmp"), "{case}: {text}");
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 // Flags for a link that `--symlinks` keeps, so syft and grype read the view. Its files are in `base`.

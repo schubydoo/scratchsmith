@@ -122,6 +122,9 @@ fn source_lines(source: &crate::fetch::SourceReport) -> String {
             let did = if attested { "attested" } else { "signed" };
             let _ = writeln!(out, "  {did} by {by} {}", shown(&signer.identity));
             let _ = writeln!(out, "  issued by {}", shown(&signer.issuer));
+            if let Some(repository) = &signer.github_workflow_repository {
+                let _ = writeln!(out, "  from a workflow run of {}", shown(repository));
+            }
             out.push_str(if attested {
                 "note: this proves which workflow attested the release file. It does not prove that the \
                  workflow built it, that it is from this tag, or that it is safe.\n"

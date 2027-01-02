@@ -18,8 +18,8 @@ use self::add_binary::{
 };
 use self::glibc::symbol_version_warnings;
 use self::init_libs::{add_init_libs, Packed};
-use self::locales::{lacks_c_utf8, locale_env_warning};
-use self::output::Output;
+use self::locales::{charmap, locale_env_warning, CUtf8};
+use self::output::{Output, Subject};
 pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
     database_root, drop_unread_sbom, limits_tool_writes, lookup_owners, report_packages, Readers,
@@ -51,10 +51,12 @@ use std::time::Instant;
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
-// write or read. A rootfs that goes to `output` has an SBOM that names that directory, not the private
-// folder. syft reads `view` if there is one. With `sign`, the SBOM stays in the private folder too.
+// write or read. Its subject is the source of the program, or else the name that the user set for syft,
+// or else the file name of the program in the image. The path of a private stage is new in each pack,
+// and a signed SBOM makes it public. syft reads `view` if there is one. With `sign`, the SBOM stays in
+// the private folder too.
 fn maybe_sbom(
-    rootfs: &Path,
+    tree: &StagedTree,
     view: Option<&View>,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
@@ -64,14 +66,22 @@ fn maybe_sbom(
     let Some(req) = sbom else {
         return Ok((None, None));
     };
-    let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
+    let rootfs = &*tree.root;
+    let program = tree.entrypoint.file_name().unwrap_or_default();
+    let program = program.to_string_lossy();
+    let subject = source.map_or(Subject::Program(&program), |s| {
+        Subject::Source(&s.report.name, Some(&s.report.version))
+    });
     let loss = match goes {
-        Goes::To(output) => output.sbom(rootfs, view, req, named)?,
+        Goes::To(output) => output.sbom(rootfs, view, req, subject)?,
         Goes::Stays { within, .. } if req.default_path => {
-            output::default_sbom(rootfs, view, req, named, within.is_some())?
+            output::default_sbom(rootfs, view, req, subject, within.is_some())?
         }
-        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, named)?,
-        Goes::Stays { .. } => view::generate_sbom(rootfs, view, req.format, &req.path, named)?,
+        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, subject)?,
+        Goes::Stays { within, .. } => {
+            let in_place = within.is_some();
+            view::generate_sbom(rootfs, view, req.format, &req.path, subject, in_place)?.0
+        }
     };
     Ok((Some(req.path.clone()), loss))
 }
@@ -670,15 +680,20 @@ fn workdir_warnings<'a>(
     })
 }
 
-// As `Loads::warnings`.
+// As `Loads::warnings`. `lost` is `RuntimeResult::lost_libs`.
 fn library_warnings(
     loads: Option<&Loads>,
     dest: &Path,
     workdir: Option<&str>,
     opts: &PackOptions,
+    lost: &HashSet<PathBuf>,
 ) -> (Vec<String>, Vec<String>) {
-    let env = &opts.image.env;
-    let image = Image { dest, workdir, env };
+    let image = Image {
+        dest,
+        workdir,
+        env: &opts.image.env,
+        lost,
+    };
     loads.map_or_else(Default::default, |loads| loads.warnings(&image))
 }
 
@@ -1508,16 +1523,16 @@ fn finish_staging(
     // Last, so it has the records and files that can be read.
     let view = View::for_tools(dest, opts, goes, warnings)?;
     let seen = view.as_ref();
-    let tree = seen.map_or(dest, View::root);
-    let databases = NixDatabases::of(tree);
+    let root = seen.map_or(dest, View::root);
+    let databases = NixDatabases::of(root);
     let ((sbom, loss), ms) = timed(|| {
         let (sbom, source) = (opts.sbom.as_ref(), opts.source.as_ref());
-        let (sbom, loss) = maybe_sbom(dest, seen, sbom, source, goes, opts.sign)?;
+        let (sbom, loss) = maybe_sbom(tree, seen, sbom, source, goes, opts.sign)?;
         Ok((sbom, databases.second_look(Tool::Syft, loss)))
     })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let (scan, ms) = timed(|| maybe_scan(tree, &databases, opts.scan.as_ref(), readers, warnings))?;
+    let (scan, ms) = timed(|| maybe_scan(root, &databases, opts.scan.as_ref(), readers, warnings))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(view.and_then(View::close));
     readable.map_or(Ok(()), Readable::restore)?;
@@ -1565,8 +1580,10 @@ fn stage_requested_files(
     }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     let (locales, env) = (&opts.locales, &opts.image.env);
-    let lacks_c_utf8 = lacks_c_utf8(dest, locales, env, &added.packed.info);
-    warnings.extend(locale_env_warning(locales, env, lacks_c_utf8));
+    let roots = [from.root, Path::new("/")];
+    let c_utf8 = CUtf8::of(dest, locales, env, &added.packed.info, roots);
+    let charmap = |name: &str| charmap(dest, name);
+    warnings.extend(locale_env_warning(locales, env, &c_utf8, &charmap));
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.
     let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
@@ -1917,8 +1934,8 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         mut clock,
         ..
     } = build_rootfs(binary, dest, opts, false)?;
-    // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
+        extras,
         init_libs,
         owners,
         sbom,
@@ -1936,7 +1953,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     size.add(init_libs);
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
-    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts).0);
+    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts, &extras.lost_libs).0);
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
@@ -2076,7 +2093,8 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
-    let (unfound, no_start) = library_warnings(loads.as_ref(), &dest, workdir, opts);
+    let (unfound, no_start) =
+        library_warnings(loads.as_ref(), &dest, workdir, opts, &extras.lost_libs);
     warnings.extend(unfound);
     will_not_start.extend(no_start);
 
@@ -2669,6 +2687,22 @@ mod tests {
             ]
         );
         assert_eq!(opts.source, Some(source));
+    }
+
+    // TASK-1197: with umask 002 a folder for `$TMPDIR` has mode 0775. The group can put another
+    // directory in place of each one below it, so an output directory there is always shared.
+    pub(super) fn unshared_tempdir() -> tempfile::TempDir {
+        let me = rustix::process::geteuid().as_raw();
+        let places = [std::env::temp_dir(), "/var/tmp".into(), "/tmp".into()];
+        let unshared = places.into_iter().find(|dir| {
+            let real = std::fs::canonicalize(dir);
+            real.is_ok_and(|real| {
+                let mut ways = real.ancestors();
+                !ways.any(|up| output::others_rename_in(up, me))
+            })
+        });
+        let dir = unshared.expect("other users can rename entries in $TMPDIR, /var/tmp and /tmp");
+        tempfile::tempdir_in(dir).unwrap()
     }
 
     // This host's `/usr/bin/id`, when it is a dynamic glibc ELF: the tests that pack or patch
@@ -4250,17 +4284,17 @@ mod tests {
     // from the program's place in the image.
     #[test]
     fn a_relative_include_of_a_go_program_is_read_beside_the_build() {
-        relative_includes_of_a_go_program("cc", false);
+        relative_includes_of_a_go_program("cc");
     }
 
     #[test]
     fn a_relative_include_of_a_musl_go_program_is_read_beside_the_build() {
-        relative_includes_of_a_go_program("musl-gcc", true);
+        relative_includes_of_a_go_program("musl-gcc");
     }
 
     // A program at its place in a `$TMPDIR` of `temp`, as `pack go` builds it, with libraries that
     // someone put beside its directory. Returns the roots to pack against.
-    fn plant_libraries_to_include(compiler: &str, musl: bool, temp: &Path) -> Vec<Root> {
+    fn plant_libraries_to_include(compiler: &str, temp: &Path) -> [Root; 2] {
         let root = temp.with_file_name("root");
         for dir in ["scratchsmith-x/bin", "lib", "link"] {
             std::fs::create_dir_all(temp.join(dir)).unwrap();
@@ -4292,24 +4326,19 @@ mod tests {
         let needs_foo = ["-Wl,--no-as-needed", &at("link/libfoo.so")];
         cc(main, &needs_foo, "scratchsmith-x/bin/needs");
 
-        let mut sysroots = vec![Root::default()];
-        // --sysroot refuses a musl program.
-        if !musl {
-            mirror_libraries(&temp.join("scratchsmith-x/bin/tool"), &root);
-            for dir in ["usr/local/bin", "usr/lib"] {
-                std::fs::create_dir_all(root.join(dir)).unwrap();
-            }
-            // At the place in the image that `../../lib` leads to.
-            let there = "../root/usr/lib/libthere.so";
-            cc("int foo(void) { return 1; }", &shared, there);
-            let host = root.join("usr/lib/libhost.so");
-            std::os::unix::fs::symlink(temp.join("lib/libfoo.so"), host).unwrap();
-            sysroots.push(Root::new(root));
+        mirror_libraries(&temp.join("scratchsmith-x/bin/tool"), &root);
+        for dir in ["usr/local/bin", "usr/lib"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        sysroots
+        // At the place in the image that `../../lib` leads to.
+        let there = "../root/usr/lib/libthere.so";
+        cc("int foo(void) { return 1; }", &shared, there);
+        let host = root.join("usr/lib/libhost.so");
+        std::os::unix::fs::symlink(temp.join("lib/libfoo.so"), host).unwrap();
+        [Root::default(), Root::new(root)]
     }
 
-    fn relative_includes_of_a_go_program(compiler: &str, musl: bool) {
+    fn relative_includes_of_a_go_program(compiler: &str) {
         let version = std::process::Command::new(compiler)
             .arg("--version")
             .output();
@@ -4317,7 +4346,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let temp = base.join("temp");
-        let sysroots = plant_libraries_to_include(compiler, musl, &temp);
+        let sysroots = plant_libraries_to_include(compiler, &temp);
         for (n, sysroot) in sysroots.into_iter().enumerate() {
             let packed = |program: &str, include: &str, source| {
                 let opts = PackOptions {
@@ -4460,16 +4489,12 @@ mod tests {
             cc(&args, &program);
 
             let root = base.join("root");
-            let mut sysroots = vec![Root::default()];
-            // --sysroot refuses a musl program.
-            if !musl {
-                // With no library of its own, so the host has every library that it needs.
-                let plain = base.join("plain");
-                std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
-                cc(&[src.to_str().unwrap()], &plain);
-                mirror_libraries(&plain, &root);
-                sysroots.push(Root::new(root.clone()));
-            }
+            // With no library of its own, so the host has every library that it needs.
+            let plain = base.join("plain");
+            std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+            cc(&[src.to_str().unwrap()], &plain);
+            mirror_libraries(&plain, &root);
+            let sysroots = [Root::default(), Root::new(root.clone())];
             for (n, sysroot) in sysroots.into_iter().enumerate() {
                 let opts = |source| PackOptions {
                     sysroot: sysroot.clone(),
@@ -4494,9 +4519,6 @@ mod tests {
                 }
             }
 
-            if musl {
-                continue;
-            }
             // The library at the place that the image's loader reads: found, and not the planted one.
             let at = if finds.flags == ["-Wl,-rpath,$ORIGIN"] {
                 "usr/local/bin/libfoo.so"

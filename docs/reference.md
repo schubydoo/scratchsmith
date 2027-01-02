@@ -141,8 +141,8 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
 - `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them. If
   you gave no issuer with `--asset-attestation`, `issuer` is that of GitHub Actions,
   `https://token.actions.githubusercontent.com`. With `"github-attestation"`, `signer` names the
-  signer of the attestation, which is the workflow that attested the file. It does not have the repository of
-  `--asset-certificate-github-workflow-repository`.
+  signer of the attestation, which is the workflow that attested the file. From 2.12, `signer` also has
+  `github_workflow_repository`, with [the same meaning as in `verify`](verifying.md#the-verify-json-report).
 - `confinement` has `landlock`, the version of
   [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as `6`, and `extra_read`, the
   real paths of the `--cgo-confine-read` folders.
@@ -282,9 +282,9 @@ says what the running tool gets.
 
 `verify` exits `1`, not `2`, if `--certificate-identity` or `--certificate-oidc-issuer` is empty, or if
 the `--certificate-identity-regexp` pattern is not a valid regular expression. A pattern that is empty
-or does not start with `^` exits `2`. So does a run that also has a bad image reference, or `--sbom` on
-an image index. In 3.0, an empty value and a pattern with an unmatched `)`
-[exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
+or does not start with `^` exits `2`. So does a run that also has a bad image reference, a
+`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` on an image index. In 3.0,
+an empty value and a pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
 ## History of the exit codes
 
@@ -505,7 +505,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 |---|---|
 | Loading the image (the default) and `--smoke` | Docker, podman or nerdctl, whichever `--runtime` names |
 | `--smoke` for another architecture | Also [an emulator](platforms.md#pack-for-another-architecture), unless the host's CPU runs the program itself, as with `386` on amd64 |
-| A dynamic glibc program | `ldconfig`, but not for an image of another architecture. With a `--sysroot` other than `/` on an x86_64 or arm64 host, only if [a library comes from a `glibc-hwcaps` directory](platforms.md#pack-against-a-sysroot) |
+| A dynamic glibc program | `ldconfig`, but not for an image of another architecture, and not with [a `--sysroot` other than `/`](platforms.md#pack-against-a-sysroot) on an x86_64 or arm64 host |
 | A static program, if `--include`, `--add-binary` or a dynamic glibc tini brings libraries | `ldconfig`, as above |
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
@@ -537,6 +537,8 @@ syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 
 ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For `pack github` with `--asset-bundle`, cosign can run twice to check
 [the repository of the signature](pack-go.md#the-repository-of-a-signature), and each run has the whole limit.
+So can `verify` for [the repository of the signer](verifying.md#the-repository-of-the-signer), with up to three runs
+with `--sbom`.
 For the files of
 [a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,
@@ -578,7 +580,8 @@ them, but scratchsmith passes none on.
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
-SIGKILL. It takes up to 2 seconds to remove
+SIGKILL, also a tool that still cannot start then, such as one on a network mount that does not
+answer. It takes up to 2 seconds to remove
 [some of its temporary directories](#temporary-directories), and waits up to 2 seconds more until its
 reader has taken the last output. Then it ends by the signal it got. A second Ctrl-C or SIGTERM in that time changes nothing.
 
@@ -591,7 +594,8 @@ that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGK
 The container engine's command of a `--smoke` run shares the process group too, and gets the same
 signals and the same 2 seconds. So does the engine's `load` before such a run. The container belongs to
 the engine, so scratchsmith then removes it with `rm -f`, and the image's second name with `rmi`,
-before it ends.
+before it ends. If one of these two commands cannot start within 2 seconds, scratchsmith stops it, and what
+it removes can stay.
 
 Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
 `cosign sign` or `strip`. The container of a `--smoke` run goes on, and its program can get the
@@ -834,7 +838,7 @@ is 16 MiB.
 ## Temporary directories
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
-rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
+rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, the download and the root of `--sysroot-image`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
@@ -868,7 +872,7 @@ rpm database of the records. It has 2 seconds for that, and up to 1 of them can 
 killed tool to end. What it cannot remove in that time stays, and all of them stay after
 another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
 `--output` directory that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file
-or directory beside the default `sbom.json`. Remove the output directory before you pack again. A
+or directory beside the SBOM. Remove the output directory before you pack again. A
 `scratchsmith-github-*` that stayed holds up to 2 GB. A copy of a package
 database that stayed can also be in
 [one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the

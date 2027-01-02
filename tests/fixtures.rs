@@ -3967,7 +3967,6 @@ fn a_musl_pack_refuses_glibc_only_options_and_runs_no_ldconfig() {
 }
 
 // TASK-742. `graph` reports a library of another arch in the words of `pack`, and still exits 0.
-// `pack` refuses a musl program with `--sysroot`, so there only `graph` can say it.
 #[test]
 fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
     if !tool_available("musl-gcc") {
@@ -4024,7 +4023,12 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             let loader = root.join(interp.trim_start_matches('/'));
             std::fs::create_dir_all(loader.parent().unwrap()).unwrap();
             std::fs::copy(&interp, loader).unwrap();
-            graphs.push(vec!["graph", "--sysroot", root.to_str().unwrap(), app]);
+            let root = root.to_str().unwrap();
+            graphs.push(vec!["graph", "--sysroot", root, app]);
+            let rooted = dir.join("rooted");
+            let args = ["pack", "-n", "--sysroot", root, "-o"];
+            let (_, err) = run(&[&args[..], &[rooted.to_str().unwrap(), app]].concat());
+            assert!(err.contains(&format!("warning: {}\n", of_pack[0])), "{err}");
         }
         for args in graphs {
             let (text, err) = run(&args);
@@ -4040,7 +4044,7 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
     }
 }
 
-// An x86_64 host has no loader for it, and `--sysroot` takes no musl program.
+// An x86_64 host has no loader for it.
 #[test]
 fn an_arm64_musl_program_on_an_x86_64_host_says_where_to_pack_it() {
     let loader = "/lib/ld-musl-aarch64.so.1";
@@ -4072,7 +4076,7 @@ fn an_arm64_musl_program_on_an_x86_64_host_says_where_to_pack_it() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("Pack it on a host of its own architecture"),
+        stderr.contains("or name a root of that architecture with --sysroot"),
         "{stderr}"
     );
     assert!(stderr.contains(loader), "{stderr}");

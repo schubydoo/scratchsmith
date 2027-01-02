@@ -77,7 +77,7 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
 - From 2.10: a loader path that leads to a file that names a loader itself, so that is probably no loader.
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.
-- For a musl program outside the `--sysroot` root: that `graph` searched
+- For a musl program outside the `--sysroot` root: that `pack` or `graph` searched
   [beside the program last](platforms.md#how-scratchsmith-reads-paths-under-the-root). This comes only if a
   library of the program is missing or refused in the order in which the loader searches.
 
@@ -122,7 +122,7 @@ The command then prints one line on standard error for each decision, each start
 - the loader that the program names, and the default directories that it searches
 - the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes. For a musl program outside the `--sysroot` root, also the paths under the
-  root that `graph` searches last for its `$ORIGIN` entries, or those beside the program if the search
+  root that the search tries last for its `$ORIGIN` entries, or those beside the program if the search
   starts again, again at most 64
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
@@ -148,6 +148,7 @@ The command then prints one line on standard error for each decision, each start
   new one
 - for `pack github --asset-bundle`: why cosign did not confirm
   [the repository of the signature](pack-go.md#the-repository-of-a-signature)
+- for `verify`: the same for [the signature or the attestation](verifying.md#the-repository-of-the-signer)
 - for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
   with another value
 
@@ -433,6 +434,11 @@ error for each one in the final image, with its path and type. It also warns abo
   [it can check](#the-limits-of-unpack). On overlay storage, podman and Docker with the classic image store
   also make root the owner of a directory that a later layer uses without an entry for it, also if its mode
   is `0755`. `unpack` does not warn about that, because it applies no owners.
+- A mode of the root of the image, from an entry such as `./`, that can keep out a user who is not root, such
+  as `0700`, `0750`, or `0701` for a user of group 0. Some runtimes, such as podman 5.8.9 and 6.2, use that mode for `/`, with root as the owner
+  and group, so the container can fail with `Permission denied`. Docker 29 and containerd ignore it. The last
+  layer with such an entry counts. `tar -C "$(mktemp -d)" -c .` writes `0700`: run `chmod 755` on the directory
+  first.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
@@ -482,10 +488,20 @@ run a refused image until you know who built it, or that the cause of the refusa
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
 also exits `1`, and its error names the limit. Only the ones for the directories of whiteouts, for
-file capabilities and for directory modes warn instead. The other limits are a hard ceiling, not a sign of a crafted image. An
-honest image cannot be unpacked if all its layers together are over 16 GiB once decompressed. One layer
-can take all of that. Up to 2.10.0, a layer over 2 GiB was refused too. An image near the limit needs
-[much free disk space](#temporary-files-and-the-disk-space-that-unpack-needs).
+file capabilities and for directory modes warn instead. The other limits are a ceiling, not a sign of a crafted image.
+
+An honest image is refused too if all its layers together are over 16 GiB once decompressed. One layer
+can take all of that. Up to 2.10.0, a layer over 2 GiB was refused too. To unpack a larger image that
+you trust, set a higher limit with `--max-size` (since 2.12.0):
+
+```sh
+scratchsmith unpack --max-size 40GiB large.oci.tar ./rootfs
+```
+
+The size is a number of bytes, or a number with `KB`, `MB`, `GB`, `KiB`, `MiB` or `GiB`. A value under
+16 GiB lowers the limit. `0` does not turn the limit off: it exits `2`, as any other bad value does. An
+image near the limit needs [much free disk space](#temporary-files-and-the-disk-space-that-unpack-needs).
+`--max-size` has no config key, because `scratchsmith.toml` is only for `pack`.
 
 <details markdown="1">
 <summary markdown="block">
@@ -604,6 +620,11 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | One archive entry | 16 GiB plus 16 MiB (16,400 MiB) |
 | `index.json`, `manifest.json`, or one image index, manifest or config blob | 4 MiB |
 
+`--max-size` replaces the 16 GiB in this table: for one layer, for all layers together, for an archive
+read from a pipe, and for one archive entry, which can hold 16 MiB more. An archive from a pipe counts
+with its headers and its other images, so it can need a higher value than the image in it. The other
+limits stay, such as the one for 4,000,000 files.
+
 A layer that the manifest lists twice counts twice. Each listing counts at least the stored size
 of the layer. So a gzip layer that inflates to less still counts what `unpack` reads.
 
@@ -628,7 +649,8 @@ A directory that a layer uses but does not list, such as the parent of a file or
 already there, keep their mode. An entry for the root of the image, such as `./`, does not change the mode
 of the target directory, and `unpack` does not report its setuid and setgid bits. Docker 29 ignores the
 mode of that entry too, but some runtimes use it for `/`, such as podman 5.8.9 and 6.2, and older podman
-with `vfs` storage. There, a mode such as `0700` stops a container whose user is not root.
+with `vfs` storage. There, a mode such as `0700` can stop a container whose user is not root, so `unpack`
+[warns about it](#unpack-an-image).
 
 `unpack` warns if a container runtime can show another mode for a directory of a lower layer.
 
@@ -688,7 +710,8 @@ does not exist yet, the files are in its nearest existing parent.
 The file system of the target needs room for the image and for its largest layer, decompressed. For
 an archive from a pipe, it also needs room for the archive. So an image that is one large layer needs
 twice its size. At the limits of 16 GiB, `unpack` can need about 32 GiB for an archive file, and about
-48 GiB for an archive from a pipe. Many small files take more, because each fills whole blocks of the
+48 GiB for an archive from a pipe. With [`--max-size`](#unpack-an-image), that is about two or three
+times the size that you give. Many small files take more, because each fills whole blocks of the
 file system. `unpack` does not check the free space first. To limit what an archive that you do not trust
 can take, unpack it on a file system of its own or under a quota.
 

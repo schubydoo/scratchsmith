@@ -21,6 +21,10 @@ pub struct VerifyReport {
     pub identity_is_regexp: bool,
     /// The OIDC issuer that the signer's certificate had to name.
     pub issuer: String,
+    /// The GitHub repository that scratchsmith had cosign check, and that cosign confirmed for the
+    /// signature and, with `--sbom`, for the attestation. `None` also when only the user's own
+    /// `COSIGN_*` variable named one.
+    pub github_workflow_repository: Option<String>,
     /// The signature check passed. Always true in a report.
     pub signature: bool,
     /// The attestation type checked with `--sbom`, such as `cyclonedx`.
@@ -47,12 +51,14 @@ impl TextReport for VerifyReport {
             let _ = writeln!(out, "  signed by the identity {}", shown(&self.identity));
         }
         let _ = writeln!(out, "  issued by {}", shown(&self.issuer));
+        let mut same = "identity and issuer";
+        if let Some(repository) = &self.github_workflow_repository {
+            let _ = writeln!(out, "  from a workflow run of {}", shown(repository));
+            same = "identity, issuer and repository";
+        }
         if let Some(kind) = &self.attestation {
             // Trusted: one of scratchsmith's own words (`SbomFormat::cosign_predicate_type`).
-            let _ = writeln!(
-                out,
-                "verified attestation: {kind} SBOM, same identity and issuer"
-            );
+            let _ = writeln!(out, "verified attestation: {kind} SBOM, same {same}");
         }
         out.push_str(
             "note: this proves who signed this image digest. It does not prove that the image \

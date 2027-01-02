@@ -1,8 +1,8 @@
 use super::*;
 use crate::unpack::fixtures::{
     archive_of, assert_escaped, config_of, digest_of, gzip_of, hex_of, layer_descriptor,
-    oci_archive, one_layer_archive, raw_name, rewrite_in_place, tar_entries, tar_of, tar_raw, EVIL,
-    GZIP_LAYER, TAR,
+    oci_archive, one_layer_archive, piped, raw_name, rewrite_in_place, tar_entries, tar_of,
+    tar_raw, EVIL, GZIP_LAYER, TAR,
 };
 use std::path::PathBuf;
 
@@ -191,6 +191,81 @@ fn one_layer_may_take_the_whole_total() {
         let report = run_within(&archive, &out, None, len).unwrap();
         assert_eq!((report.layers, report.files), (1, 1), "{media}");
     }
+}
+
+// TASK-1203: the error of `unpack` names the flag. That of a pull does not, because `pack` has a
+// `--max-size` of another meaning.
+#[test]
+fn only_an_error_of_unpack_names_the_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_of(&[("a", b"x")]);
+    let archive = one_layer_archive(tmp.path(), TAR, &layer);
+    let (bytes, out) = (layer.len() as u64 - 1, tmp.path().join("out"));
+    let unpack = run_within(&archive, &out, None, bytes);
+    let pull = open_to_owner_within(&archive, &out, bytes);
+    for (result, end) in [
+        (
+            unpack,
+            "bomb). If you trust the archive, set a higher --max-size",
+        ),
+        (pull, "bomb)"),
+    ] {
+        let err = result.unwrap_err();
+        assert!(err.to_string().ends_with(end), "{err:#}");
+    }
+}
+
+// TASK-1203: a value that `parse_size` saturates overflows in no limit, from a file or a pipe.
+#[test]
+fn the_largest_max_size_unpacks() {
+    let layer = tar_of(&[("a", b"x")]);
+    for blob in [gzip_of(&layer), layer] {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = if blob.starts_with(&[0x1f]) {
+            GZIP_LAYER
+        } else {
+            TAR
+        };
+        let archive = one_layer_archive(tmp.path(), media, &blob);
+        let pipe = piped(tmp.path(), std::fs::read(&archive).unwrap());
+        for (from, out) in [(&archive, "file"), (&pipe, "pipe")] {
+            let report = run_within(from, &tmp.path().join(out), None, u64::MAX).unwrap();
+            assert_eq!(report.files, 1, "{media} {out}");
+        }
+    }
+}
+
+// TASK-1203: a blob and a pipe are held to `--max-size` too, before anything is written.
+#[test]
+fn a_blob_and_a_pipe_follow_the_max_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_of(&[("a", &vec![0u8; 17 << 20])]);
+    let archive = one_layer_archive(tmp.path(), TAR, &layer);
+    let out = tmp.path().join("out");
+    let digest = hex_of(&layer);
+    let advice = "If you trust the archive, set a higher --max-size";
+    let err = run_within(&archive, &out, None, 1 << 10).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "OCI archive entry \"blobs/sha256/{digest}\" is larger than 16778240 bytes (16385 KiB); \
+             refusing. {advice}"
+        )
+    );
+    let bytes = std::fs::read(&archive).unwrap();
+    let len = bytes.len() as u64;
+    let pipe = piped(tmp.path(), bytes);
+    let err = format!("{:#}", run_within(&pipe, &out, None, 17 << 20).unwrap_err());
+    assert!(
+        err.contains(&format!(
+            "the piped OCI archive runs past 17825792 bytes (17 MiB); refusing. {advice}"
+        )),
+        "{err}"
+    );
+    assert!(!out.exists(), "refused before it writes");
+    std::fs::remove_file(&pipe).unwrap();
+    let pipe = piped(tmp.path(), std::fs::read(&archive).unwrap());
+    assert_eq!(run_within(&pipe, &out, None, len).unwrap().files, 1);
 }
 
 #[test]

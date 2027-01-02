@@ -15,15 +15,15 @@ pub(super) fn refuse_for_sysroot(
     opts: &PackOptions,
 ) -> Result<()> {
     let bin = display::printable(binary);
-    let (flag, root) = match &opts.sysroot_image {
-        Some(image) => ("--sysroot-image", display::escape_if_line_breaking(image)),
-        None => ("--sysroot", display::printable(opts.sysroot.path()).into()),
+    let flag = match opts.sysroot_image {
+        Some(_) => "--sysroot-image",
+        None => "--sysroot",
     };
     if info.is_musl() {
-        bail!(crate::error::UsageError(format!(
-            "{flag} {root} reads glibc libraries, and {bin} uses musl. Pack a musl binary \
-             without {flag}"
-        )));
+        // The walk refuses it too, but with exit 1. With `--sysroot` it has always been exit 2.
+        resolver::ensure_packable_musl(binary, info)
+            .map_err(|e| crate::error::UsageError(format!("{e:#}")))?;
+        return Ok(());
     }
     // A foreign-arch image needs a loader cache in that machine's format, written here for
     // these two machines only.
@@ -161,21 +161,40 @@ mod tests {
 
     // `--sysroot` refuses what it does not cover, as a usage error that names the cause.
     #[test]
-    fn a_sysroot_pack_refuses_musl_and_an_unsupported_architecture() {
+    fn a_sysroot_pack_refuses_an_unsupported_architecture() {
         let main = glibc_program();
-        let opts = PackOptions {
-            sysroot: resolver::Root::new("/srv/root"),
-            ..PackOptions::default()
-        };
+        let opts = PackOptions::default();
         let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info, &opts);
         assert!(refuse(&main).is_ok());
-        let musl = resolver::ElfInfo {
-            interpreter: Some("/lib/ld-musl-x86_64.so.1".to_string()),
-            ..main.clone()
-        };
-        let err = refuse(&musl).unwrap_err();
-        assert!(crate::error::is_usage(&err));
-        assert!(format!("{err:#}").contains("/app uses musl"), "{err:#}");
+        let (x86, arm) = (
+            goblin::elf::header::EM_X86_64,
+            goblin::elf::header::EM_AARCH64,
+        );
+        // Either machine packs on either host. What no musl pack takes stays a usage error here.
+        for (loader, machine, why) in [
+            ("/lib/ld-musl-x86_64.so.1", x86, None),
+            ("/lib/ld-musl-aarch64.so.1", arm, None),
+            (
+                "/lib/ld-musl-riscv64.so.1",
+                goblin::elf::header::EM_RISCV,
+                Some("x86_64 and aarch64"),
+            ),
+            ("/lib/ld-musl-x86_64.so.1", arm, Some("ld-musl-x86_64")),
+        ] {
+            let musl = resolver::ElfInfo {
+                interpreter: Some(loader.to_string()),
+                machine,
+                ..main.clone()
+            };
+            match (refuse(&musl), why) {
+                (Ok(()), None) => {}
+                (Err(err), Some(why)) => {
+                    assert!(crate::error::is_usage(&err), "{err:#}");
+                    assert!(format!("{err:#}").contains(why), "{err:#}");
+                }
+                (result, _) => panic!("{loader} on {machine}: {result:?}"),
+            }
+        }
         let other = resolver::ElfInfo {
             machine: if main.machine == goblin::elf::header::EM_AARCH64 {
                 goblin::elf::header::EM_X86_64

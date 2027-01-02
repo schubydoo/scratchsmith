@@ -7,7 +7,8 @@ To check an image that you made, see
 Some sections are closed at first. Select the title of a section to open it.
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.6.3 or newer, and `gh`
-2.68.0 or newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
+2.68.0 or newer, signed in (`gh auth login`). The cosign package of a Linux distribution can be too old, such as
+2.5.0 on Debian 13. If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
 an image that has an attestation and no signature. Unset the `COSIGN_*` variables that you
 do not need: cosign reads them as options, and `COSIGN_KEY`, for example, can replace the check of the
 identity.
@@ -209,6 +210,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   digests the index lists, so sign an index from sources given by digest, as
   [Multi-arch images](platforms.md#multi-arch-images) explains. To check the images before you sign, see
   [Check the child images](platforms.md#check-the-child-images-before-you-sign-the-index).
+- **The repository:** if the signer is a shared workflow, also name
+  [the repository that runs it](#the-repository-of-the-signer).
 - **`COSIGN_*` variables:** cosign gets yours, for example for a private Sigstore, except those that
   [replace what `verify` checks](security-changes.md#cosign-variable-in-verify).
 - **A private image:** `verify` reads the registry login from your Docker config, as `--push`
@@ -239,6 +242,24 @@ the check itself, still use [a version from the top of this page](#verifying-rel
 
 </details>
 
+#### The repository of the signer
+
+If repositories share a reusable workflow, the identity
+[does not say which one](pack-go.md#the-repository-of-a-signature) the signature comes from.
+
+From 2.12, `--certificate-github-workflow-repository you/app` has cosign check that a workflow run of `you/app`
+signed the image and, with `--sbom`, the attestation. Another repository, or none, exits `1`. A value that is not
+`OWNER/REPO` exits `2`. Use GitHub's upper and lower case, and the name that the repository had when it signed.
+Before 2.12, set `COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY`, which 2.12 reads too if you do not pass the option.
+
+Without both, if the issuer is that of GitHub Actions, cosign first checks the repository that the identity names.
+If only that fails, `verify` warns and exits `0`, and `--verbose` shows why.
+[3.0 refuses the image](deprecations.md#verify-other-repository).
+
+A pattern names a repository only if it starts with `^https://github\.com/OWNER/REPO/`, has each `.` in the name
+as `\.`, and has no `|` outside a group. The `\` in `github\.com` is optional, also before a `/`. Any other pattern
+gets no such check and no warning, so add the option.
+
 #### The `verify` JSON report
 
 `scratchsmith verify --format json` prints one object if every check passed. A failure prints no report.
@@ -251,6 +272,7 @@ the check itself, still use [a version from the top of this page](#verifying-rel
 | `identity` | the identity or the pattern that you gave |
 | `identity_is_regexp` | `true` if `identity` is a pattern, otherwise `false` |
 | `issuer` | the issuer that you gave |
+| `github_workflow_repository` (from 2.12) | [the GitHub repository](#the-repository-of-the-signer) that scratchsmith had cosign check and that cosign confirmed, else null, also if only the `COSIGN_*` variable named one |
 | `signature` | `true`: the signature check passed |
 | `attestation` | the type of the attestation that `--sbom` checked, `"cyclonedx"` or `"spdxjson"`, or null without `--sbom` |
 

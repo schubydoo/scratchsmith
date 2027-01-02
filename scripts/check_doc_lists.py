@@ -33,7 +33,7 @@ LIMITS = {
     "The paths of lower directories": "MAX_RECORD_BYTES",
     "The names of the links that the archive itself": "MAX_RECORD_BYTES",
     "A GNU long name or long link": "META_MAX",
-    "Every byte of the first read": "MAX_PIPE_BYTES",
+    "Every byte of the first read": "MAX_TOTAL_BYTES",
     "One archive entry": "MAX_ENTRY_BYTES",
     "`index.json`, `manifest.json`": "MAX_JSON_BYTES",
 }

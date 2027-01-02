@@ -359,7 +359,8 @@ fn a_32_bit_include_library_gets_its_soname_link() {
     assert_eq!(small.flags, 3); // FLAG_ELF_LIBC6, and no 64-bit type.
 }
 
-// TASK-1112: with `--sysroot`, the image is the same whatever `ldconfig` the host has.
+// TASK-1112, TASK-1204: with `--sysroot`, the image is the same whatever `ldconfig` the host has, also
+// with a library for a CPU level.
 #[test]
 fn the_cache_of_a_sysroot_pack_depends_on_no_ldconfig() {
     let tmp = tempfile::tempdir().unwrap();
@@ -368,35 +369,51 @@ fn the_cache_of_a_sysroot_pack_depends_on_no_ldconfig() {
     let host = machines().0;
     let app = program(&root, host, "$ORIGIN/lib");
     put(&root.join("a/lib/libx.so.1"), plain(host).bytes());
-    let cache = |name: &str, tools: &[(&str, &str)]| {
-        let base = base.join(name);
-        std::fs::create_dir(&base).unwrap();
-        let out = pack_with(&base, &root, &app, &["--packages", "none"], tools);
-        assert!(out.status.success(), "{name}: {}", text(&out));
-        std::fs::read(base.join("rootfs/etc/ld.so.cache")).unwrap()
+    let (baseline, copy) = ("/opt/liby.so.1", "/opt/glibc-hwcaps/x86-64-v3/liby.so.1");
+    for lib in [baseline, copy] {
+        put(&under(&root, lib), plain(host).bytes());
+    }
+    let caches = |more: &[&str]| {
+        let args = [&["--packages", "none"], more].concat();
+        let cache = |name: &str, tools: &[(&str, &str)]| {
+            let base = base.join(format!("{name}{}", more.len()));
+            std::fs::create_dir(&base).unwrap();
+            let out = pack_with(&base, &root, &app, &args, tools);
+            assert!(out.status.success(), "{name}: {}", text(&out));
+            std::fs::read(base.join("rootfs/etc/ld.so.cache")).unwrap()
+        };
+        let one = cache("one", &[("ldconfig", r#"echo 1 > "$2/etc/ld.so.cache""#)]);
+        let two = cache("two", &[("ldconfig", r#"echo 2 > "$2/etc/ld.so.cache""#)]);
+        assert!(one == two);
+        assert!(one == cache("fails", &[("ldconfig", "exit 1")]));
+        // The host can still have one in /usr/sbin.
+        assert!(one == cache("none", &[]));
+        scratchsmith::ldcache::parse(&one).unwrap()
     };
-    let one = cache("one", &[("ldconfig", r#"echo 1 > "$2/etc/ld.so.cache""#)]);
-    let two = cache("two", &[("ldconfig", r#"echo 2 > "$2/etc/ld.so.cache""#)]);
-    assert!(one == two);
-    assert!(one == cache("fails", &[("ldconfig", "exit 1")]));
-    // The host can still have one in /usr/sbin.
-    assert!(one == cache("none", &[]));
-    let listed = scratchsmith::ldcache::parse(&one).unwrap();
-    let library = listed.iter().find(|e| e.soname == b"libx.so.1");
+    let plain = caches(&[]);
+    let library = plain.iter().find(|e| e.soname == b"libx.so.1");
     assert_eq!(library.unwrap().path, b"/a/lib/libx.so.1");
+    let levels = caches(&["--include", baseline, "--include", copy]);
+    let listed = levels.iter().filter(|e| e.soname == b"liby.so.1");
+    let listed = listed.map(|e| (&e.path[..], e.level.as_ref().map(|level| &level.name[..])));
+    let want = [
+        (copy.as_bytes(), Some(&b"x86-64-v3"[..])),
+        (baseline.as_bytes(), None),
+    ];
+    assert_eq!(listed.collect::<Vec<_>>(), want);
 }
 
-// TASK-1112. scratchsmith's own cache has no mark for a CPU level, so a library in a `glibc-hwcaps`
-// directory keeps `ldconfig`, a link to the baseline too. So does a pack from the host's own root.
+// TASK-1112, TASK-1204. With `--sysroot`, a library in a `glibc-hwcaps` directory needs no `ldconfig`
+// either, nor does a link there to the baseline. A pack from the host's own root runs it.
 #[test]
-fn ldconfig_still_runs_without_a_root_and_for_a_glibc_hwcaps_library() {
+fn ldconfig_runs_only_without_a_root() {
     let host = machines().0;
     let (level, baseline) = ("opt/glibc-hwcaps/x/liby.so.1", "opt/liby.so.1");
     for (case, own_root, files, ran) in [
         ("plain", true, &[baseline][..], false),
-        ("copy", true, &[baseline, level], true),
-        ("link", true, &[baseline, level], true),
-        ("needed", true, &[], true),
+        ("copy", true, &[baseline, level], false),
+        ("link", true, &[baseline, level], false),
+        ("needed", true, &[], false),
         ("host", false, &[], true),
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -624,7 +641,6 @@ impl Leak<'_> {
 
 // TASK-349, 365, 366: a link in the root that leads out of it brings no hint, note or warning
 // about the host file it names. The same link to the same file inside the root does bring it.
-// `pack` refuses a musl program with `--sysroot`, so musl's arch warning has no route here.
 #[test]
 fn a_link_out_of_the_root_brings_no_hint_note_or_warning() {
     let lib = plain(X86_64);

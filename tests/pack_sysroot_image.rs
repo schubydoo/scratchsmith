@@ -1,6 +1,6 @@
 //! Packs and graphs against the root of an image (`--sysroot-image`) from a mock registry (wiremock) on a
-//! loopback port. No test here needs a Docker daemon or the network. They need `/usr/bin/id`, whose
-//! libraries a first pack puts into the image, and skip without it.
+//! loopback port. No test here needs a Docker daemon or the network. Each needs `/usr/bin/id` or
+//! `musl-gcc`, for a program whose libraries a first pack puts into the image, and skips without it.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
@@ -25,11 +25,11 @@ const HOST: &str = if cfg!(target_arch = "x86_64") {
 // base64("u:s3cret")
 const LOGIN: &str = "dTpzM2NyZXQ=";
 
-// An image in a mock registry with the libraries of this host's `id`, and folders for the packs.
+// An image in a mock registry with the libraries of `bin` on this host, and folders for the packs.
 struct Distro {
     rt: tokio::runtime::Runtime,
     server: MockServer,
-    bin: &'static str,
+    bin: String,
     tmp: tempfile::TempDir,
     // The same image, unpacked.
     root: PathBuf,
@@ -47,6 +47,10 @@ impl Distro {
             skip_required("no dynamic glibc /usr/bin/id to pack");
             return None;
         };
+        Some(Self::of(bin.to_owned(), change, private))
+    }
+
+    fn of(bin: String, change: fn(ResponseTemplate) -> ResponseTemplate, private: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         for dir in ["tmp", "login", "layout"] {
             std::fs::create_dir(tmp.path().join(dir)).unwrap();
@@ -105,7 +109,7 @@ impl Distro {
                 .with_priority(9);
             distro.rt.block_on(mock.mount(&distro.server));
         }
-        Some(distro)
+        distro
     }
 
     fn serve(&self, kind: &str, digest: &str, answer: ResponseTemplate, private: bool) {
@@ -179,14 +183,20 @@ fn report(out: &Output) -> Value {
 #[test]
 fn a_pack_against_an_image_is_the_pack_against_its_root() {
     let Some(distro) = Distro::new() else { return };
+    packs_as_against_its_root(&distro, "glibc");
+}
+
+// Against the single image and an index, by the archives.
+fn packs_as_against_its_root(distro: &Distro, libc: &str) {
     let pack = |flag: &str, root: &str| {
         let archive = distro.at("app.tar");
         let args = ["pack", "--format=json", "--packages=none", "--oci-archive"];
-        let out = distro.run(&[&args[..], &[&archive, flag, root, distro.bin]].concat());
+        let out = distro.run(&[&args[..], &[&archive, flag, root, &distro.bin]].concat());
         (report(&out), stderr(&out), std::fs::read(archive).unwrap())
     };
     let (direct, _, archive) = pack("--sysroot", distro.root.to_str().unwrap());
     assert_eq!(direct["sysroot_image"], Value::Null);
+    assert_eq!(direct["libc"], json!(libc));
     let index = distro.index(HOST);
     for digest in [&distro.manifest, &index] {
         let image = distro.image(digest);
@@ -208,7 +218,7 @@ fn a_pack_against_an_image_is_the_pack_against_its_root() {
 fn a_graph_reads_the_libraries_of_the_image() {
     let Some(distro) = Distro::new() else { return };
     let image = distro.image(&distro.manifest);
-    let graph = ["graph", "--format=json", distro.bin];
+    let graph = ["graph", "--format=json", &distro.bin];
     let out = distro.run(&[&graph[..], &["--sysroot-image", &image]].concat());
     let line = format!("pulling {image} for linux/{HOST} (");
     assert!(stderr(&out).starts_with(&line), "{}", stderr(&out));
@@ -254,11 +264,11 @@ fn a_command_line_that_cannot_use_the_image_is_a_usage_error() {
                it. Drop the sysroot-image, or pack a program built against that root by its path";
     let no_digest = format!("the image {tagged} names no digest; write it as name@sha256:…");
     let out = distro.at("out");
-    let pack = ["pack", "-n", "-o", &out, distro.bin];
+    let pack = ["pack", "-n", "-o", &out, &distro.bin];
     let go = ["pack", "go", "example.com/x@v1.0.0", "-n", "-o", &out];
     let from_file = ["pack", "-n", "-o", &out];
-    let graph = ["graph", distro.bin];
-    let watched = ["pack", "--watch", distro.bin];
+    let graph = ["graph", &distro.bin];
+    let watched = ["pack", "--watch", &distro.bin];
     for (command, more, want) in [
         (
             &pack[..],
@@ -305,7 +315,7 @@ fn the_write_limit_of_the_package_tools_accepts_an_image() {
         "--config=image.toml",
     ];
     let out = distro.at("out");
-    let run = distro.run(&[&["pack", "-n", "-o", &out, distro.bin][..], &confine].concat());
+    let run = distro.run(&[&["pack", "-n", "-o", &out, &distro.bin][..], &confine].concat());
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(distro.requests() >= 3);
 }
@@ -323,9 +333,9 @@ fn a_pack_that_fails_without_the_image_does_not_pull_it() {
         (&["pack", "-n", "-o", &out, "/missing"][..], "/missing"),
         (&["pack", "-n", "-o", &out, &text], text.as_str()),
         (&["graph", &text], &text),
-        (&["pack", "-n", "-o", &full, distro.bin], &full),
+        (&["pack", "-n", "-o", &full, &distro.bin], &full),
         (
-            &["pack", "-n", "-o", &out, "--config=hook.toml", distro.bin],
+            &["pack", "-n", "-o", &out, "--config=hook.toml", &distro.bin],
             "pre-pack",
         ),
     ] {
@@ -363,7 +373,7 @@ fn an_image_that_cannot_be_pulled_fails_the_command() {
     ] {
         let image = distro.image(digest);
         for command in [&["pack", "-n", "-o", &out][..], &["graph"]] {
-            let run = distro.run(&[command, &["--sysroot-image", &image, distro.bin]].concat());
+            let run = distro.run(&[command, &["--sysroot-image", &image, &distro.bin]].concat());
             assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
             assert!(stderr(&run).contains(want), "{want}: {}", stderr(&run));
         }
@@ -386,7 +396,7 @@ fn a_private_image_needs_the_stored_login() {
             let config = json!({ "auths": { server: { "auth": auth } } });
             std::fs::write(distro.at("login/config.json"), config.to_string()).unwrap();
         }
-        let run = distro.run(&["graph", "--sysroot-image", &image, distro.bin]);
+        let run = distro.run(&["graph", "--sysroot-image", &image, &distro.bin]);
         assert_eq!(run.status.code(), Some(code), "{}", stderr(&run));
         let refused = stderr(&run).contains("Not authorized");
         assert_eq!(refused, code == 1, "{}", stderr(&run));
@@ -404,7 +414,7 @@ fn a_signal_during_the_pull_leaves_nothing_in_the_temporary_directory() {
     for command in [&["pack", "-n", "-o", &out][..], &["graph"]] {
         let before = distro.requests();
         let mut run = scratchsmith(distro.tmp.path())
-            .args([command, &["--sysroot-image", &image, distro.bin]].concat())
+            .args([command, &["--sysroot-image", &image, &distro.bin]].concat())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -424,51 +434,24 @@ fn a_signal_during_the_pull_leaves_nothing_in_the_temporary_directory() {
     }
 }
 
-// Pack a musl program, as one from an Alpine image, against an image that has no musl loader.
-fn pack_a_musl_program() -> Option<(Distro, String, String, Output)> {
-    let distro = Distro::new()?;
-    if !tool_available("musl-gcc") {
-        skip_required("no musl-gcc to build a musl program");
-        return None;
-    }
-    let (source, program) = (distro.at("main.c"), distro.at("musl"));
-    std::fs::write(&source, "int main(void) { return 0; }\n").unwrap();
-    musl_gcc(&[&source, "-o", &program]);
-    let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
-    let run = distro.run(&[
-        "pack",
-        "-n",
-        "-o",
-        &out,
-        "--sysroot-image",
-        &image,
-        &program,
-    ]);
-    Some((distro, image, program, run))
-}
-
-// Until TASK-1172, which removes this test and enables the next one.
+// TASK-1172. What no musl program takes is refused before the pull.
 #[test]
-fn a_musl_program_is_refused_before_the_pull() {
-    let Some((distro, image, program, run)) = pack_a_musl_program() else {
-        return;
-    };
-    let want = format!(
-        "error: --sysroot-image {image} reads glibc libraries, and {program} uses musl. Pack a musl \
-         binary without --sysroot-image\n"
-    );
-    assert_eq!(stderr(&run), want);
-    assert_eq!(run.status.code(), Some(2));
-    assert_eq!(distro.requests(), 0);
-}
-
-#[test]
-#[ignore = "TASK-1172: pack refuses a musl program with a root"]
 fn a_musl_program_reads_the_image() {
-    let Some((_distro, image, _, run)) = pack_a_musl_program() else {
-        return;
-    };
-    let line = format!("pulling {image} for linux/{HOST} (");
-    assert!(stderr(&run).starts_with(&line), "{}", stderr(&run));
-    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let [source, program] = ["main.c", "musl"].map(|name| tmp.path().join(name));
+    std::fs::write(&source, "int main(void) { return 0; }\n").unwrap();
+    musl_gcc(&[&source, Path::new("-o"), &program]);
+    let program = program.to_str().unwrap().to_owned();
+    let distro = Distro::of(program, |answer| answer, false);
+    let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
+    let args = ["pack", "-n", "--nss=files", "-o", &out, "--sysroot-image"];
+    let run = distro.run(&[&args[..], &[&image, &distro.bin]].concat());
+    assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
+    assert!(stderr(&run).contains("--nss"), "{}", stderr(&run));
+    assert_eq!(distro.requests(), 0);
+
+    packs_as_against_its_root(&distro, "musl");
 }

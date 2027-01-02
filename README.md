@@ -139,7 +139,7 @@ Open the table for each capability and its flag.
 | Push to a registry, with no daemon | `--push` |
 | Write an OCI archive or a plain directory, with no daemon | `--oci-archive`, `--no-build --output` |
 | Combine the images of several architectures under one tag | `index` |
-| Read the libraries under another root, also for arm64 on amd64 and the other way round (glibc) | `--sysroot`, `--sysroot-image` |
+| Read the libraries under another root, also for arm64 on amd64 and the other way round | `--sysroot`, `--sysroot-image` |
 | Run as a non-root user (65532), with reproducible layers | the default, `--user` |
 | Set the entrypoint, arguments, environment, working directory, labels and health check | `--entrypoint`, `--cmd`, `--env`, `--workdir`, `--label`, `--healthcheck` |
 | Add a file, or a program with its libraries | `--add-file`, `--add-binary` |
@@ -157,7 +157,7 @@ Open the table for each capability and its flag.
 | Sign the pushed image, and check a signature (with cosign) | `--push --sign`, `verify` |
 | Show the dependency tree | `graph` |
 | Compare two staged directories | `diff`, `--exit-code` |
-| Extract an OCI archive, or a `docker save` archive from Docker 25 or later | `unpack`, `--platform` |
+| Extract an OCI archive, or a `docker save` archive from Docker 25 or later | `unpack`, `--platform`, `--max-size` |
 | Pack again when the program changes (not with `pack go` or `pack github`) | `pack --watch` |
 | Run your own commands before and after a pack (not with `--watch`; with `pack go` or `pack github`, only after) | `[hooks]`, `--no-hooks` |
 | Keep settings in a file, with profiles | `--config`, `--profile` |

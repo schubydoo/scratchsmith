@@ -1,11 +1,24 @@
 //! The layer tars, archives and images that the unit tests of `unpack` and its submodules build.
 
+use super::archive::Layout;
+use super::limits::{MaxSize, MAX_TOTAL_BYTES};
 use crate::image::hex;
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+
+// The `--max-size` of a run without the flag.
+pub(super) const DEFAULT_MAX: MaxSize = MaxSize {
+    bytes: MAX_TOTAL_BYTES,
+    flag: true,
+};
+
+// `read_archive` with the default `--max-size`.
+pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> anyhow::Result<Layout> {
+    super::archive::read_archive(archive, spool, DEFAULT_MAX)
+}
 
 // A layer of typed entries, (path, kind, mode, data): a link's data is its target, any other
 // entry's its content. Use it for every layer that `tar::Builder` can build. `None` as the kind

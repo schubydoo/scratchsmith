@@ -1869,7 +1869,7 @@ fn a_program_of_another_architecture_than_the_host_says_where_to_pack_it() {
     };
     let want = format!(
         "/app is a {} musl program, and this host is {}. Pack it on a host of its own \
-         architecture, because `pack --sysroot` takes no musl program.",
+         architecture, or name a root of that architecture with --sysroot.",
         arch_label(true, other),
         arch_label(true, host)
     );
@@ -2553,6 +2553,36 @@ fn a_program_outside_the_root_keeps_the_copies_of_294_if_the_first_ones_cannot_l
     assert_eq!(res.missing, ["libgone.so"]);
     assert_eq!(path_of(&res, "libone.so"), system);
     assert!(run(&[(&host, refused()), (&system, refused())]).is_err());
+}
+
+// TASK-1173. The same for a library that the program opens, if only the program's own search path names
+// `$ORIGIN`.
+#[test]
+fn an_added_library_keeps_the_copies_of_294_on_the_search_path_of_its_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (root, exe) = outside(base);
+    let (host, system) = (
+        base.join("host/lib/libone.so"),
+        root.join("usr/lib/libone.so"),
+    );
+    let plug = root.join("opt/libplug.so");
+    for path in [&host, &system, &plug] {
+        touch(path);
+    }
+    let infos = HashMap::from([
+        (exe.clone(), bin(&[], &[], &["$ORIGIN/lib"])),
+        (plug.clone(), elf(&["libone.so"], &[], &[], None)),
+        (host, elf(&["libgone.so"], &[], &[], None)),
+    ]);
+    let source = with_leaves(base, infos);
+    let res = resolve_musl_library_with(&plug, &exe, &Sysroot::new(&root), &source).unwrap();
+    assert_eq!(res.missing, [] as [String; 0]);
+    assert_eq!(path_of(&res, "libone.so"), system);
+    let [warning] = &res.arch_warnings[..] else {
+        panic!("{:?}", res.arch_warnings);
+    };
+    assert!(warning.contains("misses `libgone.so`"), "{warning}");
 }
 
 // TASK-1106. A library in the root, found through a link beside the program, takes no host file.
