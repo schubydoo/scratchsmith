@@ -699,7 +699,7 @@ fn foreign_machine() -> u16 {
     [ARM, X86].into_iter().find(|&m| m != host).unwrap()
 }
 
-// A foreign-arch image cannot start this host's tini, so a root without one is a usage
+// A foreign-arch image does not take this host's tini, so a root without one is a usage
 // error.
 #[test]
 fn a_sysroot_without_tini_refuses_a_foreign_init() {
