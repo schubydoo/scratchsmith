@@ -15,7 +15,8 @@ scratchsmith graph --include /opt/app/plugins/liba.so ./app   # add a dlopen'd l
 ```
 
 The tree's first line is `binary: `, the binary's file name and, in parentheses, its real path, for
-example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
+example `binary: app (/work/app)`. With [`--sysroot-image`](platforms.md#a-root-from-a-distro-image), a library of
+the image has its path in the image there. The tree shows each library in full the first time. A later
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A tree has 64 levels at
 most. A library at the last one that needs others is marked `(continued below)`, and a line
 `continued: ` with its name and path starts a new tree for what it needs. A dependency that
@@ -161,8 +162,8 @@ The command then prints one line on standard error for each decision, each start
   with another value
 
 Standard output and every other line stay as they are without the flag, so `--format json` still
-prints only JSON. The wording of the `verbose: ` lines is for reading, not parsing, and can change
-in any release.
+prints only JSON. With `--sysroot-image`, a path in the image is written as `IMAGE:/path`. The wording of
+the `verbose: ` lines is for reading, not parsing, and can change in any release.
 
 ## Diff two builds
 

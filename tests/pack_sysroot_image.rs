@@ -244,6 +244,13 @@ fn a_graph_reads_the_libraries_of_the_image() {
     let inside = |node: &&Value| node["id"].as_str().unwrap().starts_with(sysroot);
     let nodes = read["nodes"].as_array().unwrap();
     assert!(nodes.iter().filter(inside).count() >= 2, "{read}");
+    let text = distro.run(&["graph", "--sysroot-image", &image, &distro.bin]);
+    let text = String::from_utf8(text.stdout).unwrap();
+    for node in nodes.iter().filter(inside) {
+        let path = node["id"].as_str().unwrap().strip_prefix(sysroot).unwrap();
+        assert!(text.contains(&format!(" ({path})")), "{path}: {text}");
+    }
+    assert!(!text.contains("scratchsmith-root-"), "{text}");
     assert_eq!(distro.temporary(), 0);
     assert_eq!(report(&distro.run(&graph))["sysroot_image"], Value::Null);
 }
@@ -299,6 +306,80 @@ fn a_message_about_the_root_names_the_image() {
         let said = stderr(&run) + &report["warnings"].to_string();
         assert!(!said.contains("scratchsmith-root-"), "{said}");
         let _ = std::fs::remove_dir_all(&out);
+    }
+}
+
+// `pack` writes /etc/nsswitch.conf over the library at that path. The warning on it names the library in the image
+// and gives no command, because `--add-file` cannot name a file of an image.
+#[test]
+fn a_library_that_the_loader_does_not_find_is_named_in_its_image() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no dynamic glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let at = |name: &str| base.join(name).to_str().unwrap().to_owned();
+    let (lib, link, prog, second) = (at("libf.so"), at("link"), at("prog"), at("second"));
+    std::fs::write(at("f.c"), "int f(void){return 7;}").unwrap();
+    std::fs::write(at("main.c"), "int f(void);int main(void){return f();}").unwrap();
+    let so = ["-shared", "-fPIC", "-Wl,-soname,libf.so", "-o"];
+    cc(&[&so[..], &[&lib, &at("f.c")]].concat());
+    for (program, dirs) in [(&prog, "/opt/l:/opt/m"), (&second, "/opt/m")] {
+        let search = format!("-Wl,--enable-new-dtags,-rpath,{dirs}");
+        cc(&["-o", program, &at("main.c"), &lib, &search]);
+    }
+    std::os::unix::fs::symlink("../../etc/nsswitch.conf", &link).unwrap();
+    // The pack that makes the image must not write that file, but the image has the NSS modules.
+    let Some(from) = Distro::new() else { return };
+    let root = from.root.to_str().unwrap();
+    let graph = report(&from.run(&["graph", "--format=json", "--sysroot", root, bin]));
+    let mut ids = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["id"].as_str());
+    let libc = ids.find(|id| id.ends_with("/libc.so.6")).unwrap();
+    let modules = std::fs::read_dir(Path::new(libc).parent().unwrap()).unwrap();
+    let modules = modules.map(|entry| entry.unwrap().path().to_str().unwrap().to_owned());
+    let modules = modules.filter(|path| path.contains("/libnss_") || path.contains("/libresolv"));
+    let mut add: Vec<String> = modules
+        .map(|path| format!("--add-file={path}:{}", path.strip_prefix(root).unwrap()))
+        .collect();
+    add.extend([
+        "--symlinks=preserve".to_owned(),
+        "--nss=none".to_owned(),
+        format!("--add-file={lib}:/etc/nsswitch.conf"),
+        format!("--add-file={link}:/opt/l/libf.so"),
+        format!("--add-file={lib}:/opt/m/libf.so"),
+    ]);
+    let distro = Distro::of(bin.to_owned(), &[], &add, |answer| answer, false);
+    let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
+    let root = format!("--sysroot-image={image}");
+    let pack = ["pack", "-n", "--format=json", "--packages=none", "-o", &out];
+    let missed = format!(
+        "{prog} needs `libf.so`. In the image, another file replaced it at /etc/nsswitch.conf, so {prog} cannot \
+         start. Put it where the loader looks: add /etc/nsswitch.conf in --sysroot-image {image} with --add-file \
+         SRC:DST, where DST is /opt/l/libf.so. To change or add a file of an image, unpack it once and \
+         name that root with --sysroot"
+    );
+    let other = format!(
+        "in the image, {prog} loads /opt/m/libf.so for `libf.so`, not /etc/nsswitch.conf in --sysroot-image \
+         {image}, which `pack` found for it, because another file replaced that one in the image. "
+    );
+    let second = format!("--add-binary={second}:/opt/second");
+    for (more, want) in [(&[][..], missed), (&[second.as_str()], other)] {
+        let _ = std::fs::remove_dir_all(&out);
+        let run = distro.run(&[&pack[..], &[&root], more, &[&prog]].concat());
+        let report = report(&run);
+        let warnings = report["warnings"].as_array().unwrap();
+        let mut texts = warnings.iter().filter_map(Value::as_str);
+        assert!(
+            texts.any(|text| text.starts_with(&want)),
+            "{want}: {report}"
+        );
     }
 }
 
