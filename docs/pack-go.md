@@ -328,7 +328,7 @@ through Go's own resolver.
     packed program is not confined.
 
 - **The host's libc.** The program links against this host's libc, and the image gets the
-  same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
+  same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot` or `--sysroot-image`, which
   stages another root's libraries: the pair exits `2`. It cannot build
   [for another platform](#build-for-another-platform) either.
 - **`$ORIGIN` is `/usr/local/bin`.** A search path that the module sets is read from the program's

@@ -46,6 +46,7 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
 | `interpreter` | The path of the loader that the binary names. If the loader has a node, its `id` is the real path, which can be another one, and which has the root in front with `--sysroot`. Null if the binary has none, or if it did not resolve |
 | `libc` | `"glibc"` or `"musl"`. Null when `interpreter` is null. **[open to new values](reference.md#for-scripts)** |
 | `sysroot` | The `--sysroot` directory, or `/` |
+| `sysroot_image` | From 2.12. The image given to [`--sysroot-image`](platforms.md#a-root-from-a-distro-image), or null. `sysroot` is then the temporary directory that held its root, which is gone after the run |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
 | `warnings` | The warnings, as text for people. Empty when there are none. The list below has the cases |

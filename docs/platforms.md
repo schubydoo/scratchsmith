@@ -235,7 +235,7 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
 | `auto` | The limit where it is possible. Elsewhere, `pack` warns with the reason and goes on without it |
 | `on` | The limit, or exit `1` before the lookup if it is not possible |
 
-- `auto` and `on` need a `--sysroot` other than `/`. Without one, they exit `2`. With `--packages none`, or
+- `auto` and `on` need a `--sysroot` other than `/`, or `--sysroot-image`. Without one, they exit `2`. With `--packages none`, or
   if nothing reads the packages, no tool runs, so they do nothing.
 - The packages in the report, the SBOM and the image stay the same.
 - Their `TMPDIR` is the private directory, and they cannot connect over plain TCP.
@@ -255,7 +255,42 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
 ### A root from a distro image
 
 A distro's container image makes a good root: you can pin it by digest, and it holds the
-distro's loader, libraries, NSS modules and package database. Copy one architecture of it
+distro's loader, libraries, NSS modules and package database. From 2.12, name it with
+`--sysroot-image`, or the `sysroot-image` key:
+
+```sh
+scratchsmith pack --sysroot-image docker.io/library/debian@sha256:<digest> ./app
+scratchsmith graph --sysroot-image docker.io/library/debian@sha256:<digest> ./app
+```
+
+Scratchsmith pulls the image with no container engine, unpacks it into a private directory under
+`$TMPDIR`, reads it as `--sysroot` does, and removes it at the end. The rules of
+[`--sysroot`](#pack-against-a-sysroot) hold here too.
+
+- **The digest.** It is needed, because a tag moves. Without one, the command exits `2`. A tag beside it, as in
+  `debian:bookworm@sha256:<digest>`, is not looked up. To get the digest, run
+  `docker buildx imagetools inspect debian:bookworm`.
+- **The architecture.** From a multi-arch image, scratchsmith takes the one for the binary, which can be x86_64
+  or aarch64.
+- **When it pulls.** After it has read the binary, and with `pack` after the `pre-pack` hook. So a wrong
+  file fails before a large download. Each run pulls the image again.
+- **Login.** It uses the [login for a push](usage.md#push-to-a-registry). If the pull fails, the command
+  exits `1`.
+- **Disk use.** `$TMPDIR` holds the packed layers and the unpacked image: about 112 MiB for `debian:13-slim`,
+  and about 1.2 GiB for `rust:1-slim-trixie`. The limits of scratchsmith allow up to about 48 GiB.
+- **Layers.** Only gzip and uncompressed layers can be read. An image with a zstd layer is refused before the
+  download.
+- **A program from that image.** Copied out of its image, a program loses the libraries that it finds beside
+  itself through `$ORIGIN`, such as `libpython3.13.so.1.0` for a `python3.13` with `$ORIGIN/../lib`.
+  `--add-file` and `--add-binary` cannot name a file of the image either. For both,
+  [unpack the image once](#unpack-the-image-once).
+- **Reports.** In the JSON, `sysroot_image` is the image as you named it, and `sysroot` the temporary
+  directory, which is gone after the run.
+- **Not with** `--sysroot`, [`--cgo`](pack-go.md#build-with-cgo) or `--watch` (exit `2`).
+
+### Unpack the image once
+
+For `--watch`, many packs or a program inside the image, keep the root. Copy one architecture of the image
 to an OCI archive with [skopeo](https://github.com/containers/skopeo), extract it with
 [`unpack`](inspect.md#unpack-an-image), and pack against the result:
 

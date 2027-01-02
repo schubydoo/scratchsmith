@@ -7,19 +7,22 @@ use crate::resolver;
 use anyhow::{bail, Result};
 use std::path::Path;
 
-// What `--sysroot` does not cover yet, refused before anything is read under the root. Its
-// cause is named, so each refusal goes away with the step that lifts it.
+// What `--sysroot` and `--sysroot-image` do not cover yet, refused before anything is read under the
+// root. Its cause is named, so each refusal goes away with the step that lifts it.
 pub(super) fn refuse_for_sysroot(
     binary: &Path,
     info: &resolver::ElfInfo,
-    root: &Path,
+    opts: &PackOptions,
 ) -> Result<()> {
     let bin = display::printable(binary);
-    let root = display::printable(root);
+    let (flag, root) = match &opts.sysroot_image {
+        Some(image) => ("--sysroot-image", display::escape_if_line_breaking(image)),
+        None => ("--sysroot", display::printable(opts.sysroot.path()).into()),
+    };
     if info.is_musl() {
         bail!(crate::error::UsageError(format!(
-            "--sysroot {root} reads glibc libraries, and {bin} uses musl. Pack a musl binary \
-             without --sysroot"
+            "{flag} {root} reads glibc libraries, and {bin} uses musl. Pack a musl binary \
+             without {flag}"
         )));
     }
     // A foreign-arch image needs a loader cache in that machine's format, written here for
@@ -33,7 +36,7 @@ pub(super) fn refuse_for_sysroot(
         && !supported.contains(&info.machine)
     {
         bail!(crate::error::UsageError(format!(
-            "{bin} is built for {}, and --sysroot packs another architecture only for x86_64 \
+            "{bin} is built for {}, and {flag} packs another architecture only for x86_64 \
              and aarch64. Pack it on a host of its own architecture",
             goblin::elf::header::machine_to_str(info.machine),
         )));
@@ -160,8 +163,11 @@ mod tests {
     #[test]
     fn a_sysroot_pack_refuses_musl_and_an_unsupported_architecture() {
         let main = glibc_program();
-        let root = Path::new("/srv/root");
-        let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info, root);
+        let opts = PackOptions {
+            sysroot: resolver::Root::new("/srv/root"),
+            ..PackOptions::default()
+        };
+        let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info, &opts);
         assert!(refuse(&main).is_ok());
         let musl = resolver::ElfInfo {
             interpreter: Some("/lib/ld-musl-x86_64.so.1".to_string()),

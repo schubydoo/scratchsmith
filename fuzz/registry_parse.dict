@@ -1,7 +1,7 @@
 # libFuzzer dictionary for registry_parse: the JSON keys the registry manifest, config, and
 # token responses branch on, plus the multi-arch media-type substrings the manifest parser
-# rejects and the manifest-kind reader looks for, and the keys and signature types of
-# `cosign verify`'s output. Seed them so the mutator reaches each field without rebuilding it byte-by-byte.
+# rejects and the manifest-kind reader looks for, the keys and values of an index and a manifest to
+# pull, and the keys and signature types of `cosign verify`'s output. Seed them so the mutator reaches each field without rebuilding it byte-by-byte.
 "mediaType"
 "config"
 "manifests"
@@ -13,6 +13,14 @@
 "access_token"
 "index"
 "manifest.list"
+"platform"
+"linux"
+"amd64"
+"arm64"
+"layers"
+"size"
+"sha256:"
+"application/vnd.oci.image.layer.v1.tar+gzip"
 "critical"
 "type"
 "https://sigstore.dev/cosign/sign/v1"

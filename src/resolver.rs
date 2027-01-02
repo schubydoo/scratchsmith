@@ -79,13 +79,16 @@ use std::path::{Path, PathBuf};
 /// There is no `Deref` to `Path`, so a test such as `as_os_str().is_empty()` needs an explicit
 /// [`Root::path`] or `as_ref` call and cannot slip in through `Deref` in place of `is_host`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Root(PathBuf);
+pub struct Root {
+    dir: PathBuf,
+    image: Option<String>,
+}
 
 impl Root {
     /// The host's `/`.
     #[must_use]
     pub fn host() -> Self {
-        Root(PathBuf::from("/"))
+        Root::new("/")
     }
 
     /// The root at `dir`, which the caller has made canonical (`--sysroot` is), so a
@@ -100,19 +103,34 @@ impl Root {
             "a root must be absolute: {}",
             dir.display()
         );
-        Root(dir)
+        Root { dir, image: None }
+    }
+
+    /// The root that `--sysroot-image` unpacked `image` into. `dir` is as for [`Root::new`].
+    pub(crate) fn of_image(dir: PathBuf, image: &str) -> Self {
+        Root {
+            image: Some(image.to_owned()),
+            ..Root::new(dir)
+        }
+    }
+
+    /// The reference given to `--sysroot-image`, or `None` for the host and a `--sysroot`
+    /// directory. A rule that holds only for the root of an image asks this.
+    #[must_use]
+    pub fn image(&self) -> Option<&str> {
+        self.image.as_deref()
     }
 
     /// Whether this is the host's `/`.
     #[must_use]
     pub fn is_host(&self) -> bool {
-        is_host(&self.0)
+        is_host(&self.dir)
     }
 
     /// The root as a path.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.dir
     }
 }
 
@@ -124,7 +142,7 @@ impl Default for Root {
 
 impl AsRef<Path> for Root {
     fn as_ref(&self) -> &Path {
-        &self.0
+        &self.dir
     }
 }
 
@@ -153,7 +171,11 @@ impl Sysroot {
     /// locations for the arches Scratchsmith targets; non-existent dirs are simply skipped.
     /// In a Debian or Ubuntu root they have the order of its loader.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        let root = root.into();
+        Sysroot::of(Root::new(root))
+    }
+
+    /// [`Sysroot::new`] for a [`Root`], which knows if it is an image.
+    pub(crate) fn of(root: Root) -> Self {
         let lib64 = ["lib64", "usr/lib64"];
         let lib = ["lib", "usr/lib"];
         let multiarch = [
@@ -166,7 +188,7 @@ impl Sysroot {
         // dirs, then `lib`, and no `lib64`. Every other root gets `lib64` first, as Fedora's loader
         // has it. A root with libc in `lib` only (Arch) normally has `lib64` as a link to it. No dir
         // is dropped, so a library found only in one that the loader does not search still resolves.
-        let base = canonical(&root);
+        let base = canonical(root.path());
         let has_libc = |dir: &str| exists_in(&base, &base.join(dir).join("libc.so.6"));
         let is_debian =
             multiarch.iter().any(|dir| has_libc(dir)) && !lib64.iter().any(|dir| has_libc(dir));
@@ -175,11 +197,8 @@ impl Sysroot {
         } else {
             [&lib64[..], &lib, &multiarch].concat()
         };
-        let default_dirs = rel.iter().map(|d| root.join(d)).collect();
-        Sysroot {
-            root: Root::new(root),
-            default_dirs,
-        }
+        let default_dirs = rel.iter().map(|d| root.path().join(d)).collect();
+        Sysroot { root, default_dirs }
     }
 
     /// The loader's default search dirs, as the image names them.

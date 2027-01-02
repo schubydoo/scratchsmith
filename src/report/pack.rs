@@ -67,6 +67,9 @@ pub struct PackReport {
     /// The root the libraries were read under (`--sysroot`), `/` when unset. A library under
     /// it sits in the image at its path without this prefix.
     pub sysroot: String,
+    /// The image given to `--sysroot-image`, or null. `sysroot` is then the temporary directory that
+    /// held its root, which is gone after the pack.
+    pub sysroot_image: Option<String>,
     /// Per-file and total payload sizes.
     pub size: SizeReport,
     /// Best-effort include warnings (e.g. an absent NSS module).

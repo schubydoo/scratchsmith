@@ -592,9 +592,9 @@ pub(crate) fn check_packages_confine(opts: &PackOptions) -> Result<()> {
 }
 
 // Whether the tools of this lookup can write only in their private directory. Only a lookup in a
-// `--sysroot` root has one.
+// `--sysroot` root has one, or the root of an image, also before it is pulled.
 pub(super) fn limits_tool_writes(opts: &PackOptions, selection: PackagesSelection) -> Result<bool> {
-    if opts.sysroot.is_host() || !selection.any() {
+    if !opts.names_root() || !selection.any() {
         return Ok(false);
     }
     packages::tool::limits_writes(opts.packages_confine)

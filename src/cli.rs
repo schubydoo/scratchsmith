@@ -327,6 +327,23 @@ fn sysroot_dir(dir: Option<PathBuf>) -> Result<crate::resolver::Root> {
     Ok(crate::resolver::Root::new(real))
 }
 
+// The root to read under: the one of `--sysroot` or the host's, and the image of `--sysroot-image`,
+// which replaces it once it is pulled. Both are refused here, before any work.
+fn root_of(
+    dir: Option<PathBuf>,
+    image: Option<String>,
+) -> Result<(crate::resolver::Root, Option<String>)> {
+    if dir.is_some() && image.is_some() {
+        bail!(UsageError(
+            "--sysroot-image and --sysroot both name the root. Keep one of them".into()
+        ));
+    }
+    if let Some(image) = &image {
+        crate::registry::pinned(image)?;
+    }
+    Ok((sysroot_dir(dir)?, image))
+}
+
 /// Output format for the pack report.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 #[non_exhaustive] // may gain formats in a minor; not a stable exhaustive library API
@@ -527,6 +544,12 @@ pub struct PackArgs {
     /// but until 3.0 an --add-file or --add-binary SRC with no DST keeps it. Not with --cgo.
     #[arg(long = "sysroot", value_name = "DIR")]
     pub sysroot: Option<PathBuf>,
+    /// Read them from the root of this image instead, e.g.
+    /// `docker.io/library/debian@sha256:...`. The digest is needed. Pulls the image for the
+    /// architecture of the binary into $TMPDIR, without a container engine, and removes it after.
+    /// Not with --sysroot, --watch or --cgo.
+    #[arg(long = "sysroot-image", value_name = "REF")]
+    pub sysroot_image: Option<String>,
     /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
     /// files, dns; or none). Fewer modules trim CVE surface. Default: files,dns.
     #[arg(
@@ -546,9 +569,9 @@ pub struct PackArgs {
         value_name = "OUTPUTS"
     )]
     pub packages: Vec<crate::packages::PackagesOutput>,
-    /// With --sysroot, let the tools that read the root's package database write only in their
-    /// private copy of it. Default: off. auto warns where this host cannot do that, such as before
-    /// Linux 6.7, and on fails there.
+    /// With --sysroot or --sysroot-image, let the tools that read the root's package database write
+    /// only in their private copy of it. Default: off. auto warns where this host cannot do that,
+    /// such as before Linux 6.7, and on fails there.
     #[arg(long, value_enum, value_name = "MODE")]
     pub packages_confine: Option<PackagesConfine>,
     /// Fail the pack if this library ships. Resolved libraries, the loader, NSS modules,
@@ -687,6 +710,12 @@ pub enum Command {
         /// of `/`, e.g. a pinned glibc root, or a root of another architecture.
         #[arg(long = "sysroot", value_name = "DIR")]
         sysroot: Option<PathBuf>,
+        /// Read them from the root of this image instead, e.g.
+        /// `docker.io/library/debian@sha256:...`. The digest is needed. Pulls the image for the
+        /// architecture of the binary into $TMPDIR, without a container engine, and removes it after. Not
+        /// with --sysroot.
+        #[arg(long = "sysroot-image", value_name = "REF")]
+        sysroot_image: Option<String>,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -896,9 +925,16 @@ fn run_command(command: Command) -> Result<()> {
             binary,
             include,
             sysroot,
+            sysroot_image,
             format,
         } => {
-            let root = sysroot_dir(sysroot)?;
+            let (root, image) = root_of(sysroot, sysroot_image)?;
+            let pulled = image.map(|image| crate::graph::pull_sysroot(&binary, &image));
+            // The directory of the image goes away with `_dir`, after the report.
+            let (root, _dir) = match pulled.transpose()? {
+                Some((root, dir)) => (root, Some(dir)),
+                None => (root, None),
+            };
             // As in `pack`: each `open_in` in the root starts from this one fd.
             let _root = (!root.is_host()).then(|| crate::resolver::hold_root(root.path()));
             let report = crate::graph::build(&binary, &include, &root)?;
@@ -998,8 +1034,8 @@ struct PackRequest {
 // Merge, refuse, pick the sink, then build and deliver. Every flag and config refusal comes before
 // the build and the pre-pack hook. Only the last one, in `deliver`, can run a tool: it asks cosign for
 // its Go version. Refusals that read the binary
-// or files under the sysroot come later, in pack::pack: here `sysroot_dir` only checks that the
-// root is a directory.
+// or files under the sysroot come later, in pack::pack, and so does the pull of an image: here `root_of`
+// only checks that the root is a directory, or that the image has a digest.
 fn run_pack(mut args: PackArgs) -> Result<()> {
     let (mut file, trace) = load_pack_config(&mut args)?;
     let (target, hooks) = resolve_target(&mut args, &mut file, &trace)?;
@@ -1127,16 +1163,17 @@ fn resolve_target(
         trace.config.as_deref(),
         trace.profile.as_deref(),
     )?;
+    let image = args.sysroot_image.is_some() || file.sysroot_image.is_some();
     if matches!(target, Target::Fetch(_, _, Cgo::On, _))
-        && (args.sysroot.is_some() || file.sysroot.is_some())
+        && (image || args.sysroot.is_some() || file.sysroot.is_some())
     {
-        bail!(UsageError(
+        let option = if image { "sysroot-image" } else { "sysroot" };
+        bail!(UsageError(format!(
             "--cgo (or `cgo = true` in [fetch]) links the program against this host's \
-             libc, and --sysroot (or the `sysroot` key) would stage another root's \
-             libraries beside it. Drop the sysroot, or pack a program built against \
+             libc, and --{option} (or the `{option}` key) would stage another root's \
+             libraries beside it. Drop the {option}, or pack a program built against \
              that root by its path"
-                .into()
-        ));
+        )));
     }
     let hooks_from = trace
         .config
@@ -1167,6 +1204,13 @@ fn resolve_target(
             "--watch packs again each time the binary file changes, and a program from a \
              source has no file to watch. Drop --watch, or pack the program's file by its \
              path"
+                .into()
+        ));
+    }
+    if args.watch && image {
+        bail!(UsageError(
+            "--watch cannot run with --sysroot-image, which would pull the image for each pack. \
+             Unpack it once and use --sysroot"
                 .into()
         ));
     }
@@ -1273,6 +1317,7 @@ fn merge_pack_options(
         symlinks: file_symlinks,
         include: file_include,
         sysroot: file_sysroot,
+        sysroot_image: file_sysroot_image,
         nss: file_nss,
         packages: file_packages,
         packages_confine: file_packages_confine,
@@ -1285,6 +1330,8 @@ fn merge_pack_options(
         // Already applied: select_profile layered the chosen profile over the base.
         profile: _,
     } = file;
+    let image = args.sysroot_image.or(file_sysroot_image);
+    let (sysroot, sysroot_image) = root_of(args.sysroot.or(file_sysroot), image)?;
     let opts = crate::pack::PackOptions {
         smoke: args.smoke || file_smoke,
         strip: args.strip || file_strip, // either source enabling an option is enough
@@ -1312,15 +1359,12 @@ fn merge_pack_options(
         includes: args.include.or_base(file_include),
         nss: crate::stager::NssSelection::from_modules(&args.nss.or_base(file_nss))
             .map_err(usage)?,
-        sysroot: sysroot_dir(args.sysroot.or(file_sysroot))?,
+        sysroot,
+        sysroot_image,
         deny: args.deny.or_base(file_deny),
         require: args.require.or_base(file_require),
         image: crate::image::ImageConfig {
-            entrypoint: args
-                .entrypoint
-                .or(file_entrypoint)
-                .map(|e| vec![e])
-                .unwrap_or_default(),
+            entrypoint: args.entrypoint.or(file_entrypoint).into_iter().collect(),
             cmd: args.cmd.or_base(file_cmd),
             env: args.env.or_base(file_env),
             workdir: args.workdir.or(file_workdir),
@@ -1418,11 +1462,11 @@ fn validate_pack_request(request: &PackRequest) -> Result<()> {
         bail!(UsageError(crate::pack::GO_UPX_SCAN_GATE.into()));
     }
     // `off` asks for nothing, and it is how a command line turns the config's value off.
-    if opts.packages_confine != PackagesConfine::Off && opts.sysroot.is_host() {
+    if opts.packages_confine != PackagesConfine::Off && !opts.names_root() {
         bail!(UsageError(
             "--packages-confine (or the `packages-confine` key) limits the tools that read the \
              package database of a --sysroot root, and this pack reads no other root than `/`. \
-             Name another root with --sysroot, or set it to off"
+             Name another root with --sysroot or --sysroot-image, or set it to off"
                 .into()
         ));
     }
@@ -1930,6 +1974,7 @@ mod tests {
             interpreter: None,
             libc: None,
             sysroot: "/".into(),
+            sysroot_image: None,
             size: crate::stager::SizeReport::default(),
             warnings: vec![],
             smoke_ok: None,

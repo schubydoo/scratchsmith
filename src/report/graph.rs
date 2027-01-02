@@ -36,6 +36,9 @@ pub struct DepGraphReport {
     /// The root the libraries were read under (`--sysroot`), `/` when unset. Node ids are
     /// paths read under it.
     pub sysroot: String,
+    /// The image given to `--sysroot-image`, or null. `sysroot` is then the temporary directory that
+    /// held its root, which is gone after the run.
+    pub sysroot_image: Option<String>,
     /// The root first, then every resolved object, one entry per real path.
     pub nodes: Vec<DepNode>,
     /// Every soname that could not be resolved (deduplicated) — the image would be broken.

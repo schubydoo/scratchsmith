@@ -463,7 +463,7 @@ fn build_rootfs(
     }
 
     if !opts.sysroot.is_host() {
-        refuse_for_sysroot(binary, info, opts.sysroot.path())?;
+        refuse_for_sysroot(binary, info, opts)?;
     }
     let strip = if opts.strip {
         Some(strip_program(
@@ -710,6 +710,27 @@ fn locate_binary(binary: &Path, opts: &PackOptions) -> Result<(PathBuf, PathBuf)
     Ok((real, named))
 }
 
+// Pull the image of `--sysroot-image` for the architecture of `binary`, once `binary` passed the checks
+// that read only it. So a wrong file fails before a large download.
+fn pull_sysroot(
+    binary: &Path,
+    image: &str,
+    opts: &PackOptions,
+) -> Result<(Root, crate::proc::DirAtSignal)> {
+    let (real, _) = locate_binary(binary, opts)?;
+    let (start, bytes) = read_binary(&real, &real, opts)?;
+    let info = &start.object.info;
+    if info.is_musl() {
+        refuse_glibc_only_options(&real, opts)?;
+    }
+    refuse_upx_scan_gate_on_go(&bytes, opts)?;
+    refuse_for_sysroot(&real, info, opts)?;
+    if opts.strip {
+        strip_program(&real, info, true, tool_runs)?;
+    }
+    crate::registry::sysroot(image, info.machine)
+}
+
 // The one read of the binary at `real`, which a message calls `shown`. A program from a source is in a
 // temporary directory, so its libraries are looked for from its place in the image.
 fn read_binary(real: &Path, shown: &Path, opts: &PackOptions) -> Result<(StartFile, Vec<u8>)> {
@@ -790,6 +811,8 @@ fn only_the_program(source: &crate::fetch::PackedSource, sysroot: &Root) -> Stri
     };
     let root = if sysroot.is_host() {
         "this host"
+    } else if sysroot.image().is_some() {
+        "the --sysroot-image root"
     } else {
         "the --sysroot root"
     };
@@ -1056,6 +1079,8 @@ pub struct PackOptions {
     pub locale_set_in: Option<String>,
     /// The root the libraries are read under: `--sysroot`, canonical, or the host's `/`.
     pub sysroot: Root,
+    /// The image whose root replaces `sysroot` (`--sysroot-image`), with a digest. [`pack`] pulls it.
+    pub sysroot_image: Option<String>,
     /// Where a fetched binary came from (`pack go`, `pack github`): its image path, and the
     /// report's `source`.
     pub source: Option<crate::fetch::PackedSource>,
@@ -1064,7 +1089,12 @@ pub struct PackOptions {
 impl PackOptions {
     // The root to resolve under: `--sysroot`, or the host's.
     fn sysroot(&self) -> Sysroot {
-        Sysroot::new(self.sysroot.path())
+        Sysroot::of(self.sysroot.clone())
+    }
+
+    // Whether the libraries come from another root than the host's, also one not yet pulled.
+    pub(crate) fn names_root(&self) -> bool {
+        !self.sysroot.is_host() || self.sysroot_image.is_some()
     }
 
     /// Hand what the build learned to the pack: the image path and the report's `source`, the
@@ -1171,7 +1201,7 @@ impl Sink {
 /// binary cannot be packed, when a gate in `opts`, such as `deny` or `max_size`, does not pass, when
 /// the SBOM or the scan that `opts` asks for cannot be made, and when the delivery does not succeed.
 /// With a scan, it also fails when it cannot read `fail-on-severity` in a grype configuration in the
-/// working directory.
+/// working directory. With `sysroot_image`, it also fails when the image cannot be pulled.
 pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport> {
     // The CLI has refused these already, worded for where each option was set; this is the
     // check for any other caller, and it runs before any staging.
@@ -1193,6 +1223,28 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     if let Some(scan) = &mut opts.scan {
         scan.project_fail_on = gate.unwrap_or(None);
     }
+    let tell = |warnings: &[String]| {
+        // No report holds them then, and the next pack finds no link.
+        for warning in warnings {
+            crate::stderr::line(format_args!("warning: {warning}"));
+        }
+    };
+    let pulling = Instant::now();
+    let pulled = match opts.sysroot_image.clone() {
+        Some(image) => {
+            // What would fail after the pull for a reason known now.
+            let ready = match (&opts.project_error, &sink) {
+                (Some(why), _) => Err(anyhow::anyhow!("{why}")),
+                (None, Sink::Rootfs(dir)) => Output::open(dir).map(drop),
+                _ => Ok(()),
+            };
+            let pulled = ready.and_then(|()| pull_sysroot(binary, &image, &opts));
+            let (root, dir) = pulled.inspect_err(|_| tell(&warnings))?;
+            opts.sysroot = root;
+            Some((dir, millis(pulling)))
+        }
+        None => None,
+    };
     let opts = &opts;
     let default = opts.sbom.as_ref().filter(|req| req.default_path);
     let link = default.filter(|req| req.path.is_symlink());
@@ -1211,19 +1263,13 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
              --sbom-file {path}"
         ));
     }
-    let (delivered, mut common) = packed.inspect_err(|_| {
-        // No report holds them then, and the next pack finds no link.
-        for warning in &warnings {
-            crate::stderr::line(format_args!("warning: {warning}"));
-        }
-    })?;
+    let (delivered, mut common) = packed.inspect_err(|_| tell(&warnings))?;
     common.warnings.append(&mut warnings);
-    Ok(report(
-        delivered,
-        common,
-        &opts.sysroot,
-        opts.source.as_ref(),
-    ))
+    let mut report = report(delivered, common, &opts.sysroot, opts.source.as_ref());
+    if let Some((_dir, pull_ms)) = pulled {
+        report.timings.total_ms += pull_ms;
+    }
+    Ok(report)
 }
 
 /// What a sink delivered, with only the fields that sink sets. The report's four delivery
@@ -1303,6 +1349,7 @@ fn report(
         interpreter: c.interpreter,
         libc: c.libc,
         sysroot: sysroot.path().display().to_string(),
+        sysroot_image: sysroot.image().map(str::to_owned),
         size: c.size,
         warnings: c.warnings,
         smoke_ok,

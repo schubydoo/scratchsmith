@@ -78,7 +78,9 @@ the same between releases. Five of its rules matter for a script:
 - `libc`: the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader. This field is
   **[open to new values](#for-scripts)**.
 - `sysroot`: the directory that the libraries were read under. It is `/` unless
-  [`--sysroot`](platforms.md#pack-against-a-sysroot) is set.
+  [`--sysroot`](platforms.md#pack-against-a-sysroot) or `--sysroot-image` is set.
+- `sysroot_image`: from 2.12. The image given to [`--sysroot-image`](platforms.md#a-root-from-a-distro-image),
+  or null. `sysroot` is then the temporary directory that held its root, which is gone after the pack.
 - `size`: `entries` (each with `path`, `before` and `after` in bytes), `total_before`,
   `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. The libraries of an `--add-binary` program and of a
@@ -834,7 +836,7 @@ is 16 MiB.
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
-database under `--sysroot`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
+database under `--sysroot`, the download and the root of `--sysroot-image`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for
 the rootfs, a `--no-build` pack

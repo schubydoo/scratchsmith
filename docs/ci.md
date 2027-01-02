@@ -336,6 +336,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 
     So `pre-pack` has already run when one of them refuses the pack. The check that the
     `--sysroot` directory exists comes before `pre-pack`, so a hook cannot create the root.
+    The pull for `--sysroot-image` comes after `pre-pack`.
     `post-pack` runs only when the pack succeeded, after every delivery step: the load or push,
     the archive, the signature and the smoke run.
 

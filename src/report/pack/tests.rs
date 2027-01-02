@@ -120,6 +120,7 @@ fn json_report_has_stable_fields() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one report
 fn json_report_schema_is_stable() {
     // The `--format json` output is a SemVer-covered contract as of v1.0: CI gates
     // consume these fields. This pins the exact top-level key set and the `size`/`scan`
@@ -153,6 +154,7 @@ fn json_report_schema_is_stable() {
             "source",
             "staged_dir",
             "sysroot",
+            "sysroot_image",
             "tag",
             "timings",
             "warnings",
