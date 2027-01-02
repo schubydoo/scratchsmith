@@ -576,7 +576,8 @@ them, but scratchsmith passes none on.
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
-SIGKILL. It takes up to 2 seconds to remove
+SIGKILL. That includes a tool that cannot start yet, such as one on a network mount that does not
+answer. It takes up to 2 seconds to remove
 [some of its temporary directories](#temporary-directories), and waits up to 2 seconds more until its
 reader has taken the last output. Then it ends by the signal it got. A second Ctrl-C or SIGTERM in that time changes nothing.
 
@@ -589,7 +590,8 @@ that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGK
 The container engine's command of a `--smoke` run shares the process group too, and gets the same
 signals and the same 2 seconds. So does the engine's `load` before such a run. The container belongs to
 the engine, so scratchsmith then removes it with `rm -f`, and the image's second name with `rmi`,
-before it ends.
+before it ends. If one of these two commands cannot start within 2 seconds, scratchsmith stops it, and what
+it removes can stay.
 
 Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
 `cosign sign` or `strip`. The container of a `--smoke` run goes on, and its program can get the

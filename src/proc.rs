@@ -9,9 +9,9 @@ use std::os::fd::{AsFd, AsRawFd as _};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 /// Run `command` until it exits or `limit` passes. `what` names it in messages, and `hint` says
@@ -358,18 +358,99 @@ impl Drop for Unwatch {
     }
 }
 
-/// Spawn `command`'s child and watch it under one lock, so a signal that arrives between the
-/// two cannot miss the child. `wait_within` also watches a child spawned any other way.
+// Held while a watched child starts, so one starts at a time. Not `WATCHED`: an exec can hang, as on
+// a FUSE mount that does not answer, and `end_by` needs that lock (TASK-1195).
+static SPAWN: Mutex<()> = Mutex::new(());
+
+// A child that starts, in memory that it shares with scratchsmith: `Command::spawn` tells its pid
+// only once the exec is done.
+struct Starting {
+    // 0 with no child, or with one that is not at its `pre_exec` yet.
+    pid: AtomicI32,
+    // Scratchsmith waits no more, so a child that is not at its exec yet must not start its program.
+    stop: AtomicBool,
+}
+
+impl Starting {
+    // `None` with no memory for it. It is never given back.
+    fn new() -> Option<&'static Self> {
+        // SAFETY: a new mapping, which touches no other memory.
+        let page = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                std::mem::size_of::<Starting>(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        // SAFETY: the mapping is large enough, aligned to a page and never unmapped, and its zeros
+        // are a valid `Starting`.
+        (page != libc::MAP_FAILED).then(|| unsafe { &*page.cast::<Self>() })
+    }
+
+    fn follow(&'static self, command: &mut Command) {
+        // SAFETY: the closure runs in the child between fork and exec. It makes one system call, and
+        // allocates nothing and takes no lock.
+        unsafe {
+            command.pre_exec(move || {
+                // In this order, and the other way round in `stop` and `kill`: they see the pid, or
+                // this sees `stop`.
+                self.pid.store(libc::getpid(), Ordering::SeqCst);
+                if self.stop.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::from_raw_os_error(libc::ECANCELED));
+                }
+                Ok(())
+            });
+        }
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    // After `stop`. A spawn whose exec fails reaps the child just before it clears the pid, which
+    // the kernel does not give to another process that fast.
+    fn kill(&self) {
+        if let Some(pid) = rustix::process::Pid::from_raw(self.pid.load(Ordering::SeqCst)) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+// The one that `spawn_watched` uses.
+fn starting() -> Option<&'static Starting> {
+    static STARTING: OnceLock<Option<&'static Starting>> = OnceLock::new();
+    *STARTING.get_or_init(Starting::new)
+}
+
+/// Spawn `command`'s child and watch it, so that a signal at any moment cannot miss the child:
+/// `end_by` finds it in `Starting` until it is in `WATCHED`. `wait_within` also watches a child
+/// spawned any other way.
 pub(crate) fn spawn_watched(command: &mut Command) -> std::io::Result<std::process::Child> {
     install_handler();
-    let mut watched = watched();
+    let starting = starting().ok_or(std::io::ErrorKind::OutOfMemory)?;
+    let spawn = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
     if ending() {
-        drop(watched);
+        drop(spawn);
         park();
     }
-    let child = command.spawn()?;
-    watched.push(rustix::process::Pid::from_child(&child));
-    Ok(child)
+    starting.follow(command);
+    let spawned = command.spawn();
+    // Under one lock, so `end_by` finds the child in one of the two.
+    let mut watched = watched();
+    starting.pid.store(0, Ordering::SeqCst);
+    if let Ok(child) = &spawned {
+        watched.push(rustix::process::Pid::from_child(child));
+    }
+    drop(watched);
+    drop(spawn);
+    // The error can be the one of `stop`.
+    if spawned.is_err() && ending() {
+        park();
+    }
+    spawned
 }
 
 /// `command.output()` for a watched child.
@@ -588,16 +669,29 @@ fn printed(command: &[String], until: Instant) -> bool {
     let Some((program, args)) = command.split_first() else {
         return true;
     };
-    let child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn();
-    // A program that cannot start would not start again either.
-    let Ok(mut child) = child else {
+        .process_group(0);
+    let Some(starting) = Starting::new() else {
         return true;
+    };
+    starting.follow(&mut command);
+    // On a thread, because the exec can hang.
+    let (give, child) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().spawn(move || give.send(command.spawn()));
+    // A program that cannot start would not start again either.
+    let mut child = match child.recv_timeout(GRACE) {
+        Ok(Ok(child)) => child,
+        Ok(Err(_)) => return true,
+        Err(_) => {
+            starting.stop();
+            starting.kill();
+            return true;
+        }
     };
     while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
         std::thread::sleep(Duration::from_millis(20));
@@ -696,8 +790,10 @@ fn remove_dirs(children: Vec<rustix::process::Pid>) {
 // Actions hold, for `GRACE` at most in all, run the `AtSignal` commands, then end scratchsmith by
 // `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
-    // A spawn that holds the lock looked before the signal, and its child is in the list.
-    let signalled = watched().clone();
+    let starting = starting();
+    if let Some(starting) = starting {
+        starting.stop();
+    }
     let forward =
         rustix::process::Signal::from_named_raw(signal).unwrap_or(rustix::process::Signal::TERM);
     // A child that leads no group shares scratchsmith's, so a terminal already sent it its
@@ -706,13 +802,37 @@ fn end_by(signal: i32) -> ! {
         forward,
         rustix::process::Signal::TERM | rustix::process::Signal::HUP
     );
-    for &pid in &signalled {
-        send(pid, forward, alone);
-    }
     let until = Instant::now() + GRACE;
-    while Instant::now() < until && signalled.iter().any(|&pid| alive(pid)) {
+    let mut signalled = Vec::new();
+    loop {
+        // Before the look at the list, which has the child of a spawn that is done. No other
+        // spawn starts one now.
+        let spawning = matches!(SPAWN.try_lock(), Err(TryLockError::WouldBlock));
+        let children = watched().clone();
+        for pid in children {
+            if !signalled.contains(&pid) {
+                send(pid, forward, alone);
+                signalled.push(pid);
+            }
+        }
+        if Instant::now() >= until || !(spawning || signalled.iter().any(|&pid| alive(pid))) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
+    let children = watched();
+    // An exec that still hangs. A signal before this one would be lost: until its exec, the child
+    // has scratchsmith's handlers. It has no database open yet, so the kill leaves no stale lock.
+    if let Some(starting) = starting {
+        starting.kill();
+    }
+    // Or one that ended since the last look.
+    for &pid in children.iter() {
+        if !signalled.contains(&pid) {
+            signalled.push(pid);
+        }
+    }
+    drop(children);
     for &pid in signalled.iter().filter(|&&pid| alive(pid)) {
         send(pid, rustix::process::Signal::KILL, true);
     }
@@ -1847,6 +1967,173 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    // A program whose exec hangs while this is held, as on a FUSE mount that does not answer: the
+    // open for the exec waits for the end of a write lease. It makes the file `ran` beside it.
+    struct HungProgram(std::fs::File, tempfile::TempDir);
+
+    impl HungProgram {
+        fn new(then: &str) -> Self {
+            const F_SETSIG: i32 = 10;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tool");
+            let script = format!("#!/bin/sh\n{then}\n: > \"${{0%/*}}/ran\"\n");
+            crate::test_support::write_program(&path, script);
+            let file = std::fs::File::open(path).unwrap();
+            let fd = file.as_raw_fd();
+            // SAFETY: plain system calls on an open file. By default the kernel tells the holder of
+            // the lease about the open by a SIGIO, which would end this process.
+            let leased = unsafe {
+                libc::fcntl(fd, F_SETSIG, libc::SIGCHLD) == 0
+                    && libc::fcntl(fd, libc::F_SETLEASE, libc::c_int::from(libc::F_WRLCK)) == 0
+            };
+            assert!(leased, "{}", std::io::Error::last_os_error());
+            Self(file, dir)
+        }
+
+        fn path(&self) -> std::path::PathBuf {
+            self.1.path().join("tool")
+        }
+
+        fn ran(&self) -> bool {
+            self.1.path().join("ran").exists()
+        }
+
+        // While an open waits, the kernel gives the lease that would let it go on.
+        fn hangs(&self) -> bool {
+            // SAFETY: a plain system call on an open file.
+            let lease = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) };
+            lease != libc::c_int::from(libc::F_WRLCK)
+        }
+
+        fn release(&self) {
+            // SAFETY: as above.
+            let released = unsafe {
+                libc::fcntl(
+                    self.0.as_raw_fd(),
+                    libc::F_SETLEASE,
+                    libc::c_int::from(libc::F_UNLCK),
+                )
+            };
+            assert_eq!(released, 0, "{}", std::io::Error::last_os_error());
+        }
+    }
+
+    const HUNG_TOOL: &str = "HUNG_TOOL";
+
+    #[test]
+    fn starts_a_tool_that_hangs() {
+        // The child of the tests below. On its own it does nothing.
+        let Ok(tool) = std::env::var(HUNG_TOOL) else {
+            return;
+        };
+        let parts: Vec<&str> = tool.splitn(3, ' ').collect();
+        let (signal, group, path) = (parts[0].parse().unwrap(), parts[1], parts[2]);
+        std::thread::spawn(move || {
+            wait_for(|| (starting()?.pid.load(Ordering::SeqCst) != 0).then_some(()));
+            // So that the child is in its exec.
+            std::thread::sleep(Duration::from_millis(300));
+            // SAFETY: a plain system call.
+            unsafe { libc::kill(libc::getpid(), signal) };
+        });
+        let mut command = Command::new(path);
+        if group == "own" {
+            own_group(&mut command);
+        }
+        let mut child = spawn_watched(&mut command).unwrap();
+        reap(&mut child);
+        // As `main` after a failed tool.
+        std::process::exit(1);
+    }
+
+    #[test]
+    fn a_signal_ends_scratchsmith_while_the_exec_of_a_tool_hangs() {
+        // TASK-1195. `end_by` waited for the lock that the spawn held.
+        for pid_1 in [false, true] {
+            if pid_1 && !pid_namespace() {
+                continue;
+            }
+            for (signal, group) in [(libc::SIGINT, "own"), (libc::SIGTERM, "shared")] {
+                let program = HungProgram::new("");
+                let env = format!("{signal} {group} {}", program.path().display());
+                let started = Instant::now();
+                let test = "proc::tests::starts_a_tool_that_hangs";
+                ends_by_signal(pid_1, signal, test, (HUNG_TOOL, env.as_ref()));
+                let took = started.elapsed();
+                assert!(program.hangs(), "the exec did not hang");
+                assert!(took >= GRACE && took < GRACE * 5, "{env}: {took:?}");
+                // The child is dead, so the end of the hang starts nothing.
+                program.release();
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(
+                    !program.ran(),
+                    "{env}: the tool ran after scratchsmith ended"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tool_whose_exec_ends_in_the_grace_still_gets_the_signal() {
+        let program = HungProgram::new("sleep 30");
+        let env = format!("{} own {}", libc::SIGTERM, program.path().display());
+        let took = std::thread::scope(|scope| {
+            let releasing = scope.spawn(|| {
+                wait_for(|| program.hangs().then_some(()));
+                // The signal comes after 300 ms.
+                std::thread::sleep(Duration::from_millis(500));
+                program.release();
+                Instant::now()
+            });
+            let test = "proc::tests::starts_a_tool_that_hangs";
+            ends_by_signal(false, libc::SIGTERM, test, (HUNG_TOOL, env.as_ref()));
+            releasing.join().unwrap().elapsed()
+        });
+        // Not by the SIGKILL, which comes 1.8 seconds after the release.
+        assert!(took < Duration::from_millis(1500), "{took:?}");
+    }
+
+    const LATE_START: &str = "LATE_START";
+
+    #[test]
+    fn starts_a_tool_after_the_stop() {
+        // The child of the test below. On its own it does nothing.
+        let Some(ran) = std::env::var_os(LATE_START) else {
+            return;
+        };
+        // As when `end_by` begins between the look at `ENDING` and the exec.
+        starting().unwrap().stop.store(true, Ordering::SeqCst);
+        let e = spawn_watched(Command::new("touch").arg(ran)).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ECANCELED));
+    }
+
+    #[test]
+    fn a_child_that_is_not_at_its_exec_at_a_signal_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let test = "proc::tests::starts_a_tool_after_the_stop";
+        crate::test_support::rerun(test, [(LATE_START, &ran)])
+            .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        assert!(!ran.exists());
+    }
+
+    #[test]
+    fn an_at_signal_command_whose_exec_hangs_is_not_waited_for() {
+        let tool = HungProgram::new("");
+        let started = Instant::now();
+        // On a thread: a regression fails rather than hangs.
+        let command = [tool.path().to_str().unwrap().to_string()];
+        let running = std::thread::spawn(move || run_at_signal(&command));
+        while !running.is_finished() && started.elapsed() < GRACE * 3 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let ended = running.is_finished();
+        assert!(tool.hangs(), "the exec did not hang");
+        tool.release();
+        assert!(ended, "it still waits for the exec");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!tool.ran(), "the command ran later");
     }
 
     // Wait in a child of a test. Its parent reports the failure.
