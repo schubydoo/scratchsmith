@@ -30,6 +30,8 @@ pub(super) struct Packed {
     pub(super) strip: Option<String>,
     /// What `add_init_libs` stages of it, after the files of tini.
     pub(super) musl: stager::MuslLate,
+    /// That of its search. What this read of `ld.so.conf`, with the limits on that, counts for tini too.
+    pub(super) sysroot: Sysroot,
 }
 
 /// Add what the tini of `extras` in `dest` loads, if it is a dynamic one. A line on standard error tells of
@@ -119,7 +121,7 @@ fn add(
     lost: &HashSet<PathBuf>,
     tried: &mut Tried,
 ) -> Result<(Resolution, Vec<String>, Vec<SizeEntry>)> {
-    let (tini, walk, missed) = resolve_tini(dest, opts, packed)?;
+    let (tini, walk, missed) = resolve_tini(dest, packed)?;
     let (absent, other) = absent_from(dest, &walk, bundled)?;
     tried.has_all = absent.interpreter.is_none() && absent.libs.is_empty();
     // 2.11.0 added nothing then, and the image stays the same.
@@ -163,12 +165,8 @@ fn add(
 
 // The staged tini and what it loads. Read from the image, so it is the file that ships. Then the
 // libraries that only the folders of ld.so.conf have.
-fn resolve_tini(
-    dest: &Path,
-    opts: &PackOptions,
-    packed: &Packed,
-) -> Result<(StartFile, Resolution, Option<String>)> {
-    let sysroot = opts.sysroot();
+fn resolve_tini(dest: &Path, packed: &Packed) -> Result<(StartFile, Resolution, Option<String>)> {
+    let sysroot = &packed.sysroot;
     let staged = stager::staged_path(dest, Path::new(TINI), false)?;
     let (mut tini, _) = resolver::read_start(Path::new("/"), &staged, Path::new(TINI))?;
     tini.place_at(sysroot.root().path(), Path::new(TINI));
@@ -380,6 +378,7 @@ mod tests {
             let args = ["-Wl,--no-as-needed", &search, "-o"].map(OsStr::new);
             let args = [&args[..], &[tini.as_os_str(), lib.as_os_str()]].concat();
             assert!(compile(&args).unwrap().success());
+            let opts = PackOptions::default();
             let packed = Packed {
                 path: PathBuf::from("/app"),
                 info: resolver::ElfInfo {
@@ -388,8 +387,9 @@ mod tests {
                 },
                 strip: None,
                 musl: stager::MuslLate::default(),
+                sysroot: opts.sysroot(),
             };
-            let (opts, lost) = (PackOptions::default(), HashSet::new());
+            let lost = HashSet::new();
             let mut tried = Tried {
                 made: stager::Made::default(),
                 has_all: false,
@@ -400,7 +400,7 @@ mod tests {
             assert!(stager::opens_file(&dest, &lib), "{origin}");
             // It still tells of a library that the loader does not find.
             tried.made.undo().unwrap();
-            let (tini, walk, _) = resolve_tini(&dest, &opts, &packed).unwrap();
+            let (tini, walk, _) = resolve_tini(&dest, &packed).unwrap();
             let why = check_starts(&dest, &opts, &tini, &walk, &lost).unwrap_err();
             let why = why.to_string();
             assert!(why.contains("libown.so.1"), "{why}");

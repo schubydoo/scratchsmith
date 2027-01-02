@@ -27,10 +27,10 @@ use super::{
     find_lib, float_effect, from_build, hwcaps_hints, hwcaps_loads, hwcaps_note, is_bare, is_dso,
     is_host, keep_new, last_list, lib_values, load_interpreter, loaded_at_start, loader_takes,
     mismatch, names_platform, names_token, note_slashes, push_unique, real_in,
-    refuse_unless_library, refuse_unless_regular, search_entries, surely_lacks, walk_real, DepEdge,
-    ElfInfo, Entries, Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line,
-    Lines, LinkInfoSource, Order, Origin, OtherCopies, Resolution, ResolvedLib, RpathLink,
-    RpathView, SearchDir, SearchPath, Seen, Sysroot, WalkItem, Way, Which, GLIBC_HWCAPS,
+    refuse_unless_library, refuse_unless_regular, remember_links, search_entries, surely_lacks,
+    walk_real, DepEdge, ElfInfo, Entries, Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt,
+    ImageLooks, Line, Lines, LinkInfoSource, Order, Origin, OtherCopies, Resolution, ResolvedLib,
+    RpathLink, RpathView, SearchDir, SearchPath, Seen, Sysroot, WalkItem, Way, Which, GLIBC_HWCAPS,
     HWCAPS_COPY, LD_CONF, PATH_MAX, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable, printable_all};
@@ -196,6 +196,7 @@ pub(super) fn walk_glibc(
     start: &LoadedAtStart,
     source: &dyn LinkInfoSource,
 ) -> Result<(Resolution, LoadedAtStart)> {
+    let _links = remember_links(sysroot.root.path());
     let walk = |rules, why: &str, conf| {
         let how = How {
             keeps_host_dir,

@@ -57,7 +57,7 @@ use self::musl::{resolve_musl, MuslStart};
 use self::root::{both_ways, read_bounded, OPENAT2_ERRNO};
 use self::root::{
     canonical, canonical_by, goes_through_file, is_there, open_flags_in, read_bounded_open,
-    walk_links, Way, DEVICE_READ_CAP,
+    remember_links, walk_links, Way, DEVICE_READ_CAP,
 };
 use crate::display::{escape_for_display, printable, printable_all, quoted};
 use crate::elf::LoaderFault;
@@ -254,6 +254,11 @@ impl Sysroot {
     fn ld_conf(&self) -> &LdConf {
         self.ld_conf
             .get_or_init(|| LdConf::read(self.root.path()).into())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_read_ld_conf(&self) -> bool {
+        self.ld_conf.get().is_some()
     }
 
     /// The loader's default search dirs, as the image names them.

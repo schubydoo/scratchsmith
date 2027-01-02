@@ -2798,8 +2798,13 @@ thread_local! {
     static RETRIES_MAX: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     // How many paths were looked up in this thread, and how many entries expanded.
     pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    // How many parts of a path `walk_links` asked for.
+    // How often `walk_links` asked the disk: for a part of a path, for a link that it knew, or if a folder
+    // can be searched.
     pub(super) static PARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // How many parts `walk_links` went through, without those of the last directory it met.
+    pub(super) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // How many parts `walk_in_root` opened, and `PATH_MAX` for each `canonical` of a path outside the root.
+    pub(super) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // How many texts were built from the levels of a folder of `ld.so.conf`.
     pub(super) static LEVEL_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2881,6 +2886,291 @@ fn a_deep_search_path_is_walked_once() {
         let parts = PARTS.get();
         assert!(parts < 20 * DEPTH, "{}: {parts}", root.display());
     }
+}
+
+// Each link leads through 200 folders and back to the next one. The entries share all but the first.
+#[test]
+fn the_links_that_entries_share_are_walked_once() {
+    const ENTRIES: usize = 300;
+    const LINKS: usize = 39;
+    let detour = "a/../b/../".repeat(100);
+    with_both_opens(|how| {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (root, lib) = (base.join("root"), base.join("root/good/libx.so"));
+        for dir in ["l/a", "l/b", "none"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        touch(&lib);
+        let link = |name: String, to: &str| {
+            let to = format!("{detour}{to}");
+            std::os::unix::fs::symlink(to, root.join("l").join(name)).unwrap();
+        };
+        link(format!("c{LINKS}"), "../none");
+        for i in 1..LINKS {
+            link(format!("c{i}"), &format!("c{}", i + 1));
+        }
+        link("lost".into(), "c1/no");
+        // A chain that is too long, whatever the link that an entry starts at.
+        for i in 0..ENTRIES + 41 {
+            link(format!("d{i}"), &format!("d{}", i + 1));
+        }
+        for i in 0..ENTRIES {
+            link(
+                format!("e{i}"),
+                ["c1", "lost", "e0", &format!("d{i}")][i % 4],
+            );
+        }
+        for loader in ["ld-linux-x86-64.so.2", "ld-musl-x86_64.so.1"] {
+            touch(&root.join("lib").join(loader));
+            let interp = format!("/lib/{loader}");
+            for (exe, dir) in [("root/app/exe", "/l"), ("out/exe", "$ORIGIN/../root/l")] {
+                let exe = base.join(exe);
+                touch(&exe);
+                let search: Vec<_> = (0..ENTRIES).map(|i| format!("{dir}/e{i}")).collect();
+                let search = search.join(":");
+                let search = search + ":" + dir + "/../good";
+                for (rpaths, runpaths) in [(vec![&*search], vec![]), (vec![], vec![&*search])] {
+                    let infos = HashMap::from([
+                        (
+                            exe.clone(),
+                            elf(&["libx.so", "liby.so"], &rpaths, &runpaths, Some(&interp)),
+                        ),
+                        (lib.clone(), elf(&[], &[], &[], None)),
+                        (root.join("lib").join(loader), elf(&[], &[], &[], None)),
+                    ]);
+                    PARTS.set(0);
+                    WALKED.set(0);
+                    OPENED.set(0);
+                    let source = MapSource { infos };
+                    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &source).unwrap();
+                    let case = format!("{how} {loader} {}", exe.display());
+                    assert_eq!(res.libs[0].path, lib, "{case}");
+                    assert_eq!(res.missing, ["liby.so"], "{case}");
+                    // The value of each link once in the root, and once on the host for a program outside. But each
+                    // walk in the chain that is too long asks for 40 links again.
+                    let (walked, asked) = (WALKED.get() + OPENED.get(), PARTS.get());
+                    assert!(walked < 1000 * (ENTRIES + LINKS), "{case}: {walked}");
+                    assert!(asked < 150 * (ENTRIES + LINKS), "{case}: {asked}");
+                }
+            }
+        }
+    });
+}
+
+// Where `path` ends in `root`, and whether a `..` follows a file on its way. A path outside the root is the
+// host's up to the first link in the root.
+fn plain_walk(root: &Path, path: &Path) -> (Option<PathBuf>, bool) {
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        let parts = path.as_os_str().as_bytes().split(|&b| b == b'/').rev();
+        parts
+            .map(|part| std::ffi::OsStr::from_bytes(part).to_owned())
+            .collect()
+    };
+    let inside = path.strip_prefix(root);
+    let mut in_root = inside.is_ok();
+    let mut base = if in_root { root } else { Path::new("/") };
+    let mut todo = parts(inside.unwrap_or(path));
+    let (mut done, mut links) = (PathBuf::new(), 0);
+    let (mut is_file, mut through_file) = (false, false);
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            through_file |= is_file;
+            is_file = false;
+            done.pop();
+        } else if !part.is_empty() && part != "." {
+            done.push(part);
+            let at = base.join(&done);
+            let Ok(meta) = at.symlink_metadata() else {
+                return (None, through_file);
+            };
+            is_file = meta.is_file();
+            if meta.is_symlink() {
+                if !in_root && at.starts_with(root) {
+                    (base, in_root, links) = (root, true, 0);
+                    done = at.strip_prefix(root).unwrap().to_path_buf();
+                }
+                links += 1;
+                if links > 40 {
+                    return (None, through_file);
+                }
+                let to = std::fs::read_link(&at).unwrap();
+                done.pop();
+                if to.is_absolute() {
+                    done = PathBuf::new();
+                }
+                todo.extend(parts(&to));
+            }
+        }
+    }
+    (Some(base.join(done)), through_file)
+}
+
+// `root` and `out` in `base`, with links of both that can lead to the other one and through files, loops, a
+// chain of 45 links, and folders of these modes. `path` gives a path that can lead through all of them.
+fn linked_folders(base: &Path, path: &dyn Fn(&str) -> String, pick: usize) -> Vec<(u32, PathBuf)> {
+    let (root, out) = (base.join("root"), base.join("out"));
+    for dir in [root.join("a/c"), root.join("b"), out.join("a")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut closed = Vec::new();
+    for dir in [&root, &root.join("a"), &out] {
+        // Without root's rights, nothing in the first one can be reached, and nothing lists the second one.
+        for (mode, name) in [(0o000, "closed"), (0o111, "passes")] {
+            let dir = dir.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            touch(&dir.join("f"));
+            closed.push((mode, dir));
+        }
+    }
+    for file in [root.join("f"), root.join("a/c/f"), out.join("f")] {
+        touch(&file);
+    }
+    let link = |to: &str, at: PathBuf| {
+        std::os::unix::fs::symlink(if to.is_empty() { "." } else { to }, at).unwrap();
+    };
+    for i in 0..5 {
+        let dir = root.join(["", "a", "b", "a/c", ""][i]);
+        link(
+            &path(["", "", "/", "../"][i % 4]),
+            dir.join(format!("l{i}")),
+        );
+        let start = ["../root/", "../root/", "", "f/../", "../root/b/"][(i + pick) % 5];
+        link(&path(start), out.join(format!("l{i}")));
+    }
+    // Out of the root for the host, and back.
+    for (name, to) in [("l3", "out/"), ("l4", "out/../root/")] {
+        link(
+            base.join(path(to)).to_str().unwrap(),
+            root.join("b").join(name),
+        );
+    }
+    for i in 0..45 {
+        let to = match i {
+            0 => "../a".into(),
+            43 => "../f/../b/42".into(),
+            _ => format!("{}", i - 1),
+        };
+        link(&to, root.join("b").join(i.to_string()));
+    }
+    // 39 links, with a `..` after a file before the others, and three links to that.
+    for (name, to) in [
+        ("s", "../f/../b/37"),
+        ("t0", "s"),
+        ("t1", "t0"),
+        ("t2", "t1"),
+    ] {
+        link(to, root.join("b").join(name));
+    }
+    closed
+}
+
+// What the walks before it met changes no walk and no open.
+#[test]
+fn remembered_links_change_no_walk() {
+    use rustix::io::Errno;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    const NAMES: [&str; 17] = [
+        "a", "b", "c", "f", "l0", "l1", "l2", "l3", "l4", "closed", "passes", "root", "out", "..",
+        "..", ".", "",
+    ];
+    let seed = std::cell::Cell::new(1_u64);
+    let below = |n: usize| {
+        let next = seed.get().wrapping_mul(6_364_136_223_846_793_005);
+        seed.set(next.wrapping_add(1));
+        usize::try_from(seed.get() >> 33).unwrap() % n
+    };
+    let path = |start: &str| {
+        let parts: Vec<_> = (0..=below(5)).map(|_| NAMES[below(NAMES.len())]).collect();
+        format!("{start}{}", parts.join("/"))
+    };
+    with_both_opens(|how| {
+        let mut found = [0; 4];
+        for _ in 0..150 {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let root = base.join("root");
+            let closed = linked_folders(&base, &path, below(5));
+            let set_modes = |modes: &dyn Fn(u32) -> u32| {
+                for (mode, dir) in &closed {
+                    let mode = PermissionsExt::from_mode(modes(*mode));
+                    std::fs::set_permissions(dir, mode).unwrap();
+                }
+            };
+            let mut paths: Vec<_> = (0..40).map(|_| root.join(path(""))).collect();
+            paths.extend((0..20).map(|_| base.join("out/../root").join(path(""))));
+            paths.extend((0..60).map(|_| base.join(path("out/"))));
+            // A walk that starts in the chain meets its end before the limit.
+            let chain = ["44", "43", "39", "40", "20", "41", "s", "t0", "t2"];
+            paths.extend(chain.map(|name| root.join(format!("b/{name}/c/f"))));
+            let outside = |i| base.join(format!("out/a/../../root/b/{i}/c/f"));
+            paths.extend([38, 44, 39, 40, 41].map(outside));
+            set_modes(&|mode| mode);
+            let walk = |path: &PathBuf, remembered: bool| {
+                let real = canonical_in(&root, path);
+                let open = || {
+                    let opened = open_in(&root, path, true).and_then(|file| file.metadata());
+                    let opened = opened.map(|meta| (meta.dev(), meta.ino()));
+                    opened.map_err(|e| e.raw_os_error())
+                };
+                // The kernel's ELOOP can be wrong, see `retried`. One from a remembered link must not be.
+                let right = |opened: &Result<_, _>| {
+                    let wrong = real.is_some() && *opened == Err(Some(Errno::LOOP.raw_os_error()));
+                    if wrong && !remembered {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    !wrong || remembered
+                };
+                // The host opens a path outside the root, with no remembered link.
+                let opened = path.starts_with(&root).then(|| retried(open, right));
+                let through_file = goes_through_file(&root, path);
+                (real, through_file, exists_in(&root, path), opened)
+            };
+            let fresh: Vec<_> = paths.iter().map(|path| walk(path, false)).collect();
+            for (path, fresh) in paths.iter().zip(&fresh) {
+                let (real, through_file) = plain_walk(&root, path);
+                assert_eq!(fresh.1, through_file, "{how} {}", path.display());
+                if path.starts_with(&root) {
+                    assert_eq!(fresh.0, real, "{how} {}", path.display());
+                }
+            }
+            let _links = remember_links(&root);
+            for _ in 0..2 {
+                for (path, fresh) in paths.iter().zip(&fresh) {
+                    assert_eq!(walk(path, true), *fresh, "{how} {}", path.display());
+                }
+            }
+            // So that `tmp` can go.
+            set_modes(&|_| 0o755);
+            for (real, through_file, _, opened) in fresh {
+                let opened = opened.is_some_and(|opened| opened.is_ok());
+                let is = [real.is_some(), real.is_none(), through_file, opened];
+                (0..4).for_each(|i| found[i] += usize::from(is[i]));
+            }
+        }
+        assert!(found.iter().all(|&n| n > 50), "{how}: {found:?}");
+    });
+}
+
+// Also for a file, which no later part of the path would show.
+#[test]
+fn a_remembered_folder_that_becomes_a_link_is_walked_again() {
+    with_both_opens(|how| {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        for file in ["d/lib.so", "e/lib.so", "e/other.so"] {
+            touch(&root.join(file));
+        }
+        let _links = remember_links(&root);
+        let walk = || canonical_in(&root, &root.join("d/lib.so"));
+        assert_eq!(walk(), Some(root.join("d/lib.so")), "{how}");
+        std::fs::remove_file(root.join("d/lib.so")).unwrap();
+        std::os::unix::fs::symlink("../e/other.so", root.join("d/lib.so")).unwrap();
+        assert_eq!(walk(), Some(root.join("e/other.so")), "{how}");
+        std::fs::rename(root.join("d"), root.join("old")).unwrap();
+        std::os::unix::fs::symlink("e", root.join("d")).unwrap();
+        assert_eq!(walk(), Some(root.join("e/lib.so")), "{how}");
+    });
 }
 
 // The directory that one walk leaves for the next is no part of a name, and `..` leaves it.
