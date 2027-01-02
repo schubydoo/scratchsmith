@@ -3104,8 +3104,8 @@ fn lines(dirs: &[PathBuf]) -> Vec<u8> {
         .collect()
 }
 
-/// What comes after the files of the user: `MuslSearch::late_links`, and each path file of
-/// `MuslSearch::image_lists`. A file of the user stays. A path file that `pack` wrote, also an early one that
+/// What comes after the files of the user: `MuslSearch::late_links`, each link to the loader that the image
+/// still lacks, and each path file of `MuslSearch::image_lists`. A file of the user stays. A path file that `pack` wrote, also an early one that
 /// `image_lists` flags, is replaced if tini adds directories: the loader reads that one file for the program
 /// and for tini. A failure is only a warning, so that no pack fails that did not with 2.11.0.
 ///

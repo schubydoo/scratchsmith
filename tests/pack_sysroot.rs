@@ -3570,7 +3570,8 @@ fn a_musl_program_and_a_tini_that_open_the_loader_through_a_symlink_start() {
             std::os::unix::fs::symlink(&root.loader, &copy).unwrap();
             assert_eq!(root.runs(&[]), [Some(7); 2], "{at}");
 
-            // Another file of that name keeps the link out, and one warning says so for two programs.
+            // With the folder link, another file of that name keeps the link out, and one warning says so for
+            // two programs.
             let added = format!("{}:/app/added", root.at("usr/bin/tini").display());
             let other = format!("{}:/opt/a/libcopy.so", root.source("other", "other"));
             let args = ["--add-binary", &added, "--add-file", &other];

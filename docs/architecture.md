@@ -422,7 +422,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    `stdin` for its own libc. Scratchsmith fails the pack on a glibc libc in a musl graph, and
    maps a copy of musl's libc to the loader. musl opens the copy first, so the image gets a link to the
    loader at the path of the copy, unless another file in the image has the name of the copy. A symlink
-   to the loader gets the same link.
+   to the loader gets such a link too. That exception applies to it only if the image has the loader at another
+   path than its real one, or if only tini needs the link.
 9. **No skip on class, machine or byte order.** musl opens the first file of the needed name. It misreads one of
    another ELF class or byte order, and so refuses it. It does not check the machine, so there the program can fail
    to start, or crash. Scratchsmith takes that file too, and `pack` and `graph` warn.
