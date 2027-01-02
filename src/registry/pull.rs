@@ -6,10 +6,12 @@ use super::session::{open_session, registry_error, shown, Access, Session};
 use super::{
     manifest_kind, parse_child_config, parse_image_reference, ManifestKind, CHILD_MANIFEST_TYPES,
 };
+use crate::display::escape_if_line_breaking;
 use crate::error::UsageError;
 use crate::image::hex;
 use crate::platform::Platform;
 use crate::proc::DirAtSignal;
+use crate::resolver::Root;
 use crate::tempdir::private_tempdir;
 use crate::unpack::{
     checked_json, run_open_to_owner, Doc, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_LAYERS,
@@ -24,24 +26,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Write;
 
-/// Pull `image`, which must name a digest, and unpack it into a new private directory. An image index
-/// gives its one linux image for `machine`, the ELF machine of the binary to pack, and an image must
-/// be for that machine too. Returns the directory, which is removed when it is dropped, and the
-/// warnings of `unpack`.
+// In `unpack`'s warning about the mode of the image root (TASK-1194). It is for who runs the image, and
+// this root is only read.
+const ROOT_MODE: &str = "give the root directory of a container the mode";
+
+/// The reference in `image`, which must name a digest.
 ///
 /// # Errors
 ///
-/// A bad reference, or one with no digest, is a usage error. Also fails when the login, a pull or
-/// `unpack` does, when `machine` is neither `x86_64` nor `aarch64`, when the image is for another machine,
-/// and when a digest, a size or a limit refuses it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`--sysroot-image` (TASK-288.01, v2.9) will call it"
-    )
-)]
-pub(crate) fn pull_root(image: &str, machine: u16) -> Result<(DirAtSignal, Vec<String>)> {
+/// A bad reference, or one with no digest, is a usage error.
+pub(crate) fn pinned(image: &str) -> Result<Reference> {
     let reference = parse_image_reference(image)?;
     if reference.digest().is_none() {
         bail!(UsageError(format!(
@@ -49,6 +43,38 @@ pub(crate) fn pull_root(image: &str, machine: u16) -> Result<(DirAtSignal, Vec<S
             reference.whole()
         )));
     }
+    Ok(reference)
+}
+
+/// The root of `--sysroot-image`: [`pull_root`], with the warnings of `unpack` on stderr. The
+/// directory goes away with the second value.
+///
+/// # Errors
+///
+/// As [`pull_root`].
+pub(crate) fn sysroot(image: &str, machine: u16) -> Result<(Root, DirAtSignal)> {
+    let (dir, warnings) = pull_root(image, machine)?;
+    let shown = escape_if_line_breaking(image);
+    for warning in warnings {
+        crate::stderr::line(format_args!("warning: unpacking {shown}: {warning}"));
+    }
+    // `$TMPDIR` can be a link, and a root is canonical.
+    let real = std::fs::canonicalize(dir.path()).context("finding the unpacked image")?;
+    Ok((Root::of_image(real, image), dir))
+}
+
+/// Pull `image`, which must name a digest, and unpack it into a new private directory. An image index
+/// gives its one linux image for `machine`, the ELF machine of the binary to pack, and an image must
+/// be for that machine too. Returns the directory, which is removed when it is dropped, and the
+/// warnings of `unpack` that matter for a root that is only read.
+///
+/// # Errors
+///
+/// A bad reference, or one with no digest, is a usage error. Also fails when the login, a pull or
+/// `unpack` does, when `machine` is neither `x86_64` nor `aarch64`, when the image is for another machine,
+/// and when a digest, a size or a limit refuses it.
+fn pull_root(image: &str, machine: u16) -> Result<(DirAtSignal, Vec<String>)> {
+    let reference = pinned(image)?;
     let platform = platform_of(machine)?;
     // An OCI archive, so that `unpack` makes all of its checks on what the registry sent.
     let download = DirAtSignal::new(|| private_tempdir("scratchsmith-pull-"))
@@ -91,7 +117,9 @@ pub(crate) fn pull_root(image: &str, machine: u16) -> Result<(DirAtSignal, Vec<S
         .context("making a directory for the image")?;
     let report = run_open_to_owner(&archive, root.path())
         .with_context(|| format!("unpacking {}", reference.whole()))?;
-    Ok((root, report.warnings))
+    let mut warnings = report.warnings;
+    warnings.retain(|warning| !warning.contains(ROOT_MODE));
+    Ok((root, warnings))
 }
 
 // `image::image_architecture` gives the host's architecture for a machine that it does not know.
@@ -112,8 +140,14 @@ fn platform_of(machine: u16) -> Result<Platform> {
     })
 }
 
-// The manifest of the one image in the index `raw` that its descriptor lists for `platform`.
-fn image_for(raw: &[u8], platform: &Platform) -> Result<Blob> {
+/// The manifest of the one image in the index `raw` that its descriptor lists for `platform`. Public
+/// for the `registry_parse` fuzz target.
+///
+/// # Errors
+///
+/// Fails when `raw` is no index that `unpack` would read, when no image or more than one is for
+/// `platform`, and when the descriptor has no `sha256:` digest, no size or a size over the limit.
+pub fn image_for(raw: &[u8], platform: &Platform) -> Result<Blob> {
     let index = checked_json(raw, Doc::Manifest).context("parsing the image index")?;
     let (mut found, mut listed) = (BTreeMap::new(), BTreeSet::new());
     for descriptor in index["manifests"].as_array().into_iter().flatten() {
@@ -151,11 +185,13 @@ fn image_for(raw: &[u8], platform: &Platform) -> Result<Blob> {
     }
 }
 
-// What a descriptor says of a blob.
-pub(super) struct Blob {
+/// What a descriptor says of a blob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
     // Checked to be 64 lowercase hex digits, because it goes into a URL and an archive path.
     sha256: String,
-    pub(super) size: u64,
+    /// At most the limit that it was read with.
+    pub size: u64,
 }
 
 impl Blob {
@@ -180,7 +216,9 @@ impl Blob {
         })
     }
 
-    pub(super) fn digest(&self) -> String {
+    /// `sha256:` and 64 lowercase hex digits.
+    #[must_use]
+    pub fn digest(&self) -> String {
         format!("sha256:{}", self.sha256)
     }
 
@@ -217,15 +255,14 @@ impl Blob {
     }
 }
 
-// Write the image of the manifest `raw` to `out` as an OCI archive, once its config says that it is
-// for `platform`.
-async fn download_image(
-    client: &Client,
-    from: &Reference,
-    raw: &[u8],
-    platform: &Platform,
-    mut out: File,
-) -> Result<()> {
+/// The layers of the image manifest `raw`, each one once, and its config. Public for the
+/// `registry_parse` fuzz target.
+///
+/// # Errors
+///
+/// Fails when `raw` is no image manifest that `unpack` would read, when a descriptor has no
+/// `sha256:` digest or no size, and when a limit or the type of a layer refuses the image.
+pub fn image_blobs(raw: &[u8]) -> Result<(Vec<Blob>, Blob)> {
     let manifest = checked_json(raw, Doc::Manifest).context("parsing the image manifest")?;
     let layers = manifest["layers"]
         .as_array()
@@ -259,7 +296,19 @@ async fn download_image(
         );
     }
 
-    let config = Blob::of(&manifest["config"], MAX_JSON_BYTES)?;
+    Ok((blobs, Blob::of(&manifest["config"], MAX_JSON_BYTES)?))
+}
+
+// Write the image of the manifest `raw` to `out` as an OCI archive, once its config says that it is
+// for `platform`.
+async fn download_image(
+    client: &Client,
+    from: &Reference,
+    raw: &[u8],
+    platform: &Platform,
+    mut out: File,
+) -> Result<()> {
+    let (blobs, config) = image_blobs(raw)?;
     let mut config_bytes = Vec::new();
     config.pull(client, from, &mut config_bytes).await?;
     let (architecture, os, variant) = parse_child_config(&config_bytes, &from.whole())?;
@@ -268,6 +317,12 @@ async fn download_image(
         "the image is for {}, and the binary needs {platform}",
         shown(&format!("{os}/{architecture}"))
     );
+    let size: u64 = blobs.iter().map(|blob| blob.size).sum();
+    crate::stderr::line(format_args!(
+        "pulling {} for {platform} ({} MiB) into $TMPDIR",
+        from.whole(),
+        size.div_ceil(1 << 20)
+    ));
 
     let name = |sha256: &str| format!("blobs/sha256/{sha256}");
     // The pin can be a sha512 digest, so the archive's name of the manifest is worked out here.

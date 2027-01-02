@@ -586,6 +586,38 @@ jobs:
           test -e "$ROOTFS/lib/ld-linux-aarch64.so.1" || { echo "::error::no arm64 loader in the rootfs, so the libraries did not come from the root"; exit 1; }
           test -s "$ROOTFS/etc/ld.so.cache" || { echo "::error::no ld.so.cache in the rootfs"; exit 1; }
           echo "sysroot input wired"
+      # As for sysroot: --sysroot-image first ships in 2.12.0.
+      - name: Check the released binary takes --sysroot-image
+        id: image-gate
+        run: |
+          set -euo pipefail
+          got="$("${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" --version)"
+          ver="${got#scratchsmith }"
+          if [ "$(printf '%s\n' 2.12.0 "$ver" | sort -V | head -n1)" = "2.12.0" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            printf 'int main(void){return 0;}\n' > "$RUNNER_TEMP/empty.c"
+            cc -o "$RUNNER_TEMP/empty" "$RUNNER_TEMP/empty.c"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::the sysroot-image steps need scratchsmith 2.12.0 or later, and the latest release is $ver, so they did not run"
+          fi
+      - name: Pack against a Debian image → rootfs
+        id: sysrootimage
+        if: steps.image-gate.outputs.run == 'true'
+        uses: $/
+        with:
+          binary: ${{ runner.temp }}/empty
+          output: ./staged-sysroot-image
+          # renovate: datasource=docker depName=debian
+          sysroot-image: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+      - name: Assert the pack read the image
+        if: steps.image-gate.outputs.run == 'true'
+        env:
+          REPORT: ${{ steps.sysrootimage.outputs.report }}
+        run: |
+          set -euo pipefail
+          echo "$REPORT" | jq -e '.sysroot_image | startswith("debian:bookworm-slim@sha256:")' >/dev/null || { echo "::error::report.sysroot_image is $(echo "$REPORT" | jq -c '.sysroot_image'): is --sysroot-image wired in action.yml?"; exit 1; }
+          echo "sysroot-image input wired"
       # The pack above shows that the CLI knows the flag. This one shows that the input reaches it: without a
       # sysroot, only a flag that arrives fails the pack.
       - name: Pack with packages-confine and no sysroot (must fail)

@@ -369,6 +369,8 @@ struct StagedRootfs {
     /// The warnings that say the loader will refuse to start an object in the image, which
     /// `--smoke` warns on until 3.0 fails the pack. They are in `warnings` too.
     will_not_start: Vec<String>,
+    /// `IncludeReport::routine`.
+    routine: usize,
     /// See `relative_needs`. The image sinks check them once everything is staged.
     relative_needs: Vec<(PathBuf, String)>,
     /// See `token_needs`. Every sink checks them once everything is staged.
@@ -473,7 +475,7 @@ fn build_rootfs(
     }
 
     if !opts.sysroot.is_host() {
-        refuse_for_sysroot(binary, info)?;
+        refuse_for_sysroot(binary, info, opts)?;
     }
     let strip = if opts.strip {
         Some(strip_program(
@@ -510,6 +512,7 @@ fn build_rootfs(
     tree.machine = Some(info.into());
     default_includes.print_nss_misfits(binary, info);
     added.starts = default_includes.starts;
+    let routine = default_includes.routine;
     warnings.extend(default_includes.warnings);
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
@@ -538,6 +541,7 @@ fn build_rootfs(
         size: sizes,
         warnings,
         will_not_start,
+        routine,
         relative_needs: relative_needs(&resolution),
         token_needs: token_needs(&resolution),
         loads: Loads::new(&start, (&added.binaries, joined.openers), &resolution, opts),
@@ -725,6 +729,27 @@ fn locate_binary(binary: &Path, opts: &PackOptions) -> Result<(PathBuf, PathBuf)
     Ok((real, named))
 }
 
+// Pull the image of `--sysroot-image` for the architecture of `binary`, once `binary` passed the checks
+// that read only it. So a wrong file fails before a large download.
+fn pull_sysroot(
+    binary: &Path,
+    image: &str,
+    opts: &PackOptions,
+) -> Result<(Root, crate::proc::DirAtSignal)> {
+    let (real, _) = locate_binary(binary, opts)?;
+    let (start, bytes) = read_binary(&real, &real, opts)?;
+    let info = &start.object.info;
+    if info.is_musl() {
+        refuse_glibc_only_options(&real, opts)?;
+    }
+    refuse_upx_scan_gate_on_go(&bytes, opts)?;
+    refuse_for_sysroot(&real, info, opts)?;
+    if opts.strip {
+        strip_program(&real, info, true, tool_runs)?;
+    }
+    crate::registry::sysroot(image, info.machine)
+}
+
 // The one read of the binary at `real`, which a message calls `shown`. A program from a source is in a
 // temporary directory, so its libraries are looked for from its place in the image.
 fn read_binary(real: &Path, shown: &Path, opts: &PackOptions) -> Result<(StartFile, Vec<u8>)> {
@@ -805,6 +830,8 @@ fn only_the_program(source: &crate::fetch::PackedSource, sysroot: &Root) -> Stri
     };
     let root = if sysroot.is_host() {
         "this host"
+    } else if sysroot.image().is_some() {
+        "the --sysroot-image root"
     } else {
         "the --sysroot root"
     };
@@ -1071,6 +1098,8 @@ pub struct PackOptions {
     pub locale_set_in: Option<String>,
     /// The root the libraries are read under: `--sysroot`, canonical, or the host's `/`.
     pub sysroot: Root,
+    /// The image whose root replaces `sysroot` (`--sysroot-image`), with a digest. [`pack`] pulls it.
+    pub sysroot_image: Option<String>,
     /// Where a fetched binary came from (`pack go`, `pack github`): its image path, and the
     /// report's `source`.
     pub source: Option<crate::fetch::PackedSource>,
@@ -1079,7 +1108,12 @@ pub struct PackOptions {
 impl PackOptions {
     // The root to resolve under: `--sysroot`, or the host's.
     fn sysroot(&self) -> Sysroot {
-        Sysroot::new(self.sysroot.path())
+        Sysroot::of(self.sysroot.clone())
+    }
+
+    // Whether the libraries come from another root than the host's, also one not yet pulled.
+    pub(crate) fn names_root(&self) -> bool {
+        !self.sysroot.is_host() || self.sysroot_image.is_some()
     }
 
     /// Hand what the build learned to the pack: the image path and the report's `source`, the
@@ -1186,7 +1220,7 @@ impl Sink {
 /// binary cannot be packed, when a gate in `opts`, such as `deny` or `max_size`, does not pass, when
 /// the SBOM or the scan that `opts` asks for cannot be made, and when the delivery does not succeed.
 /// With a scan, it also fails when it cannot read `fail-on-severity` in a grype configuration in the
-/// working directory.
+/// working directory. With `sysroot_image`, it also fails when the image cannot be pulled.
 pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport> {
     // The CLI has refused these already, worded for where each option was set; this is the
     // check for any other caller, and it runs before any staging.
@@ -1208,14 +1242,37 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     if let Some(scan) = &mut opts.scan {
         scan.project_fail_on = gate.unwrap_or(None);
     }
+    let tell = |warnings: &[String]| {
+        // No report holds them then, and the next pack finds no link.
+        for warning in warnings {
+            crate::stderr::line(format_args!("warning: {warning}"));
+        }
+    };
+    let pulling = Instant::now();
+    let pulled = match opts.sysroot_image.clone() {
+        Some(image) => {
+            // What would fail after the pull for a reason known now.
+            let ready = match (&opts.project_error, &sink) {
+                (Some(why), _) => Err(anyhow::anyhow!("{why}")),
+                (None, Sink::Rootfs(dir)) => Output::open(dir).map(drop),
+                _ => Ok(()),
+            };
+            let pulled = ready.and_then(|()| pull_sysroot(binary, &image, &opts));
+            let (root, dir) = pulled.inspect_err(|_| tell(&warnings))?;
+            opts.sysroot = root;
+            Some((dir, millis(pulling)))
+        }
+        None => None,
+    };
     let opts = &opts;
     let default = opts.sbom.as_ref().filter(|req| req.default_path);
     let link = default.filter(|req| req.path.is_symlink());
     // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
-    let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(opts.sysroot.path()));
+    let _root = (!opts.sysroot.is_host())
+        .then(|| resolver::hold_root(opts.sysroot.path(), opts.sysroot.image()));
     let packed = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
-        Sink::EngineLoad => to_engine(binary, opts),
+        Sink::EngineLoad => to_engine(binary, opts, !warnings.is_empty()),
         Sink::OciArchive(out) => to_oci_archive(binary, opts, &out),
         Sink::Push(reference) => to_push(binary, opts, &reference),
     };
@@ -1226,19 +1283,13 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
              --sbom-file {path}"
         ));
     }
-    let (delivered, mut common) = packed.inspect_err(|_| {
-        // No report holds them then, and the next pack finds no link.
-        for warning in &warnings {
-            crate::stderr::line(format_args!("warning: {warning}"));
-        }
-    })?;
+    let (delivered, mut common) = packed.inspect_err(|_| tell(&warnings))?;
     common.warnings.append(&mut warnings);
-    Ok(report(
-        delivered,
-        common,
-        &opts.sysroot,
-        opts.source.as_ref(),
-    ))
+    let mut report = report(delivered, common, &opts.sysroot, opts.source.as_ref());
+    if let Some((_dir, pull_ms)) = pulled {
+        report.timings.total_ms += pull_ms;
+    }
+    Ok(report)
 }
 
 /// What a sink delivered, with only the fields that sink sets. The report's four delivery
@@ -1250,7 +1301,7 @@ enum Delivered {
     },
     /// `smoked` is true when the smoke-run passed. A failed smoke-run is an error, so the
     /// report's `smoke_ok` is never `Some(false)`. `start_unproven`: it passed with a warning
-    /// that the program may not have run or probably crashed.
+    /// that the program did not start, may not have run or probably crashed.
     EngineLoad {
         tag: String,
         smoked: bool,
@@ -1318,6 +1369,7 @@ fn report(
         interpreter: c.interpreter,
         libc: c.libc,
         sysroot: sysroot.path().display().to_string(),
+        sysroot_image: sysroot.image().map(str::to_owned),
         size: c.size,
         warnings: c.warnings,
         smoke_ok,
@@ -1933,6 +1985,10 @@ struct StagedImage {
     /// `StagedRootfs::will_not_start`, the `token_warnings` for every CPU, and the second list of
     /// `Loads::warnings`, for the smoke-run.
     will_not_start: Vec<String>,
+    /// `IncludeReport::routine`, for the smoke-run.
+    routine: usize,
+    /// The program that the tini of `--init` starts.
+    behind_init: Option<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
     /// The loader's image path, carried through to every image sink's report.
@@ -2002,6 +2058,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         mut size,
         mut warnings,
         mut will_not_start,
+        routine,
         relative_needs,
         token_needs,
         loads,
@@ -2054,12 +2111,14 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
     let mut cfg = opts.image.clone();
+    let mut behind_init = None;
     if let Some(tini) = &extras.tini_image_path {
         let base = if cfg.entrypoint.is_empty() {
             vec![tree.entrypoint.display().to_string()]
         } else {
             cfg.entrypoint.clone()
         };
+        behind_init = base.first().cloned();
         cfg.entrypoint = init_entrypoint(tini, base);
     }
 
@@ -2085,6 +2144,8 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         size,
         warnings,
         will_not_start,
+        routine,
+        behind_init,
         sbom,
         scan,
         interpreter,
@@ -2105,7 +2166,8 @@ pub fn run(binary: &Path, opts: &PackOptions) -> Result<PackReport> {
     pack(binary, opts, Sink::EngineLoad)
 }
 
-fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
+// `warned`: the caller holds a warning for the report.
+fn to_engine(binary: &Path, opts: &PackOptions, warned: bool) -> Result<(Delivered, Common)> {
     let mut s = stage_for_image(binary, opts)?;
     let smoke_image = opts.smoke.then(|| smoke::SmokeImage::new(opts.runtime));
     let smoke_name = smoke_image.as_ref().map(smoke::SmokeImage::name);
@@ -2118,6 +2180,8 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 
     let (mut smoked, mut start_unproven) = (false, false);
     if let Some(name) = smoke_name {
+        // Before the run, whose own warnings do not count.
+        let warned = warned || crate::stderr::warned() || s.warnings.len() > s.routine;
         let platform = smoke::smoke_platform(s.tree.machine);
         let (outcome, ms) = timed(|| {
             smoke::smoke_run(
@@ -2137,14 +2201,24 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             &outcome,
             platform.as_deref(),
             &entrypoint,
+            s.behind_init.as_deref(),
             &s.will_not_start,
+            warned,
             opts.runtime,
-        )?;
+        )
+        .inspect_err(|_| {
+            // No report holds them then.
+            for warning in &s.warnings {
+                crate::stderr::line(format_args!("warning: {warning}"));
+            }
+        })?;
         for line in warnings {
             crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
-        start_unproven = outcome.start_unproven();
+        // A refused program that gets here had a warning.
+        start_unproven = outcome.start_unproven()
+            || outcome.start_refused(&entrypoint, s.behind_init.as_deref());
     }
     let tag = s.tag.clone();
     let delivered = Delivered::EngineLoad {
@@ -2162,12 +2236,15 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 // does not say has started, or a gap the pack already warned of (`will_not_start`), fails the pack
 // only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an --add-binary
 // file the program never runs leaves a working image, so failing either in a minor would break a
-// pack that works.
+// pack that works. The last deprecation is for a program that the kernel refused in a way that 2.11.0
+// missed (`start_refused`, TASK-1207): the run passes only if the pack `warned` before it (decision-316).
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
     entrypoint: &str,
+    behind_init: Option<&str>,
     will_not_start: &[String],
+    warned: bool,
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
@@ -2182,7 +2259,8 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    if outcome.loader_failed() || outcome.exec_refused(entrypoint) {
+    let refused = outcome.start_refused(entrypoint, behind_init);
+    if outcome.loader_failed() || outcome.exec_refused(entrypoint) || (refused && !warned) {
         // Only the end of the messages is quoted, so say what an earlier one was.
         let why = if outcome.version_refused() {
             "the image could not start the binary, because the loader refused a library version"
@@ -2202,7 +2280,13 @@ fn smoke_verdict(
         );
     }
     let mut warnings = Vec::new();
-    if outcome.runtime_failed() {
+    if refused {
+        warnings.push(format!(
+            "the kernel refused the program, so it did not start. The smoke-run passes only because this \
+             pack gave a warning before the run. That is deprecated, and 3.0 will fail the pack. Its messages:{}",
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    } else if outcome.runtime_failed() {
         warnings.push(format!(
             "the smoke-run exited 125, and {} does not say that the container started, so the \
              program probably did not run. --smoke passing such a run is deprecated, and 3.0 \
@@ -2238,7 +2322,7 @@ fn smoke_verdict(
     // binary and the libraries it loads, which the check above caught, so what is left is an object
     // the program did not load.
     if !will_not_start.is_empty() {
-        let what = if outcome.start_unproven() {
+        let what = if refused || outcome.start_unproven() {
             "This will not start"
         } else {
             "The program started, but this will not"
@@ -2761,7 +2845,8 @@ mod tests {
         let ran = smoke::SmokeOutcome::of;
         let runtime = image::Runtime::Docker;
         let verdict = |outcome, gaps: &[String]| {
-            smoke_verdict(&outcome, None, "/app", gaps, runtime).map_err(|e| format!("{e:#}"))
+            smoke_verdict(&outcome, None, "/app", None, gaps, false, runtime)
+                .map_err(|e| format!("{e:#}"))
         };
         // The binary ran and chose to exit non-zero: a pass, with no deprecation.
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
@@ -2782,7 +2867,8 @@ mod tests {
         // TASK-1104: under an emulator too, a program that exits 0 or still runs started, also if it
         // prints this phrase.
         let on = |platform, code, says| {
-            smoke_verdict(&ran(code, says), Some(platform), "/app", &[], runtime)
+            let outcome = ran(code, says);
+            smoke_verdict(&outcome, Some(platform), "/app", None, &[], false, runtime)
                 .map_err(|e| format!("{e:#}"))
         };
         let phrase = "plugin: exec format error, ignored";
@@ -2864,6 +2950,41 @@ mod tests {
                 "{both:?}"
             );
         }
+    }
+
+    // TASK-1207: what 2.11.0 missed fails, unless the pack gave a warning.
+    #[test]
+    fn a_refused_program_fails_the_smoke_run_unless_the_pack_warned() {
+        let says = "[FATAL tini (7)] exec app failed: Exec format error";
+        let verdict = |outcome: &smoke::SmokeOutcome, gaps: &[String], warned| {
+            let runtime = image::Runtime::Docker;
+            smoke_verdict(outcome, None, "/tini", Some("app"), gaps, warned, runtime)
+                .map_err(|e| format!("{e:#}"))
+        };
+        let mut run = smoke::SmokeOutcome::of(Some(1), says);
+        let err = verdict(&run, &[], false).unwrap_err();
+        assert!(err.contains("could not start the binary"), "{err}");
+        assert!(err.contains(says), "{err}");
+        let refused = |lines: &[String]| {
+            let says_so =
+                lines[0].starts_with("the kernel refused the program, so it did not start.");
+            assert!(says_so && lines[0].contains(says), "{lines:?}");
+        };
+        let lines = verdict(&run, &[], true).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        refused(&lines);
+        let gap = "/opt/tool needs GLIBC_2.38, so it will not start".to_string();
+        let lines = verdict(&run, std::slice::from_ref(&gap), true).unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        refused(&lines);
+        assert!(
+            lines[1].contains("This will not start: /opt/tool"),
+            "{lines:?}"
+        );
+        // At the time limit there is no exit code.
+        (run.code, run.timed_out) = (None, true);
+        run.engine_says_started = Some(smoke::Started::Yes);
+        assert_eq!(verdict(&run, &[], false), Ok(Vec::new()));
     }
 
     // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.

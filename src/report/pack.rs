@@ -10,8 +10,8 @@ use std::fmt::Write as _; // a write to a String cannot fail, so its result is d
 /// a CI job that wants to see where a slow pack went, or to turn the phases into trace spans.
 ///
 /// A phase that did not run is `null`, never `0`, so "skipped" and "too fast to measure" stay
-/// apart. The phases are measured one after another, so they add up to a little less than
-/// `total_ms`; the rest is the work between them.
+/// apart. The phases are measured one after another, so they add up to less than
+/// `total_ms`; the rest is the work between them, and the pull of `--sysroot-image`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Timings {
@@ -67,15 +67,18 @@ pub struct PackReport {
     /// The root the libraries were read under (`--sysroot`), `/` when unset. A library under
     /// it sits in the image at its path without this prefix.
     pub sysroot: String,
+    /// The image given to `--sysroot-image`, or null. `sysroot` is then the temporary directory that
+    /// held its root, which is gone after the pack.
+    pub sysroot_image: Option<String>,
     /// Per-file and total payload sizes.
     pub size: SizeReport,
     /// Best-effort include warnings (e.g. an absent NSS module).
     pub warnings: Vec<String>,
-    /// Smoke-run result: `Some(true)` if it passed, also with a warning that the program may not
-    /// have run or probably crashed. `None` if not run.
+    /// Smoke-run result: `Some(true)` if it passed, also with a warning that the program did
+    /// not start, may not have run or probably crashed. `None` if not run.
     pub smoke_ok: Option<bool>,
-    /// The smoke run passed with a warning that the program may not have run or probably crashed.
-    /// Only for the text report: `smoke_ok` stays true.
+    /// The smoke run passed with a warning that the program did not start, may not have run or
+    /// probably crashed. Only for the text report: `smoke_ok` stays true.
     #[serde(skip)]
     pub smoke_start_unproven: bool,
     /// Path of the generated SBOM, if `--sbom` was requested.

@@ -15,6 +15,7 @@ fn dep_graph_text_renders_diamond_and_missing() {
     // app -> libA -> libC and app -> libB -> libC (a diamond), plus a missing dep.
     let report = DepGraphReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         root: "/app".into(),
         interpreter: Some("/lib64/ld.so".into()),
         libc: Some(crate::resolver::Libc::Glibc),
@@ -55,6 +56,7 @@ fn dep_graph_text_renders_diamond_and_missing() {
     // escape must stay on its own line of the tree, as text.
     let forged = DepGraphReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         root: "/app".into(),
         interpreter: None,
         libc: None,
@@ -84,6 +86,7 @@ fn dep_graph_text_escapes_resolved_names_ids_and_the_interpreter() {
     const EVIL: &str = "x\nerror: forged\x1b[2J";
     let report = DepGraphReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         root: format!("/app{EVIL}"),
         interpreter: Some(format!("/lib64/ld{EVIL}")),
         libc: Some(crate::resolver::Libc::Glibc),
@@ -116,6 +119,7 @@ fn dep_graph_text_terminates_on_cycle() {
     // app -> libA -> libB -> libA. The `(*)` guard must break the cycle.
     let report = DepGraphReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         root: "/app".into(),
         interpreter: None,
         libc: None,
@@ -145,6 +149,7 @@ fn chain(length: usize) -> DepGraphReport {
     nodes.push(node(&id(length), "last.so", &[], &["libghost.so"]));
     DepGraphReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         root: "/app".into(),
         interpreter: None,
         libc: None,
@@ -195,6 +200,7 @@ fn dep_graph_text_goes_on_in_a_new_tree_after_the_last_level() {
 fn dep_graph_json_schema_is_stable() {
     let report = DepGraphReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         root: "/app".into(),
         interpreter: Some("/lib64/ld.so".into()),
         libc: Some(crate::resolver::Libc::Glibc),
@@ -229,6 +235,7 @@ fn dep_graph_json_schema_is_stable() {
             "notes",
             "root",
             "sysroot",
+            "sysroot_image",
             "warnings"
         ]
     );
@@ -246,6 +253,7 @@ fn dep_graph_json_schema_is_stable() {
     // above kept passing, so pin the None case to the same four keys.
     let static_binary = DepGraphReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         root: "/app".into(),
         interpreter: None,
         libc: None,
@@ -266,6 +274,7 @@ fn dep_graph_json_schema_is_stable() {
             "notes",
             "root",
             "sysroot",
+            "sysroot_image",
             "warnings"
         ]
     );
@@ -276,6 +285,7 @@ fn dep_graph_json_schema_is_stable() {
 fn dep_graph_notes_are_in_the_json_only() {
     let mut report = DepGraphReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         root: "/app".into(),
         interpreter: None,
         libc: None,

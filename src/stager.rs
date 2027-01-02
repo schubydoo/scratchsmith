@@ -5,8 +5,8 @@
 use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{
-    forget_unread, meta_of, note_unread, tell_unread, DepEdge, Pin, Resolution, ResolvedLib,
-    StartFile, Unread, MUSL_DEFAULT_DIRS,
+    forget_unread, meta_of, note_unread, root_option, tell_unread, DepEdge, Pin, Resolution,
+    ResolvedLib, StartFile, Unread, MUSL_DEFAULT_DIRS,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -290,8 +290,8 @@ impl ExtrasFrom<'_> {
     fn host_note(&self, flag: &str, image: &str) -> Option<String> {
         self.sysroot().then(|| {
             format!(
-                "{flag}: --sysroot {} has no {image}, so this host's is staged",
-                printable(self.root)
+                "{flag}: {} has no {image}, so this host's is staged",
+                root_option(self.root)
             )
         })
     }
@@ -516,7 +516,7 @@ fn find_ca_bundle(
     let Some((src, note)) = found else {
         let [first, second, third, fourth] = CA_BUNDLE_SOURCES;
         let tried = if from.sysroot() {
-            format!(", in --sysroot {} or on this host", printable(from.root))
+            format!(", in {} or on this host", root_option(from.root))
         } else {
             String::new()
         };
@@ -601,7 +601,7 @@ fn find_tini_in(
         unread = hidden;
         if let Some(machine) = from.foreign() {
             let why = unread.map_or_else(
-                || format!("--sysroot {} has no tini", printable(from.root)),
+                || format!("{} has no tini", root_option(from.root)),
                 |unread| unread.to_string(),
             );
             bail!(crate::error::UsageError(format!(
@@ -1330,7 +1330,7 @@ fn stage_locales_with_host(
                 continue;
             }
             let why = unread.map_or_else(
-                || format!("--sysroot {} has no {LOCALE_ROOT}/{shown}", printable(root)),
+                || format!("{} has no {LOCALE_ROOT}/{shown}", root_option(root)),
                 |unread| unread.to_string(),
             );
             warnings.push(format!(
@@ -1545,6 +1545,9 @@ pub struct IncludeReport {
     pub staged: Vec<PathBuf>,
     /// Best-effort items that were absent on the host — surfaced, never silently skipped.
     pub warnings: Vec<String>,
+    /// How many of `warnings` are the line of every static program (`no NSS modules staged`). Only
+    /// that one does not keep a refused smoke run at exit 0.
+    pub(crate) routine: usize,
     /// For the warnings of [`stage_runtime_extras_over`], from [`stage_with_includes`] only.
     pub(crate) starts: Starts,
     // What the check of each NSS module read.
@@ -1839,14 +1842,18 @@ fn stage_default_includes_with(
     // to match against, so there is nothing to do here.
     let modules = nss.modules();
     if !modules.is_empty() {
-        match glibc(resolution) {
-            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report, hooks)?,
+        if let Some(libc) = glibc(resolution) {
+            stage_nss_modules(resolution, dest, libc, &modules, &mut report, hooks)?;
+        } else {
             // Said plainly, not as a fault: a default `pack go` program is static.
-            None => report.warnings.push(
+            report.warnings.push(
                 "no NSS modules staged: the binary links no libc, as a static program such as a \
                  Go program built without cgo does"
                     .into(),
-            ),
+            );
+            // The line is about every static program and says nothing about a start, so it does not keep the
+            // smoke-run of a refused program at exit 0 (`pack::to_engine`).
+            report.routine += 1;
         }
     }
 

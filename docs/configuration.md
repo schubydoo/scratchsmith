@@ -54,9 +54,10 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `symlinks` | `--symlinks` | What a symlink you name becomes in the image: `copy-all` (default), `preserve`, `copy-unsafe`, or `skip-unsafe`. See [Configure the image](configure-image.md#keep-a-symlink-as-a-symlink). |
 | `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). See [Configure the image](configure-image.md#add-a-library-loaded-with-dlopen). |
 | `sysroot` | `--sysroot` | Read the libraries, the loader and the NSS modules under this directory instead of `/`. Not with [`fetch.cgo`](pack-go.md#build-with-cgo). See [Platforms](platforms.md#pack-against-a-sysroot). |
+| `sysroot-image` | `--sysroot-image` | Read them from the root of this image instead, named with its digest. Not with `sysroot` or [`fetch.cgo`](pack-go.md#build-with-cgo). See [Platforms](platforms.md#a-root-from-a-distro-image). |
 | `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups (list): `files`, `dns`, or `none`. Default: `files` and `dns`. glibc only. See [Configure the image](configure-image.md#trim-the-nss-modules). |
 | `packages` | `--packages` | Where to record the distribution packages that own the bundled files (list): `report`, `sbom`, `image`, or `none`. Default: `report,sbom`. See [Check the image](check-image.md#name-the-packages-behind-the-bundled-files). |
-| `packages-confine` | `--packages-confine` | With `sysroot`, let the tools that read the root's package database write only in their private copy of it: `off` (default), `auto`, or `on`. See [Platforms](platforms.md#limit-where-the-package-tools-can-write). |
+| `packages-confine` | `--packages-confine` | With `sysroot` or `sysroot-image`, let the tools that read the root's package database write only in their private copy of it: `off` (default), `auto`, or `on`. See [Platforms](platforms.md#limit-where-the-package-tools-can-write). |
 | `deny` | `--deny` | If this library ships, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
 | `require` | `--require` | If this library does not ship, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Needs a push target. See [Usage](usage.md#sign-the-pushed-image). |
@@ -109,9 +110,10 @@ locale = ["en_US.UTF-8"]
 symlinks = "copy-all"
 include = ["libnss_myhostname.so.2"]
 # sysroot = "/srv/glibc-2.39"   # read the libraries under this root instead of /
+# sysroot-image = "debian@sha256:<digest>"   # or from the root of this image
 nss = ["files", "dns"]
 packages = ["report", "sbom"]
-# packages-confine = "auto"    # needs a `sysroot`
+# packages-confine = "auto"    # needs a `sysroot` or `sysroot-image`
 deny = ["libssl.so.3"]
 require = ["libseccomp.so.2"]
 sign = true

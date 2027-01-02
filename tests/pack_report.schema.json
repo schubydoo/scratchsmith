@@ -456,6 +456,12 @@
     "sysroot": {
       "type": "string"
     },
+    "sysroot_image": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "tag": {
       "type": [
         "string",
@@ -487,6 +493,7 @@
     "source",
     "staged_dir",
     "sysroot",
+    "sysroot_image",
     "tag",
     "timings",
     "warnings"
