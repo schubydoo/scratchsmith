@@ -2555,6 +2555,36 @@ fn a_program_outside_the_root_keeps_the_copies_of_294_if_the_first_ones_cannot_l
     assert!(run(&[(&host, refused()), (&system, refused())]).is_err());
 }
 
+// TASK-1173. The same for a library that the program opens, if only the program's own search path names
+// `$ORIGIN`.
+#[test]
+fn an_added_library_keeps_the_copies_of_294_on_the_search_path_of_its_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = &canonical(tmp.path());
+    let (root, exe) = outside(base);
+    let (host, system) = (
+        base.join("host/lib/libone.so"),
+        root.join("usr/lib/libone.so"),
+    );
+    let plug = root.join("opt/libplug.so");
+    for path in [&host, &system, &plug] {
+        touch(path);
+    }
+    let infos = HashMap::from([
+        (exe.clone(), bin(&[], &[], &["$ORIGIN/lib"])),
+        (plug.clone(), elf(&["libone.so"], &[], &[], None)),
+        (host, elf(&["libgone.so"], &[], &[], None)),
+    ]);
+    let source = with_leaves(base, infos);
+    let res = resolve_musl_library_with(&plug, &exe, &Sysroot::new(&root), &source).unwrap();
+    assert_eq!(res.missing, [] as [String; 0]);
+    assert_eq!(path_of(&res, "libone.so"), system);
+    let [warning] = &res.arch_warnings[..] else {
+        panic!("{:?}", res.arch_warnings);
+    };
+    assert!(warning.contains("misses `libgone.so`"), "{warning}");
+}
+
 // TASK-1106. A library in the root, found through a link beside the program, takes no host file.
 #[test]
 fn a_library_in_the_root_behind_a_host_link_finds_nothing_beside_the_link() {
