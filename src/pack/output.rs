@@ -677,7 +677,8 @@ fn without_private_name(sbom: &str, rootfs: &Path) -> Result<()> {
     let private = rootfs.parent().and_then(Path::file_name);
     if private.is_some_and(|name| sbom.contains(&*name.to_string_lossy())) {
         bail!(
-            "the SBOM names the private directory of this pack, {}",
+            "the SBOM names the private directory of this pack, {}. The setting `source.base-path` of \
+             syft (SYFT_SOURCE_BASE_PATH) can cause this. If you set it, remove it for this pack",
             printable(rootfs)
         );
     }

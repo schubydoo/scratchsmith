@@ -2,7 +2,7 @@ use super::*;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-// A digest as `manifest_digest` writes it, and another one a registry might name instead.
+// A digest as `digest_of` writes it, and another one a registry might name instead.
 pub(super) const PUSHED: &str =
     "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
 const EVIL: &str = "sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";

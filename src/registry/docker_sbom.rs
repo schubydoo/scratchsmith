@@ -1,7 +1,7 @@
 //! Docker's form of an SBOM, as `BuildKit` pushes it: an image index that lists an attestation manifest
-//! beside the image. `one_image_index` reads such an index for `index` and `verify`. The functions that build one
-//! give the bytes of `BuildKit` for the same input, apart from the subject's name, the two SPDX fields that
-//! `reproducible_spdx` replaces, and `MARK`.
+//! beside the image. `one_image_index` reads such an index for `index` and `verify`. The functions that
+//! build one give the bytes of `BuildKit` for the same input, apart from the subject's name, the two SPDX
+//! fields that `reproducible_spdx` replaces, and `MARK`.
 
 use super::pull::Blob;
 use crate::image::{hex, OCI_INDEX, OCI_MANIFEST};

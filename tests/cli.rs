@@ -4833,6 +4833,7 @@ fn the_sbom_takes_the_subject_that_the_user_set_for_syft() {
                         if refusable && (format == "spdx-json" || !out.status.success()) {
                             assert_eq!(out.status.code(), Some(1), "{case}: {said}");
                             assert!(said.contains("names the private directory"), "{said}");
+                            assert!(said.contains("(SYFT_SOURCE_BASE_PATH)"), "{said}");
                             continue;
                         }
                         assert_eq!(out.status.code(), Some(0), "{case}: {said}");

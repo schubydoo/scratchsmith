@@ -390,8 +390,9 @@ scratchsmith pack --push docker.io/you/app:1.0 --sbom --push-docker-sbom ./app
 Use it to show the packages there. It proves nothing: anyone who can push to the repository can replace it. To
 let others check the SBOM, add [`--sign`](#sign-the-pushed-image) too. The reference cannot name a digest.
 
-- **The tag names an index** of the image and its SBOM. `docker pull` takes the image from it. `unpack` needs
-  `--platform` for an archive of that index.
+- **The tag names an index** of the image and its SBOM. With `--push-untagged`, there is no tag, so use
+  the digest of the index. `docker pull` takes the image from the index. `unpack` needs `--platform` for an
+  archive of it.
 - **The image keeps the digest** that it has without the option. For a service that takes no index, such as
   AWS Lambda, use `docker_sbom.image` of the [JSON report](reference.md#the-pack-json-report).
 - **`--sign` signs the index** and attests the SBOM to it. So give `verify` the tag or the digest of the
@@ -401,7 +402,8 @@ let others check the SBOM, add [`--sign`](#sign-the-pushed-image) too. The refer
 
 This SBOM is always SPDX, with a fixed time in it, and your own SBOM file does not change. The index goes to
 the registry last, so if an upload before it fails, the tag stays as it was. If the registry refuses this kind
-of manifest, the pack exits `1`.
+of manifest, the pack exits `1`. So does a pack with syft's `source.base-path`, if the SBOM then
+[names a folder of the host](check-image.md#write-an-sbom).
 
 ## Troubleshooting
 

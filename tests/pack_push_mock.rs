@@ -2684,7 +2684,8 @@ type Refusal<'a> = (
     &'a [&'a str],
 );
 
-// Each thing that the option adds, and the image itself, refused in turn: the tag stays as it was.
+// Each thing that the option adds, and the image itself, refused in turn. It is certain that the tag stays
+// only if the push fails before the index, or if the registry answers the index with a 4xx.
 #[allow(clippy::too_many_lines)] // One table.
 #[test]
 fn a_registry_that_refuses_a_part_of_the_docker_sbom_keeps_its_tag() {
@@ -2709,7 +2710,16 @@ fn a_registry_that_refuses_a_part_of_the_docker_sbom_keeps_its_tag() {
     let image = move |r: &Request| manifest(r, "rootfs") || manifest(r, "image.layer.v1.tar+gzip");
     let attestation = move |r: &Request| manifest(r, "in-toto");
     let index = move |r: &Request| manifest(r, "image.index.v1+json");
-    let cases: [Refusal; 7] = [
+    let empty = |r: &Request| r.method.as_str() == "PATCH" && r.body == b"{}";
+    let cases: [Refusal; 8] = [
+        (
+            "empty config",
+            Box::new(empty),
+            400,
+            false,
+            &[docker, kept, hint],
+            &[],
+        ),
         (
             "SBOM",
             Box::new(statement),
@@ -2905,8 +2915,12 @@ fn the_sbom_for_docker_names_no_directory_of_the_host() {
         assert_eq!(out.status.code(), Some(code), "{named}: {said}");
         let asked = std::fs::read_to_string(tmp.path().join("syft-asked")).unwrap();
         assert_eq!(asked.lines().count(), runs, "{named}: {asked}");
-        let says = "the SBOM names the private directory of this pack";
+        let says = "error: the SBOM names the private directory of this pack, ";
         assert_eq!(said.contains(says), code == 1, "{named}: {said}");
+        let way_out =
+            "/rootfs. The setting `source.base-path` of syft (SYFT_SOURCE_BASE_PATH) can \
+                       cause this. If you set it, remove it for this pack\n";
+        assert_eq!(said.contains(way_out), code == 1, "{named}: {said}");
         let private = "https://s/.tmp";
         let sbom = std::fs::read_to_string(tmp.path().join("sbom.json")).unwrap();
         assert_eq!(sbom.contains(private), named != "never", "{named}: {sbom}");

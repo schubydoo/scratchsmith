@@ -106,7 +106,7 @@ the same between releases. Five of its rules matter for a script:
   `unknown` and `total`. Otherwise null.
 - `signed`: the by-digest reference that `--sign` signed, otherwise null.
 - `docker_sbom` (from 2.12): with [`--push-docker-sbom`](usage.md#push-the-sbom-for-docker), two by-digest
-  references: `index`, which the tag names and `--sign` signs, and `image`, the image in it. Otherwise null.
+  references: `index`, which the tag names if there is one and `--sign` signs, and `image`, the image in it. Otherwise null.
 - `packages`: the packages that own the bundled files. It is an empty list if no package owns one, and null if it
   is not reported, for example on a host with no dpkg or rpm database. See
   [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).
@@ -882,7 +882,7 @@ is 16 MiB.
 `graph --sysroot-image` puts the download and the root of the image in directories under `$TMPDIR` (or
 `/tmp`). `pack` puts these files there: the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
-directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
+directory and it can), the SBOM that `--sign` attests, the one that `--push-docker-sbom` pushes, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, the download and the root of `--sysroot-image`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for

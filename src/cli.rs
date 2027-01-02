@@ -443,7 +443,7 @@ pub struct PackArgs {
     #[arg(long = "push-untagged")]
     pub push_untagged: bool,
     /// Also push the SBOM in the form that Docker Hub and docker scout read (needs --push and
-    /// --sbom). The tag then names an image index.
+    /// --sbom). The push is then an image index, which the tag names if there is one.
     #[arg(long = "push-docker-sbom")]
     pub push_docker_sbom: bool,
     /// Image entrypoint (defaults to the packed binary's real path, after symlinks).

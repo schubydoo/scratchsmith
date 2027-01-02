@@ -43,7 +43,7 @@ pub struct Timings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DockerSbom {
-    /// The index that the tag names: the image and its SBOM. `--sign` signs it.
+    /// The index of the image and its SBOM, which the tag names, if there is one. `--sign` signs it.
     pub index: String,
     /// The image alone, with the digest that it has without the option.
     pub image: String,

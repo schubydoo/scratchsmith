@@ -234,7 +234,7 @@ fn only_the_mark_of_this_option_counts() {
             .marked
     };
     assert!(marked(json!({ MARK: "1", "other": "x" })));
-    // Docker would take the second of these.
+    // Go merges the two objects, and serde_json takes one of them.
     for key in ["Annotations", "annotations"] {
         let end = format!(",\"{key}\":{{}}}}");
         let raw = ours.to_string();
