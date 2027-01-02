@@ -1414,15 +1414,8 @@ fn a_needed_origin_path_opens_in_the_image() {
     assert!(!graph.contains("warning"), "{graph}");
 }
 
-// TASK-1207 (decision-316). If the pack warned that a file does not start, or may not, a smoke run whose
-// program the kernel refused still passes, until 3.0.
-#[test]
-fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_a_start() {
-    let Some((_, loader)) = common::glibc_fixture().filter(|_| cc_available()) else {
-        return skip_required("no C compiler on a glibc host");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+// The programs of the test below, each as `app` in a directory of its own.
+fn build_programs_to_refuse(dir: &Path, loader: &str) {
     for sub in [
         "lib",
         "$PLATFORM",
@@ -1430,6 +1423,7 @@ fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_a_start() {
         "named",
         "token",
         "other",
+        "twin",
         "relative",
     ] {
         std::fs::create_dir(dir.join(sub)).unwrap();
@@ -1439,7 +1433,7 @@ fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_a_start() {
     std::fs::write(at("uses.c"), "int f(void);int main(void){return f();}").unwrap();
     std::fs::write(at("main.c"), "int main(void){return 0;}").unwrap();
     let cc = |args: &[&str]| {
-        let out = Command::new("cc").args(args).current_dir(&dir).output();
+        let out = Command::new("cc").args(args).current_dir(dir).output();
         let out = out.unwrap();
         assert!(out.status.success(), "{}", text(&out));
     };
@@ -1463,9 +1457,41 @@ fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_a_start() {
     let mut other = common::tiny_static_elf();
     other[18..20].copy_from_slice(&318u16.to_le_bytes());
     std::fs::write(at("other/app"), other).unwrap();
+
+    let opens = "#include <dlfcn.h>\nint f(void);int main(void){return f()+!dlopen(0,1);}";
+    std::fs::write(at("opens.c"), opens).unwrap();
+    let soname = "-Wl,-soname,libtwin.so";
+    cc(&["-shared", "-fPIC", soname, "-o", "twin/libtwin.so", "f.c"]);
+    let rpath = "-Wl,-rpath,$ORIGIN";
+    cc(&[
+        "-o",
+        "twin/app",
+        "opens.c",
+        "twin/libtwin.so",
+        rpath,
+        "-ldl",
+    ]);
+}
+
+// TASK-1207 (decision-316). If the pack warned that a file does not start, or may not, a smoke run whose
+// program the kernel refused still passes, until 3.0.
+#[test]
+fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_a_start() {
+    let Some((_, loader)) = common::glibc_fixture().filter(|_| cc_available()) else {
+        return skip_required("no C compiler on a glibc host");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    build_programs_to_refuse(&dir, &loader);
+    let at = |name: &str| dir.join(name).display().to_string();
     let copies = ["x86_64", "aarch64"]
         .map(|cpu| format!("{}:/{cpu}/libf.so", at("token/$PLATFORM/libf.so")));
     let copies = ["--add-file", &copies[0], "--add-file", &copies[1]];
+
+    // A second copy of a library stops no start. The DST leads to the library on the host.
+    std::os::unix::fs::symlink("twin/libtwin.so", at("again.so")).unwrap();
+    let twin = format!("{}:{}", at("twin/libtwin.so"), at("again.so"));
+    let twin = ["--add-binary", &twin];
 
     let mut cases = vec![
         ("plain", &[][..], None),
@@ -1501,6 +1527,14 @@ fn a_refused_program_passes_the_smoke_run_only_after_a_warning_of_a_start() {
         assert_eq!(code, Some(i32::from(warning.is_none())), "{app}: {said}");
         assert!(warning.is_none_or(|w| said.contains(w)), "{app}: {said}");
     }
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    pack.args(["pack", &at("twin/app")]).args(twin);
+    let (code, said) = common::pack_refused(&mut pack, &dir);
+    assert_eq!(code, Some(1), "{said}");
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    pack.args(["pack", "-n", "-o", &at("out"), &at("twin/app")]);
+    let said = text(&pack.args(twin).output().unwrap());
+    assert!(said.contains(" a second time at "), "{said}");
     let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
     pack.args(["pack", "--format", "json", &at("other/app")]);
     let (_, said) = common::pack_refused(&mut pack, &dir);
@@ -6370,6 +6404,11 @@ fn a_smoke_run_names_3_0_for_a_program_that_cannot_start() {
         assert_eq!(missed.len(), 1, "{missed:?}");
         assert!(missed[0].contains(" cannot open "), "{missed:?}");
         assert_eq!(named, [""; 0], "{flag}");
+        // It counts if the kernel refuses the program.
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args(["pack", flag, plugin.to_str().unwrap(), "bin/n"]);
+        let (code, said) = common::pack_refused(pack.current_dir(dir), dir);
+        assert_eq!(code, Some(0), "{said}");
     }
 }
 

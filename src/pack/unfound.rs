@@ -329,8 +329,8 @@ impl Loads {
     /// kind.
     ///
     /// Then those that say that a program cannot start, but for a need that another line tells 3.0
-    /// refuses.
-    pub(super) fn warnings(&self, image: &Image) -> (Vec<String>, Vec<String>) {
+    /// refuses. Last, whether one of the warnings is about a library that the loader does not find.
+    pub(super) fn warnings(&self, image: &Image) -> (Vec<String>, Vec<String>, bool) {
         let Some((packed, added)) = self.files.split_first() else {
             return Default::default();
         };
@@ -346,6 +346,7 @@ impl Loads {
             quiet: self.is_host && self.is_musl,
             warnings: Vec::new(),
             no_start: Vec::new(),
+            missed: false,
             joined: Vec::new(),
         };
         let (main, rpath) = search.program(packed, !self.start_refused);
@@ -422,7 +423,7 @@ impl Loads {
         let joined = search.joined.into_iter();
         let joined = joined.map(|(head, programs, tail)| head + &some_of(&programs) + &tail);
         let warnings = search.warnings.into_iter().chain(joined).collect();
-        (warnings, search.no_start)
+        (warnings, search.no_start, search.missed)
     }
 
     // The real path of the library that each file of the staged image is, for the files that the places of
@@ -501,6 +502,8 @@ struct Search<'a> {
     warnings: Vec<String>,
     // Those of `warnings` that `--smoke` names 3.0 for.
     no_start: Vec<String>,
+    // Whether the loader does not find a library.
+    missed: bool,
     // The warnings that can hold for many programs: the text before them, they, and the text after.
     joined: Vec<(String, Vec<String>, String)>,
 }
@@ -853,6 +856,7 @@ impl<'a> Search<'a> {
 
     // `known` is that of `is_refused`.
     fn warn_of(&mut self, head: String, effect: &Effect, tail: &str, known: bool) {
+        self.missed |= !self.quiet;
         let Some(program) = &effect.program else {
             let warning = head + &effect.what + tail;
             if effect.no_start && !known && !self.quiet && !self.no_start.contains(&warning) {

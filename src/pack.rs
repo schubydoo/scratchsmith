@@ -680,7 +680,7 @@ fn library_warnings(
     workdir: Option<&str>,
     opts: &PackOptions,
     lost: &HashSet<PathBuf>,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<String>, bool) {
     let image = Image {
         dest,
         workdir,
@@ -2051,12 +2051,13 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
-    let (unfound, no_start) =
+    start_doubted |=
+        init_doubted || warnings.len() > before || workdir.and_then(workdir_deprecation).is_some();
+    let (unfound, no_start, missed) =
         library_warnings(loads.as_ref(), &dest, workdir, opts, &extras.lost_libs);
     warnings.extend(unfound);
     will_not_start.extend(no_start);
-    start_doubted |=
-        init_doubted || warnings.len() > before || workdir.and_then(workdir_deprecation).is_some();
+    start_doubted |= missed;
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
