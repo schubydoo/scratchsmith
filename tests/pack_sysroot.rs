@@ -3112,6 +3112,89 @@ fn a_sysroot_pack_warns_of_a_program_that_gets_the_copy_of_another_one() {
     }
 }
 
+// TASK-1172. As above for musl, which has no cache: the directory that the root's path names is not in the
+// image, so the loader searches on and can get the library of another program.
+#[test]
+fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
+    if !tool_available("musl-gcc") {
+        return skip_required("no musl-gcc");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let r = root.display().to_string();
+    let nine = base.join("f.c");
+    std::fs::write(&nine, "int f(void){return 9;}").unwrap();
+    let link = |prog: &str, lib: &str, search: &str| {
+        let search = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        let (prog, lib) = (format!("{r}{prog}"), format!("{r}{lib}"));
+        let (prog, lib) = (Path::new(&prog), Path::new(&lib));
+        link_by(|args| musl_gcc(args), prog, lib, "libf.so", &[&search]);
+        let loader = scratchsmith::resolver::read_elf_info(prog).unwrap();
+        mirror(Path::new(&loader.interpreter.unwrap()), &root);
+    };
+    // The library of `/opt/a/prog` gives 7, and the other one 9.
+    let (a, prefixed) = ("/opt/a/libf.so", format!("{r}/opt/a"));
+    let pair = format!("{prefixed}:/opt/b");
+    for (search, other, other_search, wrong) in [
+        (prefixed.as_str(), "/usr/local/lib/libf.so", "/none", true),
+        (&pair, "/opt/b/libf.so", "/opt/b", true),
+        // What the warning says to do, and a path that the image has.
+        ("/opt/a", "/usr/local/lib/libf.so", "/none", false),
+        ("$ORIGIN", "/opt/b/libf.so", "/opt/b", false),
+    ] {
+        let _ = std::fs::remove_dir_all(&root);
+        link("/opt/a/prog", a, search);
+        link("/opt/b/prog", other, other_search);
+        let so = ["-shared", "-fPIC", "-Wl,-soname,libf.so", "-o"].map(Path::new);
+        musl_gcc(&[&so[..], &[Path::new(&format!("{r}{other}")), &nine]].concat());
+        let warning = format!(
+            "in the image, /opt/a/prog loads {other} for `libf.so`, not {a}, which `pack` found for it, \
+             because musl's loader does not search the same directories in the image as on this machine. \
+             To change that, list /opt/a first in the RPATH of {r}/opt/a/prog, or in its RUNPATH if it has \
+             one."
+        );
+        // The packed program, and the added one.
+        for (packed, added) in [
+            ("/opt/a/prog", "/opt/b/prog"),
+            ("/opt/b/prog", "/opt/a/prog"),
+        ] {
+            let out = base.join("out");
+            let _ = std::fs::remove_dir_all(&out);
+            let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "--packages", "none", "--format", "json"])
+                .args([
+                    "--sysroot",
+                    &r,
+                    "--add-binary",
+                    &format!("{r}{added}:{added}"),
+                ])
+                .args(["-o", out.to_str().unwrap(), &format!("{r}{packed}")])
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(0), "{}", text(&run));
+            let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            let want = if wrong {
+                vec![warning.as_str()]
+            } else {
+                vec![]
+            };
+            assert_eq!(report["warnings"], serde_json::json!(want), "{search}");
+            std::fs::create_dir_all(out.join("proc")).unwrap();
+            for (at, own) in [
+                ("/opt/a/prog", if wrong { 9 } else { 7 }),
+                ("/opt/b/prog", 9),
+            ] {
+                let ran = in_rootfs(&out, Path::new(at)).output().unwrap();
+                assert_eq!(ran.status.code(), Some(own), "{search}: {at}");
+            }
+        }
+    }
+}
+
 // A copy of the library `lib` for another machine, at `to`.
 fn for_another_machine(lib: &Path, to: &Path) {
     let mut bytes = std::fs::read(lib).unwrap();
@@ -5685,12 +5768,12 @@ fn init_adds_what_a_musl_tini_loads() {
         "hidden",
         "app/prog",
         &hidden,
-        "in the directories that it searches",
+        "where the loader does not look for it",
     );
 
     // The image has the library, but not where musl looks.
     let copy = format!("{}:/srv/a", root.at("opt/own/libown.so.1"));
-    let why = "in the directories that it searches";
+    let why = "where the loader does not look for it";
     root.adds_nothing("elsewhere", "app/prog", &["--add-file", &copy], why);
 
     // The loader answers to musl's names for libc, and the image has it only because of tini.
@@ -5711,8 +5794,22 @@ fn init_adds_what_a_musl_tini_loads() {
     if !chroot_available() {
         return skip_required("no unprivileged user namespace for `unshare -r chroot`");
     }
-    std::fs::create_dir(staged.join("proc")).unwrap();
-    let mut run = in_rootfs(&staged, Path::new("/tini"));
-    let run = run.args(["--", "/app/prog"]).output().unwrap();
-    assert_eq!(run.status.code(), Some(7), "{}", text(&run));
+    let starts = |staged: &Path| {
+        std::fs::create_dir(staged.join("proc")).unwrap();
+        let mut run = in_rootfs(staged, Path::new("/tini"));
+        let run = run.args(["--", "/app/prog"]).output().unwrap();
+        assert_eq!(run.status.code(), Some(7), "{}", text(&run));
+    };
+    starts(&staged);
+
+    // A tini that finds the library by a search path of its own.
+    std::fs::remove_file(root.at("etc/ld-musl-x86_64.path")).unwrap();
+    for (name, search) in [("absolute", "/opt/own"), ("origin", "$ORIGIN/opt/own")] {
+        let search = format!("-Wl,--allow-shlib-undefined,--enable-new-dtags,-rpath,{search}");
+        root.tini("musl-gcc", &[&search]);
+        let (staged, _, warning) = root.rootfs(name, "app/prog", &["--init"]);
+        assert_eq!(warning, "", "{name}");
+        assert!(staged.join("opt/own/libown.so.1").exists(), "{name}");
+        starts(&staged);
+    }
 }

@@ -95,10 +95,11 @@ the target checks that no note carries a character that breaks a line.
   compares the two origins, and a unit test in `src/registry/session/tests.rs` holds the cases with
   another scheme, host or port. `follow` needs a server that answers. A unit test runs it against
   two mock servers, with a way back to the first one.
-- `Openers::resolve_musl` in `src/pack/add_binary.rs`: the programs of `pack_sysroot` are all
-  glibc ones. `resolve_graph` covers the walk of an added musl library. For the
-  same reason, no target reaches the musl half of the check in `src/pack/unfound.rs` for a second copy of
-  an added library. It splits search paths that `parse_elf_info` read, and escapes what it prints.
+- `Openers::resolve_musl` in `src/pack/add_binary.rs`: the programs of `pack_sysroot` are all glibc ones.
+  `resolve_graph` covers the walk of an added musl library. For the same reason, no target reaches the
+  musl half of the checks in `src/pack/unfound.rs`: a library that the loader misses or takes from another
+  file, a second copy of an added one, and what a musl tini loads. They split search paths that
+  `parse_elf_info` read, and escape what they print.
 - `pull_refused`, `start_time` and `nerdctl_started` in `src/smoke.rs`: they read a short answer of the
   engine, or look for fixed words in the run's stderr. Tests in `src/smoke.rs` and `tests/cli.rs` hold
   the cases.

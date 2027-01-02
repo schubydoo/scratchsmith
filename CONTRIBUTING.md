@@ -340,7 +340,8 @@ also these:
 - `pack real tools`: packs and runs three real third-party tools, scans with the real `grype`, and runs
   the unit tests that need it
 - `pack on Alpine (musl)`: runs the static binary in Alpine, compares its graphs with musl's loader,
-  and packs and runs curl with `--ca-certs`
+  and packs and runs curl with `--ca-certs`. It also packs curl from Alpine roots with `--sysroot`, for
+  amd64 and arm64, and runs the amd64 image
 - the secret scan and CodeQL
 - `scripts/check_doc_lists.py`: compares lists in the docs with the code, such as the architecture
   map in `AGENTS.md`, and checks that each security case has its row and its line, and each

@@ -562,7 +562,7 @@ struct OwnPath {
     // chroot's name of it.
     searched: Origin,
     // Under a root, the host's directory too. Up to 2.7.0 this was the only reading. It stays as the
-    // last one, so that `graph` still finds a library there when no entry that musl reads has one.
+    // last one, so that `pack` and `graph` still find a library there when no entry that musl reads has one.
     kept: Option<Origin>,
     // With `kept`, the entries that start with the root's own path as they are written.
     literal: HashSet<PathBuf>,
