@@ -59,8 +59,8 @@ wrong one, and does not notice a missing one.
 `registry_parse` gives its input to `unpack::checked_json` as a manifest, an image config and a
 `docker save` manifest.json. The result must be that of a parse of the whole JSON.
 
-`ld_cache` also marks entries of each cache with a CPU level or other bits. `ldcache::without_level` must
-give the first entry of each name with no level, or else its first one.
+For one cache per input, `ld_cache` also marks entries of a copy with a CPU level or other bits.
+`ldcache::without_level` must give the first entry of each name with no level, or else its first one.
 
 The `resolve_graph` target reaches the "starts like an ELF and cannot be parsed" error by two
 routes. A library with `no_facts` set has the ELF magic and no scripted facts. When a
