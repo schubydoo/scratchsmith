@@ -576,7 +576,7 @@ them, but scratchsmith passes none on.
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
-SIGKILL. That includes a tool that cannot start yet, such as one on a network mount that does not
+SIGKILL, also a tool that still cannot start then, such as one on a network mount that does not
 answer. It takes up to 2 seconds to remove
 [some of its temporary directories](#temporary-directories), and waits up to 2 seconds more until its
 reader has taken the last output. Then it ends by the signal it got. A second Ctrl-C or SIGTERM in that time changes nothing.

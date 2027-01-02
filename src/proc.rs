@@ -367,7 +367,8 @@ static SPAWN: Mutex<()> = Mutex::new(());
 struct Starting {
     // 0 with no child, or with one that is not at its `pre_exec` yet.
     pid: AtomicI32,
-    // Scratchsmith waits no more, so a child that is not at its exec yet must not start its program.
+    // Set at a signal that ends scratchsmith, or when `printed` gives up: a child that is not at its
+    // exec yet must not start its program.
     stop: AtomicBool,
 }
 
@@ -410,8 +411,9 @@ impl Starting {
         self.stop.store(true, Ordering::SeqCst);
     }
 
-    // After `stop`. A spawn whose exec fails reaps the child just before it clears the pid, which
-    // the kernel does not give to another process that fast.
+    // After `stop`. A spawn whose exec fails reaps the child just before `spawn_watched` clears the
+    // pid, which the kernel does not give to another process that fast. `printed` clears no pid, but
+    // uses each `Starting` for one child.
     fn kill(&self) {
         if let Some(pid) = rustix::process::Pid::from_raw(self.pid.load(Ordering::SeqCst)) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
@@ -635,7 +637,8 @@ fn at_signal() -> MutexGuard<'static, Vec<Vec<String>>> {
 pub(crate) struct AtSignal(Vec<String>);
 
 impl AtSignal {
-    /// `command` is the program and its arguments. The signal thread starts it.
+    /// `command` is the program and its arguments. A thread of its own starts it, because its exec can
+    /// hang. That thread ends at once, so the command must get no parent-death signal.
     pub(crate) fn new(command: Vec<String>) -> Self {
         at_signal().push(command.clone());
         Self(command)
@@ -826,7 +829,7 @@ fn end_by(signal: i32) -> ! {
     if let Some(starting) = starting {
         starting.kill();
     }
-    // Or one that ended since the last look.
+    // Or an exec that ended since the last look, 20 ms ago at most. Its program gets only the SIGKILL.
     for &pid in children.iter() {
         if !signalled.contains(&pid) {
             signalled.push(pid);
