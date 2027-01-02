@@ -882,6 +882,14 @@ fn an_io_error_on_a_tini_is_named() {
         assert_eq!(picked.unwrap(), (fixed.clone(), None));
         assert_eq!(unread.unwrap().to_string(), hidden(first));
     }
+    // TASK-1173. The only one is staged itself, so no note says that it comes in its own place.
+    let (picked, unread) = note_unread(|| pick_tini(Path::new("/"), [mem.clone()]));
+    assert_eq!((picked.unwrap().0, unread), (mem.clone(), None));
+    // An earlier one still gets its note.
+    let pick = || pick_tini(Path::new("/"), [gone.clone(), mem.clone()]);
+    let (picked, unread) = with_error_at(&gone, || note_unread(pick));
+    assert_eq!(picked.unwrap().0, mem);
+    assert_eq!(unread.unwrap().to_string(), hidden(&gone));
     // CI installs tini in the coverage job only, so the test job has none.
     let (on_host, _) = optional!(find_tini().ok(), "tini is not installed");
     fs::remove_file(&fixed).unwrap();

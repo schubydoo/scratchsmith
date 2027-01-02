@@ -558,11 +558,15 @@ locale costs about 3 MB, and most of that is the collation table `LC_COLLATE`.
 Staging the data does not select it. Set `LANG`, `LC_ALL`, or a per-category entry such as
 `LC_TIME` with `--env`, because the environment is what glibc reads at startup. If you stage a
 locale and set none of them, the pack warns and the program runs in the C locale. With
-`--locale`, the pack also warns if a selector names a locale that it did not stage, except for `C` and
-`POSIX`. glibc falls back to the C locale for that category. Without `--locale`, the pack warns only for
-`C.UTF-8`, only if the program uses glibc's loader, and only for an entry that glibc reads: `LC_ALL`
-overrides the others. It gives no warning for `C.UTF-8` if its data is in the image another way, such as
-by `--add-file`, or if you set `LOCPATH`.
+`--locale`, the pack also warns if an entry names a locale that it did not stage, except for `C` and
+`POSIX`. `setlocale(LC_ALL, "")` then fails, and every category stays in the C locale. A program that sets
+each category by itself gets the C locale only for that one. Without `--locale`, the pack warns only for
+`C.UTF-8`, and only if the program uses glibc's loader. Only an entry that glibc reads counts: `LC_ALL`
+overrides the others. The pack gives no warning for `C.UTF-8` if its data is in the image another way, such
+as by `--add-file`, or if you set `LOCPATH`.
+
+Select the locale by the name that you staged. glibc reads `C.utf8` for `LANG=C.UTF-8`, but not `C.UTF-8`
+for `LANG=C.utf8`.
 
 The flag repeats, and the `locale` key in `scratchsmith.toml` takes the same list. Locale data counts
 toward `--max-size`. musl does not read these locales, so `--locale` exits `2` for a dynamic

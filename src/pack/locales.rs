@@ -5,17 +5,6 @@ use crate::resolver::ElfInfo;
 use crate::stager;
 use std::path::Path;
 
-// glibc reads LC_ALL first, then each per-category LC_*, then LANG, so any of the three
-// selects a locale.
-fn locale_selectors(env: &[String]) -> Vec<&str> {
-    env.iter()
-        .filter_map(|e| e.split_once('='))
-        .filter(|(key, _)| *key == "LANG" || key.starts_with("LC_"))
-        .map(|(_, value)| value)
-        .filter(|value| !value.is_empty())
-        .collect()
-}
-
 // The categories of glibc. It reads no other `LC_*` entry but `LC_ALL`.
 const CATEGORIES: [&str; 12] = [
     "LC_CTYPE",
@@ -39,13 +28,16 @@ fn value_of<'a>(env: &'a [String], key: &str) -> Option<&'a str> {
     (!value.is_empty()).then_some(value)
 }
 
-// The locale that glibc takes for each category: the first of `LC_ALL`, the category's own entry and
-// `LANG` that is set.
-fn locales_read(env: &[String]) -> impl Iterator<Item = &str> {
+// The locales that glibc takes for its categories, each once: for each category the first of `LC_ALL`, its
+// own entry and `LANG` that is set.
+fn locales_read(env: &[String]) -> Vec<&str> {
     let (all, lang) = (value_of(env, "LC_ALL"), value_of(env, "LANG"));
-    CATEGORIES
-        .into_iter()
-        .filter_map(move |category| all.or_else(|| value_of(env, category)).or(lang))
+    let mut read = Vec::new();
+    for category in CATEGORIES {
+        let value = all.or_else(|| value_of(env, category)).or(lang);
+        read.extend(value.filter(|value| !read.contains(value)));
+    }
+    read
 }
 
 // glibc resolves these without any data on disk, so selecting one is never a mismatch.
@@ -55,29 +47,79 @@ fn is_c_utf8(name: &str) -> bool {
     normalize_locale(name) == normalize_locale("C.UTF-8")
 }
 
-/// Whether `C.UTF-8` fails in the image `dest` of the program `info` for want of its data. musl has it
-/// built in, and glibc has not. A static program can be of either one, or read no locale, so it counts
-/// only with a `--locale`. An added file can bring the data, and `LOCPATH` can name another place.
-pub(super) fn lacks_c_utf8(
-    dest: &Path,
-    locales: &[String],
-    env: &[String],
-    info: &ElfInfo,
-) -> bool {
-    let is_glibc = !info.is_musl() && (info.interpreter.is_some() || !locales.is_empty());
-    let is_there = |name: &str| {
-        let at = Path::new("/usr/lib/locale").join(name);
-        stager::end_of_links(dest, &at).is_some_and(|end| end.exists())
-    };
-    is_glibc
-        && value_of(env, "LOCPATH").is_none()
-        && !["C.UTF-8", "C.utf8", "locale-archive"]
-            .into_iter()
-            .any(is_there)
+// Whether glibc reads the directory `staged` for the locale `name`. It looks for the name as it is, then
+// with the short form of its codeset, never the other way round: for `C.UTF-8` it also takes `C.utf8`, but
+// for `C.utf8` not `C.UTF-8`.
+fn reads(name: &str, staged: &str) -> bool {
+    let (base, modifier) = name.split_at(name.find('@').unwrap_or(name.len()));
+    let short = base.split_once('.').map(|(lang, codeset)| {
+        let codeset = codeset.chars().filter(char::is_ascii_alphanumeric);
+        let codeset: String = codeset.collect();
+        format!("{lang}.{}{modifier}", codeset.to_ascii_lowercase())
+    });
+    name == staged || short.is_some_and(|short| short == staged)
 }
 
-// `LANG=en_US.utf8` and `--locale en_US.UTF-8` name one locale to glibc. Compare names with
-// the case folded and the codeset punctuation dropped, keeping any modifier.
+// The short one first: glibc reads it for each spelling of the codeset.
+const C_UTF8_NAMES: [&str; 2] = ["C.utf8", "C.UTF-8"];
+
+/// What decides whether `C.UTF-8` fails in the image.
+pub(super) struct CUtf8 {
+    // The directories of its data in the image. `None` if it does not fail, or the pack cannot tell.
+    there: Option<Vec<&'static str>>,
+    // The name that `--locale` finds its data by.
+    source: &'static str,
+}
+
+impl CUtf8 {
+    /// For the image `dest` of the program `info`. musl has `C.UTF-8` built in, and glibc has not. A static
+    /// program can be of either one, or read no locale, so it counts only with a `--locale`. An added file
+    /// can bring the data, and `LOCPATH` can name another place. `--locale` looks in each of `roots`.
+    pub(super) fn of(
+        dest: &Path,
+        locales: &[String],
+        env: &[String],
+        info: &ElfInfo,
+        roots: [&Path; 2],
+    ) -> Self {
+        let is_in = |root: &Path, name: &str| {
+            let at = Path::new("/usr/lib/locale").join(name);
+            stager::end_of_links(root, &at).is_some_and(|end| end.exists())
+        };
+        let is_glibc = !info.is_musl() && (info.interpreter.is_some() || !locales.is_empty());
+        let can_fail =
+            is_glibc && value_of(env, "LOCPATH").is_none() && !is_in(dest, "locale-archive");
+        let there = C_UTF8_NAMES.into_iter().filter(|name| is_in(dest, name));
+        let found = roots.into_iter().find_map(|root| {
+            let mut names = C_UTF8_NAMES.into_iter();
+            names.find(|name| is_in(root, name))
+        });
+        Self {
+            there: can_fail.then(|| there.collect()),
+            // `localedef` has no character map `utf8`, so it can compile only this one.
+            source: found.unwrap_or("C.UTF-8"),
+        }
+    }
+
+    // Whether the image has no data that glibc reads for `name`, one of the spellings of `C.UTF-8`.
+    fn fails(&self, name: &str) -> bool {
+        let there = self.there.as_ref();
+        there.is_some_and(|there| !there.iter().any(|staged| reads(name, staged)))
+    }
+
+    // What makes `name` work, if it fails and there is no `--locale`.
+    fn advice(&self, name: &str) -> String {
+        let source = self.source;
+        match self.there.as_deref() {
+            Some([staged, ..]) => format!("Select {staged} in its place"),
+            _ if reads(name, source) => format!("Add --locale {source}"),
+            _ => format!("Select C.UTF-8 in its place, and add --locale {source}"),
+        }
+    }
+}
+
+// `en_US.utf8` and `en_US.UTF-8` are one locale to a user, and not always to glibc (see `reads`). Compare
+// names with the case folded and the codeset punctuation dropped, keeping any modifier.
 fn normalize_locale(name: &str) -> String {
     let (base, modifier) = name.split_once('@').unwrap_or((name, ""));
     let (lang, codeset) = base.split_once('.').unwrap_or((base, ""));
@@ -97,48 +139,59 @@ fn normalize_locale(name: &str) -> String {
 // pack did not stage is worse: glibc falls back to the C locale, and a program that ignores
 // the setlocale return value never says so. The selection lives in the image environment,
 // not in the locale data, so both cases are named rather than shipped silently. With no `--locale`, only
-// `C.UTF-8` is named, which many take for a built-in one. For `lacks_c_utf8`, see there.
+// `C.UTF-8` is named, which many take for a built-in one.
 pub(super) fn locale_env_warning(
     locales: &[String],
     env: &[String],
-    lacks_c_utf8: bool,
+    c_utf8: &CUtf8,
 ) -> Option<String> {
+    let selected = locales_read(env);
     let Some(first) = locales.first() else {
-        let name = locales_read(env).find(|name| is_c_utf8(name));
-        let name = escape_if_line_breaking(name.filter(|_| lacks_c_utf8)?);
+        let mut selected = selected.into_iter().filter(|name| is_c_utf8(name));
+        let name = selected.find(|name| c_utf8.fails(name))?;
         return Some(format!(
-            "the image selects {name}, which the pack did not stage, so glibc falls back to the C \
-             locale there. Add --locale {name}"
+            "the image selects {}, which the pack did not stage, so glibc falls back to the C \
+             locale there. {}",
+            escape_if_line_breaking(name),
+            c_utf8.advice(name)
         ));
     };
-    let selectors = locale_selectors(env);
-    if selectors.is_empty() {
+    if selected.is_empty() {
         return Some(format!(
-            "staged {} locale(s), but the image sets no LANG, LC_ALL or LC_* entry, so the \
-             binary runs in the C locale. Add --env LANG={}",
+            "staged {} locale(s), but the image sets no LANG, LC_ALL or LC_* entry that glibc reads, so \
+             the binary runs in the C locale. Add --env LANG={}",
             locales.len(),
             escape_if_line_breaking(first)
         ));
     }
-    let staged: Vec<String> = locales.iter().map(|l| normalize_locale(l)).collect();
-    let missing: Vec<&str> = selectors
-        .iter()
-        .filter(|s| {
-            let norm = normalize_locale(s);
-            !staged.contains(&norm)
-                && !BUILTIN_LOCALES.iter().any(|b| normalize_locale(b) == norm)
-                && (lacks_c_utf8 || !is_c_utf8(s))
-        })
-        .copied()
-        .collect();
-    (!missing.is_empty()).then(|| {
-        format!(
-            "the image selects {}, which the pack did not stage, so glibc falls back to the C \
-             locale there. Staged: {}",
-            escape_if_line_breaking(&missing.join(", ")),
-            escape_if_line_breaking(&locales.join(", "))
-        )
-    })
+    let mut missing = selected;
+    missing.retain(|name| {
+        !BUILTIN_LOCALES.contains(name)
+            && !locales.iter().any(|staged| reads(name, staged))
+            && (!is_c_utf8(name) || c_utf8.fails(name))
+    });
+    if missing.is_empty() {
+        return None;
+    }
+    // Two spellings of one locale look like a mistake of the warning.
+    let other_spelling = missing.iter().find_map(|name| {
+        let norm = normalize_locale(name);
+        let staged = locales.iter().find(|l| normalize_locale(l) == norm)?;
+        let (name, staged) = (
+            escape_if_line_breaking(name),
+            escape_if_line_breaking(staged),
+        );
+        Some(format!(
+            ". glibc does not read {staged} for {name}, so select {staged}"
+        ))
+    });
+    Some(format!(
+        "the image selects {}, which the pack did not stage, so glibc falls back to the C \
+         locale there. Staged: {}{}",
+        escape_if_line_breaking(&missing.join(", ")),
+        escape_if_line_breaking(&locales.join(", ")),
+        other_spelling.unwrap_or_default()
+    ))
 }
 
 #[cfg(test)]
@@ -152,15 +205,24 @@ mod tests {
     fn locale_warning(env: &[&str]) -> Option<String> {
         let locales = vec!["en_US.UTF-8".to_string()];
         let env: Vec<String> = env.iter().map(|e| (*e).to_string()).collect();
-        locale_env_warning(&locales, &env, true)
+        locale_env_warning(&locales, &env, &NO_DATA)
     }
+
+    const NO_DATA: CUtf8 = CUtf8 {
+        there: Some(Vec::new()),
+        source: "C.UTF-8",
+    };
+    const CANNOT_FAIL: CUtf8 = CUtf8 {
+        there: None,
+        source: "C.UTF-8",
+    };
 
     #[test]
     fn staged_locale_without_any_selector_warns() {
         let warning = locale_warning(&[]).expect("a staged locale needs a selector");
         assert!(warning.contains("LANG=en_US.UTF-8"), "{warning}");
         // No locale staged means nothing to select, so there is nothing to say.
-        assert!(locale_env_warning(&[], &[], true).is_none());
+        assert!(locale_env_warning(&[], &[], &NO_DATA).is_none());
     }
 
     #[test]
@@ -169,9 +231,6 @@ mod tests {
         assert!(locale_warning(&["LC_ALL=en_US.UTF-8"]).is_none());
         // glibc reads each per-category LC_* as well, so one of those selects it too.
         assert!(locale_warning(&["LC_TIME=en_US.UTF-8"]).is_none());
-        // glibc treats en_US.utf8 and en_US.UTF-8 as one locale, so the codeset punctuation
-        // and the case must not decide this.
-        assert!(locale_warning(&["LANG=en_us.utf8"]).is_none());
         // An empty value selects nothing, so it reads as no selector at all.
         assert!(locale_warning(&["LANG="]).is_some());
     }
@@ -180,12 +239,15 @@ mod tests {
     #[test]
     fn a_locale_name_is_escaped_in_the_warnings() {
         let warning =
-            |env: &[String]| locale_env_warning(&["a\n\u{202e}b".into()], env, true).unwrap();
+            |env: &[String]| locale_env_warning(&["a\n\u{202e}b".into()], env, &NO_DATA).unwrap();
         let none = warning(&[]);
         assert!(none.ends_with(r"--env LANG=a\n\u{202e}b"), "{none:?}");
         let other = warning(&["LANG=c\u{1b}d".into()]);
         assert!(other.contains(r"selects c\u{1b}d, which"), "{other:?}");
         assert!(other.ends_with(r"Staged: a\n\u{202e}b"), "{other:?}");
+        let spelling = warning(&["LANG=A\n\u{202e}b".into()]);
+        let hint = r". glibc does not read a\n\u{202e}b for A\n\u{202e}b, so select a\n\u{202e}b";
+        assert!(spelling.ends_with(hint), "{spelling:?}");
     }
 
     #[test]
@@ -214,17 +276,16 @@ mod tests {
                 "the image selects {name}, which the pack did not stage, so glibc falls back to the \
                  C locale there. "
             );
-            let with = |locales: &[String]| locale_env_warning(locales, &env(entry), true);
+            let with = |locales: &[String]| locale_env_warning(locales, &env(entry), &NO_DATA);
             assert_eq!(with(&one), Some(format!("{start}Staged: en_US.UTF-8")));
-            assert_eq!(with(&[]), Some(format!("{start}Add --locale {name}")));
-            assert_eq!(with(&["C.UTF-8".into()]), None);
+            assert_eq!(with(&["C.utf8".into()]), None);
             for locales in [&one[..], &[]] {
-                assert_eq!(locale_env_warning(locales, &env(entry), false), None);
+                assert_eq!(locale_env_warning(locales, &env(entry), &CANNOT_FAIL), None);
             }
         }
         // Without --locale, no other name gives a warning.
         assert_eq!(
-            locale_env_warning(&[], &env("LANG=fr_FR.UTF-8"), true),
+            locale_env_warning(&[], &env("LANG=fr_FR.UTF-8"), &NO_DATA),
             None
         );
     }
@@ -249,11 +310,117 @@ mod tests {
             (vec![lang, "LANG=C"], false),
         ] {
             let env: Vec<String> = env.into_iter().map(String::from).collect();
-            let told = locale_env_warning(&[], &env, true);
+            let told = locale_env_warning(&[], &env, &NO_DATA);
             assert_eq!(told.is_some(), warns, "{env:?}");
+            // TASK-1173: with --locale too, where no entry that glibc reads is a warning of its own.
+            let told = locale_env_warning(&["en_US.UTF-8".into()], &env, &NO_DATA);
+            let told = told.is_some_and(|told| told.starts_with("the image selects C.UTF-8, "));
+            assert_eq!(told, warns, "{env:?}");
         }
-        // With --locale, each entry counts as before.
-        assert!(locale_warning(&["LC_ALL=C", lang]).is_some());
+        let unread = locale_warning(&["LC_OTHER=fr_FR.UTF-8"]).unwrap();
+        assert!(unread.contains("entry that glibc reads"), "{unread}");
+        assert!(locale_warning(&["LC_ALL=en_US.UTF-8", "LANG=fr_FR.UTF-8"]).is_none());
+        // Each locale once.
+        let both = locale_warning(&["LANG=fr_FR.UTF-8", "LC_TIME=de_DE.UTF-8"]).unwrap();
+        let start = "the image selects fr_FR.UTF-8, de_DE.UTF-8, which";
+        assert!(both.starts_with(start), "{both}");
+    }
+
+    // TASK-1173, as setlocale of glibc 2.41 answers in a container.
+    #[test]
+    fn a_staged_locale_counts_only_for_the_names_that_glibc_reads_it_for() {
+        for (staged, name, is_read) in [
+            ("C.UTF-8", "C.UTF-8", true),
+            ("C.UTF-8", "C.utf8", false),
+            ("C.UTF-8", "C.utf-8", false),
+            ("C.utf8", "C.UTF-8", true),
+            ("C.utf8", "C.UTF8", true),
+            ("C.utf8", "C.utf-8", true),
+            ("C.utf8", "c.utf8", false),
+            ("C.UTF8", "C.UTF-8", false),
+            ("en_US.UTF-8", "en_US.utf8", false),
+            ("en_US.utf8", "en_US.UTF-8", true),
+            ("en_US.utf8", "en_us.utf8", false),
+            ("en_US.UTF-8", "en_US", false),
+            ("de_DE@euro", "de_DE@euro", true),
+            ("de_DE@euro", "de_DE", false),
+            ("de_DE.utf8@euro", "de_DE.UTF-8@euro", true),
+            ("en_US.UTF-8", "POSIX", true),
+            ("en_US.UTF-8", "posix", false),
+            ("en_US.UTF-8", "c", false),
+        ] {
+            let there: Vec<_> = C_UTF8_NAMES.into_iter().filter(|n| *n == staged).collect();
+            let c_utf8 = CUtf8 {
+                there: Some(there),
+                source: "C.UTF-8",
+            };
+            let env = [format!("LANG={name}")];
+            let told = locale_env_warning(&[staged.into()], &env, &c_utf8);
+            assert_eq!(told.is_none(), is_read, "{staged} for {name}: {told:?}");
+        }
+        let told = locale_warning(&["LANG=en_US.utf8"]).unwrap();
+        assert_eq!(
+            told,
+            "the image selects en_US.utf8, which the pack did not stage, so glibc falls back to the C \
+             locale there. Staged: en_US.UTF-8. glibc does not read en_US.UTF-8 for en_US.utf8, so \
+             select en_US.UTF-8"
+        );
+    }
+
+    // TASK-1173. `--locale` finds the data by the name of a directory, or compiles `C.UTF-8`.
+    #[test]
+    fn the_advice_for_c_utf8_names_a_locale_that_the_pack_finds_and_glibc_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [dest, root, host] = ["dest", "root", "host"].map(|dir| tmp.path().join(dir));
+        let glibc = crate::resolver::tests::elf(&[], &[], &[], Some("/lib64/ld-linux-x86-64.so.2"));
+        let put = |root: &Path, name: &str| {
+            std::fs::create_dir_all(root.join("usr/lib/locale").join(name)).unwrap();
+        };
+        let advice = |name: &str| {
+            let env = [format!("LANG={name}")];
+            let c_utf8 = CUtf8::of(&dest, &[], &env, &glibc, [&root, &host]);
+            let told = locale_env_warning(&[], &env, &c_utf8)?;
+            Some(told.split_once("locale there. ").unwrap().1.to_string())
+        };
+        let select = "Select C.UTF-8 in its place, and add --locale ";
+        for (dir, for_long, for_short) in [
+            (None, "Add --locale C.UTF-8", format!("{select}C.UTF-8")),
+            (
+                Some((&host, "C.UTF-8")),
+                "Add --locale C.UTF-8",
+                format!("{select}C.UTF-8"),
+            ),
+            (
+                Some((&host, "C.utf8")),
+                "Add --locale C.utf8",
+                "Add --locale C.utf8".into(),
+            ),
+            // The root comes first.
+            (
+                Some((&root, "C.UTF-8")),
+                "Add --locale C.UTF-8",
+                format!("{select}C.UTF-8"),
+            ),
+            (
+                Some((&root, "C.utf8")),
+                "Add --locale C.utf8",
+                "Add --locale C.utf8".into(),
+            ),
+        ] {
+            if let Some((root, name)) = dir {
+                put(root, name);
+            }
+            assert_eq!(advice("C.UTF-8").as_deref(), Some(for_long), "{dir:?}");
+            assert_eq!(advice("C.utf8"), Some(for_short), "{dir:?}");
+        }
+        assert_eq!(advice("c.utf8"), Some(format!("{select}C.utf8")));
+        // The image has the data by an added file, so `--locale` would refuse to replace it.
+        put(&dest, "C.UTF-8");
+        assert_eq!(advice("C.UTF-8"), None);
+        assert_eq!(
+            advice("C.utf8").as_deref(),
+            Some("Select C.UTF-8 in its place")
+        );
     }
 
     #[test]
@@ -265,24 +432,27 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path();
         let one = ["en_US.UTF-8".to_string()];
-        assert!(lacks_c_utf8(dest, &[], &[], &glibc));
-        assert!(lacks_c_utf8(dest, &one, &[], &glibc));
-        assert!(!lacks_c_utf8(dest, &[], &[], &musl));
-        assert!(!lacks_c_utf8(dest, &[], &[], &fixed));
-        assert!(lacks_c_utf8(dest, &one, &[], &fixed));
-        assert!(!lacks_c_utf8(dest, &[], &["LOCPATH=/opt".into()], &glibc));
+        let fails = |locales: &[String], env: &[String], info| {
+            CUtf8::of(dest, locales, env, info, [dest, dest]).fails("C.UTF-8")
+        };
+        assert!(fails(&[], &[], &glibc));
+        assert!(fails(&one, &[], &glibc));
+        assert!(!fails(&[], &[], &musl));
+        assert!(!fails(&[], &[], &fixed));
+        assert!(fails(&one, &[], &fixed));
+        assert!(!fails(&[], &["LOCPATH=/opt".into()], &glibc));
         // Unset for glibc.
-        assert!(lacks_c_utf8(dest, &[], &["LOCPATH=".into()], &glibc));
+        assert!(fails(&[], &["LOCPATH=".into()], &glibc));
         for name in ["C.UTF-8", "C.utf8", "locale-archive"] {
             let at = dest.join("usr/lib/locale").join(name);
             std::fs::create_dir_all(&at).unwrap();
-            assert!(!lacks_c_utf8(dest, &[], &[], &glibc), "{name}");
+            assert!(!fails(&[], &[], &glibc), "{name}");
             std::fs::remove_dir(at).unwrap();
         }
     }
 
     #[test]
-    fn locale_names_normalize_down_to_what_glibc_sees() {
+    fn locale_names_normalize_over_the_spelling_of_the_codeset() {
         assert_eq!(
             normalize_locale("en_US.UTF-8"),
             normalize_locale("en_us.utf8")
