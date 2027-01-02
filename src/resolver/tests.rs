@@ -3152,6 +3152,27 @@ fn remembered_links_change_no_walk() {
     });
 }
 
+// Also for a file, which no later part of the path would show.
+#[test]
+fn a_remembered_folder_that_becomes_a_link_is_walked_again() {
+    with_both_opens(|how| {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        for file in ["d/lib.so", "e/lib.so", "e/other.so"] {
+            touch(&root.join(file));
+        }
+        let _links = remember_links(&root);
+        let walk = || canonical_in(&root, &root.join("d/lib.so"));
+        assert_eq!(walk(), Some(root.join("d/lib.so")), "{how}");
+        std::fs::remove_file(root.join("d/lib.so")).unwrap();
+        std::os::unix::fs::symlink("../e/other.so", root.join("d/lib.so")).unwrap();
+        assert_eq!(walk(), Some(root.join("e/other.so")), "{how}");
+        std::fs::rename(root.join("d"), root.join("old")).unwrap();
+        std::os::unix::fs::symlink("e", root.join("d")).unwrap();
+        assert_eq!(walk(), Some(root.join("e/lib.so")), "{how}");
+    });
+}
+
 // The directory that one walk leaves for the next is no part of a name, and `..` leaves it.
 #[test]
 fn a_known_directory_changes_no_walk() {

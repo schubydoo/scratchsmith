@@ -1006,9 +1006,27 @@ fn is_real(root: &Path, end: &Path) -> bool {
         None => rustix::fs::openat2(&dir, rel, flags, Mode::empty(), resolve),
     };
     match opened {
-        Err(Errno::NOSYS | Errno::PERM | Errno::AGAIN) => walk_in_root(dir, rel, flags).is_ok(),
+        Err(Errno::NOSYS | Errno::PERM | Errno::AGAIN) => has_no_link(dir, rel),
         opened => opened.is_ok(),
     }
+}
+
+// NO_SYMLINKS done in userspace: whether `rel`, a path of names only, leads from `dir` to a file through no
+// link. `walk_in_root` follows those.
+fn has_no_link(mut dir: rustix::fd::OwnedFd, rel: &Path) -> bool {
+    use rustix::fs::{FileType, Mode, OFlags};
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    for part in rel {
+        let Ok(next) = rustix::fs::openat(&dir, part, flags, Mode::empty()) else {
+            return false;
+        };
+        let is_link = |st: rustix::fs::Stat| FileType::from_raw_mode(st.st_mode).is_symlink();
+        if rustix::fs::fstat(&next).map_or(true, is_link) {
+            return false;
+        }
+        dir = next;
+    }
+    true
 }
 
 fn walk_by(
@@ -1115,7 +1133,8 @@ impl Walk<'_> {
         self.at = at;
         let why = match self.links.0[at].kind {
             Kind::File if slash_follows(&self.todo) => Some(Errno::NOTDIR),
-            // The `realpath` of glibc passes a folder that this user has no right to search, and `canonical_outside` gives what that gives.
+            // The `realpath` of glibc passes a folder that this user has no right to search, and
+            // `canonical_outside` gives what that gives.
             Kind::Dir(_) if is_host(root) && cfg!(not(target_env = "musl")) => None,
             Kind::Dir(_) if self.way.refused.is_none() && up_follows(&self.todo) => {
                 self.links.refuses(at, &root.join(&self.done))
