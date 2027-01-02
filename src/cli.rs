@@ -1838,8 +1838,8 @@ fn index_report(
 }
 
 // One deprecation line for each `index --sign` source named by a tag (TASK-309, TASK-323). The
-// index lists the digest the registry served for the tag at that moment, so the signature
-// vouches for whatever image the tag pointed to, which may not be the one the signer pushed.
+// index lists the image that the tag named at that moment, by its own digest or in an index of
+// one image, so the signature vouches for whatever image the tag pointed to, which may not be the one the signer pushed.
 // A source by digest names the image itself. 3.0 refuses a tag source with --sign.
 fn tag_source_deprecations(entries: &[crate::registry::IndexEntry]) -> Vec<String> {
     use crate::display::escape_for_display as shown;

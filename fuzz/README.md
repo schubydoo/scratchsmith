@@ -154,7 +154,8 @@ A target whose entry point parses a concrete format starts from a seed corpus. T
   range.
 - `unpack`: a real OCI-layout archive whose blob digests match.
 - `registry_parse` and `workflow_commands`: a valid child manifest, config blob, token response, an
-  index with no `mediaType`, an index and a manifest that can be pulled, and a `cosign verify` list.
+  index with no `mediaType`, an index and a manifest that can be pulled,
+  an index of one image and its attestation manifest, and a `cosign verify` list.
 - `registry_text`: a URL in a JSON answer and in an error of reqwest.
 - `trace_log`: a log with a lost file of the image, and one with a failed update of grype's database.
 - `grype_config`: a YAML, a JSON and a TOML file that set the key.
