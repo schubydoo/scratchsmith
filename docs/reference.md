@@ -78,7 +78,9 @@ the same between releases. Five of its rules matter for a script:
 - `libc`: the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader. This field is
   **[open to new values](#for-scripts)**.
 - `sysroot`: the directory that the libraries were read under. It is `/` unless
-  [`--sysroot`](platforms.md#pack-against-a-sysroot) is set.
+  [`--sysroot`](platforms.md#pack-against-a-sysroot) or `--sysroot-image` is set.
+- `sysroot_image`: from 2.12. The image given to [`--sysroot-image`](platforms.md#a-root-from-a-distro-image),
+  or null. `sysroot` is then the temporary directory that held its root, which is gone after the pack.
 - `size`: `entries` (each with `path`, `before` and `after` in bytes), `total_before`,
   `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. The libraries of an `--add-binary` program and of a
@@ -97,8 +99,8 @@ the same between releases. Five of its rules matter for a script:
     [Paths in the lines are escaped](#how-scratchsmith-escapes-a-path-in-its-messages), so a file or link name
     cannot forge a line or change the terminal.
 
-- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
-  run or probably crashed, otherwise null.
+- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program did not
+  start, may not have run or probably crashed, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
@@ -182,10 +184,10 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
 | `smoke_ms` | Smoke-run the image (`--smoke`) |
 | `sign_ms` | Sign the image and attest the SBOM (`--sign`) |
-| `total_ms` | The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted |
+| `total_ms` | The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted. The pull of `--sysroot-image` counts only here |
 
 A phase that did not run is `null`. With `--no-build`, `deliver_ms` is `null`, because no image
-is built. The phases add up to a little less than `total_ms`. The text report does not show the
+is built. Without `--sysroot-image`, the phases add up to a little less than `total_ms`. The text report does not show the
 timings.
 
 </details>
@@ -402,7 +404,8 @@ never started. From 2.7.7, they exit `1`:
 
 - docker or podman says that the container never started, before the 15 second limit, and its command
   did not end with code `125`
-- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture
+- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture. Two
+  cases exit `1` only [from 2.12.0](#up-to-2110-a-smoke-run-whose-program-the-kernel-refused)
 - glibc's loader refused a library version, and more than 64 KiB of other messages followed
 
 This shipped as a fix under the wrong-exit-`0` rule.
@@ -459,6 +462,31 @@ This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
 
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.11.0: a smoke run whose program the kernel refused
+
+</summary>
+
+Up to 2.11.0, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the kernel
+refused the program with `Exec format error`, in an image for the host's architecture. From 2.12.0, they
+exit `1`:
+
+- podman with crun, and an `--entrypoint` that is a bare name or a relative path
+- `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
+
+Such a run still exits `0` in 2.x in these cases, each with a warning:
+
+- The pack gave any warning before the run, other than `no NSS modules staged` for a static program.
+- The engine gives no clear answer whether the container started.
+- The run exits `125`, and the engine does not say that the container started.
+
+With any other exit code, a container that never started exits `1`.
+This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
 ## How scratchsmith escapes a path in its messages
 
 scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
@@ -505,7 +533,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 |---|---|
 | Loading the image (the default) and `--smoke` | Docker, podman or nerdctl, whichever `--runtime` names |
 | `--smoke` for another architecture | Also [an emulator](platforms.md#pack-for-another-architecture), unless the host's CPU runs the program itself, as with `386` on amd64 |
-| A dynamic glibc program | `ldconfig`, but not for an image of another architecture, and not with [a `--sysroot` other than `/`](platforms.md#pack-against-a-sysroot) on an x86_64 or arm64 host |
+| A dynamic glibc program | `ldconfig`, but not for an image of another architecture, and not with `--sysroot-image` or [a `--sysroot` other than `/`](platforms.md#pack-against-a-sysroot) on an x86_64 or arm64 host |
 | A static program, if `--include`, `--add-binary` or a dynamic glibc tini brings libraries | `ldconfig`, as above |
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
@@ -525,7 +553,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 
 If the tool for `--sbom`, `--scan`, `--scan-fail-on`, `--sign`, `--strip` or `--upx` is missing, the pack fails
 with exit `1`. With `--sign`, nothing is pushed then. One case exits `2`: `--strip` for a program of another
-architecture, with a `--sysroot` other than `/`.
+architecture, with `--sysroot-image` or a `--sysroot` other than `/`.
 
 `scratchsmith doctor` shows which of these programs your host has. It does not check the emulator,
 Landlock, a `strip` for another architecture or a compiler that `CC` names.
@@ -707,6 +735,11 @@ anonymous access and the plain HTTP rule.
   `net.ipv4.tcp_retries2`. To stop a push sooner in CI, put a time limit on the command, such as
   `timeout 10m scratchsmith pack ...`.
 
+The pull of `--sysroot-image` has the same limits for a connection and a token. But if the registry sends
+nothing for 60 seconds during a request, the pull ends with exit code `1`. Without a login for the registry,
+one that is silent from the start gets a warning first, and the pull ends after about 2 minutes. A manifest
+or image config can have up to 4 MiB.
+
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
 config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.
 The answer to an upload or to the push of a manifest can have any size. `unpack` has a
@@ -714,13 +747,13 @@ The answer to an upload or to the push of a manifest can have any size. `unpack`
 [Security changes](security-changes.md#a-manifest-or-image-config-over-16-mib-from-a-registry).
 
 If the host has no CA certificate store that works, such as a minimal container, `--push`,
-`index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
+`--sysroot-image`, `index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
 warning when they do. To use your own certificates, set `SSL_CERT_FILE`. `pack github` follows the
 same rules. The
 [`:toolbox` image](ci.md#run-pack-in-a-container-the-toolbox-image) sets `SSL_CERT_FILE` to its own
 certificates, so scratchsmith does not use the built-in ones there.
 
-`--push`, `index`, `verify` and `pack github` use the proxy that `HTTPS_PROXY` names, or `ALL_PROXY` if that
+`--push`, `--sysroot-image`, `index`, `verify` and `pack github` use the proxy that `HTTPS_PROXY` names, or `ALL_PROXY` if that
 is not set. For a registry on plain `http`, which is one [on your own
 machine](usage.md#a-registry-on-your-own-machine), `HTTP_PROXY` or `ALL_PROXY` counts. So a local test registry
 can fail when one of them is set. To reach a host without the proxy, put it in `NO_PROXY`, such as
@@ -787,12 +820,12 @@ redirect to another address drops the login for the rest of that request. See [S
 For these requests, scratchsmith does not follow a redirect from a registry with `https` to a plain `http`
 address, also not to one on your own host:
 
-- An upload, the push of a manifest or an index, and the read of a manifest by its tag: the command fails
-  with exit code 1.
+- An upload, the push of a manifest or an index, the read of a manifest by its tag, and each read for
+  `--sysroot-image`: the command fails with exit code 1.
 - The check if the registry has a blob: scratchsmith uploads the blob.
 
 In two cases, scratchsmith still uses a plain `http` address of a registry with `https`, with a warning:
-a redirect of a read by digest, and an address that the registry names for an upload.
+a redirect of a read by digest for `index` or `verify`, and an address that the registry names for an upload.
 [3.0 refuses both](deprecations.md#https-registry-http-address).
 
 A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it can redirect these requests to any
@@ -837,10 +870,11 @@ is 16 MiB.
 
 ## Temporary directories
 
-`pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
+`graph --sysroot-image` puts the download and the root of the image in directories under `$TMPDIR` (or
+`/tmp`). `pack` puts these files there: the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
-database under `--sysroot`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
+database under `--sysroot`, the download and the root of `--sysroot-image`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for
 the rootfs, a `--no-build` pack
@@ -866,14 +900,16 @@ copy of the release file while cosign runs, but not with `--asset-attestation`. 
 gone before the program is taken out.
 
 If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the directory of the
-program (`scratchsmith-go-*` or `scratchsmith-github-*`), `scratchsmith-signature-*` and the two
+program (`scratchsmith-go-*` or `scratchsmith-github-*`), `scratchsmith-signature-*`, the download and the
+root of `--sysroot-image` (`scratchsmith-pull-*` and `scratchsmith-root-*`), and the two
 directories of the `--packages` lookup: the copy of the package database, `scratchsmith-db-*`, and the
 rpm database of the records. It has 2 seconds for that, and up to 1 of them can go to the wait for a
 killed tool to end. What it cannot remove in that time stays, and all of them stay after
 another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
 `--output` directory that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file
 or directory beside the SBOM. Remove the output directory before you pack again. A
-`scratchsmith-github-*` that stayed holds up to 2 GB. A copy of a package
+`scratchsmith-github-*` that stayed holds up to 2 GB, and the two directories of `--sysroot-image` can be
+[larger](platforms.md#a-root-from-a-distro-image). A copy of a package
 database that stayed can also be in
 [one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the
 directories under `$TMPDIR` too.

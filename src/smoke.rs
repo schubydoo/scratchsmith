@@ -114,6 +114,20 @@ impl SmokeOutcome {
                 .any(|line| exec_format_line(line.trim_end(), entrypoint))
     }
 
+    /// As `exec_refused`, for the two lines that 2.11.0 missed (TASK-1207): crun's for a bare or
+    /// relative `entrypoint`, and the one of the tini of `--init`, which starts `behind_init`. A run
+    /// that has a warning passed with it in 2.x, so it does not count before 3.0.
+    #[must_use]
+    pub fn start_refused(&self, entrypoint: &str, behind_init: Option<&str>) -> bool {
+        let behind_init = behind_init.filter(|_| self.code == Some(1));
+        !self.start_unproven()
+            && self.code.is_some_and(|code| code != 0)
+            && self.stderr.lines().any(|line| {
+                crun_found_line(line, entrypoint)
+                    || behind_init.is_some_and(|program| tini_line(line.trim_end(), program))
+            })
+    }
+
     /// True when the dynamic loader failed to start the binary — a missing library,
     /// missing interpreter, or bad exec. This is the staging failure a smoke-run
     /// exists to catch, distinct from the app's own non-zero exit.
@@ -253,6 +267,23 @@ fn exec_format_line(line: &str, entrypoint: &str) -> bool {
     };
     runc || (line.starts_with("standard_init_linux.go:") && after("exec user process caused"))
         || after(&format!("exec container process `{entrypoint}`: "))
+}
+
+// crun names the file that it found: `/usr/bin/app` for `app`, and `/work/./app` for `./app`.
+fn crun_found_line(line: &str, entrypoint: &str) -> bool {
+    line.split_once("exec container process `")
+        .and_then(|(_, rest)| rest.split_once("`: Exec format error"))
+        .and_then(|(path, _)| path.strip_suffix(entrypoint))
+        .is_some_and(|dir| dir.starts_with('/') && dir.ends_with('/'))
+}
+
+// A musl-built tini: "[FATAL tini (7)] exec /app failed: Exec format error", with exit code 1. In a
+// glibc-built one, `execvp` then tries `/bin/sh`, so it mostly exits 127.
+fn tini_line(line: &str, program: &str) -> bool {
+    line.strip_prefix("[FATAL tini (")
+        .and_then(|rest| rest.split_once(")] exec "))
+        .and_then(|(_, rest)| rest.strip_suffix(" failed: Exec format error"))
+        == Some(program)
 }
 
 // The runtime's own line for an entrypoint it could not exec, such as runc's
@@ -846,6 +877,64 @@ mod tests {
             "OSError: [Errno 8] Exec format error: '/helper'",
         ] {
             assert!(!outcome(Some(1), line).exec_refused("/app"), "{line}");
+        }
+    }
+
+    // TASK-1207. The lines are those of crun 1.32 and 1.19.1, and of tini 0.19.0 built with musl.
+    #[test]
+    fn crun_and_a_musl_tini_say_that_the_kernel_refused_the_program() {
+        let crun = |path: &str| {
+            format!("  \"msg\": \"exec container process `{path}`: Exec format error\",")
+        };
+        let tini = "[FATAL tini (7)] exec /app failed: Exec format error";
+        let refused = |code, line: &str, entrypoint, behind_init| {
+            outcome(code, line).start_refused(entrypoint, behind_init)
+        };
+        for (path, entrypoint) in [
+            ("/usr/bin/app", "app"),
+            ("//usr/bin/app", "app"),
+            ("/usr/bin/app", "bin/app"),
+            ("/usr/./bin/app", "./bin/app"),
+            ("/usr/../usr/bin/app", "../usr/bin/app"),
+        ] {
+            assert!(refused(Some(1), &crun(path), entrypoint, None), "{path}");
+            assert!(!refused(Some(0), &crun(path), entrypoint, None), "{path}");
+            assert!(!refused(None, &crun(path), entrypoint, None), "{path}");
+        }
+        let old = "Error: crun: exec container process `/usr/bin/app`: Exec format error: OCI runtime error";
+        assert!(refused(Some(126), old, "app", None));
+        assert!(refused(Some(1), tini, "/tini", Some("/app")));
+        // Another file, another error, and a tini that `--init` did not add.
+        for (path, entrypoint) in [
+            ("/usr/bin/helper", "app"),
+            ("/usr/bin/my-app", "app"),
+            ("/usr/sbin/app", "bin/app"),
+            ("app", "app"),
+        ] {
+            assert!(!refused(Some(1), &crun(path), entrypoint, None), "{path}");
+        }
+        let gone = old.replace("Exec format error", "Permission denied");
+        assert!(!refused(Some(1), &gone, "app", None));
+        assert!(!refused(Some(1), tini, "/tini", None));
+        for line in [
+            "[FATAL tini (7)] exec /helper failed: Exec format error",
+            "app: [FATAL tini (7)] exec /app failed: Exec format error",
+            "[FATAL tini (7)] exec /app failed: No such file or directory",
+            "exec /app failed: Exec format error",
+        ] {
+            assert!(!refused(Some(1), line, "/tini", Some("/app")), "{line}");
+        }
+        assert!(!refused(Some(3), tini, "/tini", Some("/app")));
+        // Each of these had a warning in 2.11.0.
+        for (code, says) in [
+            (125, Started::Never),
+            (125, Started::Unclear),
+            (1, Started::Unclear),
+            (139, Started::Yes),
+        ] {
+            let mut warned = outcome(Some(code), &crun("/usr/bin/app"));
+            warned.engine_says_started = Some(says);
+            assert!(!warned.start_refused("app", None), "{code} {says:?}");
         }
     }
 

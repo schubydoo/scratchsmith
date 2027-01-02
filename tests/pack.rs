@@ -4151,7 +4151,7 @@ fn scratchsmith_ok(args: &[&std::ffi::OsStr]) {
     );
 }
 
-// The recipes in docs/platforms.md ("A root from a distro image") against a real distro image.
+// The recipes in docs/platforms.md ("Unpack the image once") against a real distro image.
 // tests/pack_sysroot.rs has the one for the host's own architecture without the network. These
 // need skopeo and the network, so they run in distro-image.yml (weekly, and on a PR that changes
 // this file), or by hand with

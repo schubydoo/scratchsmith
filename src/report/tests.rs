@@ -112,6 +112,7 @@ fn diff_and_index_text_print_ordinary_names_unchanged() {
 pub(super) fn sample_report() -> PackReport {
     PackReport {
         sysroot: "/".into(),
+        sysroot_image: None,
         source: None,
         tag: Some("scratchsmith/app:packed".into()),
         archive: None,

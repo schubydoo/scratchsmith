@@ -11,8 +11,9 @@ A dynamic musl program, such as one built on Alpine or with `musl-gcc`, packs th
 glibc one. Scratchsmith sees musl in the binary's loader (`/lib/ld-musl-x86_64.so.1`, or
 `/lib/ld-musl-aarch64.so.1` on arm64) and resolves the libraries by musl's rules, which
 [Architecture](architecture.md#the-musl-backend) lists. Only x86_64 and arm64 are supported, and arm64
-needs scratchsmith v2.11.0 or later. The libraries come from the host, such as Alpine, or from a root that you
-name with [`--sysroot`](#pack-against-a-sysroot) (from 2.12).
+needs scratchsmith v2.11.0 or later. The libraries come from the host, such as Alpine, or from 2.12 from a root
+that you name with [`--sysroot`](#pack-against-a-sysroot) or
+[`--sysroot-image`](#a-root-from-a-distro-image).
 
 ```sh
 scratchsmith pack ./app                      # on Alpine, or with musl's libraries in the host root
@@ -242,8 +243,8 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
 | `auto` | The limit where it is possible. Elsewhere, `pack` warns with the reason and goes on without it |
 | `on` | The limit, or exit `1` before the lookup if it is not possible |
 
-- `auto` and `on` need a `--sysroot` other than `/`. Without one, they exit `2`. With `--packages none`, or
-  if nothing reads the packages, no tool runs, so they do nothing.
+- `auto` and `on` need a `--sysroot` other than `/`, or `--sysroot-image`. Without one, they exit `2`.
+  With `--packages none`, or if nothing reads the packages, no tool runs, so they do nothing.
 - The packages in the report, the SBOM and the image stay the same.
 - Their `TMPDIR` is the private directory, and they cannot connect over plain TCP.
   [A newer kernel stops more](pack-go.md#what-the-kernel-adds), such as Unix sockets and UDP.
@@ -262,7 +263,39 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
 ### A root from a distro image
 
 A distro's container image makes a good root: you can pin it by digest, and it holds the
-distro's loader, libraries, NSS modules and package database. Copy one architecture of it
+distro's loader, libraries, NSS modules and package database. From 2.12, name it with
+`--sysroot-image`, or the `sysroot-image` key:
+
+```sh
+scratchsmith pack --sysroot-image docker.io/library/debian@sha256:<digest> ./app
+scratchsmith graph --sysroot-image docker.io/library/debian@sha256:<digest> ./app
+```
+
+Scratchsmith needs no container engine for that. Each run pulls the image, unpacks it into a private
+directory under `$TMPDIR` and removes it at the end. The rules of [`--sysroot`](#pack-against-a-sysroot)
+hold here too.
+
+- **The digest.** Without one, the command exits `2`, because a tag moves. A tag beside it, as in
+  `debian:bookworm@sha256:<digest>`, is not looked up. To get the digest, run
+  `docker buildx imagetools inspect debian:bookworm`.
+- **The architecture.** From a multi-arch image, scratchsmith takes the one for the binary, which can be x86_64
+  or aarch64. For a musl program, name a musl image, such as Alpine's.
+- **The pull.** It comes after the read of the binary and the `pre-pack` hook, and uses the
+  [login for a push](usage.md#push-to-a-registry). If it fails, the command exits `1`.
+- **Disk use.** `$TMPDIR` holds the packed layers and the unpacked image: about 112 MiB for `debian:13-slim`,
+  about 1.2 GiB for `rust:1-slim-trixie`, and never more than about 48 GiB.
+- **Refused images.** An image with a zstd layer, or of more than 16 GiB. For a larger one,
+  [unpack it once](#unpack-the-image-once), with [`unpack --max-size`](inspect.md#unpack-an-image).
+- **Files of the image.** `--add-file` and `--add-binary` cannot name one. A program copied out of the
+  image loses the libraries that it finds through `$ORIGIN`, such as `libpython3.13.so.1.0` for
+  `python3.13`. For both, [unpack the image once](#unpack-the-image-once).
+- **Reports.** In the JSON, `sysroot_image` is the image as you named it, and `sysroot` the temporary
+  directory, which is gone after the run.
+- **Not with** `--sysroot`, [`--cgo`](pack-go.md#build-with-cgo) or `--watch` (exit `2`).
+
+### Unpack the image once
+
+For `--watch`, many packs or a program inside the image, keep the root. Copy one architecture of the image
 to an OCI archive with [skopeo](https://github.com/containers/skopeo), extract it with
 [`unpack`](inspect.md#unpack-an-image), and pack against the result:
 
@@ -287,9 +320,9 @@ scratchsmith pack --sysroot ./debian-arm64 --oci-archive app-arm64.tar ./app
 
 ## Pack for another architecture
 
-Scratchsmith resolves against the host's libraries, so without `--sysroot` it packs a dynamic
-binary for the architecture it runs on. With [`--sysroot`](#pack-against-a-sysroot), a
-dynamic x86_64 or aarch64 binary packs on a host of the other one, from a root of the binary's
+Scratchsmith resolves against the host's libraries, so by itself it packs a dynamic
+binary for the architecture it runs on. With [`--sysroot`](#pack-against-a-sysroot) or
+[`--sysroot-image`](#a-root-from-a-distro-image), a dynamic x86_64 or aarch64 binary packs on a host of the other one, from a root of the binary's
 own architecture and libc. Up to 2.11.0, that was for glibc only.
 
 On Debian or Ubuntu, the `gcc-aarch64-linux-gnu` package installs an arm64 root at
@@ -350,7 +383,7 @@ amd64 host still runs it, without an emulator. But `docker run --platform linux/
 
 To `--strip` a static x86_64 or aarch64 binary on a host of the other architecture, install its own
 strip, such as `aarch64-linux-gnu-strip`, or `llvm-strip`. For any other architecture, install
-`llvm-strip`. Without one, the pack fails with exit `1`, or with exit `2` if you also pass a `--sysroot` other than `/`.
+`llvm-strip`. Without one, the pack fails with exit `1`, or with exit `2` if you also pass `--sysroot-image` or a `--sysroot` other than `/`.
 
 ## Multi-arch images
 

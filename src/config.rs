@@ -94,6 +94,10 @@ pub struct Config {
     pub include: Vec<String>,
     /// Read the libraries under this root directory instead of `/` (`--sysroot`).
     pub sysroot: Option<PathBuf>,
+    /// Read the libraries from the root of this image, named with a digest, instead of `/`
+    /// (`--sysroot-image`). Not with `sysroot`.
+    #[serde(rename = "sysroot-image")]
+    pub sysroot_image: Option<String>,
     /// Name-service (NSS) modules to stage (`files`, `dns`, or `none`); empty = files + dns.
     #[serde(default)]
     pub nss: Vec<crate::stager::NssModule>,
@@ -101,7 +105,7 @@ pub struct Config {
     /// report,sbom.
     #[serde(default)]
     pub packages: Vec<crate::packages::PackagesOutput>,
-    /// With `sysroot`, let the tools that read the root's package database write only in their
+    /// With `sysroot` or `sysroot-image`, let the tools that read the root's package database write only in their
     /// private copy of it (`--packages-confine`): `off` (default), `auto`, or `on`.
     #[serde(rename = "packages-confine")]
     pub packages_confine: Option<crate::packages::PackagesConfine>,
@@ -392,6 +396,7 @@ impl Config {
             symlinks: over.symlinks.or(self.symlinks),
             include: over.include.or_base(self.include),
             sysroot: over.sysroot.or(self.sysroot),
+            sysroot_image: over.sysroot_image.or(self.sysroot_image),
             nss: over.nss.or_base(self.nss),
             packages: over.packages.or_base(self.packages),
             packages_confine: over.packages_confine.or(self.packages_confine),
