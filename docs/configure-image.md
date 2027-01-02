@@ -179,7 +179,8 @@ also comes if the image has another file with the name of one of the libraries, 
 That tini may not start. `pack` also warns of a tini that does not fit the program in
 [byte order or, if both are dynamic, ARM float type](deprecations.md#library-of-another-byte-order), and of
 one with [a loader path that the kernel cannot use](deprecations.md#loader-path-that-the-kernel-cannot-use). 3.0
-refuses both. With `--sysroot`, tini comes from the root,
+refuses both. A static amd64 tini beside a `386` program starts on an amd64 host, but not on a 32-bit x86 one.
+With `--sysroot`, tini comes from the root,
 as [Pack against a sysroot](platforms.md#pack-against-a-sysroot) explains.
 
 ## Add a host file

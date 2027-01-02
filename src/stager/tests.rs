@@ -699,7 +699,7 @@ fn foreign_machine() -> u16 {
     [ARM, X86].into_iter().find(|&m| m != host).unwrap()
 }
 
-// A foreign-arch image cannot start this host's tini, so a root without one is a usage
+// A foreign-arch image does not take this host's tini, so a root without one is a usage
 // error.
 #[test]
 fn a_sysroot_without_tini_refuses_a_foreign_init() {
@@ -742,6 +742,38 @@ fn a_sysroot_without_tini_stages_the_host_s_for_a_same_arch_image() {
         "{:?}",
         result.warnings
     );
+}
+
+// TASK-1205. An amd64 kernel runs a 386 program and an amd64 tini in one image.
+#[test]
+fn a_tini_that_the_host_runs_beside_the_program_gives_no_warning() {
+    use goblin::elf::header::{EM_386, EM_AARCH64, EM_ARM, EM_X86_64};
+    for (tini, program, starts) in [
+        (EM_X86_64, EM_X86_64, true),
+        (EM_X86_64, EM_386, true),
+        (EM_386, EM_X86_64, false),
+        (EM_X86_64, EM_AARCH64, false),
+        (EM_AARCH64, EM_ARM, false),
+        (EM_AARCH64, EM_386, false),
+    ] {
+        assert_eq!(
+            tini_starts_beside(tini, program),
+            starts,
+            "{tini} beside {program}"
+        );
+    }
+    // As above, only the coverage job has a tini.
+    let (tini, _) = optional!(find_tini().ok(), "tini is not installed");
+    let theirs = crate::resolver::read_elf_info(&tini).unwrap().machine;
+    for machine in [EM_386, foreign_machine()] {
+        let from = ExtrasFrom {
+            root: Path::new("/"),
+            machine: Some(machine),
+        };
+        let (_, note, _) = find_tini_in(from, &mut |_: &Path| {}).unwrap();
+        let warned = note.is_some_and(|note| note.contains("so /tini will not start"));
+        assert_eq!(warned, !tini_starts_beside(theirs, machine), "{machine}");
+    }
 }
 
 // A root without a CA bundle takes the host's, and the note says so.
