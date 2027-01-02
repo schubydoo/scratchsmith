@@ -17,7 +17,7 @@
 //! the default dirs. For a `--sysroot` directory they come last, and only if a library is missing without
 //! them, until 3.0 (`Sysroot::complete`).
 
-use super::ld_conf::in_image;
+use super::ld_conf::{in_image, Copies, MISSES_SHOWN};
 #[cfg(test)]
 use super::tests;
 use super::{advice_on, held_image, the_root};
@@ -30,7 +30,7 @@ use super::{
     refuse_unless_regular, search_entries, surely_lacks, walk_real, DepEdge, ElfInfo, Entries,
     Expand, Folders, Gap, GapKind, GapLib, Hit, HwcapsAt, ImageLooks, Line, LinkInfoSource, Order,
     Origin, Resolution, ResolvedLib, RpathLink, RpathView, SearchDir, SearchPath, Sysroot,
-    WalkItem, Way, Which, GLIBC_HWCAPS, LD_CONF, PATH_MAX, REFUSED_LIBRARY,
+    WalkItem, Way, Which, GLIBC_HWCAPS, LD_CONF, PATH_MAX, PRINTED_MAX, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable, printable_all};
 use crate::ldcache::cached_name;
@@ -523,6 +523,7 @@ fn walk_glibc_once(
         kept: Vec::new(),
         kept_all: HashSet::new(),
         conf_picks: Vec::new(),
+        said: Said::default(),
         by_misfit,
         differs: Cell::new(Differs::start(other_lib.is_some())),
         other_lib,
@@ -569,6 +570,18 @@ fn walk_glibc_once(
     })
 }
 
+// What the walk has said, so that more objects with the same need cost nothing.
+#[derive(Default)]
+struct Said {
+    // The name and the path of each of `conf_picks`.
+    picks: HashSet<(String, PathBuf)>,
+    // The missing names whose copies in the folders of `ld.so.conf` have their hints, and the bytes of these.
+    names: HashSet<String>,
+    bytes: usize,
+    // The text of each hint.
+    hints: HashSet<String>,
+}
+
 // The glibc walk: what it reads against, and what it has found so far.
 struct GlibcWalk<'a> {
     sysroot: &'a Sysroot,
@@ -608,6 +621,7 @@ struct GlibcWalk<'a> {
     kept_all: HashSet<(String, PathBuf)>,
     // Each library that the root's loader takes from a folder of `ld.so.conf`, and the walk from another.
     conf_picks: Vec<Line>,
+    said: Said,
     // See `note_conf_pick`.
     by_misfit: HashSet<String>,
     // For `kept_warning`, if 2.9.3 read `$LIB` in another way.
@@ -1050,11 +1064,12 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // The directories that ld.so searches for the names of `object` (see `searched_dirs`), without those
-    // that `Outside` closes or that cannot have one of `names`.
+    // that `Outside` closes or that cannot have one of `names`. `conf` has those of `ld.so.conf` that count.
     fn searched<'o>(
         &'o self,
         object: &'o GlibcObject,
         names: &'o [&'o str],
+        conf: Vec<PathBuf>,
     ) -> impl Iterator<Item = PathBuf> + 'o {
         let own = object.dirs(self.expand(Which::Once(names))).filter(|dir| {
             let list = dir.list;
@@ -1065,35 +1080,36 @@ impl<'a> GlibcWalk<'a> {
             dir.gap.is_none() && opens(self.root())
         });
         let own = own.map(|dir| dir.path);
-        let conf = |at| {
-            let conf = (self.how.conf == Some(at)).then(|| self.sysroot.ld_conf().with(names));
-            conf.into_iter().flatten().map(Path::to_path_buf)
+        let (first, last) = match self.how.conf {
+            Some(Conf::First) => (conf, Vec::new()),
+            _ => (Vec::new(), conf),
         };
-        let first = own.chain(conf(Conf::First));
-        first
-            .chain(self.default_dirs(names))
-            .chain(conf(Conf::Last))
+        own.chain(first).chain(self.default_dirs(names)).chain(last)
+    }
+
+    // What the folders of `ld.so.conf` have for `soname`. `picked` is the real file that the walk takes, if
+    // it is known.
+    fn conf_copies(&self, soname: &str, picked: Option<&Path>) -> std::rc::Rc<Copies> {
+        let conf = self.sysroot.ld_conf();
+        conf.copies(soname, (self.root(), self.root_info), self.source, picked)
+    }
+
+    // To look for the glibc-hwcaps copies of `soname`.
+    fn hwcaps_at(&self, soname: &str, picked: Option<&Path>) -> HwcapsAt<'a> {
+        let conf = self.how.conf.is_some() && is_bare(soname);
+        HwcapsAt {
+            source: self.source,
+            root_info: self.root_info,
+            root: self.root(),
+            conf: conf.then(|| (self.sysroot.ld_conf(), self.conf_copies(soname, picked))),
+        }
     }
 
     // The copy of the bare `soname` that the loader takes from the folders of `ld.so.conf`. It finds
     // them only through the cache, so this asks what ldconfig would list.
     fn in_conf_dirs(&self, soname: &str) -> Option<PathBuf> {
-        let (source, root) = (self.source, self.root());
-        self.sysroot.ld_conf().with(&[soname]).find_map(|dir| {
-            let at = dir.join(soname);
-            let real = real_in(root, &at).filter(|real| real.is_file())?;
-            let takes = || {
-                let is_elf = matches!(source.read_regular_in(root, &real), Ok(Some(_)));
-                is_elf
-                    && cache_miss(soname, &at, source, root).is_none()
-                    && loader_takes(source, root, &real, self.root_info)
-            };
-            if takes() {
-                return Some(at);
-            }
-            source.release(root, &at);
-            None
-        })
+        let (at, _) = self.conf_copies(soname, None).taken.clone()?;
+        Some(at)
     }
 
     // A warning if the root's loader takes `soname` from a folder of `ld.so.conf`, and `hit` is another
@@ -1125,22 +1141,29 @@ impl<'a> GlibcWalk<'a> {
         if !searches || first && loader_takes(self.source, root, &hit.real, self.root_info) {
             return;
         }
-        let Some(at) = self.in_conf_dirs(soname) else {
+        let Some((at, real)) = self.conf_copies(soname, Some(&hit.real)).taken.clone() else {
             return;
         };
-        if canonical_in(root, &at).is_none_or(|real| real == hit.real) {
+        if real == hit.real
+            || !self
+                .said
+                .picks
+                .insert((soname.to_owned(), hit.found.clone()))
+        {
             return;
         }
-        self.source.release(root, &at);
-        let dir = |path: &Path| printable(&in_image(root, path.parent().unwrap_or(path)));
+        let conf = self.sysroot.ld_conf();
+        let folder = |path: &Path| path.parent().unwrap_or(path).to_path_buf();
+        let named = conf.place(&folder(&at)).map(|place| conf.named(place));
+        let dir = |path: &Path| printable(&in_image(root, path));
         let text = format!(
             "the loader of the root takes {} from {} (named in /etc/ld.so.conf), and the image gets the \
              one in {}. 3.0 will follow the loader",
             escape_for_display(soname),
-            dir(&at),
-            dir(&hit.found),
+            dir(named.unwrap_or(&at)),
+            dir(&folder(&hit.found)),
         );
-        push_unique(&mut self.conf_picks, Line::new(LD_CONF, text));
+        self.conf_picks.push(Line::new(LD_CONF, text));
     }
 
     // The default directories that can have a file with one of the bare `names`.
@@ -1688,8 +1711,7 @@ impl<'a> GlibcWalk<'a> {
         let hit = entries.find(|dir| dir.path.join(soname) == found)?;
         let gap = hit.describe_gap(by)?;
         let mut searched = object.searched_dirs(by, &self.sysroot.default_dirs);
-        let in_conf =
-            self.how.conf.is_some() && self.sysroot.ld_conf().folders().contains(&hit.path);
+        let in_conf = self.how.conf.is_some() && self.sysroot.ld_conf().place(&hit.path).is_some();
         (!in_conf && !searched.any(|dir| dir == hit.path)).then_some(gap)
     }
 
@@ -1697,9 +1719,13 @@ impl<'a> GlibcWalk<'a> {
     // arch check reads the walked file, so a link out of the root reads no host file.
     fn walk_pick(&self, found: Option<PathBuf>, skipped: &[PathBuf]) -> Option<Hit> {
         let root = self.root();
+        let known = |found: &Path| {
+            self.how.conf?;
+            self.sysroot.ld_conf().real_of(found, self.root_info)
+        };
         let walked = found.and_then(|found| {
             Some(Hit {
-                real: canonical_in(root, &found)?,
+                real: known(&found).or_else(|| canonical_in(root, &found))?,
                 found,
             })
         });
@@ -1822,6 +1848,35 @@ impl<'a> GlibcWalk<'a> {
         warnings
     }
 
+    // Why the loader takes none of `copies`, those of `soname` in the folders of `ld.so.conf`.
+    fn conf_hints(&self, soname: &str, copies: &Copies) -> Vec<Line> {
+        let root = self.root();
+        let soname = escape_for_display(soname);
+        // The command counts these and does not print them, so a path would only cost memory.
+        let is_full = self.said.bytes >= PRINTED_MAX;
+        let shown = |dir: &Path| match held_image(root) {
+            _ if is_full => String::new(),
+            Some(_) => printable(dir),
+            None => printable(&in_image(root, dir)),
+        };
+        let misses = copies.misses.iter();
+        let misses = misses.map(|(dir, why)| {
+            let dir = shown(dir);
+            format!("`{soname}` is in {dir}, which /etc/ld.so.conf names, {why}")
+        });
+        let more = (copies.more > 0).then(|| {
+            format!(
+                "`{soname}` is in {} more folders that /etc/ld.so.conf names, and the loader takes none of \
+                 these copies.",
+                copies.more
+            )
+        });
+        let hints = misses.chain(more);
+        hints
+            .map(|hint| Line::new("a folder of ld.so.conf", hint))
+            .collect()
+    }
+
     // A name no search found: the hints for why, then it is missing, with an edge to nothing.
     fn note_miss(
         &mut self,
@@ -1830,7 +1885,7 @@ impl<'a> GlibcWalk<'a> {
         soname: &str,
         not_cached: Vec<Line>,
     ) {
-        let (source, root, root_info) = (self.source, self.root(), self.root_info);
+        let root = self.root();
         let mut hints = not_cached;
         let names = [soname];
         let by = self.expand(Which::Once(&names));
@@ -1848,24 +1903,22 @@ impl<'a> GlibcWalk<'a> {
             self.expand(Which::Existing(&names)),
             &self.outside,
         ));
-        let searched = self.searched(object, &[GLIBC_HWCAPS]);
-        hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
-        if self.how.conf.is_some() && is_bare(soname) {
-            let conf = self.sysroot.ld_conf();
-            let found = conf.with(&names).filter_map(|dir| {
-                let why = conf_miss(soname, &dir.join(soname), source, root, root_info)?;
-                let shown = match held_image(root) {
-                    Some(_) => printable(dir),
-                    None => printable(&in_image(root, dir)),
-                };
-                let hint = format!(
-                    "`{}` is in {shown}, which /etc/ld.so.conf names, {why}",
-                    escape_for_display(soname),
-                );
-                Some(Line::new("a folder of ld.so.conf", hint))
-            });
-            hints.extend(found);
-        }
+        let at = self.hwcaps_at(soname, None);
+        // For the first object only: each one misses the same copies.
+        let new = at
+            .conf
+            .as_ref()
+            .filter(|_| !self.said.names.contains(soname));
+        let dirs = new.into_iter().flat_map(|(conf, copies)| {
+            let places = copies.hwcaps.keys().take(MISSES_SHOWN);
+            places.map(|&place| conf.real(place).to_path_buf())
+        });
+        let searched = self.searched(object, &[GLIBC_HWCAPS], dirs.collect());
+        hints.extend(hwcaps_hints(soname, searched, &at));
+        let of_conf = new.map_or_else(Vec::new, |(_, copies)| self.conf_hints(soname, copies));
+        self.said.bytes += of_conf.iter().map(|hint| hint.len()).sum::<usize>();
+        hints.extend(of_conf);
+        self.said.names.insert(soname.to_owned());
         let opened = at_origin(soname, &object.origin_dir);
         if opened.is_none() && names_token(soname) {
             let fix = if declared {
@@ -1921,7 +1974,9 @@ impl<'a> GlibcWalk<'a> {
             }
         }
         for hint in hints {
-            push_unique(&mut self.resolution.hints, hint);
+            if self.said.hints.insert(hint.to_string()) {
+                self.resolution.hints.push(hint);
+            }
         }
         self.log(|| format!("{} needs `{soname}`: not found", object.obj_path.display()));
         self.resolution.missing.push(soname.to_owned());
@@ -1944,7 +1999,7 @@ impl<'a> GlibcWalk<'a> {
         matched: bool,
         declared: bool,
     ) -> bool {
-        let (source, root, root_info) = (self.source, self.root(), self.root_info);
+        let (source, root_info) = (self.source, self.root_info);
         let Hit { real, found } = hit;
         if object.loaded && declared {
             self.loaded
@@ -1959,7 +2014,7 @@ impl<'a> GlibcWalk<'a> {
             let default_dirs = &self.sysroot.default_dirs;
             if let Some(note) = cpu_copy_note(
                 soname,
-                found,
+                hit,
                 object,
                 (self.expand(Which::Existing(&names)), &self.outside),
                 default_dirs,
@@ -1967,12 +2022,15 @@ impl<'a> GlibcWalk<'a> {
             ) {
                 push_unique(&mut self.cpu_notes, Line::new("a copy for some CPUs", note));
             }
-            let at = HwcapsAt {
-                source,
-                root_info,
-                root,
-            };
-            let searched = self.searched(object, &names);
+            let at = self.hwcaps_at(soname, Some(real));
+            // Only the first folder with another copy counts.
+            let dir = at.conf.as_ref().and_then(|(conf, copies)| {
+                let end = found.parent().and_then(|dir| conf.place(dir));
+                let mut before = copies.hwcaps.range(..end.unwrap_or(usize::MAX));
+                let (&place, _) = before.find(|(_, c)| c.iter().any(|(_, at)| at != real))?;
+                Some(conf.real(place).to_path_buf())
+            });
+            let searched = self.searched(object, &names, Vec::from_iter(dir));
             if let Some(note) = hwcaps_note(soname, hit, searched, &at) {
                 push_unique(
                     &mut self.hwcaps_notes,
@@ -2252,7 +2310,7 @@ impl NotTaken {
 }
 
 // Whether ldconfig caches a library under a needed name.
-enum Cached {
+pub(super) enum Cached {
     Listed,
     // By a rule that the walk did not know up to 2.7.6: the name is a `.so` link that starts the
     // DT_SONAME, or the DT_SONAME of a file whose link ldconfig skips. The walk takes such a copy only
@@ -2270,41 +2328,22 @@ pub(super) fn cache_miss(
     source: &dyn LinkInfoSource,
     root: &Path,
 ) -> Option<String> {
-    match cached_as(soname, candidate, source, root) {
-        Cached::Listed | Cached::ByOtherName => None,
-        Cached::Skipped => Some(
-            "it skips a name that holds `;` or ends as a temporary file of prelink, rpm or dpkg \
-             does"
-                .to_owned(),
-        ),
-        Cached::No(why) => Some(why),
-    }
+    cached_as(soname, candidate, source, root).miss()
 }
 
-// Why the loader does not take `candidate`, in a folder of `ld.so.conf`, for `soname`.
-fn conf_miss(
-    soname: &str,
-    candidate: &Path,
-    source: &dyn LinkInfoSource,
-    root: &Path,
-    binary: &ElfInfo,
-) -> Option<String> {
-    if let Some(why) = cache_miss(soname, candidate, source, root) {
-        return Some(format!(
-            "and ldconfig does not cache it under that name: {why}. So the loader does not find it there."
-        ));
-    }
-    let real = real_in(root, candidate).filter(|real| real.is_file())?;
-    let why = match source.read_regular_in(root, &real) {
-        Ok(Some(info)) if info.has_arch_of(binary) => {
-            (!info.fits(binary)).then_some("it is for another byte order or ARM float type")?
+impl Cached {
+    // Why not.
+    pub(super) fn miss(self) -> Option<String> {
+        match self {
+            Cached::Listed | Cached::ByOtherName => None,
+            Cached::Skipped => Some(
+                "it skips a name that holds `;` or ends as a temporary file of prelink, rpm or dpkg \
+                 does"
+                    .to_owned(),
+            ),
+            Cached::No(why) => Some(why),
         }
-        Ok(Some(_)) => "it is for another architecture",
-        Ok(None) => "it is no ELF file",
-        Err(_) => "it cannot be read as an ELF file",
-    };
-    source.release(root, candidate);
-    Some(format!("but {why}."))
+    }
 }
 
 // Whether ldconfig caches `candidate` under the name `soname`. The image has the real file with a link
@@ -2320,13 +2359,18 @@ fn cached_as(soname: &str, candidate: &Path, source: &dyn LinkInfoSource, root: 
         Some(Ok(Some(info))) => info.soname,
         _ => None,
     };
-    let is_own = own.as_ref().is_none_or(|own| own == soname);
-    let cached = |name: &[u8], is_link| {
-        let own = own.as_deref().map(str::as_bytes);
-        cached_name(name, own, is_link) == Some(soname.as_bytes())
-    };
     let file = file.as_deref().and_then(Path::file_name);
     let file = file.map_or(soname.as_bytes(), OsStr::as_bytes);
+    cached_by(soname, own.as_deref(), file)
+}
+
+// `cached_as` for a link `soname` to a file with the name `file` and the DT_SONAME `own`.
+pub(super) fn cached_by(soname: &str, own: Option<&str>, file: &[u8]) -> Cached {
+    let is_own = own.is_none_or(|own| own == soname);
+    let cached = |name: &[u8], is_link| {
+        let own = own.map(str::as_bytes);
+        cached_name(name, own, is_link) == Some(soname.as_bytes())
+    };
     let cached = cached(soname.as_bytes(), file != soname.as_bytes()) || cached(file, false);
     let is_dso = is_dso(soname.as_bytes());
     match (cached, is_dso && is_own) {
@@ -2340,7 +2384,7 @@ fn cached_as(soname: &str, candidate: &Path, source: &dyn LinkInfoSource, root: 
                 .to_owned(),
         ),
         (false, false) => {
-            let own = escape_for_display(own.as_deref().unwrap_or_default());
+            let own = escape_for_display(own.unwrap_or_default());
             Cached::No(format!("it lists the file by its SONAME `{own}`"))
         }
     }

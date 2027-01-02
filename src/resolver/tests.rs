@@ -2560,6 +2560,7 @@ fn a_hwcaps_copy_is_judged_through_the_root() {
         source: &spy,
         root_info: &binary,
         root: &root,
+        conf: None,
     };
     assert_eq!(
         hwcaps_copies(&root.join("lib"), "libfoo.so.1", &at, None),
@@ -2612,6 +2613,7 @@ fn a_hwcaps_copy_of_another_byte_order_does_not_count() {
             source: &MapSource { infos },
             root_info: &binary,
             root: &root,
+            conf: None,
         };
         let copies = hwcaps_copies(&root.join("lib"), "libfoo.so.1", &at, None);
         assert_eq!(copies.is_empty(), big_endian);
@@ -6837,6 +6839,7 @@ fn a_glibc_hwcaps_copy_keeps_no_pin_unless_it_is_the_picked_file() {
         source: &once,
         root_info: &binary,
         root: &root,
+        conf: None,
     };
     let copies = hwcaps_copies(&dir, "libfoo.so.1", &at, Some(&picked));
     assert_eq!(copies.len(), 2, "{copies:?}");
@@ -6873,6 +6876,7 @@ fn the_glibc_hwcaps_note_keeps_the_read_of_the_file_the_walk_picked() {
         source: &once,
         root_info: &binary,
         root: &root,
+        conf: None,
     };
     let hit = Hit {
         real: picked.clone(),
@@ -9817,6 +9821,71 @@ fn a_pick_of_the_old_order_comes_before_ld_so_conf() {
     let walk = ConfRoot::new(needs(&[]), &libs).walk(false, &includes);
     assert_eq!(walk.missing, [""; 0]);
     assert!(walk.libs.iter().any(|lib| lib.path.ends_with(conf)));
+}
+
+// TASK-1111. Each file in those folders is looked at once, however many objects need its name, and a name
+// gets a few hints.
+#[test]
+fn the_folders_of_ld_so_conf_are_searched_once_for_a_name() {
+    const FOLDERS: usize = 60;
+    const NAMES: usize = 10;
+    const OBJECTS: usize = 15;
+    let names: Vec<String> = (0..NAMES).map(|i| format!("libx{i}.so")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let objects: Vec<String> = (0..OBJECTS).map(|i| format!("liby{i}.so")).collect();
+    let needed: Vec<&str> = objects.iter().map(String::as_str).collect();
+    for (image, hwcaps) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut libs: Vec<_> = objects
+            .iter()
+            .map(|name| (format!("usr/lib/{name}"), needs(&names)))
+            .collect();
+        let sub = if hwcaps {
+            "glibc-hwcaps/x86-64-v3/"
+        } else {
+            ""
+        };
+        let files =
+            (0..FOLDERS).flat_map(|i| names.iter().map(move |n| format!("opt/{i}/{sub}{n}")));
+        let files: Vec<_> = files.collect();
+        libs.extend(
+            files
+                .iter()
+                .map(|at| (at.clone(), if hwcaps { needs(&[]) } else { elf_32() })),
+        );
+        let libs: Vec<_> = libs
+            .iter()
+            .map(|(at, info)| (at.as_str(), info.clone()))
+            .collect();
+        let tree = ConfRoot::new(needs(&needed), &libs);
+        let conf: Vec<_> = (0..FOLDERS).map(|i| format!("/opt/{i}")).collect();
+        fs::write(tree.root.join("etc/ld.so.conf"), conf.join("\n")).unwrap();
+        LOOKUPS.set(0);
+        PARTS.set(0);
+        let walk = tree.walk(image, &[]);
+        assert_eq!(walk.missing.len(), NAMES);
+        let few = files.len() + 100 * OBJECTS * NAMES;
+        assert!(LOOKUPS.get() < few, "{}", LOOKUPS.get());
+        assert!(
+            PARTS.get() < 10 * files.len() + 200 * OBJECTS * NAMES,
+            "{}",
+            PARTS.get()
+        );
+        assert_eq!(
+            walk.hints.len(),
+            NAMES * if hwcaps { 3 } else { 4 },
+            "{:?}",
+            walk.hints
+        );
+        if !hwcaps {
+            let more = "`libx0.so` is in 57 more folders that /etc/ld.so.conf names, and the loader takes \
+                        none of these copies.";
+            assert!(
+                walk.hints.iter().any(|hint| &**hint == more),
+                "{:?}",
+                walk.hints
+            );
+        }
+    }
 }
 
 #[test]

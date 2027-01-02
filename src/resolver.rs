@@ -50,7 +50,7 @@ use self::elf_info::{Copied, COPIED_NAMES_MAX, NAME_MAX};
 use self::glibc::{cache_miss, walk_glibc, GlibcObject, LoadedAtStart, Outside, OwnName};
 #[cfg(test)]
 use self::glibc::{find_cached, NotTaken, PASSED_SHOWN};
-use self::ld_conf::LdConf;
+use self::ld_conf::{Copies, LdConf};
 use self::musl::{resolve_musl, MuslStart};
 #[cfg(test)]
 use self::root::{both_ways, read_bounded, OPENAT2_ERRNO};
@@ -3369,7 +3369,7 @@ fn cpu_copy_hints(soname: &str, object: &GlibcObject, by: Expand, outside: &Outs
 // directory, or its ld.so.cache, if ldconfig caches it under the needed name.
 fn cpu_copy_note(
     soname: &str,
-    found: &Path,
+    Hit { real, found }: &Hit,
     object: &GlibcObject,
     (by, outside): (Expand, &Outside),
     default_dirs: &[PathBuf],
@@ -3378,7 +3378,6 @@ fn cpu_copy_note(
     if !is_bare(soname) || !object.names_cpu() {
         return None;
     }
-    let real = canonical_in(by.root, found)?;
     let searched = |which| {
         let dirs = object.dirs(which).filter(|dir| dir.gap.is_none());
         dirs.map(|dir| (dir.cpu_entry(by), dir.path, dir.list))
@@ -3401,7 +3400,7 @@ fn cpu_copy_note(
             // Only a hit through a `$PLATFORM` entry differs by CPU. Any other hit is the same
             // file on every CPU, and a gap there has its own note.
             let entry = entry?;
-            (canonical_in(by.root, &copy).as_ref() != Some(&real)).then_some((entry, name, copy))
+            (canonical_in(by.root, &copy).as_ref() != Some(real)).then_some((entry, name, copy))
         })
         .collect();
     if copies.is_empty() {
@@ -3451,6 +3450,8 @@ struct HwcapsAt<'a> {
     source: &'a dyn LinkInfoSource,
     root_info: &'a ElfInfo,
     root: &'a Path,
+    // What is known of the folders of `ld.so.conf`, if the walk looks there.
+    conf: Option<(&'a LdConf, std::rc::Rc<Copies>)>,
 }
 
 // The level copies of bare `soname` under `dir`, by level name, that fit the binary. Each is the
@@ -3462,6 +3463,11 @@ fn hwcaps_copies(
     at: &HwcapsAt,
     picked: Option<&Path>,
 ) -> Vec<(PathBuf, PathBuf)> {
+    if let Some((conf, copies)) = &at.conf {
+        if let Some(place) = conf.place(dir) {
+            return copies.hwcaps.get(&place).cloned().unwrap_or_default();
+        }
+    }
     let hwcaps = dir.join(GLIBC_HWCAPS);
     let Some(Ok(levels)) = real_in(at.root, &hwcaps).map(std::fs::read_dir) else {
         return Vec::new();
@@ -3532,25 +3538,14 @@ fn hwcaps_note(
 }
 
 // One hint for each directory that holds a missing bare `soname` only as glibc-hwcaps copies.
-fn hwcaps_hints(
-    soname: &str,
-    searched: impl Iterator<Item = PathBuf>,
-    source: &dyn LinkInfoSource,
-    root_info: &ElfInfo,
-    root: &Path,
-) -> Vec<Line> {
+fn hwcaps_hints(soname: &str, searched: impl Iterator<Item = PathBuf>, at: &HwcapsAt) -> Vec<Line> {
     if !is_bare(soname) {
         return Vec::new();
     }
     let s = escape_for_display(soname);
     let mut hints = Vec::new();
     for dir in searched {
-        let at = HwcapsAt {
-            source,
-            root_info,
-            root,
-        };
-        let copies = hwcaps_copies(&dir, soname, &at, None);
+        let copies = hwcaps_copies(&dir, soname, at, None);
         if copies.is_empty() {
             continue;
         }

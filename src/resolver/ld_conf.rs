@@ -2,16 +2,26 @@
 //! loader knows them only through `ld.so.cache`, so the reference is how ldconfig reads the file. The root
 //! is untrusted: each file and folder is opened inside it, and all that is read has a limit. What cannot be
 //! read gives a warning, and the walk goes on without it.
+//!
+//! A root can have a name in each folder, and each object of a walk can need it. So what the folders have for
+//! a name is looked up once (`LdConf::copies`), and a folder is opened by its real path.
 
-use super::{canonical_by, is_host, open_dir, open_in, root_option, Way, PATH_MAX};
+use super::glibc::cached_by;
+#[cfg(test)]
+use super::tests::LOOKUPS;
+use super::{
+    canonical_by, is_host, open_dir, open_in, root_option, ElfInfo, LinkInfoSource, Way,
+    GLIBC_HWCAPS, PATH_MAX,
+};
 use crate::display::{escape_for_display, printable};
-use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 const CONF: &str = "/etc/ld.so.conf";
 
@@ -25,12 +35,12 @@ const FOLDERS_MAX: usize = 1000;
 // The names that the patterns look at, and those in the library folders.
 const LISTED_MAX: usize = 10_000;
 const LIBRARIES_MAX: usize = 200_000;
-// The parts of all paths, as `Way` counts them. A line costs about 10, but each of 40 links can add
-// 2,000.
-const PARTS_MAX: usize = 100_000;
-// Past it, a folder gets its real path.
-const WAY_MAX: usize = 1000;
+// What the walks of all paths may cost in `Way`, once for the read and once for the copies. A line costs about
+// 600, but each of 40 links can add more than 100,000.
+const WAYS_MAX: usize = 16 << 20;
 const WARNINGS_MAX: usize = 10;
+// The copies of one name that get a hint.
+pub(super) const MISSES_SHOWN: usize = 3;
 
 /// What one line of an `ld.so.conf` file asks ldconfig for.
 #[derive(Debug, PartialEq, Eq)]
@@ -186,10 +196,48 @@ fn matches(tokens: &[Token], name: &[u8]) -> bool {
 /// The folders that the `/etc/ld.so.conf` of a root names, in order, and the files in them.
 #[derive(Clone, Default)]
 pub(super) struct LdConf {
-    // As the walk looks in them, each once.
+    // As the file names them, each folder once.
     folders: Vec<PathBuf>,
+    // The real path of each, where the walk looks.
+    real: Vec<PathBuf>,
+    // The place in `folders` by either path.
+    places: HashMap<PathBuf, usize>,
     // The folders that hold each name. ldconfig lists them too.
     names: HashMap<String, Vec<usize>>,
+    // The same for the folders below `glibc-hwcaps`, each with its path.
+    levels: HashMap<String, Vec<(usize, Rc<Path>)>>,
+    looked: RefCell<Looked>,
+}
+
+// What `LdConf::copies` found before.
+#[derive(Clone, Default)]
+struct Looked {
+    way: Way,
+    copies: HashMap<(String, Arch), Rc<Copies>>,
+    // By device and inode, so links to one file give one read.
+    facts: HashMap<(u64, u64), Facts>,
+}
+
+// What `ElfInfo::fits` compares.
+type Arch = (bool, u16, bool, u32);
+
+// Less its lists. `None` for a file that is no ELF, and an error for one that cannot be read as one.
+type Facts = Result<Option<Rc<ElfInfo>>, ()>;
+
+/// A file and its real path.
+pub(super) type Copy = (PathBuf, PathBuf);
+
+/// What the folders of `ld.so.conf` have for a name.
+#[derive(Default)]
+pub(super) struct Copies {
+    /// The one that the loader takes from the cache.
+    pub(super) taken: Option<Copy>,
+    /// Else the first folders with a copy, and why the loader does not take it.
+    pub(super) misses: Vec<(PathBuf, String)>,
+    /// How many more copies it does not take.
+    pub(super) more: usize,
+    /// The copies for some CPUs that fit, by the place of the folder.
+    pub(super) hwcaps: BTreeMap<usize, Vec<Copy>>,
 }
 
 impl LdConf {
@@ -202,7 +250,7 @@ impl LdConf {
         let mut reader = Reader {
             root,
             warnings: &warnings,
-            way: Way::with_limit(PARTS_MAX),
+            way: Way::with_limit(WAYS_MAX),
             bytes: BYTES_MAX,
             files: FILES_MAX,
             patterns: PATTERNS_MAX,
@@ -215,18 +263,33 @@ impl LdConf {
         };
         // Past a limit, those found before it count.
         let _ = reader.file(Path::new(CONF));
-        Self::list(&warnings, reader.found, LIBRARIES_MAX)
+        Self::list(&warnings, reader.found, LIBRARIES_MAX, &mut reader.way)
     }
 
-    // With the names in `folders`, at most `left`.
-    fn list(warnings: &Warnings, folders: Vec<PathBuf>, mut left: usize) -> Self {
+    // With the names in `folders`, at most `left`. Each is as named, with its real path.
+    fn list(warnings: &Warnings, folders: Vec<Copy>, mut left: usize, way: &mut Way) -> Self {
         let root = warnings.root;
+        let (folders, real): (Vec<_>, Vec<_>) = folders.into_iter().unzip();
+        let places = |paths: &[PathBuf]| paths.iter().cloned().zip(0..).collect::<Vec<_>>();
         let mut conf = LdConf {
+            places: [places(&folders), places(&real)]
+                .concat()
+                .into_iter()
+                .collect(),
             folders,
-            names: HashMap::new(),
+            real,
+            ..Self::default()
         };
+        conf.looked.get_mut().way = Way::with_limit(WAYS_MAX);
         for (i, folder) in conf.folders.iter().enumerate() {
-            let listed = names_in(root, folder, &mut left);
+            let has_levels = |name: &Vec<u8>| name == GLIBC_HWCAPS.as_bytes();
+            let mut listed = names_in(root, &conf.real[i], &mut left);
+            if matches!(&listed, Ok(Some(names)) if names.iter().any(has_levels)) {
+                let at = conf.real[i].join(GLIBC_HWCAPS);
+                if !list_levels(root, (i, &at), &mut left, way, &mut conf.levels) {
+                    listed = Ok(None);
+                }
+            }
             let Ok(Some(names)) = listed else {
                 let shown = printable(&in_image(root, folder));
                 let what = format!("{shown}, a folder that {CONF} names,");
@@ -254,15 +317,183 @@ impl LdConf {
         &self.folders
     }
 
-    /// The folders that hold one of `names`, in order.
-    pub(super) fn with(&self, names: &[&str]) -> impl Iterator<Item = &Path> {
-        let found = names.iter().filter_map(|name| self.names.get(*name));
-        let mut found: Vec<_> = found.flatten().copied().collect();
-        found.sort_unstable();
-        found.dedup();
-        found.into_iter().map(|i| &*self.folders[i])
+    /// The place in the order of `dir`, by its path as named or its real one.
+    pub(super) fn place(&self, dir: &Path) -> Option<usize> {
+        self.places.get(dir).copied()
+    }
+
+    /// The path of the folder at `place`, as named.
+    pub(super) fn named(&self, place: usize) -> &Path {
+        &self.folders[place]
+    }
+
+    pub(super) fn real(&self, place: usize) -> &Path {
+        &self.real[place]
+    }
+
+    /// The real path of `found`, if `copies` gave it for `binary`.
+    pub(super) fn real_of(&self, found: &Path, binary: &ElfInfo) -> Option<PathBuf> {
+        let name = found.file_name()?.to_str()?;
+        let looked = self.looked.borrow();
+        let copies = looked.copies.get(&(name.to_owned(), arch_of(binary)))?;
+        let (at, real) = copies.taken.as_ref()?;
+        (at == found).then(|| real.clone())
+    }
+
+    /// What the folders have for `name`, for a program such as `binary`. Each file is looked at once. Each
+    /// read is released but that of a file that the walk takes, `picked` or `taken`.
+    pub(super) fn copies(
+        &self,
+        name: &str,
+        (root, binary): (&Path, &ElfInfo),
+        source: &dyn LinkInfoSource,
+        picked: Option<&Path>,
+    ) -> Rc<Copies> {
+        let key = (name.to_owned(), arch_of(binary));
+        let mut looked = self.looked.borrow_mut();
+        if let Some(copies) = looked.copies.get(&key) {
+            return copies.clone();
+        }
+        let mut copies = Copies::default();
+        let release = |real: &Path, is_read: bool| {
+            if is_read && Some(real) != picked {
+                source.release(root, real);
+            }
+        };
+        for &i in self.names.get(name).into_iter().flatten() {
+            let at = self.real[i].join(name);
+            let Some((real, facts, is_read)) = looked.file(root, &at, source) else {
+                continue;
+            };
+            let own = facts
+                .as_ref()
+                .ok()
+                .and_then(|info| info.as_ref()?.soname.as_deref());
+            let file = real.file_name().unwrap_or_default().as_bytes();
+            let why = match (cached_by(name, own, file).miss(), &facts) {
+                (Some(why), _) => format!(
+                    "and ldconfig does not cache it under that name: {why}. So the loader does not find it \
+                     there."
+                ),
+                (None, Ok(Some(info))) if info.fits(binary) => {
+                    copies.taken = Some((at, real));
+                    break;
+                }
+                (None, Ok(Some(info))) if info.has_arch_of(binary) => {
+                    "but it is for another byte order or ARM float type.".into()
+                }
+                (None, Ok(Some(_))) => "but it is for another architecture.".into(),
+                (None, Ok(None)) => "but it is no ELF file.".into(),
+                (None, Err(())) => "but it cannot be read as an ELF file.".into(),
+            };
+            release(&real, is_read);
+            if copies.misses.len() < MISSES_SHOWN {
+                copies.misses.push((self.folders[i].clone(), why));
+            } else {
+                copies.more += 1;
+            }
+        }
+        for (i, level) in self.levels.get(name).into_iter().flatten() {
+            let at = level.join(name);
+            let Some((real, facts, is_read)) = looked.file(root, &at, source) else {
+                continue;
+            };
+            release(&real, is_read);
+            if matches!(facts, Ok(Some(info)) if info.fits(binary)) {
+                copies.hwcaps.entry(*i).or_default().push((at, real));
+            }
+        }
+        for copies in copies.hwcaps.values_mut() {
+            copies.sort();
+        }
+        let copies = Rc::new(copies);
+        looked.copies.insert(key, copies.clone());
+        copies
     }
 }
+
+fn arch_of(info: &ElfInfo) -> Arch {
+    (info.is_64, info.machine, info.big_endian, info.arm_float)
+}
+
+impl Looked {
+    // The real path of `at`, if it is a regular file, its facts, and whether this read them.
+    fn file(
+        &mut self,
+        root: &Path,
+        at: &Path,
+        source: &dyn LinkInfoSource,
+    ) -> Option<(PathBuf, Facts, bool)> {
+        #[cfg(test)]
+        LOOKUPS.set(LOOKUPS.get() + 1);
+        if self.way.is_spent() {
+            return None;
+        }
+        // The read walks it again.
+        self.way.restart();
+        let real = canonical_by(root, at, &mut self.way);
+        if self.way.is_spent() {
+            warn(root, CONF, TOO_LONG);
+        }
+        let real = real?;
+        let meta = std::fs::metadata(&real)
+            .ok()
+            .filter(std::fs::Metadata::is_file)?;
+        let mut is_read = false;
+        let facts = self
+            .facts
+            .entry((meta.dev(), meta.ino()))
+            .or_insert_with(|| {
+                is_read = true;
+                let info = source.read_regular_in(root, &real);
+                info.map_err(drop).map(|info| {
+                    info.map(|info| {
+                        Rc::new(ElfInfo {
+                            needed: Vec::new(),
+                            rpaths: Vec::new(),
+                            runpaths: Vec::new(),
+                            ..info
+                        })
+                    })
+                })
+            });
+        let facts = facts.clone();
+        Some((real, facts, is_read))
+    }
+}
+
+// Add the names in the folders of `hwcaps` to `levels`. False if there are more than `left`.
+fn list_levels(
+    root: &Path,
+    (place, hwcaps): (usize, &Path),
+    left: &mut usize,
+    way: &mut Way,
+    levels: &mut HashMap<String, Vec<(usize, Rc<Path>)>>,
+) -> bool {
+    // What cannot be read gives no note.
+    let mut names = |at: &Path| match canonical_by(root, at, way) {
+        Some(real) => names_in(root, &real, left).unwrap_or(Some(Vec::new())),
+        None => Some(Vec::new()),
+    };
+    let Some(folders) = names(hwcaps) else {
+        return false;
+    };
+    for folder in folders {
+        let at: Rc<Path> = hwcaps.join(OsStr::from_bytes(&folder)).into();
+        let Some(files) = names(&at) else {
+            return false;
+        };
+        for name in files
+            .into_iter()
+            .filter_map(|name| String::from_utf8(name).ok())
+        {
+            levels.entry(name).or_default().push((place, at.clone()));
+        }
+    }
+    true
+}
+
+const TOO_LONG: &str = "leads to paths that are too long in all, and Scratchsmith reads no more";
 
 // The path in the image of `path` under `root`.
 pub(super) fn in_image(root: &Path, path: &Path) -> PathBuf {
@@ -280,26 +511,27 @@ fn warn(root: &Path, what: &str, why: &str) {
 // The warnings that do not end the read. An untrusted root can have one for each file.
 struct Warnings<'a> {
     root: &'a Path,
-    left: Cell<usize>,
+    told: RefCell<HashSet<String>>,
 }
 
 impl<'a> Warnings<'a> {
     fn new(root: &'a Path) -> Self {
-        let left = Cell::new(WARNINGS_MAX);
-        Self { root, left }
+        let told = RefCell::default();
+        Self { root, told }
     }
 
     fn add(&self, what: &str, why: &str) {
-        match self.left.get().checked_sub(1) {
-            Some(left) => {
-                self.left.set(left);
-                warn(self.root, what, why);
-            }
-            None => warn(
-                self.root,
-                CONF,
-                "leads to more that Scratchsmith cannot read, and it does not name the rest",
-            ),
+        let mut told = self.told.borrow_mut();
+        let line = format!("{what} {why}");
+        if told.contains(&line) {
+            return;
+        }
+        if told.len() < WARNINGS_MAX {
+            told.insert(line);
+            warn(self.root, what, why);
+        } else {
+            let rest = "leads to more that Scratchsmith cannot read, and it does not name the rest";
+            warn(self.root, CONF, rest);
         }
     }
 }
@@ -344,7 +576,8 @@ struct Reader<'a> {
     read: HashSet<FileKey>,
     // The real path of each folder.
     real: HashSet<PathBuf>,
-    found: Vec<PathBuf>,
+    // Each folder as named, with its real path.
+    found: Vec<Copy>,
 }
 
 // The real folder of a file, which a relative pattern in it starts from, its device and its inode.
@@ -368,7 +601,8 @@ impl Reader<'_> {
     fn real(&mut self, from: &Path, path: &Path) -> Result<Option<PathBuf>, Full> {
         let real = canonical_by(self.root, path, &mut self.way);
         if self.way.is_spent() {
-            return Err(self.full(from, &format!("{PARTS_MAX} parts of paths")));
+            warn(self.root, &printable(from), TOO_LONG);
+            return Err(Full);
         }
         Ok(real)
     }
@@ -457,16 +691,15 @@ impl Reader<'_> {
             let path = Path::new(OsStr::from_bytes(text));
             let host = self.host(path);
             // Also for `/`, which ldconfig skips.
-            let before = self.way.left;
             let real = self.real(from, &host)?.filter(|real| real.is_dir());
             let Some(real) = real.filter(|_| host != self.root) else {
                 continue;
             };
             if self.real.insert(real.clone()) {
-                // Without the links, a `..` leads to another folder. And each search there takes the same way.
+                // Without the links, a `..` leads to another folder.
                 let climbs = host.components().any(|part| part == Component::ParentDir);
-                let is_long = before > self.way.left.map(|left| left + WAY_MAX);
-                self.found.push(if climbs || is_long { real } else { host });
+                let named = if climbs { real.clone() } else { host };
+                self.found.push((named, real));
             }
             break;
         }
@@ -496,19 +729,24 @@ impl Reader<'_> {
             from.parent().unwrap_or(Path::new("/"))
         };
         let mut paths = vec![start.to_path_buf()];
+        // The parts with no pattern since the last one, joined once to each path.
+        let mut plain = PathBuf::new();
+        let join = |path: &Path, plain: &Path| match plain.as_os_str() {
+            none if none.is_empty() => path.to_path_buf(),
+            _ => path.join(plain),
+        };
         for part in parts {
             let literal = part.iter().map(|token| match token {
                 Token::Byte(b) => Some(*b),
                 _ => None,
             });
             if let Some(name) = literal.collect::<Option<Vec<u8>>>() {
-                for path in &mut paths {
-                    path.push(OsStr::from_bytes(&name));
-                }
+                plain.push(OsStr::from_bytes(&name));
                 continue;
             }
             let mut found = Vec::new();
             for path in &paths {
+                let path = &join(path, &plain);
                 let host = self.host(path);
                 self.real(from, &host)?;
                 let names = match names_in(self.root, &host, &mut self.listed) {
@@ -527,7 +765,9 @@ impl Reader<'_> {
                 found.extend(names.map(|name| path.join(OsStr::from_bytes(name))));
             }
             paths = found;
+            plain = PathBuf::new();
         }
+        let mut paths: Vec<_> = paths.iter().map(|path| join(path, &plain)).collect();
         paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
         Ok(paths)
     }
@@ -808,7 +1048,10 @@ mod tests {
         warns(&tree, &["/d/a"], CONF, "10000 names for its patterns");
     }
 
-    // TASK-1111. Each of 40 links can lead through 1,000 folders and back, and each line walks them again.
+    // The lookups that `WAYS_MAX` allows.
+    const PARTS_MAX: usize = WAYS_MAX / 64;
+
+    // TASK-1111. Each of 40 links can lead through 800 folders and back, and each line walks them again.
     #[test]
     fn the_walks_of_all_paths_have_one_limit() {
         let tree = Tree::new(&[]);
@@ -826,7 +1069,7 @@ mod tests {
         fs::write(tree.at("/d/a/f"), "/d/b\n").unwrap();
         let folders = "/x/l39\n".repeat(FOLDERS_MAX);
         for (text, found) in [
-            (folders.as_str(), &["/d/a"][..]),
+            (folders.as_str(), &["/x/l39"][..]),
             ("/d/c\ninclude /x/*/f\n", &["/d/c", "/d/b"]),
             ("/d/c\ninclude /x/*/*\n", &["/d/c"]),
         ] {
@@ -836,8 +1079,100 @@ mod tests {
             assert!(PARTS.get() <= PARTS_MAX, "{}", PARTS.get());
             assert_eq!(folders, found, "{text:.20}");
             assert_eq!(said.len(), 1, "{said:?}");
-            let why = "leads to more than 100000 parts of paths, and Scratchsmith reads no more.";
-            assert!(said[0].contains(why), "{said:?}");
+            assert!(said[0].contains(TOO_LONG), "{said:?}");
+        }
+        // Each of these parts needs no lookup.
+        for i in 0..40 {
+            let at = tree.at(&format!("/x/l{i}"));
+            fs::remove_file(&at).unwrap();
+            let to = if i == 0 {
+                "../d/a".into()
+            } else {
+                format!("l{}", i - 1)
+            };
+            symlink("./".repeat(2000) + &to, &at).unwrap();
+        }
+        fs::write(tree.at(CONF), &folders).unwrap();
+        let (folders, said) = tree.read();
+        assert_eq!(folders, ["/x/l39"]);
+        assert!(said.len() == 1 && said[0].contains(TOO_LONG), "{said:?}");
+    }
+
+    // A later search does not walk the links to a folder again.
+    #[test]
+    fn a_folder_has_its_real_path() {
+        let tree = Tree::new(&[(CONF, "/d/link\n"), ("/d/a/x", "")]);
+        symlink("/d/a", tree.at("/d/link")).unwrap();
+        let conf = LdConf::read(&tree.1);
+        assert_eq!(conf.real(0), tree.at("/d/a"));
+        for path in ["/d/a", "/d/link"] {
+            let place = conf.place(&tree.at(path)).unwrap();
+            assert_eq!(conf.named(place), tree.at("/d/link"));
+        }
+    }
+
+    // A chain of links from each file costs its lookups once in all.
+    #[test]
+    fn the_walks_to_all_copies_have_one_limit() {
+        let tree = Tree::new(&[(CONF, "/d/a\n")]);
+        let detour = "../b/../a/".repeat(400);
+        for i in 0..40 {
+            let to = format!("{detour}{}", i + 1);
+            symlink(to, tree.at(&format!("/d/a/{i}"))).unwrap();
+        }
+        fs::write(tree.at("/d/a/40"), "").unwrap();
+        for i in 0..100 {
+            symlink("1", tree.at(&format!("/d/a/libx{i}.so"))).unwrap();
+        }
+        let conf = LdConf::read(&tree.1);
+        crate::stderr::new_run();
+        PARTS.set(0);
+        let binary = crate::resolver::tests::elf(&[], &[], &[], None);
+        for i in 0..100 {
+            let copies = conf.copies(
+                &format!("libx{i}.so"),
+                (&tree.1, &binary),
+                &crate::resolver::GoblinSource,
+                None,
+            );
+            assert!(copies.taken.is_none());
+        }
+        assert!(PARTS.get() <= PARTS_MAX, "{}", PARTS.get());
+        let said = crate::stderr::said();
+        assert!(said.len() == 1 && said[0].contains(TOO_LONG), "{said:?}");
+    }
+
+    // Counts the reads and releases.
+    #[derive(Default)]
+    struct Counts(RefCell<(usize, usize)>);
+
+    impl LinkInfoSource for Counts {
+        fn read(&self, _: &Path) -> anyhow::Result<Option<ElfInfo>> {
+            self.0.borrow_mut().0 += 1;
+            Ok(None)
+        }
+
+        fn release(&self, _: &Path, _: &Path) {
+            self.0.borrow_mut().1 += 1;
+        }
+    }
+
+    // A root can have a link to one large file for each name. The walk still needs the read of its own file.
+    #[test]
+    fn links_to_one_file_give_one_read() {
+        let tree = Tree::new(&[(CONF, "/d/a\n/d/b\n"), ("/d/c/f", "")]);
+        for at in ["/d/a/libx.so", "/d/b/libx.so", "/d/a/liby.so"] {
+            symlink("/d/c/f", tree.at(at)).unwrap();
+        }
+        let binary = crate::resolver::tests::elf(&[], &[], &[], None);
+        let picked = tree.at("/d/c/f");
+        for (picked, released) in [(None, 1), (Some(&*picked), 0)] {
+            let conf = LdConf::read(&tree.1);
+            let source = Counts::default();
+            for name in ["libx.so", "liby.so", "libx.so"] {
+                conf.copies(name, (&tree.1, &binary), &source, picked);
+            }
+            assert_eq!(*source.0.borrow(), (1, released));
         }
     }
 
@@ -867,6 +1202,12 @@ mod tests {
         assert_eq!(said.len(), WARNINGS_MAX + 1, "{said:?}");
         let why = "/etc/ld.so.conf leads to more that Scratchsmith cannot read, and it does not name the rest.";
         assert!(said.iter().any(|line| line.contains(why)), "{said:?}");
+        // A warning that comes again does not count.
+        for i in WARNINGS_MAX - 1..WARNINGS_MAX + 5 {
+            fs::remove_file(tree.at(&format!("/etc/c/{i:02}"))).unwrap();
+        }
+        fs::write(tree.at(CONF), "include c/*\n".repeat(2)).unwrap();
+        assert_eq!(tree.read().1.len(), WARNINGS_MAX);
     }
 
     #[test]
@@ -875,11 +1216,13 @@ mod tests {
         crate::stderr::new_run();
         let conf = LdConf::list(
             &Warnings::new(&tree.1),
-            ["/d/a", "/d/b", "/d/c"].map(|d| tree.at(d)).into(),
+            ["/d/a", "/d/b", "/d/c"]
+                .map(|d| (tree.at(d), tree.at(d)))
+                .into(),
             1,
+            &mut Way::default(),
         );
-        let found: Vec<_> = conf.with(&["x"]).collect();
-        assert_eq!(found, [tree.at("/d/a")]);
+        assert_eq!(conf.names["x"], [0]);
         let said = crate::stderr::said();
         assert_eq!(said.len(), 1, "{said:?}");
         let why = "/d/b, a folder that /etc/ld.so.conf names, has too many files (more than 200000 in all), \
@@ -892,13 +1235,14 @@ mod tests {
         let tree = Tree::new(&[(CONF, "/d/b\n/d/a\n/d/c\n"), ("/d/a/x", ""), ("/d/b/x", "")]);
         fs::write(tree.at("/d/c/y"), "").unwrap();
         let conf = LdConf::read(&tree.1);
-        let with = |names: &[&str]| -> Vec<_> { conf.with(names).map(Path::to_path_buf).collect() };
-        assert_eq!(with(&["x"]), [tree.at("/d/b"), tree.at("/d/a")]);
-        assert_eq!(
-            with(&["y", "x"]),
-            ["/d/b", "/d/a", "/d/c"].map(|dir| tree.at(dir))
-        );
-        assert_eq!(with(&["z"]).len(), 0);
+        let folders = |name: &str| {
+            conf.names[name]
+                .iter()
+                .map(|&i| conf.real(i))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(folders("x"), [tree.at("/d/b"), tree.at("/d/a")]);
+        assert_eq!(folders("y"), [tree.at("/d/c")]);
         let mut left = 1;
         assert!(names_in(&tree.1, &tree.at("/d/a"), &mut left)
             .unwrap()

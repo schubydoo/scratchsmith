@@ -687,18 +687,32 @@ pub(super) struct Way {
     // nothing is there.
     keeps_end: bool,
     dead_end: Option<PathBuf>,
-    // How many parts all walks may still take, or `None` for no limit. Each 64 bytes of the path up to a
-    // part count as one more, because its lookup walks them again. At 0, a walk ends with no result.
-    pub(super) left: Option<usize>,
+    // What all walks may still cost, or `None` for no limit: the bytes of each path and link value, and for
+    // each lookup `LOOKUP` and the bytes of what it looks up. At 0, a walk ends with no result.
+    left: Option<usize>,
 }
 
 impl Way {
-    /// For walks that take at most `parts` in all.
-    pub(super) fn with_limit(parts: usize) -> Self {
+    /// For walks that cost at most `limit` in all.
+    pub(super) fn with_limit(limit: usize) -> Self {
         Self {
-            left: Some(parts),
+            left: Some(limit),
             ..Self::default()
         }
+    }
+
+    /// Forget the last directory, so the next walk costs as much as one on its own.
+    pub(super) fn restart(&mut self) {
+        self.dirs = PathBuf::new();
+    }
+
+    // Whether the limit allows `cost` more.
+    fn pays(&mut self, cost: usize) -> bool {
+        let Some(left) = &mut self.left else {
+            return true;
+        };
+        *left = left.saturating_sub(cost);
+        *left > 0
     }
 
     /// Whether the limit ended a walk.
@@ -744,6 +758,10 @@ fn try_walk_links(
     way: &mut Way,
 ) -> std::io::Result<Option<PathBuf>> {
     const MAX_LINKS: usize = 40;
+    const LOOKUP: usize = 64;
+    if !way.pays(rel.as_os_str().len()) {
+        return Ok(None);
+    }
     // The paths left to walk, the next one last, each with how much of it is done. A part is taken only
     // when the walk gets to it: a crafted search path can make a path of megabytes.
     let mut todo = vec![(Cow::Borrowed(rel.as_os_str().as_bytes()), 0)];
@@ -752,12 +770,6 @@ fn try_walk_links(
     let mut absolute = false;
     let mut in_file = false;
     while let Some(part) = next_part(&mut todo) {
-        if let Some(left) = &mut way.left {
-            *left = left.saturating_sub(1 + done.as_os_str().len() / 64);
-            if *left == 0 {
-                return Ok(None);
-            }
-        }
         if part == ".." {
             way.through_file |= std::mem::take(&mut in_file);
             done.pop();
@@ -766,6 +778,9 @@ fn try_walk_links(
         done.push(&part);
         if way.is_known(&done) {
             continue;
+        }
+        if !way.pays(LOOKUP + done.as_os_str().len()) {
+            return Ok(None);
         }
         let mut at = root.join(&done);
         #[cfg(test)]
@@ -798,7 +813,7 @@ fn try_walk_links(
         }
         links += 1;
         let target = std::fs::read_link(&at)?;
-        if links > MAX_LINKS {
+        if links > MAX_LINKS || !way.pays(target.as_os_str().len()) {
             return Ok(None);
         }
         if target.is_absolute() {
