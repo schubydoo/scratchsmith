@@ -243,7 +243,7 @@ pub fn write_oci_archive(
         .prefix(".scratchsmith-oci-")
         .suffix(".tmp")
         .permissions(std::fs::Permissions::from_mode(open_mode));
-    let tmp = crate::stager::make_sibling(out, names, |names| names.tempfile_in(dir))
+    let tmp = crate::stager::make_sibling(out, names, |names, dir| names.tempfile_in(dir))
         .with_context(|| format!("creating a temporary file in {}", printable(dir)))?;
     #[cfg(test)]
     tests::OPENED_MODE.set(Some(
@@ -263,7 +263,8 @@ pub fn write_oci_archive(
     }
     write(&mut tmp.as_file())?;
     // On any error above or here, dropping `tmp` removes the sibling. A signal does not: an
-    // interrupted pack can leave one `.scratchsmith-oci-*.tmp` beside the archive.
+    // interrupted pack can leave one `.scratchsmith-oci-*.tmp` beside the archive, or a short random
+    // name at the longest path.
     tmp.persist(out)
         .with_context(|| format!("moving the OCI archive into place at {}", printable(out)))?;
     if let Some((old, new)) = narrowed {
@@ -1346,6 +1347,32 @@ mod tests {
                 assert_eq!(names(&at), [name]);
             }
         }
+    }
+
+    #[test]
+    fn an_oci_archive_at_a_relative_path_is_written_up_to_the_longest_one() {
+        const CHILD: &str = "SCRATCHSMITH_TEST_RELATIVE_ARCHIVE";
+        if std::env::var_os(CHILD).is_none() {
+            let test =
+                "image::tests::an_oci_archive_at_a_relative_path_is_written_up_to_the_longest_one";
+            crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+            return;
+        }
+        let (_tmp, staged, mut dir) = archive_dir();
+        while dir.as_os_str().len() < 3800 {
+            dir.push("d".repeat(200));
+        }
+        for len in 4093..=4095 {
+            let at = dir.join("e".repeat(len - dir.as_os_str().len() - "//o.tar".len()));
+            std::fs::create_dir_all(&at).unwrap();
+            assert_eq!(at.join("o.tar").as_os_str().len(), len);
+            std::env::set_current_dir(&at).unwrap();
+            for out in ["o.tar", "./o.tar"] {
+                write_archive(&staged, Path::new(out)).unwrap();
+                assert_eq!(names(&at), ["o.tar"]);
+            }
+        }
+        std::env::set_current_dir("/").unwrap();
     }
 
     #[test]

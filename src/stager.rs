@@ -1068,9 +1068,8 @@ fn place_skipped_link(
 
 fn replace_with_link(dest: &Path, image: &Path, value: &Path) -> Result<()> {
     let at = staged_path(dest, image, false)?;
-    let dir = at.parent().context("a staged file has no directory")?;
     let mut names = tempfile::Builder::new();
-    make_sibling(&at, names.prefix(".scratchsmith-"), |names| {
+    make_sibling(&at, names.prefix(".scratchsmith-"), |names, dir| {
         names.make_in(dir, |tmp| std::os::unix::fs::symlink(value, tmp))
     })?
     .persist(&at)?;
@@ -3604,17 +3603,20 @@ pub(crate) fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
     })
 }
 
-/// What `make` makes with a name from `names`, to rename it over `target`. At the end of the longest
-/// path that the kernel takes, only a name as short as the one of `target` has room.
+/// What `make` makes in the directory of `target` with a name from `names`, to rename it over `target`.
+/// At the end of the longest path that the kernel takes, only a name as short as the one of `target` has
+/// room, and `tempfile` would put the `./` of a relative path into the absolute one that it makes.
 pub(crate) fn make_sibling<T>(
     target: &Path,
     names: &mut tempfile::Builder,
-    make: impl Fn(&tempfile::Builder) -> std::io::Result<T>,
+    make: impl Fn(&tempfile::Builder, &Path) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    match make(names) {
+    let at = std::path::absolute(target)?;
+    let dir = at.parent().unwrap_or(Path::new(""));
+    match make(names, dir) {
         Err(e) if e.kind() == std::io::ErrorKind::InvalidFilename => {
             let room = target.file_name().map_or(0, OsStr::len);
-            make(names.prefix("").suffix("").rand_bytes(room.min(6)))
+            make(names.prefix("").suffix("").rand_bytes(room.min(6)), dir)
         }
         other => other,
     }
@@ -3630,7 +3632,7 @@ fn persist_sibling(
     let dir = target.parent().context("a staged file has no directory")?;
     let mut names = tempfile::Builder::new();
     let names = names.prefix(".scratchsmith-");
-    let mut tmp = make_sibling(target, names, |names| names.tempfile_in(dir))
+    let mut tmp = make_sibling(target, names, |names, dir| names.tempfile_in(dir))
         .with_context(|| format!("creating a file in {}", printable(dir)))?;
     fill(&mut tmp)?;
     tmp.persist(target)

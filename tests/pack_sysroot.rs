@@ -729,7 +729,7 @@ fn a_staged_locale_is_checked_by_the_character_map_of_its_data() {
     std::fs::create_dir_all(&locale).unwrap();
     for (charmap, warns) in [("UTF-8", false), ("ISO-8859-1", true)] {
         // As `localedef` writes it: the magic, a count, two offsets, and the two values.
-        let head = b"\x0d\x11\x03\x20\x02\0\0\0\x10\0\0\0\x11\0\0\0\x02";
+        let head = b"\x1e\x11\x03\x20\x02\0\0\0\x10\0\0\0\x11\0\0\0\x02";
         let file = [&head[..], charmap.as_bytes(), b"\0"].concat();
         std::fs::write(locale.join("LC_MEASUREMENT"), file).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))

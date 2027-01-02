@@ -948,9 +948,9 @@ fn open_sbom(path: &Path, follow: bool) -> std::io::Result<File> {
 // umask applies to its mode, as for a file that syft makes.
 fn replace(path: &Path, text: &[u8]) -> std::io::Result<()> {
     let mode = std::fs::Permissions::from_mode(0o644);
-    let mut new = tempfile::Builder::new()
-        .permissions(mode)
-        .tempfile_in(folder(path))?;
+    let mut names = tempfile::Builder::new();
+    let names = names.permissions(mode);
+    let mut new = stager::make_sibling(path, names, |names, dir| names.tempfile_in(dir))?;
     new.write_all(text)?;
     new.persist(path)?;
     Ok(())
@@ -1689,6 +1689,32 @@ mod tests {
         );
         let ino = |at: &str| std::fs::metadata(out.join(at)).unwrap().ino();
         assert_eq!(ino("a/one"), ino("two"));
+    }
+
+    #[test]
+    fn the_default_sbom_takes_the_place_of_a_link_at_the_longest_path() {
+        const CHILD: &str = "SCRATCHSMITH_TEST_LONG_SBOM";
+        if std::env::var_os(CHILD).is_none() {
+            let test = "pack::output::tests::the_default_sbom_takes_the_place_of_a_link_at_the_longest_path";
+            crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dir = std::fs::canonicalize(tmp.path()).unwrap();
+        while dir.as_os_str().len() < 3800 {
+            dir.push("d".repeat(200));
+        }
+        for len in 4083..=4085 {
+            let at = dir.join("e".repeat(len - dir.as_os_str().len() - 1));
+            std::fs::create_dir_all(&at).unwrap();
+            std::env::set_current_dir(&at).unwrap();
+            symlink("other", "sbom.json").unwrap();
+            write_default(Path::new("sbom.json"), b"{}".to_vec()).unwrap();
+            assert!(!Path::new("sbom.json").is_symlink());
+            assert_eq!(std::fs::read("sbom.json").unwrap(), b"{}");
+            assert_eq!(std::fs::read_dir(&at).unwrap().count(), 1);
+        }
+        std::env::set_current_dir("/").unwrap();
     }
 
     // syft makes the subject's id from the path that it reads, which is new in each pack.
