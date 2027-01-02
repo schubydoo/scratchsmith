@@ -524,9 +524,9 @@ every one as missing, which is the right answer on an image that carries none.
 `verify` does not run there, because it needs cosign. `pack` without `--sysroot` needs ldconfig for a dynamic glibc
 binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
 grype for the options that use them. So there it works only in simple cases with `--oci-archive` or
-`--push`, such as a static program, or a glibc program with `--sysroot`. Add `--tmpfs /tmp` to `docker run`, because the image has no `/tmp`,
-and let the image's user, 65532, write to the directory of the archive. The `:toolbox` image below
-runs both.
+`--push`, such as a static program, or a dynamic program (musl from 2.12) with `--sysroot`. Add
+`--tmpfs /tmp` to `docker run`, because the image has no `/tmp`, and let the image's user,
+65532, write to the directory of the archive. The `:toolbox` image below runs both.
 
 <details markdown="1">
 <summary markdown="block">
@@ -549,11 +549,12 @@ variable.
 
 The `:toolbox` image bundles the `pack` toolchain (ldconfig, strip, syft, grype, cosign,
 upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a container.
-Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. From 2.12, `--packages` reads the
-apk database of the toolbox, or of an apk `--sysroot` such as Alpine's, and the report lists the packages
-in [`apk_packages`](check-image.md#apk-packages). The toolbox has no tool for a `--sysroot` with a dpkg or rpm
-database. An `image` output that you set fails there. If `--sbom` or `--scan` is on, a `sbom` output that
-you set fails too. With a scan gate, the default gives a
+Wolfi is glibc-based and has no musl loader, so without `--sysroot` the toolbox packs no dynamic musl
+program. From 2.12, it can with a [musl root](platforms.md#pack-against-a-sysroot). Also from 2.12,
+`--packages` reads the apk database of the toolbox, or of an apk `--sysroot` such as Alpine's, and the
+report lists the packages in [`apk_packages`](check-image.md#apk-packages). The toolbox has no tool for a
+`--sysroot` with a dpkg or rpm database. An `image` output that you set fails there. If `--sbom` or
+`--scan` is on, a `sbom` output that you set fails too. With a scan gate, the default gives a
 [deprecation](deprecations.md#gate-without-package-records). A `--sysroot` with no database stays quiet.
 The toolbox has no Go either, so `pack go` exits `1` there and names the missing `go`. Build the program
 on a host with Go and pack its path, or run `pack go` on that host.

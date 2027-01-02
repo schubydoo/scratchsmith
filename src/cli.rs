@@ -8,7 +8,7 @@ use crate::fetch::{Cgo, Ecosystem};
 use crate::packages::PackagesConfine;
 use crate::platform::Platform;
 use crate::report::JsonReport;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::generate;
 use std::path::{Path, PathBuf};
@@ -718,6 +718,12 @@ pub enum Command {
         /// there are several. An archive whose first entry is an image index needs it.
         #[arg(long, value_name = "OS/ARCH[/VARIANT]")]
         platform: Option<Platform>,
+        /// The most that all layers of the image may hold together once decompressed, e.g. `40GiB`.
+        /// A larger image is refused. It also limits an archive read from a pipe. Unpacking can
+        /// need about twice the size of the image on disk, three times from a pipe, and more with many
+        /// small files.
+        #[arg(long = "max-size", value_name = "SIZE", default_value = "16GiB", value_parser = unpack_max_size)]
+        max_size: u64,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -917,9 +923,10 @@ fn run_command(command: Command) -> Result<()> {
             archive,
             output,
             platform,
+            max_size,
             format,
         } => {
-            let report = crate::unpack::run_for(&archive, &output, platform.as_ref())?;
+            let report = crate::unpack::run_within(&archive, &output, platform.as_ref(), max_size)?;
             for warning in &report.warnings {
                 crate::stderr::line(format_args!("warning: {warning}"));
             }
@@ -1346,11 +1353,18 @@ fn merge_pack_options(
     Ok(opts)
 }
 
-// The `--max-size` limit in bytes. A bad one is a usage refusal.
+// The `pack --max-size` limit in bytes. A bad one is a usage refusal.
 fn max_size(limit: Option<String>) -> Result<Option<u64>> {
     limit
         .map(|s| crate::report::parse_size(&s).map_err(usage))
         .transpose()
+}
+
+// The `unpack --max-size` limit in bytes. 0 is refused, because it could pass for "no limit".
+fn unpack_max_size(limit: &str) -> Result<u64> {
+    let bytes = crate::report::parse_size(limit)?;
+    ensure!(bytes > 0, "the limit must be at least 1 byte");
+    Ok(bytes)
 }
 
 // The SBOM to write, if on: the path and format given, or the defaults.
@@ -2019,10 +2033,14 @@ mod tests {
         let cli = Cli::try_parse_from(["scratchsmith", "unpack", "img.tar", "out"]).unwrap();
         match cli.command {
             Some(Command::Unpack {
-                archive, output, ..
+                archive,
+                output,
+                max_size,
+                ..
             }) => {
                 assert_eq!(archive, PathBuf::from("img.tar"));
                 assert_eq!(output, PathBuf::from("out"));
+                assert_eq!(max_size, crate::unpack::MAX_TOTAL_BYTES);
             }
             other => panic!("expected Unpack, got {other:?}"),
         }
@@ -2081,7 +2099,7 @@ mod tests {
             breaks.collect()
         };
         let honest = HOSTILE.replace(crate::display::breaks_a_line, "");
-        let shapes: [&[&[u8]]; 12] = [
+        let shapes: [&[&[u8]]; 13] = [
             &[b"@"],
             &[b"help", b"@"],
             &[b"diff", b"a", b"b", b"@"],
@@ -2093,6 +2111,7 @@ mod tests {
             &[b"pack", b"x", b"--label", b"@"],
             &[b"pack", b"x", b"--env", b"@"],
             &[b"unpack", b"a", b"b", b"--platform", b"@"],
+            &[b"unpack", b"a", b"b", b"--max-size", b"@"],
             &[b"pack", b"x", b"--format=@"],
         ];
         for shape in shapes {
