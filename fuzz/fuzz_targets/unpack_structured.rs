@@ -1795,7 +1795,7 @@ fn open_up(dir: &Path) -> std::io::Result<()> {
 // directory, file capabilities, a file's mode or owner, or one that a runtime refuses. The others are about the index and the config.
 fn about_a_layer(warning: &str) -> bool {
     warning.starts_with("wrote an empty file at ")
-        || warning.starts_with("some container runtimes ")
+        || about_other_runtimes(warning)
         || warning.starts_with("container runtimes can disagree about the mode ")
         || warning.starts_with("overlay storage, ")
         || about_a_type(warning)
@@ -1803,6 +1803,75 @@ fn about_a_layer(warning: &str) -> bool {
         || about_the_root_mode(warning)
         || left_out(warning)
         || about_capabilities(warning)
+}
+
+// The text of `warning`, with `""` for each text in quotes.
+fn unquoted(warning: &str) -> String {
+    let (mut text, mut quoted, mut escaped) = (String::new(), false, false);
+    for c in warning.chars() {
+        if quoted {
+            quoted = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            if quoted {
+                continue;
+            }
+        } else {
+            quoted = c == '"';
+        }
+        text.push(c);
+    }
+    text
+}
+
+// Whether a warning is one of those on what only some runtimes do. No input here has as many directories of
+// another mode as the limit of their list, so the warnings about that are wrong.
+fn about_other_runtimes(warning: &str) -> bool {
+    let text = unquoted(warning);
+    let Some(text) = text.strip_prefix("some container runtimes ") else {
+        return false;
+    };
+    let other_files = text
+        .strip_prefix("can show other files than the unpacked tree holds: ")
+        .is_some_and(|why| OTHER_FILES.contains(&why));
+    other_files
+        || text == "cannot use a layer of the image: it holds \"\" more than once"
+        || text == "make the directory \"\" for PAX global header \"\" in a layer; unpack does not"
+        || about_aufs(text)
+        || about_a_reset_mode(text)
+}
+
+const OTHER_FILES: [&str; 6] = [
+    "the attribute user.fuseoverlayfs.origin of \"\" names \"\"",
+    "the whiteout \"\" comes after \"\", which lies beneath a file or link of the same layer",
+    "the whiteout \"\" comes after \"\", whose directory has no entry before it",
+    "the whiteout \"\" comes after \"\", whose directory has no entry",
+    "the whiteout \"\" comes after \"\", which deletes its directory",
+    "the opaque whiteout \"\" lies beneath a file of a lower layer",
+];
+
+fn about_aufs(text: &str) -> bool {
+    let names = text
+        .strip_prefix("leave out whatever lies under these directories of the old AUFS storage: ");
+    let three = "\"\", \"\", \"\"";
+    names.is_some_and(|names| {
+        let more = names
+            .strip_prefix(three)
+            .and_then(|n| n.strip_prefix(" and "));
+        let more = more.and_then(|n| n.strip_suffix(" more")?.parse::<usize>().ok());
+        ["\"\"", "\"\", \"\"", three].contains(&names) || more.is_some_and(|n| n > 0)
+    })
+}
+
+fn about_a_reset_mode(text: &str) -> bool {
+    let rest = text.strip_prefix("reset the mode of the directory \"\" from ");
+    let why = " to 0755, because a later layer uses it and has no entry for it";
+    let Some((mode, rest)) = rest.and_then(|rest| rest.split_once(why)) else {
+        return false;
+    };
+    let is_mode = mode.len() == 4 && u32::from_str_radix(mode, 8).is_ok_and(|mode| mode != 0o755);
+    let count = rest.strip_prefix(". The same goes for ");
+    let many = count.and_then(|n| n.strip_suffix(" more directories")?.parse::<usize>().ok());
+    is_mode && (rest.is_empty() || count == Some("1 more directory") || many.is_some_and(|n| n > 1))
 }
 
 fn about_a_type(warning: &str) -> bool {
