@@ -3173,7 +3173,7 @@ fn generate_ld_cache_for(
         refuse_climbing_sonames(dest)?;
         let host = crate::resolver::host_machine();
         let mut scan = crate::ldcache::link_sonames(dest, &listed, host)?;
-        let own = writes_own_cache(dest, resolution, host);
+        let own = writes_own_cache(resolution, host);
         if own {
             // The file is no library for this loader, which refuses it. Before `reorder`, which counts
             // the entries.
@@ -3182,6 +3182,10 @@ fn generate_ld_cache_for(
         let ordered = crate::ldcache::search_order(&listed, &scan.entries, host, wishes);
         crate::ldcache::reorder(&mut scan.entries, &ordered, host);
         write_into(dest, conf, &lines(&ordered))?;
+        // The order says which level directories get a mark, so this needs another scan.
+        if own && has_levels(dest) {
+            scan.entries = crate::ldcache::scan_levels(dest, &ordered, host)?;
+        }
         if own {
             write_into(dest, cache, &crate::ldcache::encode(&scan.entries)?)?;
         } else if scan.needs_rewrite() {
@@ -3238,13 +3242,16 @@ fn generate_ld_cache_for(
 
 // Whether the image's cache is written here although its loader is for the architecture of this
 // `host`. ldconfig puts its version into the file, so the same `--sysroot` root gave another digest
-// on another host. A library in a `glibc-hwcaps` directory needs the mark of ldconfig for its level.
-fn writes_own_cache(dest: &Path, resolution: &Resolution, host: u16) -> bool {
+// on another host.
+fn writes_own_cache(resolution: &Resolution, host: u16) -> bool {
+    !resolution.sysroot.is_host() && crate::ldcache::has_types(host)
+}
+
+// Whether the image can hold a library for a CPU level.
+fn has_levels(dest: &Path) -> bool {
     // `refuse_climbing_sonames` failed on an error of this walk.
     let mut staged = crate::walk(dest).into_iter().flatten();
-    !resolution.sysroot.is_host()
-        && crate::ldcache::has_types(host)
-        && !staged.any(|entry| entry.file_name() == "glibc-hwcaps")
+    staged.any(|entry| entry.file_name() == "glibc-hwcaps")
 }
 
 // What `hwcaps_order` finds.
@@ -3269,8 +3276,8 @@ struct LevelCopy<'a> {
 // sorts before the baseline of it: a CPU without the level would get the copy.
 //
 // If each name of such copies in the directory has a baseline and `by_level` takes it, the directory that
-// holds `glibc-hwcaps` goes before it. The ldconfig of glibc 2.33 and later then marks the copies with
-// their level, and a loader as new takes them on a CPU that has it. A copy with no baseline is no
+// holds `glibc-hwcaps` goes before it. The ldconfig of glibc 2.33 and later, and `ldcache::scan_levels`,
+// then mark the copies with their level, and a loader as new takes them on a CPU that has it. A copy with no baseline is no
 // reason to list that directory, as an older loader does not find a marked copy. If the directory is
 // listed anyway, the copies get the mark.
 fn hwcaps_order(
