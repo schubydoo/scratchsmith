@@ -77,8 +77,33 @@ pub(super) struct LayerScan {
     pub(super) leading: BTreeSet<PathBuf>,
     // The warning about the first entry of a type that Docker and podman refuse.
     pub(super) refused_type: Option<String>,
-    // The warning about the first entry for the image root that is no directory.
-    pub(super) root_file: Option<String>,
+    pub(super) root: RootEntries,
+}
+
+// What a layer's entries for the image root say.
+#[derive(Default)]
+pub(super) struct RootEntries {
+    // The path of the last one without a leading `/`.
+    last: Option<PathBuf>,
+    // The warning about the first one that is no directory.
+    pub(super) file: Option<String>,
+    // The mode of the last directory, and its path as a message shows it.
+    pub(super) mode: Option<(u32, String)>,
+}
+
+impl RootEntries {
+    fn add(&mut self, path: &Path, header: &tar::Header) -> Result<()> {
+        refuse_second_root(path, &mut self.last)?;
+        let kind = header.entry_type();
+        if kind.is_dir() {
+            let mode = header.mode().map_err(escape_tar_err)? & 0o7777;
+            self.mode = Some((mode, shown(path.display(), SHOWN_MAX)));
+        } else if !is_refused_type(kind) {
+            // One of a refused type has its warning already.
+            self.file.get_or_insert_with(|| root_file_warning(path));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -412,8 +437,7 @@ fn scan_within<R: Read>(tar: R, mut charged: Charged) -> Result<LayerScan> {
     let mut globals = BTreeSet::new();
     let mut leading = BTreeSet::new();
     let mut refused_type = None;
-    let mut root_file = None;
-    let mut root = None;
+    let mut root = RootEntries::default();
     for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, &described.borrow(), "a layer")? {
@@ -443,7 +467,7 @@ fn scan_within<R: Read>(tar: R, mut charged: Charged) -> Result<LayerScan> {
         } else {
             let rel = entry_rel(&path)?;
             if rel.as_os_str().is_empty() {
-                refuse_second_root(&path, &mut root)?;
+                root.add(&path, e.header())?;
             }
             // TASK-863: overlay storage takes this device for the deletion of the file below it.
             if e.header().entry_type().is_character_special()
@@ -483,9 +507,6 @@ fn scan_within<R: Read>(tar: R, mut charged: Charged) -> Result<LayerScan> {
             }
             // The legacy form of a directory, as tar unpacks it (TASK-324).
             let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
-            // One of a refused type has its warning already.
-            let root_file_here = !dir && !is_refused_type(kind) && rel.as_os_str().is_empty();
-            root_file = root_file.or_else(|| root_file_here.then(|| root_file_warning(&path)));
             let link = kind.is_symlink() || kind.is_hard_link();
             entries.push(&rel, dir, link, path.has_root())?;
         }
@@ -511,7 +532,7 @@ fn scan_within<R: Read>(tar: R, mut charged: Charged) -> Result<LayerScan> {
         globals,
         leading,
         refused_type,
-        root_file,
+        root,
     })
 }
 

@@ -316,7 +316,9 @@ pub(super) fn generate_sbom(
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::super::output::Output;
-    use super::super::tests::{fetched_by, glibc_id, mirror_libraries, NO_GLIBC_ID};
+    use super::super::tests::{
+        fetched_by, glibc_id, mirror_libraries, unshared_tempdir, NO_GLIBC_ID,
+    };
     use super::super::{pack, Sink};
     use super::*;
     use crate::packages::PackagesSelection;
@@ -341,7 +343,7 @@ mod tests {
     }
 
     fn base() -> (tempfile::TempDir, PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = unshared_tempdir();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
         only_ours(&base);
         (tmp, base)

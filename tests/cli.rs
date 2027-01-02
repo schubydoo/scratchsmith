@@ -1874,6 +1874,34 @@ fn unpack_shows_file_capabilities_and_exits_0() {
 }
 
 #[test]
+fn unpack_warns_of_a_root_mode_that_keeps_out_a_user_and_exits_0() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (mode, want) in [
+        (
+            0o700,
+            "warning: some container runtimes, such as podman 5.8.9 and 6.2, give the root directory of \
+             a container the mode 0700 of the layer entry \"./\", so a user who is not root can get \
+             \"Permission denied\" for every file\n",
+        ),
+        (0o755, ""),
+    ] {
+        let mut layer = tar::Builder::new(Vec::new());
+        let mut root = tar::Header::new_gnu();
+        root.set_entry_type(tar::EntryType::Directory);
+        root.set_mode(mode);
+        root.set_size(0);
+        layer.append_data(&mut root, "./", &b""[..]).unwrap();
+        append_owned(&mut layer, "app", (0o755, 0, 0), b"x");
+        let archive = tmp.path().join("image.tar");
+        std::fs::write(&archive, archive_of_layer(&layer.into_inner().unwrap())).unwrap();
+        let out = tmp.path().join(format!("out-{mode:o}"));
+        let out = run(&["unpack", archive.to_str().unwrap(), out.to_str().unwrap()]);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), want);
+        assert_eq!(out.status.code(), Some(0));
+    }
+}
+
+#[test]
 fn the_documented_test_fails_for_a_whiteout_that_runtimes_read_in_different_ways() {
     // TASK-1186. Runs the jq test of docs/inspect.md.
     if Command::new("jq").arg("--version").output().is_err() {

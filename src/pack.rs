@@ -18,7 +18,7 @@ use self::add_binary::{
 };
 use self::glibc::symbol_version_warnings;
 use self::init_libs::{add_init_libs, Packed};
-use self::locales::{lacks_c_utf8, locale_env_warning};
+use self::locales::{charmap, locale_env_warning, CUtf8};
 use self::output::{Output, Subject};
 pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
@@ -52,8 +52,9 @@ const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
 // write or read. Its subject is the source of the program, or else the name that the user set for syft,
-// or else the file name of the program in the image. The path of a private stage is new in each pack, and
-// a signed SBOM makes it public. syft reads `view` if there is one. With `sign`, the SBOM stays in the private folder too.
+// or else the file name of the program in the image. The path of a private stage is new in each pack,
+// and a signed SBOM makes it public. syft reads `view` if there is one. With `sign`, the SBOM stays in
+// the private folder too.
 fn maybe_sbom(
     tree: &StagedTree,
     view: Option<&View>,
@@ -1527,8 +1528,10 @@ fn stage_requested_files(
     }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     let (locales, env) = (&opts.locales, &opts.image.env);
-    let lacks_c_utf8 = lacks_c_utf8(dest, locales, env, &added.packed.info);
-    warnings.extend(locale_env_warning(locales, env, lacks_c_utf8));
+    let roots = [from.root, Path::new("/")];
+    let c_utf8 = CUtf8::of(dest, locales, env, &added.packed.info, roots);
+    let charmap = |name: &str| charmap(dest, name);
+    warnings.extend(locale_env_warning(locales, env, &c_utf8, &charmap));
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.
     let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
@@ -2631,6 +2634,22 @@ mod tests {
             ]
         );
         assert_eq!(opts.source, Some(source));
+    }
+
+    // TASK-1197: with umask 002 a folder for `$TMPDIR` has mode 0775. The group can put another
+    // directory in place of each one below it, so an output directory there is always shared.
+    pub(super) fn unshared_tempdir() -> tempfile::TempDir {
+        let me = rustix::process::geteuid().as_raw();
+        let places = [std::env::temp_dir(), "/var/tmp".into(), "/tmp".into()];
+        let unshared = places.into_iter().find(|dir| {
+            let real = std::fs::canonicalize(dir);
+            real.is_ok_and(|real| {
+                let mut ways = real.ancestors();
+                !ways.any(|up| output::others_rename_in(up, me))
+            })
+        });
+        let dir = unshared.expect("other users can rename entries in $TMPDIR, /var/tmp and /tmp");
+        tempfile::tempdir_in(dir).unwrap()
     }
 
     // This host's `/usr/bin/id`, when it is a dynamic glibc ELF: the tests that pack or patch

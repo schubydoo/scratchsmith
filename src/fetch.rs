@@ -10,10 +10,14 @@ use crate::display::{escape_if_line_breaking, quoted, quoted_char, quoted_list};
 use crate::error::UsageError;
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
+use std::fs::File;
+use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -599,6 +603,23 @@ fn go_install(
     let confine = how.confine;
     let cross = how.goarch != env.gohostarch;
     let bin = make_dir(dir, "bin")?;
+    // The folder that a confined build can write in, without `bin`: this process is not confined and
+    // copies the program to there, so no confined build can change what is packed.
+    let copied = cross || confine.is_some();
+    let area = if copied {
+        make_dir(dir, "build")?
+    } else {
+        dir.to_path_buf()
+    };
+    let installed = if cross {
+        format!("bin/linux_{}", how.goarch)
+    } else {
+        "bin".into()
+    };
+    let gobin = area.join("bin");
+    if copied && !cross {
+        make_dir(&area, "bin")?;
+    }
     let cgo = if how.cgo == Cgo::On { "1" } else { "0" };
     let mut settings = vec![
         ("GOOS", "linux".as_ref()),
@@ -607,22 +628,15 @@ fn go_install(
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
     if !cross {
-        settings.push(("GOBIN", bin.as_os_str()));
+        settings.push(("GOBIN", gobin.as_os_str()));
     }
     let mut all = BTreeMap::new();
     if cross || confine.is_some() {
         all = all_settings(&settings)?;
     }
-    // The folder that a confined build can write in. For another platform, `bin` is outside it: the program is copied there
-    // by this process, which is not confined, so a confined build must not be able to change `bin`.
-    let (area, installed) = if cross {
-        let area = make_dir(dir, "build")?;
+    if cross {
         install_in_own_gopath(&mut all, &area)?;
-        let installed = area.join(format!("bin/linux_{}", how.goarch));
-        (area, installed)
-    } else {
-        (dir.to_path_buf(), bin.clone())
-    };
+    }
     let with_settings = |command: &mut Command| {
         if cross {
             command.env_remove("GOBIN").envs(&all);
@@ -669,27 +683,92 @@ fn go_install(
         // The pack needs the room.
         let _ = std::fs::remove_dir_all(area.join("cache"));
     }
-    let program = installed.join(name);
-    let built: Vec<_> = std::fs::read_dir(&installed)
-        .with_context(|| format!("reading {}", crate::display::printable(&installed)))?
-        .filter_map(|e| e.ok().map(|e| e.file_name()))
-        .collect();
-    if built.len() != 1 || !program.is_file() {
-        bail!(
-            "go install {target} did not build one program named {name}: it wrote {}",
-            quoted_list(built.iter().map(|name| name.to_string_lossy()))
-        );
-    }
+    let program = built_program(target, name, &area, &installed, confine.is_some())?;
+    // A relative --include starts at the program's directory, so that is the same in each build.
     let binary = bin.join(name);
-    if cross {
-        // A relative --include starts at the program's directory, so that is the same in each build. A
-        // copy, because the build can leave a link in place of a folder or of the program.
-        std::fs::copy(&program, &binary)
-            .with_context(|| format!("copying {}", crate::display::printable(&program)))?;
+    if copied {
+        copy_open(&program, &binary).with_context(|| {
+            format!(
+                "copying the program to {}",
+                crate::display::printable(&binary)
+            )
+        })?;
         // The pack needs the room. No link in `area` or in its place is followed.
         let _ = std::fs::remove_dir_all(&area);
     }
     Ok(binary)
+}
+
+// The one program that `go install <target>` must leave in the folder `installed` of `area`, open.
+fn built_program(
+    target: &str,
+    name: &str,
+    area: &Path,
+    installed: &str,
+    confined: bool,
+) -> Result<File> {
+    let (built, program) = match open_built(area, installed, name, confined) {
+        Err(Errno::LOOP | Errno::NOTDIR) if confined => bail!(
+            "go install {target} left a link or another kind of file in place of the program {name} \
+             or of its folder, and with --cgo-confine scratchsmith reads only a regular file there. \
+             Nothing was packed"
+        ),
+        built => built.with_context(|| {
+            let installed = area.join(installed);
+            format!("reading {}", crate::display::printable(&installed))
+        })?,
+    };
+    program.filter(|_| built.len() == 1).with_context(|| {
+        format!(
+            "go install {target} did not build one program named {name}: it wrote {}",
+            quoted_list(built.iter().map(|name| name.to_string_lossy()))
+        )
+    })
+}
+
+// The names in the folder `installed` of `area`, and the regular file `name` there, open. With
+// `confined`, no link below `area` is followed. Use the open file from here on, not its path.
+fn open_built(
+    area: &Path,
+    installed: &str,
+    name: &str,
+    confined: bool,
+) -> rustix::io::Result<(Vec<OsString>, Option<File>)> {
+    let links = if confined {
+        OFlags::NOFOLLOW
+    } else {
+        OFlags::empty()
+    };
+    let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut dir = rustix::fs::open(area, folder, Mode::empty())?;
+    for part in installed.split('/') {
+        dir = rustix::fs::openat(&dir, part, folder | links, Mode::empty())?;
+    }
+    let mut built = Vec::new();
+    for entry in rustix::fs::Dir::read_from(&dir)? {
+        let entry = entry?;
+        let entry = OsStr::from_bytes(entry.file_name().to_bytes());
+        if entry != "." && entry != ".." {
+            built.push(entry.to_owned());
+        }
+    }
+    // NONBLOCK: a pipe must not hold up the open.
+    let file = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = match rustix::fs::openat(&dir, name, file | links, Mode::empty()) {
+        Err(Errno::NOENT) => None,
+        opened => Some(File::from(opened?)),
+    };
+    let is_regular = |file: &File| file.metadata().is_ok_and(|meta| meta.is_file());
+    Ok((built, file.filter(is_regular)))
+}
+
+// Copy what `from` holds now, with its mode, to the new file `to`.
+fn copy_open(from: &File, to: &Path) -> std::io::Result<()> {
+    let meta = from.metadata()?;
+    let mut to = File::create_new(to)?;
+    // No more than this size, so that the copy has an end.
+    std::io::copy(&mut from.take(meta.len()), &mut to)?;
+    to.set_permissions(meta.permissions())
 }
 
 // Go installs a program for another architecture only into the GOPATH, and not at all if GOBIN is set,

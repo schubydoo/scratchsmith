@@ -63,7 +63,8 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`; without it syft takes its own setting, or else names `rootfs`. Returns what syft could not write or read.
+/// version)`; without it syft takes its own setting, or else names `rootfs`. Returns what syft
+/// could not write or read.
 ///
 /// # Errors
 ///
