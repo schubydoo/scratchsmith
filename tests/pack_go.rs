@@ -1980,7 +1980,7 @@ fn a_confined_cgo_build_cannot_lead_the_pack_to_another_file() {
     };
     let (out, other) = pack_cgo_with(change, tmp.path(), package, &[], "other");
     assert!(out.status.success(), "{}", stderr(&out));
-    // Only in the confined build: `go env` runs the compiler too.
+    // Only in the confined build, whose `TMPDIR` is `work`.
     let wrapper = format!(
         r#"if [ "${{TMPDIR##*/}}" = work ] && mkdir "$TMPDIR/../once" 2>/dev/null; then
     ln -s '{}' "$TMPDIR/../link"
@@ -2478,6 +2478,61 @@ fn a_confined_build_runs_a_compiler_from_a_folder_that_the_user_names() {
     assert_eq!(
         report["source"]["confinement"],
         serde_json::json!({"landlock": landlock_in_use(), "extra_read": [toolchain]})
+    );
+}
+
+// TASK-1217. `go env` and the download ran the compilers of CC, CXX and FC outside the confinement.
+// Only such a run can write `ran`.
+#[test]
+fn no_compiler_runs_outside_the_confinement() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    let go = "package main\n\nimport \"C\"\n\nfunc main() {}\n";
+    let proxy = at("proxy");
+    let more = [("main.go", go), ("x.cc", "\n"), ("y.f90", "end\n")];
+    publish(&proxy, "example.com/more", "v1.0.0", "1.21", &more);
+    std::fs::write(proxy.join("example.com/more/@v/list"), "v1.0.0\n").unwrap();
+    std::fs::write(at("goenv"), format!("GOPROXY={}\n", file_proxy(&proxy))).unwrap();
+    std::fs::create_dir(at("tools")).unwrap();
+    for name in ["cc", "cxx", "fc"] {
+        let ran = at("ran");
+        let script = format!(
+            "#!/bin/sh\n{{ echo \"$0 $*\" >> '{}'; }} 2> /dev/null\nexec cc \"$@\"\n",
+            ran.display()
+        );
+        common::write_program(&at("tools").join(name), script);
+    }
+    let pack = |package: &str| {
+        let compilers = |pack: &mut Command| {
+            for (key, name) in [("CC", "cc"), ("CXX", "cxx"), ("FC", "fc")] {
+                pack.env(key, at("tools").join(name));
+            }
+        };
+        let tools = at("tools");
+        let extra = [
+            "--cgo-confine",
+            "--cgo-confine-read",
+            tools.to_str().unwrap(),
+        ];
+        let out_dir = package.rsplit('/').next().unwrap();
+        let packed = pack_cgo_with(compilers, tmp.path(), package, &extra, out_dir);
+        let ran = std::fs::read_to_string(at("ran")).unwrap_or_default();
+        assert_eq!(ran, "", "{}", stderr(&packed.0));
+        packed
+    };
+    let (out, program) = pack("example.com/hello/hellocgo");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let ran = Command::new(&program).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 42\n");
+    // The host can have no compiler for C++ or Fortran, so the build can fail.
+    let (out, _) = pack("example.com/more");
+    assert!(
+        stderr(&out).contains("building example.com/more"),
+        "{}",
+        stderr(&out)
     );
 }
 
