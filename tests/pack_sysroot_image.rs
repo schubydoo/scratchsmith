@@ -233,6 +233,61 @@ fn a_graph_reads_the_libraries_of_the_image() {
     assert_eq!(report(&distro.run(&graph))["sysroot_image"], Value::Null);
 }
 
+// The temporary directory of the root means nothing to the user.
+#[test]
+fn a_message_about_the_root_names_the_image() {
+    let Some(distro) = Distro::new() else { return };
+    let image = distro.image(&distro.manifest);
+    let out = distro.at("out");
+    let image_root = ["--format=json", "--sysroot-image", &image];
+    let pack = [&["pack", "-n", "-o", &out][..], &image_root].concat();
+    let graph = [&["graph"][..], &image_root].concat();
+    let no_library = format!("(read as \"/none.so\" in the root of --sysroot-image {image})");
+    for (command, more, want) in [
+        (
+            &pack[..],
+            &["--packages=report"][..],
+            format!("--packages: --sysroot-image {image} has no dpkg or rpm database"),
+        ),
+        (
+            &pack,
+            &["--ca-certs", "--packages=none"],
+            format!("--ca-certs: --sysroot-image {image} has no CA bundle"),
+        ),
+        (
+            &pack,
+            &["--locale=C.utf8", "--packages=none"],
+            format!("--locale C.utf8: --sysroot-image {image} has no /usr/lib/locale/C.utf8"),
+        ),
+        (&pack, &["--include=/none.so"], no_library.clone()),
+        (&graph, &["--include=/none.so"], no_library),
+    ] {
+        let run = distro.run(&[command, more, &[&distro.bin]].concat());
+        // A warning is in the report, and an error is not.
+        let said = stderr(&run) + &String::from_utf8_lossy(&run.stdout).replace("\\\"", "\"");
+        assert!(said.contains(&want), "{want}: {said}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+}
+
+// No phase of its own holds it.
+#[test]
+fn the_total_time_of_a_pack_holds_the_pull() {
+    const PULL: u64 = 500;
+    let slow = |answer: ResponseTemplate| answer.set_delay(std::time::Duration::from_millis(PULL));
+    let Some(distro) = Distro::with(slow, false) else {
+        return;
+    };
+    let (image, out) = (distro.image(&distro.manifest), distro.at("out"));
+    let args = ["pack", "--format=json", "--packages=none", "-n", "-o", &out];
+    let run = distro.run(&[&args[..], &["--sysroot-image", &image, &distro.bin]].concat());
+    let timings = report(&run)["timings"].as_object().unwrap().clone();
+    let phases = timings.iter().filter(|(name, _)| *name != "total_ms");
+    let phases: u64 = phases.filter_map(|(_, ms)| ms.as_u64()).sum();
+    let total = timings["total_ms"].as_u64().unwrap();
+    assert!(total >= phases + PULL, "{timings:?}");
+}
+
 // Each is refused before a request, and before a look at the directory, which is not there.
 #[test]
 fn a_command_line_that_cannot_use_the_image_is_a_usage_error() {

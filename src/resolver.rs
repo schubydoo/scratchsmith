@@ -32,8 +32,9 @@ pub use self::root::{
     canonical_in, locate, locate_in, named_in, only_on_host, open_both_ways, OpenedAt,
 };
 pub(crate) use self::root::{
-    entry_under_root, forget_unread, hold_root, lstat_in, meta_of, note_unread, open_dir, open_in,
-    own_meta_of, real_of, tell_unread, try_canonical_in, under_root, Unread, NOT_IN_ROOT,
+    entry_under_root, forget_unread, held_image, hold_root, lstat_in, meta_of, note_unread,
+    open_dir, open_in, own_meta_of, real_of, root_option, tell_unread, try_canonical_in,
+    under_root, Unread, NOT_IN_ROOT,
 };
 #[cfg(test)]
 pub(crate) use self::root::{FORCE_WALK, META_FAILS_AT, ROOT_OPENS, WALK_FAILS_AT};
@@ -795,6 +796,9 @@ impl Resolution {
             } else if is_host(root) {
                 // `$TMPDIR` is not UTF-8, and `--include` takes no such path.
                 "Write an absolute path instead"
+            } else if self.sysroot.image().is_some() {
+                "Unpack the image, copy the file into that root, name the root with --sysroot and \
+                 write the file's absolute path instead"
             } else {
                 "Copy the file into the --sysroot root and write its absolute path instead"
             };
@@ -2914,6 +2918,8 @@ fn from_build(build_includes: &[(String, PathBuf)], name: &str, declared: bool) 
 fn build_include_hint(name: &str, root: &Path) -> Line {
     let place = if is_host(root) {
         ""
+    } else if held_image(root).is_some() {
+        " in the --sysroot-image root"
     } else {
         " in the --sysroot root"
     };
@@ -4561,7 +4567,10 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
             if let Some(second) = second.filter(|second| *second != at) {
                 shown.extend(in_root(&second).map(|second| format!(" and {second}")));
             }
-            format!("read as {shown} in the --sysroot root {}", show(root))
+            match held_image(root) {
+                Some(_) => format!("read as {shown} in the root of {}", root_option(root)),
+                None => format!("read as {shown} in the --sysroot root {}", show(root)),
+            }
         }
         None => format!("read as {}", show(&at)),
     };

@@ -1264,7 +1264,8 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     let default = opts.sbom.as_ref().filter(|req| req.default_path);
     let link = default.filter(|req| req.path.is_symlink());
     // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
-    let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(opts.sysroot.path()));
+    let _root = (!opts.sysroot.is_host())
+        .then(|| resolver::hold_root(opts.sysroot.path(), opts.sysroot.image()));
     let packed = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
         Sink::EngineLoad => to_engine(binary, opts),

@@ -182,10 +182,10 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
 | `smoke_ms` | Smoke-run the image (`--smoke`) |
 | `sign_ms` | Sign the image and attest the SBOM (`--sign`) |
-| `total_ms` | The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted |
+| `total_ms` | The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted. The pull of `--sysroot-image` counts only here |
 
 A phase that did not run is `null`. With `--no-build`, `deliver_ms` is `null`, because no image
-is built. The phases add up to a little less than `total_ms`. The text report does not show the
+is built. Without `--sysroot-image`, the phases add up to a little less than `total_ms`. The text report does not show the
 timings.
 
 </details>
@@ -525,7 +525,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 
 If the tool for `--sbom`, `--scan`, `--scan-fail-on`, `--sign`, `--strip` or `--upx` is missing, the pack fails
 with exit `1`. With `--sign`, nothing is pushed then. One case exits `2`: `--strip` for a program of another
-architecture, with a `--sysroot` other than `/`.
+architecture, with `--sysroot-image` or a `--sysroot` other than `/`.
 
 `scratchsmith doctor` shows which of these programs your host has. It does not check the emulator,
 Landlock, a `strip` for another architecture or a compiler that `CC` names.
@@ -707,6 +707,9 @@ anonymous access and the plain HTTP rule.
   `net.ipv4.tcp_retries2`. To stop a push sooner in CI, put a time limit on the command, such as
   `timeout 10m scratchsmith pack ...`.
 
+The pull of `--sysroot-image` has the same limits for a connection and a token. But if the registry sends
+nothing for 60 seconds, the pull ends with exit code `1`. A manifest or image config can have up to 4 MiB.
+
 `index` and `verify` read a manifest of up to 16 MiB (16777216 bytes) from a registry, and `index` an image
 config of up to 16 MiB. For a larger one, the command exits `1`, and the error names which one and the limit.
 The answer to an upload or to the push of a manifest can have any size. `unpack` has a
@@ -714,13 +717,13 @@ The answer to an upload or to the push of a manifest can have any size. `unpack`
 [Security changes](security-changes.md#a-manifest-or-image-config-over-16-mib-from-a-registry).
 
 If the host has no CA certificate store that works, such as a minimal container, `--push`,
-`index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
+`--sysroot-image`, `index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
 warning when they do. To use your own certificates, set `SSL_CERT_FILE`. `pack github` follows the
 same rules. The
 [`:toolbox` image](ci.md#run-pack-in-a-container-the-toolbox-image) sets `SSL_CERT_FILE` to its own
 certificates, so scratchsmith does not use the built-in ones there.
 
-`--push`, `index`, `verify` and `pack github` use the proxy that `HTTPS_PROXY` names, or `ALL_PROXY` if that
+`--push`, `--sysroot-image`, `index`, `verify` and `pack github` use the proxy that `HTTPS_PROXY` names, or `ALL_PROXY` if that
 is not set. For a registry on plain `http`, which is one [on your own
 machine](usage.md#a-registry-on-your-own-machine), `HTTP_PROXY` or `ALL_PROXY` counts. So a local test registry
 can fail when one of them is set. To reach a host without the proxy, put it in `NO_PROXY`, such as
@@ -787,12 +790,12 @@ redirect to another address drops the login for the rest of that request. See [S
 For these requests, scratchsmith does not follow a redirect from a registry with `https` to a plain `http`
 address, also not to one on your own host:
 
-- An upload, the push of a manifest or an index, and the read of a manifest by its tag: the command fails
-  with exit code 1.
+- An upload, the push of a manifest or an index, the read of a manifest by its tag, and each read for
+  `--sysroot-image`: the command fails with exit code 1.
 - The check if the registry has a blob: scratchsmith uploads the blob.
 
 In two cases, scratchsmith still uses a plain `http` address of a registry with `https`, with a warning:
-a redirect of a read by digest, and an address that the registry names for an upload.
+a redirect of a read by digest for `index` or `verify`, and an address that the registry names for an upload.
 [3.0 refuses both](deprecations.md#https-registry-http-address).
 
 A registry at `localhost`, `127.0.0.1` or `::1` has `http` itself, so it can redirect these requests to any
@@ -837,7 +840,8 @@ is 16 MiB.
 
 ## Temporary directories
 
-`pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
+`graph --sysroot-image` puts the download and the root of the image in directories under `$TMPDIR` (or
+`/tmp`). `pack` puts these files there: the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, the download and the root of `--sysroot-image`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
@@ -866,14 +870,16 @@ copy of the release file while cosign runs, but not with `--asset-attestation`. 
 gone before the program is taken out.
 
 If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the directory of the
-program (`scratchsmith-go-*` or `scratchsmith-github-*`), `scratchsmith-signature-*` and the two
+program (`scratchsmith-go-*` or `scratchsmith-github-*`), `scratchsmith-signature-*`, the download and the
+root of `--sysroot-image` (`scratchsmith-pull-*` and `scratchsmith-root-*`), and the two
 directories of the `--packages` lookup: the copy of the package database, `scratchsmith-db-*`, and the
 rpm database of the records. It has 2 seconds for that, and up to 1 of them can go to the wait for a
 killed tool to end. What it cannot remove in that time stays, and all of them stay after
 another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
 `--output` directory that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file
 or directory beside the SBOM. Remove the output directory before you pack again. A
-`scratchsmith-github-*` that stayed holds up to 2 GB. A copy of a package
+`scratchsmith-github-*` that stayed holds up to 2 GB, and the two directories of `--sysroot-image` can be
+[larger](platforms.md#a-root-from-a-distro-image). A copy of a package
 database that stayed can also be in
 [one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the
 directories under `$TMPDIR` too.

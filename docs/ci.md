@@ -522,10 +522,10 @@ certificate store. It runs every subcommand that needs no external tool. That is
 `doctor` is the one that looks like an exception: it probes for each external tool and reports
 every one as missing, which is the right answer on an image that carries none.
 
-`verify` does not run there, because it needs cosign. `pack` without `--sysroot` needs ldconfig for a dynamic glibc
-binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
+`verify` does not run there, because it needs cosign. `pack` without `--sysroot` or
+`--sysroot-image` needs ldconfig for a dynamic glibc binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
 grype for the options that use them. So there it works only in simple cases with `--oci-archive` or
-`--push`, such as a static program, or a dynamic program (musl from 2.12) with `--sysroot`. Add
+`--push`, such as a static program, or a dynamic program (musl from 2.12) with one of these two options. Add
 `--tmpfs /tmp` to `docker run`, because the image has no `/tmp`, and let the image's user,
 65532, write to the directory of the archive. The `:toolbox` image below runs both.
 

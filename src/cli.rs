@@ -954,7 +954,8 @@ fn run_command(command: Command) -> Result<()> {
                 None => (root, None),
             };
             // As in `pack`: each `open_in` in the root starts from this one fd.
-            let _root = (!root.is_host()).then(|| crate::resolver::hold_root(root.path()));
+            let _root =
+                (!root.is_host()).then(|| crate::resolver::hold_root(root.path(), root.image()));
             let report = crate::graph::build(&binary, &include, &root)?;
             emit(&report, format)?;
             // Print the graph first, then fail loudly on any unresolved dependency so a

@@ -42,12 +42,8 @@ pub(super) fn database_root(opts: &PackOptions) -> Result<PathBuf> {
     if opts.sysroot.is_host() {
         Ok(PathBuf::from("/"))
     } else {
-        std::fs::canonicalize(opts.sysroot.path()).with_context(|| {
-            format!(
-                "reading --sysroot {}",
-                display::printable(opts.sysroot.path())
-            )
-        })
+        std::fs::canonicalize(opts.sysroot.path())
+            .with_context(|| format!("reading {}", resolver::root_option(opts.sysroot.path())))
     }
 }
 
@@ -56,7 +52,7 @@ fn database_owner(root: &Path) -> String {
     if resolver::is_host(root) {
         "this host".to_string()
     } else {
-        format!("--sysroot {}", display::printable(root))
+        resolver::root_option(root)
     }
 }
 

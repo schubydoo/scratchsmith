@@ -10,8 +10,8 @@ use std::fmt::Write as _; // a write to a String cannot fail, so its result is d
 /// a CI job that wants to see where a slow pack went, or to turn the phases into trace spans.
 ///
 /// A phase that did not run is `null`, never `0`, so "skipped" and "too fast to measure" stay
-/// apart. The phases are measured one after another, so they add up to a little less than
-/// `total_ms`; the rest is the work between them.
+/// apart. The phases are measured one after another, so they add up to less than
+/// `total_ms`; the rest is the work between them, and the pull of `--sysroot-image`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Timings {

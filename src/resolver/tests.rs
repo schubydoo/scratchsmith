@@ -3855,6 +3855,30 @@ fn lstat_in_reads_the_entry_in_the_root_not_through_a_host_link() {
     });
 }
 
+// The image is known only while its root is held, and only for that root.
+#[test]
+fn a_message_names_the_image_of_a_held_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let option = format!("--sysroot {}", root.display());
+    let hint = || format!("{:?}", build_include_hint("lib/x.so", &root));
+    assert!(
+        hint().contains("path in the --sysroot root instead"),
+        "{}",
+        hint()
+    );
+    let held = hold_root(&root, Some("debian@sha256:0"));
+    assert_eq!(root_option(&root), "--sysroot-image debian@sha256:0");
+    assert_eq!(root_option(Path::new("/srv/r")), "--sysroot /srv/r");
+    assert!(
+        hint().contains("path in the --sysroot-image root instead"),
+        "{}",
+        hint()
+    );
+    drop(held);
+    assert_eq!(root_option(&root), option);
+}
+
 // TASK-563. While a root is held, its opens start from the held directory: a directory
 // renamed in at the root's path is not read, and the path is not looked up again.
 #[test]
@@ -3874,7 +3898,7 @@ fn a_held_root_is_opened_once_and_a_root_swapped_in_after_is_not_read() {
         bytes
     };
     let opens = || ROOT_OPENS.with(std::cell::Cell::get);
-    let held = hold_root(&root);
+    let held = hold_root(&root, None);
     fs::rename(&root, base.join("moved")).unwrap();
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("f"), b"SWAPPED").unwrap();

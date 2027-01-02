@@ -63,6 +63,7 @@ fn check_pull(data: &[u8]) {
             assert!(layers.len() <= 500, "{}", layers.len());
             let total: u64 = layers.iter().map(|layer| layer.size).sum();
             assert!(total <= 16 << 30, "{total}");
+            assert!(config.size <= 4 << 20, "{}", config.size);
         }
         Err(e) => assert!(!format!("{e:#}").contains(breaks_a_line), "{e:?}"),
     }

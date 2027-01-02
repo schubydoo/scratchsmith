@@ -272,7 +272,7 @@ scratchsmith pack --push ghcr.io/you/app:latest ./app
 The login comes from your Docker configuration. In CI, you can write `config.json` yourself and set
 `DOCKER_CONFIG` to its directory, as the [GitLab job](ci.md#gitlab-ci) does.
 
-- With no login for the registry, `--push`, `index` and `verify` go on anonymously.
+- With no login for the registry, `--push`, `--sysroot-image`, `index` and `verify` go on anonymously.
 - A Docker configuration file that cannot be read or parsed counts as no login, with a warning. A missing
   one gives no warning.
 - If a credential helper fails, the command stops and names the registry.
