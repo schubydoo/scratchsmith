@@ -253,6 +253,7 @@ packages-confine = "on"
 deny = ["libssl.so.3"]
 require = ["libc.so.6"]
 sign = true
+provenance = true
 push-untagged = true
 push-docker-sbom = true
 push = "ghcr.io/me/tool:latest"

@@ -350,6 +350,8 @@ pub struct PackedSource {
     pub image_path: PathBuf,
     /// The room that it takes in `$TMPDIR`, in bytes.
     pub size: u64,
+    /// The platform that it was built for, such as `linux/amd64`. `None` for a downloaded one.
+    pub platform: Option<String>,
     /// The report's `source` object.
     pub report: SourceReport,
     /// The fetch, and the build if there is one, in milliseconds.
@@ -553,6 +555,7 @@ pub fn fetch_go(
         source: PackedSource {
             image_path: spec.image_path(),
             size,
+            platform: Some(format!("linux/{}", build.goarch)),
             report,
             fetch_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         },

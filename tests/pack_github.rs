@@ -677,6 +677,83 @@ fn a_post_pack_hook_gets_the_downloaded_program() {
 }
 
 #[test]
+fn the_provenance_record_names_the_release_file() {
+    let Some(fixture) = common::small_fixture() else {
+        skip_required("no /usr/bin/id to pack");
+        return;
+    };
+    let program = std::fs::read(fixture).unwrap();
+    let hash = common::sha256_hex(&program);
+    let (rt, api) = common::mock_server();
+    let release = serde_json::json!({
+        "tag_name": "v1",
+        "assets": [{ "id": 7, "name": "tool", "size": program.len() }],
+    });
+    for (at, answer) in [
+        ("tags/v1", ResponseTemplate::new(200).set_body_json(release)),
+        (
+            "assets/7",
+            ResponseTemplate::new(200).set_body_bytes(program),
+        ),
+    ] {
+        let at = wiremock::matchers::path(format!("/repos/o/r/releases/{at}"));
+        rt.block_on(wiremock::Mock::given(at).respond_with(answer).mount(&api));
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let Some([front]) = common::https_front(tmp.path(), [*api.address()]) else {
+        skip_required("no openssl that makes a certificate");
+        return;
+    };
+    let (_rt, registry) = common::mock_registry();
+    let reference = format!("{}/app:1", registry.address());
+    let out = scratchsmith()
+        .args([
+            "pack", "github", "o/r@v1", "--asset", "tool", "--sha256", &hash,
+        ])
+        .args([
+            "--packages",
+            "none",
+            "--push",
+            &reference,
+            "--sign",
+            "--provenance",
+        ])
+        .env(
+            "PATH",
+            common::fake_tools(tmp.path(), &[("cosign", common::KEEP_RECORD)]),
+        )
+        .env("HOME", tmp.path())
+        .env("SEEN", tmp.path())
+        .env("FAILS", "")
+        .env("HTTPS_PROXY", proxy_to(front.address))
+        .env("SSL_CERT_FILE", &front.cert)
+        .env_remove("SSL_CERT_DIR")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let record = std::fs::read(tmp.path().join("record")).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    let build = &record["buildDefinition"];
+    assert_eq!(
+        build["externalParameters"],
+        serde_json::json!({"source": "o/r@v1", "asset": "tool"})
+    );
+    assert_eq!(
+        build["resolvedDependencies"],
+        serde_json::json!([{
+            "name": "source",
+            "uri": "https://github.com/o/r/releases/download/v1/tool",
+            "digest": {"sha256": hash},
+        }])
+    );
+    assert_eq!(
+        record["runDetails"]["byproducts"],
+        serde_json::json!([{"name": "/usr/local/bin/tool", "digest": {"sha256": hash}}])
+    );
+}
+
+#[test]
 fn a_ca_file_that_cannot_be_read_is_not_replaced_by_the_bundled_roots() {
     let out = scratchsmith()
         .args(["pack", "github", "o/r@v1", "--asset", "tool"])

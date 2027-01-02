@@ -11,52 +11,9 @@ use std::process::Command;
 
 mod common;
 use common::{
-    fake_tools, refusing_address, skip_required, small_fixture, without_settings, FAKE_SYFT,
-    LOG_SETTINGS,
+    fake_tools, mock_registry, mock_registry_with, refusing_address, skip_required, small_fixture,
+    without_settings, FAKE_SYFT, LOG_SETTINGS,
 };
-
-// A mock registry for repository `app` that accepts any blob and manifest, so a push
-// succeeds with no Docker daemon. A manifest PUT answers with its own digest.
-fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
-    mock_registry_with(true)
-}
-
-// As `mock_registry`, but with `location: false` a manifest PUT answers 201 with no
-// `Location`, as AWS ECR does.
-fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock::MockServer) {
-    use wiremock::matchers::{method, path, path_regex};
-    use wiremock::{Mock, ResponseTemplate};
-    let (rt, server) = common::mock_server();
-    rt.block_on(async {
-        let upload = |status| ResponseTemplate::new(status).insert_header("Location", "/upload");
-        for (verb, at, status) in [
-            ("POST", "/v2/app/blobs/uploads/", 202),
-            ("PATCH", "/upload", 202),
-            ("PUT", "/upload", 201),
-        ] {
-            Mock::given(method(verb))
-                .and(path(at))
-                .respond_with(upload(status))
-                .mount(&server)
-                .await;
-        }
-        Mock::given(method("PUT"))
-            .and(path_regex("^/v2/app/manifests/"))
-            .respond_with(move |req: &wiremock::Request| {
-                let digest = format!("sha256:{}", common::sha256_hex(&req.body));
-                let created = ResponseTemplate::new(201);
-                if location {
-                    created
-                        .insert_header("Location", format!("/v2/app/manifests/{digest}").as_str())
-                } else {
-                    created
-                }
-            })
-            .mount(&server)
-            .await;
-    });
-    (rt, server)
-}
 
 fn received(rt: &tokio::runtime::Runtime, server: &wiremock::MockServer) -> usize {
     rt.block_on(server.received_requests()).unwrap().len()
@@ -2711,7 +2668,7 @@ fn a_registry_that_refuses_a_part_of_the_docker_sbom_keeps_its_tag() {
     let attestation = move |r: &Request| manifest(r, "in-toto");
     let index = move |r: &Request| manifest(r, "image.index.v1+json");
     let empty = |r: &Request| r.method.as_str() == "PATCH" && r.body == b"{}";
-    let cases: [Refusal; 8] = [
+    let cases: [Refusal; 9] = [
         (
             "empty config",
             Box::new(empty),
@@ -2743,6 +2700,15 @@ fn a_registry_that_refuses_a_part_of_the_docker_sbom_keeps_its_tag() {
             false,
             &[docker, kept, hint],
             &[],
+        ),
+        // About the login, not the kind of manifest.
+        (
+            "attestation",
+            Box::new(attestation),
+            403,
+            false,
+            &[docker, kept],
+            &[hint],
         ),
         (
             "attestation",
@@ -2892,6 +2858,94 @@ fn a_signed_push_with_the_sbom_for_docker_passes_verify() {
         args.extend(sbom.then_some("--sbom"));
         let (code, stderr, _) = run_with_login(&rt, &server, &args);
         assert_eq!(code, Some(0), "--sbom {sbom}: {stderr}");
+    }
+}
+
+// A cosign that keeps each attestation under `$SEEN`, by its type and digest, and confirms only those.
+const KEEPING_COSIGN: &str = r#"case $1 in
+verify) echo '[{"critical":{"type":"https://sigstore.dev/cosign/sign/v1"}}]' ;;
+attest) cp "$6" "$SEEN/$4-${7##*@}" ;;
+verify-attestation)
+    kept="$SEEN/$4-${2##*@}"
+    [ -f "$kept" ] || { echo 'Error: none of the attestations matched' >&2; exit 1; }
+    statement="{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":$(cat "$kept")}"
+    printf '{"payload":"%s"}\n' "$(printf %s "$statement" | base64 | tr -d '\n')" ;;
+esac"#;
+
+// The SBOM and the record go to the index, which is what `verify` resolves the tag to.
+#[test]
+fn both_attestations_of_a_push_with_the_sbom_for_docker_pass_verify() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let go = common::fake_go(bin, "h1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=");
+    let tools = [("cosign", KEEPING_COSIGN), ("syft", SPDX_SYFT), ("go", &go)];
+    let path = fake_tools(tmp.path(), &tools);
+    let tag = format!("{}/app:1", server.address());
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .args(["--format", "json"])
+            .current_dir(tmp.path())
+            .env("PATH", &path)
+            .env("HOME", tmp.path())
+            .env("DOCKER_CONFIG", tmp.path())
+            .env("SEEN", tmp.path())
+            .env("SYFT_ASKED", tmp.path().join("syft-asked"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), out.stdout, said)
+    };
+    let pack = ["pack", "go", "a.com/b@v1.0.0", "--packages", "none"];
+    let with = ["--sbom", "--push-docker-sbom", "--sign", "--provenance"];
+    let (code, stdout, said) = run(&[&pack[..], &["--push", &tag], &with].concat());
+    assert_eq!(code, Some(0), "{said}");
+    let packed: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(packed["docker_sbom"]["index"], packed["signed"]);
+
+    let pushed = manifests(&rt, &server);
+    let (image, index) = (&pushed[0].1, &pushed[2].1);
+    for (name, body, media_type) in [
+        ("1", index, "application/vnd.oci.image.index.v1+json"),
+        (
+            &digest_of(image),
+            image,
+            "application/vnd.oci.image.manifest.v1+json",
+        ),
+    ] {
+        let at = format!("/v2/app/manifests/{name}");
+        rt.block_on(
+            wiremock::Mock::given(wiremock::matchers::path(at))
+                .and(wiremock::matchers::method("GET"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200).set_body_raw(body.clone(), media_type),
+                )
+                .mount(&server),
+        );
+    }
+    let signer = [
+        "--certificate-identity",
+        "me",
+        "--certificate-oidc-issuer",
+        "https://i",
+    ];
+    let (code, stdout, said) =
+        run(&[&["verify", &tag, "--sbom", "--provenance"], &signer[..]].concat());
+    assert_eq!(code, Some(0), "{said}");
+    let report: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(report["image"], packed["signed"]);
+    assert_eq!(report["attestation"], "cyclonedx");
+    assert_eq!(report["provenance"][0]["source"], "a.com/b@v1.0.0");
+    // The image alone has neither.
+    let image = packed["docker_sbom"]["image"].as_str().unwrap();
+    for flag in ["--sbom", "--provenance"] {
+        let (code, _, said) = run(&[&["verify", image, flag], &signer[..]].concat());
+        assert_eq!(code, Some(1), "{flag}: {said}");
+        assert!(said.contains("none of the attestations matched"), "{said}");
     }
 }
 

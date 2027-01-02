@@ -61,6 +61,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `deny` | `--deny` | If this library ships, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
 | `require` | `--require` | If this library does not ship, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Needs a push target. See [Usage](usage.md#sign-the-pushed-image). |
+| `provenance` | `--provenance` | Attach a signed record of the module or release file to the pushed image. Needs `sign`, a push target, and `pack go`, `pack github` or `[fetch]`. See [Provenance](provenance.md#attach-a-record). |
 | `push-untagged` | `--push-untagged` | Push the image by its digest only, with no image tag. Needs a push target that names just the repository. See [Usage](usage.md#push-without-a-tag). |
 | `push-docker-sbom` | `--push-docker-sbom` | Also push the SBOM in the form that Docker Hub and docker scout read. The push is then an index. Needs a push target and `sbom`. See [Usage](usage.md#push-the-sbom-for-docker). |
 | `push` | `--push` | Push the image straight to this registry reference, daemonless. A sink on the command line replaces this key. See [Usage](usage.md#push-to-a-registry). |

@@ -116,6 +116,32 @@ pub fn check_cosign() -> Result<()> {
     cosign_runs().context("--sign needs cosign, so nothing was pushed")
 }
 
+/// As [`check_cosign`], and that cosign knows the type of a provenance record, which 2.2.1 added.
+///
+/// # Errors
+///
+/// As [`check_cosign`], and when the version is an older one. One that cannot be read passes, because a
+/// build of cosign's sources can name none.
+pub(crate) fn check_cosign_for_provenance() -> Result<()> {
+    let needs = "--provenance needs cosign 2.2.1 or later, so nothing was pushed";
+    let json = cosign_version_json(limit_for(Tool::Cosign)).context(needs)?;
+    if let Some((version, _)) = cosign_release(&json).filter(|(_, release)| *release < [2, 2, 1]) {
+        bail!("{needs}. The installed cosign is {version}");
+    }
+    Ok(())
+}
+
+// The version in the output of `cosign version --json`, such as `v2.2.1`, and its numbers.
+fn cosign_release(json: &[u8]) -> Option<(String, [u32; 3])> {
+    let json: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let version = json["gitVersion"].as_str()?;
+    let release = version.strip_prefix('v').unwrap_or(version);
+    let mut numbers = release.split(['-', '+']).next()?.split('.').map(str::parse);
+    let mut next = || numbers.next()?.ok();
+    let release = [next()?, next()?, next()?];
+    Some((crate::display::escape_for_display(version), release))
+}
+
 /// Check that cosign runs, before `verify` reads the registry.
 ///
 /// # Errors
@@ -251,14 +277,15 @@ fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
     vec!["sign".into(), "--yes".into(), image_ref.into()]
 }
 
-/// Attach a signed SBOM attestation to an image (by registry reference) with cosign.
+/// Attach the file `predicate` to an image (by registry reference) as a signed attestation of
+/// `predicate_type`, with cosign.
 ///
 /// # Errors
 ///
 /// As [`cosign_sign`].
-pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Result<()> {
+pub fn cosign_attest(image_ref: &str, predicate: &Path, predicate_type: &str) -> Result<()> {
     run_cosign(
-        &cosign_attest_args(image_ref, sbom, predicate_type),
+        &cosign_attest_args(image_ref, predicate, predicate_type),
         &NOT_FOR_ATTEST,
         Io::Terminal,
         Reads::Nothing,
@@ -266,14 +293,14 @@ pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Resu
     .map(|_| ())
 }
 
-fn cosign_attest_args(image_ref: &str, sbom: &Path, predicate_type: &str) -> Vec<OsString> {
+fn cosign_attest_args(image_ref: &str, predicate: &Path, predicate_type: &str) -> Vec<OsString> {
     vec![
         "attest".into(),
         "--yes".into(),
         "--type".into(),
         predicate_type.into(),
         "--predicate".into(),
-        sbom.into(),
+        predicate.into(),
         image_ref.into(),
     ]
 }
@@ -463,6 +490,33 @@ pub fn cosign_verify_attestation(
     )
     .map(|_| ())
 }
+
+/// Check an image's attestations of `predicate_type` as [`cosign_verify_attestation`] does, and return
+/// what cosign prints: each one that matches, in a line of its own. It is untrusted.
+///
+/// # Errors
+///
+/// As [`cosign_verify_attestation`], and when cosign prints more than 16 MiB.
+pub(crate) fn cosign_attestations(
+    image_ref: &str,
+    predicate_type: &str,
+    identity: &CertificateIdentity,
+    issuer: &str,
+    repository: Option<&str>,
+) -> Result<Vec<u8>> {
+    let printed = run_cosign(
+        &cosign_verify_attestation_args(image_ref, predicate_type, identity, issuer, repository),
+        &NOT_FOR_VERIFY,
+        Io::Captured,
+        Reads::Records,
+    )?;
+    if printed.len() > RECORDS_MAX {
+        bail!("cosign printed more than 16 MiB of attestations, which is too much to read");
+    }
+    Ok(printed)
+}
+
+const RECORDS_MAX: usize = 16 << 20;
 
 fn cosign_verify_attestation_args(
     image_ref: &str,
@@ -1705,6 +1759,8 @@ enum Reads<'a> {
     Json,
     // As `Nothing`, but stdout counts, and the read stops soon after `VERSION_MAX`.
     Version,
+    // As `All`, but soon after `RECORDS_MAX`, the rest is read and dropped, so that the tool can end.
+    Records,
 }
 
 fn run_to_end(
@@ -1806,6 +1862,7 @@ impl Pipes {
         let (printed, said) = (Arc::default(), Arc::default());
         let (pipe, into) = (child.stdout.take(), Arc::clone(&printed));
         let short = matches!(reads, Reads::Version);
+        let capped = matches!(reads, Reads::Records);
         let stdout = crate::proc::spawn_reader(move || {
             let Some(mut pipe) = pipe else { return Ok(()) };
             let mut chunk = vec![0; 1 << 16];
@@ -1814,6 +1871,9 @@ impl Pipes {
                     Ok(0) => return Ok(()),
                     Ok(n) => {
                         let mut into = lock(&into);
+                        if capped && into.len() > RECORDS_MAX {
+                            continue;
+                        }
                         into.extend_from_slice(&chunk[..n]);
                         if short && into.len() > VERSION_MAX {
                             return Ok(());
@@ -1826,7 +1886,7 @@ impl Pipes {
         });
         let temp = match reads {
             Reads::Trace(temp) => Some(temp.to_path_buf()),
-            Reads::All | Reads::Nothing | Reads::Json | Reads::Version => None,
+            Reads::All | Reads::Nothing | Reads::Json | Reads::Version | Reads::Records => None,
         };
         let (pipe, into) = (child.stderr.take(), Arc::clone(&said));
         let stderr = crate::proc::spawn_reader(move || {
@@ -1865,7 +1925,7 @@ impl Pipes {
         }
         let whole = |out: &[u8]| serde_json::from_slice::<serde::de::IgnoredAny>(out).is_ok();
         let enough = match reads {
-            Reads::All | Reads::Trace(_) => false,
+            Reads::All | Reads::Trace(_) | Reads::Records => false,
             Reads::Nothing | Reads::Version => true,
             Reads::Json => !worked || whole(&lock(&self.printed)),
         };
@@ -1989,6 +2049,24 @@ mod tests {
             "cyclonedx"
         );
         assert_eq!(SbomFormat::SpdxJson.cosign_predicate_type(), "spdxjson");
+    }
+
+    #[test]
+    fn the_version_of_cosign_is_read_if_it_names_a_release() {
+        for (version, release) in [
+            ("v2.2.0", Some([2, 2, 0])),
+            ("2.2.1", Some([2, 2, 1])),
+            ("v3.1.7-rc.1+a", Some([3, 1, 7])),
+            ("v10.0.0", Some([10, 0, 0])),
+            ("devel", None),
+            ("v2.2", None),
+            ("", None),
+        ] {
+            let json = serde_json::json!({ "gitVersion": version }).to_string();
+            let read = cosign_release(json.as_bytes());
+            assert_eq!(read, release.map(|r| (version.to_string(), r)));
+        }
+        assert_eq!(cosign_release(b"GitVersion: v2.2.0"), None);
     }
 
     #[test]
@@ -2667,6 +2745,23 @@ mod tests {
             let (out, _) = run("printf '[1,'; { sleep 3; echo '2]'; } &", reads);
             assert_eq!(out.unwrap(), b"[1,2]\n");
         }
+    }
+
+    #[test]
+    fn records_past_the_limit_are_dropped_and_the_tool_still_ends() {
+        let run = |reads| {
+            let mut command = Command::new("sh");
+            command.args(["-c", "head -c 40000000 /dev/zero"]);
+            let limit = Duration::from_secs(60);
+            let ran = run_to_end(command, "sh", "hint", Io::Captured, limit, reads);
+            ran.unwrap().0.len()
+        };
+        assert_eq!(run(Reads::All), 40_000_000);
+        let kept = run(Reads::Records);
+        assert!(
+            kept > RECORDS_MAX && kept < RECORDS_MAX + (1 << 20),
+            "{kept}"
+        );
     }
 
     #[test]

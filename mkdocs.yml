@@ -112,6 +112,7 @@ nav:
   - Deprecations: deprecations.md
   - Security changes: security-changes.md
   - Verifying releases: verifying.md
+  - Provenance: provenance.md
   - Comparison & limitations: comparison.md
   - Architecture: architecture.md
   - Compatibility: https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md

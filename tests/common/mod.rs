@@ -643,6 +643,81 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
     (rt, server)
 }
 
+/// A mock registry for repository `app` that accepts any blob and manifest, so a push
+/// succeeds with no Docker daemon. A manifest PUT answers with its own digest.
+pub fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
+    mock_registry_with(true)
+}
+
+/// As `mock_registry`, but with `location: false` a manifest PUT answers 201 with no
+/// `Location`, as AWS ECR does.
+pub fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock::MockServer) {
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, ResponseTemplate};
+    let (rt, server) = mock_server();
+    rt.block_on(async {
+        let upload = |status| ResponseTemplate::new(status).insert_header("Location", "/upload");
+        for (verb, at, status) in [
+            ("POST", "/v2/app/blobs/uploads/", 202),
+            ("PATCH", "/upload", 202),
+            ("PUT", "/upload", 201),
+        ] {
+            Mock::given(method(verb))
+                .and(path(at))
+                .respond_with(upload(status))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("PUT"))
+            .and(path_regex("^/v2/app/manifests/"))
+            .respond_with(move |req: &wiremock::Request| {
+                let digest = format!("sha256:{}", sha256_hex(&req.body));
+                let created = ResponseTemplate::new(201);
+                if location {
+                    created
+                        .insert_header("Location", format!("/v2/app/manifests/{digest}").as_str())
+                } else {
+                    created
+                }
+            })
+            .mount(&server)
+            .await;
+    });
+    (rt, server)
+}
+
+/// A fake cosign that copies the record of `attest --predicate` to `$SEEN/record`, and logs each call in
+/// `$SEEN/asked`. An attestation of type `$FAILS` fails. With `FAILS=old`, it says that it is cosign
+/// 2.2.0.
+pub const KEEP_RECORD: &str = r#"echo "$*" >> "$SEEN/asked"
+[ "$FAILS" != old ] || echo '{"gitVersion":"v2.2.0"}'
+[ "$1" = attest ] || exit 0
+while [ $# -gt 1 ]; do
+    case $1 in --type) type=$2 ;; --predicate) record=$2 ;; esac
+    shift
+done
+[ "$type" = "$FAILS" ] && exit 1
+[ "$type" != slsaprovenance1 ] || cp "$record" "$SEEN/record""#;
+
+/// A fake `go` that gives `bin` as the program of `a.com/b@v1.0.0`, with its build information and the
+/// module hash `hash`, so that no module is downloaded.
+pub fn fake_go(bin: &Path, hash: &str) -> String {
+    format!(
+        r#"case "$1 $2" in
+env*) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"{arch}","GOMODCACHE":"/m","GOSUMDB":"sum.golang.org","GOPATH":"/p","GOROOT":"/r"}}' ;;
+'install -n') ;;
+install*) cp '{bin}' "$GOBIN/b" ;;
+version*) printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\t{hash}\n' ;;
+esac"#,
+        arch = if cfg!(target_arch = "x86_64") {
+            "amd64"
+        } else {
+            "arm64"
+        },
+        bin = bin.display(),
+    )
+}
+
 /// `name` with a random end. A pid is no replacement: two containers that share a Docker daemon can
 /// have the same one.
 pub fn unique_name(name: &str) -> String {

@@ -234,8 +234,8 @@ fn docker_sbom_failure(
     if !untagged && (!last || refused.is_some_and(|code| (400..500).contains(&code))) {
         text.push_str(". The tag was not changed");
     }
-    // 401 is about the login.
-    if refused.is_some_and(|code| code != 401) {
+    // 401 and 403 are about the login and what it may push.
+    if refused.is_some_and(|code| !matches!(code, 401 | 403)) {
         text.push_str(
             ". Some registries do not take this kind of manifest: drop --push-docker-sbom to push the \
              image alone",

@@ -598,8 +598,8 @@ pub fn blessing() -> bool {
 }
 
 /// Compare the JSON Schema of each contract surface (a `--format json` report or
-/// `scratchsmith.toml`) with its golden `tests/<golden>`, and fail once with every change.
-/// `BLESS=1` rewrites the goldens. `normalize` first drops what is not part of the contract
+/// `scratchsmith.toml`), or of the record of `pack --provenance`, with its golden
+/// `tests/<golden>`, and fail once with every change. `BLESS=1` rewrites the goldens. `normalize` first drops what is not part of the contract
 /// (doc comments, field order, the Rust type names in `title`), so such an edit needs no
 /// regen. A renamed type still changes its `$defs` key and needs one.
 pub fn check_schema_goldens(schemas: Vec<(&str, serde_json::Value)>) {
@@ -630,7 +630,8 @@ pub fn check_schema_goldens(schemas: Vec<(&str, serde_json::Value)>) {
          1. A removed or renamed field or key, a changed type, a field that is no longer\n     \
             optional, a report field that may now be left out (it leaves `required`), a\n     \
             removed enum value or a changed default is a MAJOR change and needs the\n     \
-            deprecation cycle in COMPATIBILITY.md.\n  \
+            deprecation cycle in COMPATIBILITY.md. In tests/provenance.schema.json, it needs a\n     \
+            new `buildType` instead.\n  \
          2. An added field, key or enum value is additive. Check that it is, then regenerate\n     \
             the goldens: BLESS=1 cargo test --lib schema_golden\n  \
          3. A changed `$defs` name alone comes from a renamed Rust type and is not a contract\n     \

@@ -552,6 +552,13 @@ impl<W: Write> Write for HashingWriter<W> {
     }
 }
 
+/// The hex SHA-256 of what `from` gives, without holding it in memory.
+pub(crate) fn sha256_of(mut from: impl std::io::Read) -> std::io::Result<String> {
+    let mut to = HashingWriter::new(std::io::sink());
+    std::io::copy(&mut from, &mut to)?;
+    Ok(to.finish().0)
+}
+
 // Every path under `root`, sorted, excluding `root` itself.
 //
 // A walk error is PROPAGATED, never skipped. Discarding one drops that entry, or a whole

@@ -27,8 +27,8 @@ report. With exit `1`, it depends on the command:
 - Without `--exit-code`, `diff` exits `0` when the directories differ. With it, `diff` also exits `0`
   if only FIFOs, sockets or devices differ, [until 3.0](deprecations.md#diff-special-files).
 - `pack --sign` and `index --sign` can fail after the push. The image or index is then in the registry,
-  and no report is printed. The error says that it is not signed, or that only the SBOM attestation
-  is missing.
+  and no report is printed. The error says that it is not signed, or which attestation failed, that of
+  the SBOM or of the [provenance record](provenance.md).
 - Each command also exits `1` if it cannot write its report to standard output. The report is then lost
   or cut off. See [When output cannot be written](#when-output-cannot-be-written).
 - `pack --oci-archive /dev/stdout` writes the archive to standard output, and then the report.
@@ -55,7 +55,7 @@ the same between releases. Five of its rules matter for a script:
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
-  (`verify`), `source.ecosystem`, `source.verified` and `type` in `apk_packages` (`pack`), and `field` in
+  and the `build_type` and `builder` of `provenance` (`verify`), `source.ecosystem`, `source.verified` and `type` in `apk_packages` (`pack`), and `field` in
   `escaped_paths` and `kind` in `special_files` (`diff`).
 - A new value of a flag, such as a new `--fail-on` gate, can appear in the report, as in `violations`, but only
   if you use that value.
@@ -185,7 +185,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 | `scan_ms` | Scan for vulnerabilities (`--scan`) |
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
 | `smoke_ms` | Smoke-run the image (`--smoke`) |
-| `sign_ms` | Sign the image and attest the SBOM (`--sign`) |
+| `sign_ms` | Sign the image and attest the SBOM and the [provenance record](provenance.md) (`--sign`) |
 | `total_ms` | The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted. The pull of `--sysroot-image` counts only here |
 
 A phase that did not run is `null`. With `--no-build`, `deliver_ms` is `null`, because no image
@@ -287,9 +287,9 @@ says what the running tool gets.
 `verify` exits `1`, not `2`, if `--certificate-identity` or `--certificate-oidc-issuer` is empty, or if
 the `--certificate-identity-regexp` pattern is not a valid regular expression. A pattern that is empty
 or does not start with `^` exits `2`. So does a run that also has a bad image reference, a
-`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` on an image index
-that `pack --push-docker-sbom` did not push. In 3.0, an empty value and a pattern with an unmatched `)`
-[exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
+`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` or
+`--provenance` on an image index that `pack --push-docker-sbom` did not push. In 3.0, an empty value and a
+pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
 ## History of the exit codes
 
@@ -544,6 +544,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
 | `--sign`, `verify` | cosign |
+| `--provenance` of `pack` and `verify` | cosign 2.2.1 or later |
 | `pack github` with [a check of the signer](pack-go.md#check-who-signed-the-file) or [of GitHub's attestation](pack-go.md#check-githubs-attestation-of-the-file) | cosign 2.6 or later |
 | `--strip` | `strip`. For a program of another architecture, its own, such as `aarch64-linux-gnu-strip`, or `llvm-strip` |
 | `--upx` | upx |
@@ -572,7 +573,7 @@ ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For `pack github` with `--asset-bundle`, cosign can run twice to check
 [the repository of the signature](pack-go.md#the-repository-of-a-signature), and each run has the whole limit.
 So can `verify` for [the repository of the signer](verifying.md#the-repository-of-the-signer), with up to three runs
-with `--sbom`.
+with `--sbom` or `--provenance`, and four with both.
 For the files of
 [a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,
@@ -882,7 +883,7 @@ is 16 MiB.
 `graph --sysroot-image` puts the download and the root of the image in directories under `$TMPDIR` (or
 `/tmp`). `pack` puts these files there: the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
-directory and it can), the SBOM that `--sign` attests, the one that `--push-docker-sbom` pushes, the rpm database for `--packages`, the copy of the package
+directory and it can), the SBOM and the provenance record that `--sign` attests, the SBOM that `--push-docker-sbom` pushes, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, the download and the root of `--sysroot-image`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for
