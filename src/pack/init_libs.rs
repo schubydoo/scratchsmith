@@ -115,7 +115,7 @@ fn add(
     tried: &mut Tried,
 ) -> Result<(Resolution, Vec<String>, Vec<SizeEntry>)> {
     let (tini, walk) = resolve_tini(dest, opts, packed)?;
-    let (absent, other) = absent_from(dest, &walk, bundled)?;
+    let (absent, other) = absent_from(dest, &walk, bundled, &packed.musl)?;
     tried.has_all = absent.interpreter.is_none() && absent.libs.is_empty();
     if let Some((name, at)) = other {
         let (name, at) = (printable(Path::new(&name)), printable(&at));
@@ -202,6 +202,7 @@ fn absent_from(
     dest: &Path,
     walk: &Resolution,
     bundled: &[(PathBuf, PathBuf)],
+    late: &stager::MuslLate,
 ) -> Result<(Resolution, Option<(OsString, PathBuf)>)> {
     let mut absent = walk.clone();
     // Whether the image opens a copy of `real` at `at`.
@@ -235,7 +236,7 @@ fn absent_from(
         let asked = edges.filter_map(|edge| Path::new(&edge.soname).file_name());
         let find_other = |name: &OsStr| {
             let mut found = entries.get(name).into_iter().flatten();
-            let at = found.find(|at| !is_copy(at, &lib.path))?;
+            let at = found.find(|at| !late.has_made(at) && !is_copy(at, &lib.path))?;
             Some((name.to_os_string(), at.clone()))
         };
         other = other.or_else(|| {

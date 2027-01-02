@@ -174,7 +174,8 @@ image, tini replaces it, and `pack` warns if the two differ.
 `/sbin/tini` and `/bin/tini`, in this order, and not on your `PATH`. It takes the first static one, or
 else the first one that it finds. For a dynamic `tini`, `pack` also stages its loader and libraries if
 the image lacks them, and then `--max-size`, `--deny` and `--scan-fail-on` cover them too. This loader
-and these libraries change no file that the image already has. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason. The warning
+and these libraries change no file that the image already has, with one exception. If `pack` wrote musl's
+[search path file](platforms.md#pack-a-musl-binary) for the program, it adds the directories of tini to it. If `pack` cannot complete the set, it adds none of it, and a warning gives the reason. The warning
 also comes if the image has another file with the name of one of the libraries, and gives its path.
 That tini may not start. `pack` also warns of a tini that does not fit the program in
 [byte order or, if both are dynamic, ARM float type](deprecations.md#library-of-another-byte-order), and of

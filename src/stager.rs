@@ -3104,14 +3104,15 @@ fn lines(dirs: &[PathBuf]) -> Vec<u8> {
         .collect()
 }
 
-/// What a musl image did not get up to 2.11.0: `MuslSearch::late_links`, and the path files that
-/// `MuslSearch::image_lists` does not flag. It comes after the files of the user and yields to them, and a
-/// failure is only a warning, so that no pack fails that did not before.
+/// What comes after the files of the user: `MuslSearch::late_links`, and each path file of
+/// `MuslSearch::image_lists`. A file of the user stays. A path file that `pack` wrote, also an early one that
+/// `image_lists` flags, is replaced if tini adds directories: the loader reads that one file for the program
+/// and for tini. A failure is only a warning, so that no pack fails that did not with 2.11.0.
 #[derive(Default)]
 pub(crate) struct MuslLate {
     links: Vec<(PathBuf, PathBuf)>,
     search: Option<MuslSearch>,
-    // The path files in the image that are not the user's: `configure_loader` and `stage` wrote them.
+    // The path files and links in the image that are not the user's: `configure_loader` and `stage` made them.
     own: HashSet<PathBuf>,
 }
 
@@ -3155,14 +3156,22 @@ impl MuslLate {
         }
     }
 
+    /// Whether `stage` made the link at `image`. 2.11.0 did not, so it must not keep a library of tini out.
+    pub(crate) fn has_made(&self, image: &Path) -> bool {
+        self.own.contains(image)
+    }
+
     /// `made` gets what this makes. Returns the warnings.
     pub(crate) fn stage(&mut self, dest: &Path, made: &mut Made) -> Vec<String> {
-        let lacks = |at: &Path, error: &anyhow::Error| {
-            let error = format!("{error:#}");
+        let lacks = |at: &Path, is_own: bool, error: &anyhow::Error| {
+            let (at, error) = (printable(at), format!("{error:#}"));
+            let what = if is_own {
+                format!("{at} in the image does not list the directories of tini, so tini")
+            } else {
+                format!("the image has no {at}, so the program")
+            };
             format!(
-                "the image has no {}, so the program may not start, or can load another copy of a \
-                 library than here: {}",
-                printable(at),
+                "{what} may not start, or can load another copy of a library than here: {}",
                 crate::display::escape_if_line_breaking(&error)
             )
         };
@@ -3173,12 +3182,14 @@ impl MuslLate {
             }
             let linked = make_way(dest, at, made).and_then(|link| {
                 if link_found_path(dest, at, to)? {
+                    self.own
+                        .insert(Path::new("/").join(link.strip_prefix(dest)?));
                     made.note(link);
                 }
                 Ok(())
             });
             if let Err(error) = linked {
-                warnings.push(lacks(at, &error));
+                warnings.push(lacks(at, false, &error));
             }
         }
         let lists = self.search.iter().flat_map(MuslSearch::image_lists);
@@ -3199,7 +3210,7 @@ impl MuslLate {
                 self.own.insert(file.into());
                 Ok(warnings)
             });
-            warnings.extend(written.unwrap_or_else(|error| vec![lacks(file, &error)]));
+            warnings.extend(written.unwrap_or_else(|error| vec![lacks(file, is_own, &error)]));
         }
         warnings
     }

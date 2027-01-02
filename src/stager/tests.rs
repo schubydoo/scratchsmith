@@ -4456,6 +4456,20 @@ fn the_musl_path_file_lists_the_directories_of_the_program_and_of_tini() {
         assert_eq!(listed(), both, "{used}");
         made.undo().unwrap();
         assert_eq!(listed(), own, "{used}");
+
+        // Something else took the place of the file.
+        if !own.is_empty() {
+            let file = dest.join("etc/ld-musl-x86_64.path");
+            fs::remove_file(&file).unwrap();
+            fs::create_dir(&file).unwrap();
+            let warnings = program.with_tini(&tini).stage(&dest, &mut Made::default());
+            let [warning] = &warnings[..] else {
+                panic!("{warnings:?}");
+            };
+            let start = "/etc/ld-musl-x86_64.path in the image does not list the directories of tini, so tini \
+                         may not start";
+            assert!(warning.starts_with(start), "{warning}");
+        }
     }
 }
 

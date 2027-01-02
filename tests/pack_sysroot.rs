@@ -3261,7 +3261,7 @@ fn a_musl_pack_from_a_root_warns_of_a_program_that_gets_another_library() {
     }
 }
 
-// A root with a musl program at `/app/prog`, for the three tests below.
+// A root with a musl program at `/app/prog`, for the four tests below.
 struct MuslRoot {
     _tmp: tempfile::TempDir,
     base: PathBuf,
@@ -3545,6 +3545,34 @@ fn a_musl_image_finds_the_libraries_of_the_program_and_of_tini() {
         });
         assert_eq!(ran, [Some(7), Some(9)], "{dirs}");
         std::fs::remove_file(lib).unwrap();
+    }
+
+    // A link that only the program needs has the name of another library that tini finds first.
+    std::fs::remove_file(root.at(&list)).unwrap();
+    let (copy, own) = ("/lib/libg.so", "/usr/lib/libg.so");
+    let lib = root.library(own, "libg.so", "g", 9);
+    let rpath = "-Wl,--enable-new-dtags,-rpath,/usr/lib";
+    root.program("int g(void);int main(void){return g();}", &[&lib, rpath]);
+    std::fs::rename(root.at("app/prog"), root.at("usr/bin/tini")).unwrap();
+    let used = root.library("/usr/local/lib/libf.so", "libf.so", "f", 7);
+    root.program("int f(void);int main(void){return f();}", &[&used, &lib]);
+    for (of, is_copy) in [
+        (root.loader.as_str(), true),
+        ("/usr/local/lib/libf.so", false),
+    ] {
+        let _ = std::fs::remove_file(root.at(copy));
+        if is_copy {
+            std::fs::copy(root.at(of), root.at(copy)).unwrap();
+        } else {
+            std::fs::hard_link(root.at(of), root.at(copy)).unwrap();
+        }
+        let (out, warnings) = root.pack(&["--init".into()]);
+        assert_eq!(warnings, serde_json::json!([]), "{of}");
+        assert!(out.join("lib/libg.so").is_symlink(), "{of}");
+        for (program, code) in [("/app/prog", 7), ("/tini", 9)] {
+            let ran = in_rootfs(&out, Path::new(program)).output().unwrap();
+            assert_eq!(ran.status.code(), Some(code), "{of} {program}");
+        }
     }
 }
 
