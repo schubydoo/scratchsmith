@@ -1311,7 +1311,8 @@ installs:</p>
 <code>docker/setup-qemu-action</code> registers. See
 <a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a>.
 <code>sysroot</code> needs scratchsmith v2.4.0 or later, and for a musl binary v2.12.0 or later. The root is then
-a musl one, such as <a href="../platforms/#a-root-from-a-distro-image">an unpacked Alpine image</a>.</p>
+a musl one, such as <a href="../platforms/#a-root-from-a-distro-image">an unpacked Alpine image</a>. Or name that image
+with <code>sysroot-image</code>.</p>
 <h2 id="run-pack-go-in-a-workflow">Run pack go in a workflow<a class="headerlink" href="#run-pack-go-in-a-workflow" title="Permanent link">&para;</a></h2>
 <p>The action packs a file. It has no input for a source, so it does not run <code>pack go</code> or
 <code>pack github</code>. To pack a Go program from its module in a workflow, set up Go, install the CLI (see
@@ -1535,6 +1536,11 @@ the <code>packages</code> input to <code>none</code>.</p>
 <td>Read the libraries, the loader and the NSS modules under this directory instead of the runner's <code>/</code>. The path can hold spaces. See <a href="../platforms/#pack-against-a-sysroot">Platforms</a>. Needs scratchsmith v2.4.0 or later, and v2.12.0 or later for a dynamic musl program.</td>
 </tr>
 <tr>
+<td><code>sysroot-image</code></td>
+<td></td>
+<td>Read them from the root of this image instead, named with its digest, such as <code>docker.io/library/debian@sha256:...</code>. Not with <code>sysroot</code>. See <a href="../platforms/#a-root-from-a-distro-image">Platforms</a>. Needs scratchsmith v2.12.0 or later.</td>
+</tr>
+<tr>
 <td><code>nss</code></td>
 <td><code>files,dns</code></td>
 <td>NSS modules to stage for glibc lookups, comma-separated: <code>files</code>, <code>dns</code>, or <code>none</code>. glibc only. See <a href="../configure-image/#trim-the-nss-modules">Configure the image</a>.</td>
@@ -1547,7 +1553,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>packages-confine</code></td>
 <td><code>off</code></td>
-<td>With <code>sysroot</code>, let the tools that read the root's package database write only in a private directory: <code>off</code>, <code>auto</code>, or <code>on</code>. If the runner cannot do that, <code>on</code> fails the pack, and <code>auto</code> warns and goes on without the limit. Both fail the pack without a <code>sysroot</code> other than <code>/</code>. See <a href="../platforms/#limit-where-the-package-tools-can-write">Platforms</a>. Needs scratchsmith v2.8.0 or later.</td>
+<td>With <code>sysroot</code> or <code>sysroot-image</code>, let the tools that read the root's package database write only in a private directory: <code>off</code>, <code>auto</code>, or <code>on</code>. If the runner cannot do that, <code>on</code> fails the pack, and <code>auto</code> warns and goes on without the limit. Both fail the pack without a <code>sysroot</code> other than <code>/</code> or a <code>sysroot-image</code>. See <a href="../platforms/#limit-where-the-package-tools-can-write">Platforms</a>. Needs scratchsmith v2.8.0 or later.</td>
 </tr>
 <tr>
 <td><code>max-size</code></td>

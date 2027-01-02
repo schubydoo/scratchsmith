@@ -1241,6 +1241,11 @@ and the error lists the valid keys. For a small file to start from, see <a href=
 <td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>. Not with <a href="../pack-go/#build-with-cgo"><code>fetch.cgo</code></a>. See <a href="../platforms/#pack-against-a-sysroot">Platforms</a>.</td>
 </tr>
 <tr>
+<td><code>sysroot-image</code></td>
+<td><code>--sysroot-image</code></td>
+<td>Read them from the root of this image instead, named with its digest. Not with <code>sysroot</code> or <a href="../pack-go/#build-with-cgo"><code>fetch.cgo</code></a>. See <a href="../platforms/#a-root-from-a-distro-image">Platforms</a>.</td>
+</tr>
+<tr>
 <td><code>nss</code></td>
 <td><code>--nss</code></td>
 <td>Name-service (NSS) modules to stage for glibc name lookups (list): <code>files</code>, <code>dns</code>, or <code>none</code>. Default: <code>files</code> and <code>dns</code>. glibc only. See <a href="../configure-image/#trim-the-nss-modules">Configure the image</a>.</td>
@@ -1253,7 +1258,7 @@ and the error lists the valid keys. For a small file to start from, see <a href=
 <tr>
 <td><code>packages-confine</code></td>
 <td><code>--packages-confine</code></td>
-<td>With <code>sysroot</code>, let the tools that read the root's package database write only in their private copy of it: <code>off</code> (default), <code>auto</code>, or <code>on</code>. See <a href="../platforms/#limit-where-the-package-tools-can-write">Platforms</a>.</td>
+<td>With <code>sysroot</code> or <code>sysroot-image</code>, let the tools that read the root's package database write only in their private copy of it: <code>off</code> (default), <code>auto</code>, or <code>on</code>. See <a href="../platforms/#limit-where-the-package-tools-can-write">Platforms</a>.</td>
 </tr>
 <tr>
 <td><code>deny</code></td>
@@ -1348,16 +1353,17 @@ name the directory for a program from <code>[fetch]</code>, <code>pack go</code>
 <a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a><span class="n">symlinks</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"copy-all"</span>
 <a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a><span class="n">include</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"libnss_myhostname.so.2"</span><span class="p">]</span>
 <a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a><span class="c1"># sysroot = "/srv/glibc-2.39"   # read the libraries under this root instead of /</span>
-<a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a><span class="n">nss</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"files"</span><span class="p">,</span><span class="w"> </span><span class="s2">"dns"</span><span class="p">]</span>
-<a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a><span class="n">packages</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"report"</span><span class="p">,</span><span class="w"> </span><span class="s2">"sbom"</span><span class="p">]</span>
-<a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a><span class="c1"># packages-confine = "auto"    # needs a `sysroot`</span>
-<a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a><span class="n">deny</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"libssl.so.3"</span><span class="p">]</span>
-<a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a><span class="n">require</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"libseccomp.so.2"</span><span class="p">]</span>
-<a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a><span class="n">sign</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
-<a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a><span class="n">push</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ghcr.io/you/app:latest"</span>
-<a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a><span class="c1"># push-untagged = true        # needs a `push` reference with no tag, so not this one</span>
-<a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a><span class="n">max-size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"50MB"</span>
-<a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a><span class="n">runtime</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"docker"</span>
+<a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a><span class="c1"># sysroot-image = "debian@sha256:&lt;digest&gt;"   # or from the root of this image</span>
+<a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a><span class="n">nss</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"files"</span><span class="p">,</span><span class="w"> </span><span class="s2">"dns"</span><span class="p">]</span>
+<a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a><span class="n">packages</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"report"</span><span class="p">,</span><span class="w"> </span><span class="s2">"sbom"</span><span class="p">]</span>
+<a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a><span class="c1"># packages-confine = "auto"    # needs a `sysroot` or `sysroot-image`</span>
+<a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a><span class="n">deny</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"libssl.so.3"</span><span class="p">]</span>
+<a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a><span class="n">require</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"libseccomp.so.2"</span><span class="p">]</span>
+<a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a><span class="n">sign</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a><span class="n">push</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ghcr.io/you/app:latest"</span>
+<a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a><span class="c1"># push-untagged = true        # needs a `push` reference with no tag, so not this one</span>
+<a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a><span class="n">max-size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"50MB"</span>
+<a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a><span class="n">runtime</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"docker"</span>
 </code></pre></div>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w">                 </span><span class="c1"># binary + all keys come from the file</span>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:dev<span class="w"> </span>./other<span class="w">   </span><span class="c1"># CLI overrides binary + push</span>

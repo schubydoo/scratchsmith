@@ -1513,8 +1513,8 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
 <li><strong>The loader cache</strong>, <code>ld.so.cache</code>, is regenerated. For a binary of the host's architecture, the
   host's <code>ldconfig</code> writes it. For <a href="../platforms/#pack-for-another-architecture">another architecture</a>,
   Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load. Since 2.11.0, it
-  also does so for the host's own architecture with a <code>--sysroot</code> other than <code>/</code>, on an x86_64 or arm64
-  host. The bytes that <code>ldconfig</code> writes depend on its version, so the same root gave another image
+  also does so for the host's own architecture with a <code>--sysroot</code> other than <code>/</code>, or from 2.12.0 with
+  <code>--sysroot-image</code>, on an x86_64 or arm64 host. The bytes that <code>ldconfig</code> writes depend on its version, so the same root gave another image
   digest on another host. Since 2.12.0, it also does so if a library comes from a <code>glibc-hwcaps</code>
   directory. The cache marks such a library for its CPU level if the directory that holds
   <code>glibc-hwcaps</code> comes before it in the list of directories, as the <code>ldconfig</code> of glibc 2.33 or later

@@ -1531,8 +1531,8 @@ It checks only a signature that carries an identity.</p>
 <h3 id="the-toolbox-image-as-the-job-image">The toolbox image as the job image<a class="headerlink" href="#the-toolbox-image-as-the-job-image" title="Permanent link">&para;</a></h3>
 <p>The <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a> has the tools that <code>pack</code> uses,
 but not the libraries of your program. So use it for a static program, for one whose libraries the
-toolbox also has, or with <code>--sysroot</code>. Its entrypoint is <code>scratchsmith</code>, and a CI job runs a shell. So clear the entrypoint first. In
-GitLab:</p>
+toolbox also has, or with <code>--sysroot</code> or <code>--sysroot-image</code>. Its entrypoint is <code>scratchsmith</code>, and a CI job
+runs a shell. So clear the entrypoint first. In GitLab:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nt">image</span><span class="p">:</span>
 <a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/schubydoo/scratchsmith:&lt;ver&gt;-toolbox</span>
 <a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">  </span><span class="nt">entrypoint</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">""</span><span class="p p-Indicator">]</span>
@@ -1602,6 +1602,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.</p>
 </ul>
 <p>So <code>pre-pack</code> has already run when one of them refuses the pack. The check that the
 <code>--sysroot</code> directory exists comes before <code>pre-pack</code>, so a hook cannot create the root.
+The pull for <code>--sysroot-image</code> comes after <code>pre-pack</code>.
 <code>post-pack</code> runs only when the pack succeeded, after every delivery step: the load or push,
 the archive, the signature and the smoke run.</p>
 </li>
@@ -1775,10 +1776,10 @@ certificate store. It runs every subcommand that needs no external tool. That is
 <code>--completions</code> flags.
 <code>doctor</code> is the one that looks like an exception: it probes for each external tool and reports
 every one as missing, which is the right answer on an image that carries none.</p>
-<p><code>verify</code> does not run there, because it needs cosign. <code>pack</code> without <code>--sysroot</code> needs ldconfig for a dynamic glibc
-binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
+<p><code>verify</code> does not run there, because it needs cosign. <code>pack</code> without <code>--sysroot</code> or
+<code>--sysroot-image</code> needs ldconfig for a dynamic glibc binary built for the CPU architecture that it runs on, plus a container engine for the default sink and strip, syft or
 grype for the options that use them. So there it works only in simple cases with <code>--oci-archive</code> or
-<code>--push</code>, such as a static program, or a dynamic program (musl from 2.12) with <code>--sysroot</code>. Add
+<code>--push</code>, such as a static program, or a dynamic program (musl from 2.12) with one of these two options. Add
 <code>--tmpfs /tmp</code> to <code>docker run</code>, because the image has no <code>/tmp</code>, and let the image's user,
 65532, write to the directory of the archive. The <code>:toolbox</code> image below runs both.</p>
 <details>
@@ -1796,8 +1797,9 @@ variable.</p>
 </details>
 <p>The <code>:toolbox</code> image bundles the <code>pack</code> toolchain (ldconfig, strip, syft, grype, cosign,
 upx, tini, the docker CLI) on a Wolfi base. With it, <code>pack</code> itself runs inside a container.
-Wolfi is glibc-based and has no musl loader, so without <code>--sysroot</code> the toolbox packs no dynamic musl
-program. From 2.12, it can with a <a href="../platforms/#pack-against-a-sysroot">musl root</a>. The toolbox
+Wolfi is glibc-based and has no musl loader, so without <code>--sysroot</code> or <code>--sysroot-image</code> the toolbox packs no
+dynamic musl program. From 2.12, it can with a <a href="../platforms/#pack-against-a-sysroot">musl root</a> or a
+<a href="../platforms/#a-root-from-a-distro-image">musl image</a>. The toolbox
 has no dpkg and no rpm database, so <code>--packages</code> has no data there. The <code>packages</code> field is <code>null</code>.
 An <code>image</code> output that you set fails. If <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> output that you set fails
 too. With a scan gate, the default warns about the apk database of

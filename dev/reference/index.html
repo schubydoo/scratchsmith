@@ -1794,7 +1794,9 @@ the same between releases. Five of its rules matter for a script:</p>
 <li><code>libc</code>: the C library behind that loader: <code>"glibc"</code>, <code>"musl"</code>, or null with no loader. This field is
   <strong><a href="#for-scripts">open to new values</a></strong>.</li>
 <li><code>sysroot</code>: the directory that the libraries were read under. It is <code>/</code> unless
-  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> is set.</li>
+  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> or <code>--sysroot-image</code> is set.</li>
+<li><code>sysroot_image</code>: from 2.12. The image given to <a href="../platforms/#a-root-from-a-distro-image"><code>--sysroot-image</code></a>,
+  or null. <code>sysroot</code> is then the temporary directory that held its root, which is gone after the pack.</li>
 <li><code>size</code>: <code>entries</code> (each with <code>path</code>, <code>before</code> and <code>after</code> in bytes), <code>total_before</code>,
   <code>total_after</code>, and the booleans <code>stripped</code> and <code>upx</code>. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. The libraries of an <code>--add-binary</code> program and of a
@@ -1978,12 +1980,12 @@ cannot forge a line or change the terminal.</p>
 </tr>
 <tr>
 <td><code>total_ms</code></td>
-<td>The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted</td>
+<td>The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted. The pull of <code>--sysroot-image</code> counts only here</td>
 </tr>
 </tbody>
 </table>
 <p>A phase that did not run is <code>null</code>. With <code>--no-build</code>, <code>deliver_ms</code> is <code>null</code>, because no image
-is built. The phases add up to a little less than <code>total_ms</code>. The text report does not show the
+is built. Without <code>--sysroot-image</code>, the phases add up to a little less than <code>total_ms</code>. The text report does not show the
 timings.</p>
 </details>
 <h2 id="exit-codes">Exit codes<a class="headerlink" href="#exit-codes" title="Permanent link">&para;</a></h2>
@@ -2251,7 +2253,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 </tr>
 <tr>
 <td>A dynamic glibc program</td>
-<td><code>ldconfig</code>, but not for an image of another architecture, and not with <a href="../platforms/#pack-against-a-sysroot">a <code>--sysroot</code> other than <code>/</code></a> on an x86_64 or arm64 host</td>
+<td><code>ldconfig</code>, but not for an image of another architecture, and not with <code>--sysroot-image</code> or <a href="../platforms/#pack-against-a-sysroot">a <code>--sysroot</code> other than <code>/</code></a> on an x86_64 or arm64 host</td>
 </tr>
 <tr>
 <td>A static program, if <code>--include</code>, <code>--add-binary</code> or a dynamic glibc tini brings libraries</td>
@@ -2314,7 +2316,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 <p><code>lint</code>, <code>graph</code>, <code>diff</code>, <code>unpack</code>, and <code>index</code> without <code>--sign</code> need none of these.</p>
 <p>If the tool for <code>--sbom</code>, <code>--scan</code>, <code>--scan-fail-on</code>, <code>--sign</code>, <code>--strip</code> or <code>--upx</code> is missing, the pack fails
 with exit <code>1</code>. With <code>--sign</code>, nothing is pushed then. One case exits <code>2</code>: <code>--strip</code> for a program of another
-architecture, with a <code>--sysroot</code> other than <code>/</code>.</p>
+architecture, with <code>--sysroot-image</code> or a <code>--sysroot</code> other than <code>/</code>.</p>
 <p><code>scratchsmith doctor</code> shows which of these programs your host has. It does not check the emulator,
 Landlock, a <code>strip</code> for another architecture or a compiler that <code>CC</code> names.</p>
 <h2 id="the-tools-that-scratchsmith-runs">The tools that scratchsmith runs<a class="headerlink" href="#the-tools-that-scratchsmith-runs" title="Permanent link">&para;</a></h2>
@@ -2466,18 +2468,22 @@ anonymous access and the plain HTTP rule.</p>
   <code>net.ipv4.tcp_retries2</code>. To stop a push sooner in CI, put a time limit on the command, such as
   <code>timeout 10m scratchsmith pack ...</code>.</li>
 </ul>
+<p>The pull of <code>--sysroot-image</code> has the same limits for a connection and a token. But if the registry sends
+nothing for 60 seconds during a request, the pull ends with exit code <code>1</code>. Without a login for the registry,
+one that is silent from the start gets a warning first, and the pull ends after about 2 minutes. A manifest
+or image config can have up to 4 MiB.</p>
 <p><code>index</code> and <code>verify</code> read a manifest of up to 16 MiB (16777216 bytes) from a registry, and <code>index</code> an image
 config of up to 16 MiB. For a larger one, the command exits <code>1</code>, and the error names which one and the limit.
 The answer to an upload or to the push of a manifest can have any size. <code>unpack</code> has a
 <a href="../inspect/#the-limits-of-unpack">lower limit</a> of 4 MiB for these files in an archive. See
 <a href="../security-changes/#a-manifest-or-image-config-over-16-mib-from-a-registry">Security changes</a>.</p>
 <p>If the host has no CA certificate store that works, such as a minimal container, <code>--push</code>,
-<code>index</code> and <code>verify</code> use the Mozilla root certificates built into scratchsmith. They print a
+<code>--sysroot-image</code>, <code>index</code> and <code>verify</code> use the Mozilla root certificates built into scratchsmith. They print a
 warning when they do. To use your own certificates, set <code>SSL_CERT_FILE</code>. <code>pack github</code> follows the
 same rules. The
 <a href="../ci/#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a> sets <code>SSL_CERT_FILE</code> to its own
 certificates, so scratchsmith does not use the built-in ones there.</p>
-<p><code>--push</code>, <code>index</code>, <code>verify</code> and <code>pack github</code> use the proxy that <code>HTTPS_PROXY</code> names, or <code>ALL_PROXY</code> if that
+<p><code>--push</code>, <code>--sysroot-image</code>, <code>index</code>, <code>verify</code> and <code>pack github</code> use the proxy that <code>HTTPS_PROXY</code> names, or <code>ALL_PROXY</code> if that
 is not set. For a registry on plain <code>http</code>, which is one <a href="../usage/#a-registry-on-your-own-machine">on your own
 machine</a>, <code>HTTP_PROXY</code> or <code>ALL_PROXY</code> counts. So a local test registry
 can fail when one of them is set. To reach a host without the proxy, put it in <code>NO_PROXY</code>, such as
@@ -2532,12 +2538,12 @@ redirect to another address drops the login for the rest of that request. See <a
 <p>For these requests, scratchsmith does not follow a redirect from a registry with <code>https</code> to a plain <code>http</code>
 address, also not to one on your own host:</p>
 <ul>
-<li>An upload, the push of a manifest or an index, and the read of a manifest by its tag: the command fails
-  with exit code 1.</li>
+<li>An upload, the push of a manifest or an index, the read of a manifest by its tag, and each read for
+  <code>--sysroot-image</code>: the command fails with exit code 1.</li>
 <li>The check if the registry has a blob: scratchsmith uploads the blob.</li>
 </ul>
 <p>In two cases, scratchsmith still uses a plain <code>http</code> address of a registry with <code>https</code>, with a warning:
-a redirect of a read by digest, and an address that the registry names for an upload.
+a redirect of a read by digest for <code>index</code> or <code>verify</code>, and an address that the registry names for an upload.
 <a href="../deprecations/#https-registry-http-address">3.0 refuses both</a>.</p>
 <p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> has <code>http</code> itself, so it can redirect these requests to any
 <code>http</code> address. See <a href="../security-changes/#an-https-registry-that-leads-to-a-plain-http-address">Security changes</a>.</p>
@@ -2571,10 +2577,11 @@ fails. For an anonymous token at Docker Hub, or at a token server at the registr
 is 16 MiB.</p>
 </details>
 <h2 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h2>
-<p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
+<p><code>graph --sysroot-image</code> puts the download and the root of the image in directories under <code>$TMPDIR</code> (or
+<code>/tmp</code>). <code>pack</code> puts these files there: the staged image or <code>--no-build</code>
 rootfs, the archive it hands the engine, the default <code>sbom.json</code> or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
 directory and it can), the SBOM that <code>--sign</code> attests, the rpm database for <code>--packages</code>, the copy of the package
-database under <code>--sysroot</code>, what syft and grype unpack or copy, the release file and its signature, or its attestations,
+database under <code>--sysroot</code>, the download and the root of <code>--sysroot-image</code>, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for <code>pack github</code>, and the program of <code>pack go</code> or <code>pack github</code>. Only your
 user can open them (mode 0700, and 0600 for the archive), whatever your umask. If there is no room for
 the rootfs, a <code>--no-build</code> pack
@@ -2597,14 +2604,16 @@ With <a href="../pack-go/#check-who-signed-the-file">the check of the signer</a>
 copy of the release file while cosign runs, but not with <code>--asset-attestation</code>. That copy has a name, in <code>scratchsmith-signature-*</code>, and it is
 gone before the program is taken out.</p>
 <p>If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the directory of the
-program (<code>scratchsmith-go-*</code> or <code>scratchsmith-github-*</code>), <code>scratchsmith-signature-*</code> and the two
+program (<code>scratchsmith-go-*</code> or <code>scratchsmith-github-*</code>), <code>scratchsmith-signature-*</code>, the download and the
+root of <code>--sysroot-image</code> (<code>scratchsmith-pull-*</code> and <code>scratchsmith-root-*</code>), and the two
 directories of the <code>--packages</code> lookup: the copy of the package database, <code>scratchsmith-db-*</code>, and the
 rpm database of the records. It has 2 seconds for that, and up to 1 of them can go to the wait for a
 killed tool to end. What it cannot remove in that time stays, and all of them stay after
 another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
 <code>--output</code> directory that is empty, partly filled, or complete but not yet scanned, or a <code>.tmp*</code> file
 or directory beside the SBOM. Remove the output directory before you pack again. A
-<code>scratchsmith-github-*</code> that stayed holds up to 2 GB. A copy of a package
+<code>scratchsmith-github-*</code> that stayed holds up to 2 GB, and the two directories of <code>--sysroot-image</code> can be
+<a href="../platforms/#a-root-from-a-distro-image">larger</a>. A copy of a package
 database that stayed can also be in
 <a href="../platforms/#packages-from-the-database-of-the-root">one of the other places</a>. You can remove that copy and the
 directories under <code>$TMPDIR</code> too.</p>

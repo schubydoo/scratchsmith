@@ -1822,7 +1822,7 @@ non-blocking and its reader is slow, the pack fails, with exit 1.</p>
 <p>The login comes from your Docker configuration. In CI, you can write <code>config.json</code> yourself and set
 <code>DOCKER_CONFIG</code> to its directory, as the <a href="../ci/#gitlab-ci">GitLab job</a> does.</p>
 <ul>
-<li>With no login for the registry, <code>--push</code>, <code>index</code> and <code>verify</code> go on anonymously.</li>
+<li>With no login for the registry, <code>--push</code>, <code>--sysroot-image</code>, <code>index</code> and <code>verify</code> go on anonymously.</li>
 <li>A Docker configuration file that cannot be read or parsed counts as no login, with a warning. A missing
   one gives no warning.</li>
 <li>If a credential helper fails, the command stops and names the registry.</li>
@@ -2039,7 +2039,8 @@ for an empty result <a href="../check-image/#hosts-with-no-package-database">Hos
 <p>The program was built against a newer library than the one in the image. The libraries in the image
 come from the host that ran <code>pack</code>. Pack on a host whose libraries are as new as the ones that the
 program was built with. Or pack against a newer root, with
-<a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>.</p>
+<a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> or, from 2.12,
+<a href="../platforms/#a-root-from-a-distro-image"><code>--sysroot-image</code></a>.</p>
 <p>The pack already warned about this. The text report prints it on standard output as <code>warning: …</code>, and
 <code>--format json</code> lists it in <code>warnings</code>. The pack still succeeds, unless <code>--smoke</code> finds that the
 loader refuses the program.</p>

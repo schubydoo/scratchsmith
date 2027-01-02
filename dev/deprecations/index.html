@@ -2293,7 +2293,8 @@ code.</p>
 has all of them.</p>
 <ul>
 <li><strong>2.12:</strong> <code>pack --sysroot</code> takes <a href="../platforms/#pack-against-a-sysroot">musl programs</a> too, also on a host of the
-  other architecture. <code>verify</code> can check
+  other architecture. <code>pack</code> and <code>graph</code> can take the root from
+  <a href="../platforms/#a-root-from-a-distro-image">a distro image</a> with <code>--sysroot-image</code>. <code>verify</code> can check
   <a href="../verifying/#the-repository-of-the-signer">which repository a signature comes from</a>.</li>
 <li><strong>2.11:</strong> <code>pack</code> takes <a href="../platforms/#pack-a-musl-binary">musl programs</a> on arm64 too. <code>post-pack</code>
   <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> run with <code>pack go</code> and <code>pack github</code>.
@@ -2550,7 +2551,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>The file names themselves</td>
 </tr>
 <tr>
-<td><a id="packages-confine-default"></a><code>--sysroot</code> with no <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> (or <code>packages-confine</code> key)</td>
+<td><a id="packages-confine-default"></a><code>--sysroot</code> or <code>--sysroot-image</code> with no <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> (or <code>packages-confine</code> key)</td>
 <td>Not warned, because <code>auto</code> only warns where the limit is not possible</td>
 <td>The default becomes <code>auto</code>, not <code>off</code>. A package tool that is a script can fail under it</td>
 <td><code>--packages-confine off</code> to keep the 2.x result, or <code>auto</code> to get the 3.0 result now</td>

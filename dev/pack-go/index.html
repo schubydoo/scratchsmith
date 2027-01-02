@@ -1239,8 +1239,8 @@ exits <code>1</code> and says how to build a Go program instead. The other ecosy
 <p><strong>A static program.</strong> With cgo off, which is the default, the program is static. The image gets
   no loader, no libraries and no <code>ld.so.cache</code>, and the pack does not need <code>ldconfig</code>, so it works
   on Alpine too. With an <code>--include</code> library, or an <code>--add-binary</code> library that brings libraries of
-  its own, the image still gets the cache, so that pack still needs <code>ldconfig</code> without a <code>--sysroot</code>. A dynamic tini
-  <a href="../configure-image/#add-an-init">brings a loader and libraries too</a>. Without an <code>--include</code> or
+  its own, the image still gets the cache, so that pack still needs <code>ldconfig</code> without
+  <code>--sysroot</code> or <code>--sysroot-image</code>. A dynamic tini <a href="../configure-image/#add-an-init">brings a loader and libraries too</a>. Without an <code>--include</code> or
   <code>--add-binary</code> library, the pack stages no NSS module, since a static program links no libc, and
   prints a warning that says so. That warning is expected. The image still gets <code>/etc/passwd</code> and <code>/etc/group</code>.</p>
 </li>
@@ -1524,7 +1524,7 @@ packed program is not confined.</p>
 </li>
 <li>
 <p><strong>The host's libc.</strong> The program links against this host's libc, and the image gets the
-  same libc, so the two match. For that reason <code>--cgo</code> cannot go with <code>--sysroot</code>, which
+  same libc, so the two match. For that reason <code>--cgo</code> cannot go with <code>--sysroot</code> or <code>--sysroot-image</code>, which
   stages another root's libraries: the pair exits <code>2</code>. It cannot build
   <a href="#build-for-another-platform">for another platform</a> either.</p>
 </li>

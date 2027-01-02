@@ -1240,7 +1240,7 @@ also does the static build, with cgo off.</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>A dynamic musl program packs on x86_64 and arm64 only</strong>, from the host's libraries or a <code>--sysroot</code> root. On another architecture, <code>pack</code> stops with a clear error before it stages anything.</td>
+<td><strong>A dynamic musl program packs on x86_64 and arm64 only</strong>, from the host's libraries or <a href="../platforms/#pack-against-a-sysroot">another root</a>. On another architecture, <code>pack</code> stops with a clear error before it stages anything.</td>
 <td>Build it static. A static program of either libc packs.</td>
 </tr>
 <tr>
@@ -1249,7 +1249,7 @@ also does the static build, with cgo off.</p>
 </tr>
 <tr>
 <td><strong>A dynamic program needs libraries of its own architecture.</strong></td>
-<td>For x86_64 or aarch64 on a host of the other one, <a href="../platforms/#pack-for-another-architecture">name a root with <code>--sysroot</code></a>.</td>
+<td>For x86_64 or aarch64 on a host of the other one, <a href="../platforms/#pack-for-another-architecture">name a root with <code>--sysroot</code> or <code>--sysroot-image</code></a>.</td>
 </tr>
 <tr>
 <td><strong><code>pack</code> cannot see which libraries a program opens with <code>dlopen</code>.</strong> It warns if the program's symbol table names <code>dlopen</code>. So not every program works at the first try.</td>
@@ -1268,7 +1268,7 @@ also does the static build, with cgo off.</p>
 <td>For another language, build the program and pack the file. For arm64 on an amd64 host, or the other way round, <a href="../pack-go/#build-for-another-platform">use <code>--platform</code></a> (from 2.11).</td>
 </tr>
 <tr>
-<td><strong><code>pack go --cgo</code> does not go with <code>--sysroot</code> or with another <code>--platform</code> than the host's</strong> (exit <code>2</code>), and cannot build for musl on a host other than x86_64 or arm64 (exit <code>1</code>).</td>
+<td><strong><code>pack go --cgo</code> does not go with <code>--sysroot</code>, <code>--sysroot-image</code> or with another <code>--platform</code> than the host's</strong> (exit <code>2</code>), and cannot build for musl on a host other than x86_64 or arm64 (exit <code>1</code>).</td>
 <td>See <a href="../pack-go/#build-with-cgo">Build with cgo</a>.</td>
 </tr>
 <tr>
