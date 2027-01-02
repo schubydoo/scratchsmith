@@ -5,8 +5,8 @@
 use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{
-    meta_of, note_unread, tell_unread, DepEdge, Pin, Resolution, ResolvedLib, StartFile, Unread,
-    MUSL_DEFAULT_DIRS,
+    forget_unread, meta_of, note_unread, tell_unread, DepEdge, Pin, Resolution, ResolvedLib,
+    StartFile, Unread, MUSL_DEFAULT_DIRS,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -503,9 +503,9 @@ pub(crate) fn find_tini() -> Result<(PathBuf, Option<String>)> {
     pick_tini(Path::new("/"), TINI_CANDIDATES.iter().map(PathBuf::from))
 }
 
-// The tini for an image read `from` a root. A `--sysroot` root's tini comes first. A
-// foreign-arch image cannot run this host's tini, so with `--sysroot` it takes the root's or
-// is refused; without one, the host's is staged as it always was, with a warning. Returns the path,
+// The tini for an image read `from` a root. A `--sysroot` root's tini comes first, and
+// a foreign-arch image takes only that one or is refused, also a 386 one on amd64. Without
+// `--sysroot`, the host's is staged, with a warning unless `tini_starts_beside`. Returns the path,
 // a note of where it comes from, and the warning for a dynamic one.
 fn find_tini_in(
     from: ExtrasFrom,
@@ -544,7 +544,7 @@ fn find_tini_in(
     };
     let foreign = from.foreign().and_then(|machine| {
         let theirs = crate::resolver::read_elf_info(&tini).ok()?.machine;
-        (theirs != machine).then(|| {
+        (!tini_starts_beside(theirs, machine)).then(|| {
             format!(
                 "--init: {} is built for {}, and the image is {}, so /tini will not start. Pack \
                  with --sysroot and a root that has tini",
@@ -556,6 +556,13 @@ fn find_tini_in(
     });
     let note = host.into_iter().chain(foreign).reduce(|a, b| a + "; " + &b);
     Ok((tini, note, dynamic))
+}
+
+// Whether `/tini` and the program of the image both start on one host. An amd64 kernel runs a 386
+// program and an amd64 tini. Only some arm64 CPUs run a 32-bit ARM program, so that pair still warns.
+fn tini_starts_beside(tini: u16, program: u16) -> bool {
+    use goblin::elf::header::{EM_386, EM_X86_64};
+    tini == program || (tini, program) == (EM_X86_64, EM_386)
 }
 
 // Pick a tini to stage: the first static one, else the first one found, with a warning.
@@ -577,6 +584,8 @@ fn pick_tini(
     let Some(path) = dynamic else {
         bail!("no tini binary found")
     };
+    // Else a note says that it cannot be read, so that it is staged.
+    forget_unread(&path);
     let warning = format!(
         "--init: {} is not a static binary, so it starts only if the image holds its loader \
          and libraries; install tini-static for an init that needs nothing from the image",

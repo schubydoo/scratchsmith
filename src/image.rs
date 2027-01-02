@@ -724,7 +724,8 @@ pub(crate) fn image_architecture(machine: Option<Machine>) -> &'static str {
 fn own_architecture(machine: Machine) -> Option<&'static str> {
     use goblin::elf::header::{EM_386, EM_AARCH64, EM_ARM, EM_PPC64, EM_RISCV, EM_S390, EM_X86_64};
     Some(match (machine.number, machine.is_64, machine.big_endian) {
-        // In any class and byte order, as before TASK-1196: an x32 program is for amd64 too.
+        // In any class and byte order, as before TASK-1196. `architecture_warning` names the ones that
+        // such a host does not run.
         (EM_X86_64, ..) => "amd64",
         (EM_AARCH64, ..) => "arm64",
         (EM_386, false, false) => "386",
@@ -736,21 +737,40 @@ fn own_architecture(machine: Machine) -> Option<&'static str> {
     })
 }
 
-/// The warning on an image whose mark is this host's, because its program's machine has none here.
+/// The warning on an image whose mark does not fit its program: this host's, because the program's
+/// machine has none here, or the one of its machine in another class or byte order.
 pub(crate) fn architecture_warning(binary: &Path, machine: Machine) -> Option<String> {
-    if own_architecture(machine).is_some() {
-        return None;
-    }
-    Some(format!(
-        "{} is built for an architecture that scratchsmith has no image mark for (ELF machine {}, \
-         {}-bit, {}-endian), so the image is marked {}, the architecture of this host. It starts \
-         only on a CPU that can run the program",
-        printable(binary),
-        machine.number,
+    use goblin::elf::header::{EM_AARCH64, EM_X86_64};
+    let layout = format!(
+        "{}-bit, {}-endian",
         if machine.is_64 { 64 } else { 32 },
         if machine.big_endian { "big" } else { "little" },
-        host_architecture(),
-    ))
+    );
+    let Some(mark) = own_architecture(machine) else {
+        return Some(format!(
+            "{} is built for an architecture that scratchsmith has no image mark for (ELF machine \
+             {}, {layout}), so the image is marked {}, the architecture of this host. It starts \
+             only on a CPU that can run the program",
+            printable(binary),
+            machine.number,
+            host_architecture(),
+        ));
+    };
+    // x32 (32-bit x86_64) gets none, because an amd64 kernel can run it if built with support for it.
+    // Linux has no such support for 32-bit aarch64 (ILP32).
+    let fits = match machine.number {
+        EM_X86_64 => !machine.big_endian,
+        EM_AARCH64 => machine.is_64 && !machine.big_endian,
+        _ => true,
+    };
+    (!fits).then(|| {
+        format!(
+            "{} is a {layout} {} program, and the image is marked {mark}, which stands for 64-bit, \
+             little-endian programs. A normal {mark} host cannot run it without an emulator",
+            printable(binary),
+            goblin::elf::header::machine_to_str(machine.number),
+        )
+    })
 }
 
 fn image_config(
@@ -1852,11 +1872,19 @@ mod tests {
         };
         let app = Path::new("/app");
         let mark = |machine| image_config(app, machine, "abc", &ImageConfig::default());
+        // TASK-1212: a mark of the right machine with the wrong class or byte order warns too.
+        let misfit = [
+            (EM_X86_64, true, true),
+            (EM_AARCH64, true, true),
+            (EM_AARCH64, false, false),
+        ];
         for (number, is_64, big_endian, arch) in [
             (EM_X86_64, true, false, Some("amd64")),
+            (EM_X86_64, true, true, Some("amd64")),
             (EM_X86_64, false, false, Some("amd64")), // x32
             (EM_AARCH64, true, false, Some("arm64")),
             (EM_AARCH64, true, true, Some("arm64")),
+            (EM_AARCH64, false, false, Some("arm64")), // ILP32
             (EM_386, false, false, Some("386")),
             (EM_ARM, false, false, Some("arm")),
             (EM_RISCV, true, false, Some("riscv64")),
@@ -1879,7 +1907,16 @@ mod tests {
             assert_eq!(cfg["architecture"], want, "{machine:?}");
             assert!(cfg.get("variant").is_none());
             let warning = architecture_warning(app, machine);
-            assert_eq!(warning.is_none(), arch.is_some(), "{warning:?}");
+            let misfit = misfit.contains(&(number, is_64, big_endian));
+            assert_eq!(
+                warning.is_none(),
+                arch.is_some() && !misfit,
+                "{machine:?}: {warning:?}"
+            );
+            if misfit {
+                let stands = format!("is marked {want}, which stands for 64-bit, little-endian");
+                assert!(warning.unwrap().contains(&stands), "{machine:?}");
+            }
         }
         assert_eq!(mark(None)["architecture"], host_architecture());
     }

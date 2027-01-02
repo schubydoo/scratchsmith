@@ -432,6 +432,11 @@ error for each one in the final image, with its path and type. It also warns abo
   [it can check](#the-limits-of-unpack). On overlay storage, podman and Docker with the classic image store
   also make root the owner of a directory that a later layer uses without an entry for it, also if its mode
   is `0755`. `unpack` does not warn about that, because it applies no owners.
+- A mode of the root of the image, from an entry such as `./`, that can keep out a user who is not root, such
+  as `0700`, `0750`, or `0701` for a user of group 0. Some runtimes, such as podman 5.8.9 and 6.2, use that mode for `/`, with root as the owner
+  and group, so the container can fail with `Permission denied`. Docker 29 and containerd ignore it. The last
+  layer with such an entry counts. `tar -C "$(mktemp -d)" -c .` writes `0700`: run `chmod 755` on the directory
+  first.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
@@ -627,7 +632,8 @@ A directory that a layer uses but does not list, such as the parent of a file or
 already there, keep their mode. An entry for the root of the image, such as `./`, does not change the mode
 of the target directory, and `unpack` does not report its setuid and setgid bits. Docker 29 ignores the
 mode of that entry too, but some runtimes use it for `/`, such as podman 5.8.9 and 6.2, and older podman
-with `vfs` storage. There, a mode such as `0700` stops a container whose user is not root.
+with `vfs` storage. There, a mode such as `0700` can stop a container whose user is not root, so `unpack`
+[warns about it](#unpack-an-image).
 
 `unpack` warns if a container runtime can show another mode for a directory of a lower layer.
 
