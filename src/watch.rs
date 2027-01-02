@@ -107,6 +107,7 @@ fn watch(
             crate::display::printable(binary)
         ));
         wait_for_change(binary, packed, sleep);
+        crate::stderr::new_round();
         let (stamped, result) = pack_current(binary, &mut pack);
         packed = stamped;
         if let Err(err) = result {

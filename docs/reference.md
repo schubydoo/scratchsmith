@@ -99,8 +99,8 @@ the same between releases. Five of its rules matter for a script:
     [Paths in the lines are escaped](#how-scratchsmith-escapes-a-path-in-its-messages), so a file or link name
     cannot forge a line or change the terminal.
 
-- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
-  run or probably crashed, otherwise null.
+- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program did not
+  start, may not have run or probably crashed, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
@@ -402,7 +402,8 @@ never started. From 2.7.7, they exit `1`:
 
 - docker or podman says that the container never started, before the 15 second limit, and its command
   did not end with code `125`
-- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture
+- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture. Two
+  cases exit `1` only [from 2.12.0](#up-to-2110-a-smoke-run-whose-program-the-kernel-refused)
 - glibc's loader refused a library version, and more than 64 KiB of other messages followed
 
 This shipped as a fix under the wrong-exit-`0` rule.
@@ -455,6 +456,31 @@ dpkg database beside an rpm one that `rpm` could read. The packages of the hidde
 exit `0`, now with a warning. Each error counts, also "too many open files", except for a missing path, no
 permission, a name that is too long and links that form a loop. A hidden rpm database beside a dpkg one that
 `pack` reads changes nothing, because `pack` then reads only the dpkg one.
+This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.11.0: a smoke run whose program the kernel refused
+
+</summary>
+
+Up to 2.11.0, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the kernel
+refused the program with `Exec format error`, in an image for the host's architecture. From 2.12.0, they
+exit `1`:
+
+- podman with crun, and an `--entrypoint` that is a bare name or a relative path
+- `--init` with a tini that was built with musl, such as the `tini-static` of Alpine
+
+Such a run still exits `0` in 2.x in these cases, each with a warning:
+
+- The pack gave any warning before the run, other than `no NSS modules staged` for a static program.
+- The engine gives no clear answer whether the container started.
+- The run exits `125`, and the engine does not say that the container started.
+
+With any other exit code, a container that never started exits `1`.
 This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>

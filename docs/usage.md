@@ -642,8 +642,8 @@ musl has no `LD_DEBUG`.
 A pass normally means that the program started. A program that starts and then stops with its own
 error usually still passes. Run the image and test what you need.
 
-If the smoke run printed a warning, read it. It says when the program may
-not have run or probably crashed. See [which results fail it](check-image.md#smoke-run-the-image).
+If the smoke run printed a warning, read it. It says when the program did
+not start, may not have run or probably crashed. See [which results fail it](check-image.md#smoke-run-the-image).
 
 **You want to know at pack time whether the image starts**
 

@@ -74,11 +74,11 @@ pub struct PackReport {
     pub size: SizeReport,
     /// Best-effort include warnings (e.g. an absent NSS module).
     pub warnings: Vec<String>,
-    /// Smoke-run result: `Some(true)` if it passed, also with a warning that the program may not
-    /// have run or probably crashed. `None` if not run.
+    /// Smoke-run result: `Some(true)` if it passed, also with a warning that the program did
+    /// not start, may not have run or probably crashed. `None` if not run.
     pub smoke_ok: Option<bool>,
-    /// The smoke run passed with a warning that the program may not have run or probably crashed.
-    /// Only for the text report: `smoke_ok` stays true.
+    /// The smoke run passed with a warning that the program did not start, may not have run or
+    /// probably crashed. Only for the text report: `smoke_ok` stays true.
     #[serde(skip)]
     pub smoke_start_unproven: bool,
     /// Path of the generated SBOM, if `--sbom` was requested.
