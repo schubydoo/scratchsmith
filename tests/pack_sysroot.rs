@@ -3542,6 +3542,65 @@ fn a_musl_tini_that_needs_a_copy_of_the_libc_starts() {
     }
 }
 
+// TASK-1243. A needed name that is a symlink to the loader: by a path, and in the real folder of the loader.
+// With `/lib` as a folder link, the image has the loader only at PT_INTERP.
+#[test]
+fn a_musl_program_and_a_tini_that_open_the_loader_through_a_symlink_start() {
+    let Some(root) = MuslRoot::new() else {
+        return;
+    };
+    std::fs::create_dir(root.at("usr/bin")).unwrap();
+    let plain = "int main(void){return 7;}";
+    for folder in ["/lib", "/usr/real"] {
+        if folder == "/usr/real" {
+            std::fs::rename(root.at("lib"), root.at("usr/real")).unwrap();
+            std::os::unix::fs::symlink("usr/real", root.at("lib")).unwrap();
+        }
+        let beside = format!("{folder}/libcopy.so");
+        for (at, soname) in [
+            ("/opt/b/libcopy.so", "/opt/b/libcopy.so"),
+            (&beside, "libcopy.so"),
+        ] {
+            let copy = root.library(at, soname, "f", 0);
+            let rpath = format!("-Wl,--enable-new-dtags,-rpath,{folder}");
+            root.program("int main(void){return 9;}", &[&copy, &rpath]);
+            std::fs::rename(root.at("app/prog"), root.at("usr/bin/tini")).unwrap();
+            root.program(plain, &[&copy, &rpath]);
+            std::fs::remove_file(&copy).unwrap();
+            std::os::unix::fs::symlink(&root.loader, &copy).unwrap();
+            assert_eq!(root.runs(&[]), [Some(7); 2], "{at}");
+
+            // With the folder link, another file of that name keeps the link out, and one warning says so for
+            // two programs.
+            let added = format!("{}:/app/added", root.at("usr/bin/tini").display());
+            let other = format!("{}:/opt/a/libcopy.so", root.source("other", "other"));
+            let args = ["--add-binary", &added, "--add-file", &other];
+            let (out, warnings) = root.pack(&args.map(String::from));
+            if folder == "/usr/real" {
+                let said = warnings.to_string();
+                assert_eq!(said.matches(ANOTHER_OF_THAT_NAME).count(), 1, "{at} {said}");
+                let there = out.join(at.trim_start_matches('/'));
+                assert!(there.symlink_metadata().is_err(), "{at}");
+            }
+
+            for linked in ["-static", "-dynamic"] {
+                root.program(plain, &[linked]);
+                let (out, warnings) = root.pack(&["--init".into()]);
+                let said = warnings.to_string();
+                assert!(
+                    !said.contains("tini") && !said.contains("libcopy"),
+                    "{at} {linked} {said}"
+                );
+                for (program, code) in [("/app/prog", 7), ("/tini", 9)] {
+                    let ran = in_rootfs(&out, Path::new(program)).output().unwrap();
+                    assert_eq!(ran.status.code(), Some(code), "{at} {linked} {program}");
+                }
+            }
+            std::fs::remove_file(&copy).unwrap();
+        }
+    }
+}
+
 // TASK-1225. The loader reads one path file for the program and for tini.
 #[test]
 fn a_musl_image_finds_the_libraries_of_the_program_and_of_tini() {
