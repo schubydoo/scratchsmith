@@ -3,7 +3,7 @@
 //! list what is not in the image. So they get a second tree of the same files, in which each link leads
 //! where the image's own leads.
 
-use super::output::{self, SbomFile};
+use super::output::{self, PrivateFile, SbomFile};
 use super::{Goes, PackOptions};
 use crate::display::printable;
 use crate::stager::{self, AddFile, SymlinkMode};
@@ -258,42 +258,47 @@ pub(super) fn at_home(path: &Path) -> PathBuf {
     at_home.unwrap_or_else(|| path.to_path_buf())
 }
 
-/// As [`supplychain::generate_sbom`], from `view` if there is one. The SBOM still names `dest`.
+/// As [`supplychain::generate_sbom`], from `view` if there is one, and with the text of the SBOM. That
+/// names no path of `dest` or `view`. With `in_place`, `dest` is the output directory and not a private
+/// stage.
 pub(super) fn generate_sbom(
     dest: &Path,
     view: Option<&View>,
     format: SbomFormat,
     out: &Path,
     source: Option<(&str, Option<&str>)>,
-) -> Result<Option<Loss>> {
-    let Some(view) = view else {
-        return supplychain::generate_sbom(dest, format, out, source);
-    };
+    in_place: bool,
+) -> Result<(Option<Loss>, String)> {
+    let root = view.map_or(dest, View::root);
+    let own = view.is_some() || !in_place;
     let out = &*at_home(out);
-    let given = dest.to_string_lossy();
-    let source = source.or(Some((&given, None)));
     let meta = std::fs::metadata(out).ok();
     // scratchsmith captures this stream of syft, so nobody reads the SBOM there.
     if meta.as_ref().is_some_and(output::is_own_stream) {
-        return supplychain::generate_sbom(&view.root, format, out, source);
+        let loss = supplychain::generate_sbom(root, format, out, source)?;
+        return Ok((loss, String::new()));
     }
+    let writing = || SbomFile(printable(out));
     // What a pipe gets cannot be changed after it.
     let pipe = meta.as_ref().is_some_and(|m| !m.is_file());
     // syft can write a file that this user cannot read back.
     let unread = !pipe && meta.is_some() && std::fs::File::open(out).is_err();
-    let private = view.dir.path().join("sbom.json");
-    let file = if pipe || unread { &private } else { out };
-    let loss = supplychain::generate_sbom(&view.root, format, file, source)?;
-    let writing = || SbomFile(printable(out));
-    let sbom = std::fs::read_to_string(file).with_context(writing)?;
-    let sbom = output::renamed(sbom, &view.root, dest);
+    let private = (pipe || unread).then(|| PrivateFile::new(own.then_some(root), out));
+    let private = private.transpose().with_context(writing)?;
+    let file = private
+        .as_ref()
+        .map_or_else(|| out.to_path_buf(), PrivateFile::path);
+    let loss = supplychain::generate_sbom(root, format, &file, source)?;
+    let sbom = std::fs::read_to_string(&file).with_context(writing)?;
+    let sbom = output::named_in_image(sbom, root, own);
     if pipe {
         // The user named this path. For the default one, `out` is a private file.
-        output::write_within(out.to_path_buf(), sbom.into(), true, output::SBOM_LIMIT)?;
+        let text = sbom.clone().into();
+        output::write_within(out.to_path_buf(), text, true, output::SBOM_LIMIT)?;
     } else {
-        std::fs::write(out, sbom).with_context(writing)?;
+        std::fs::write(out, &sbom).with_context(writing)?;
     }
-    Ok(loss)
+    Ok((loss, sbom))
 }
 
 #[cfg(test)]
@@ -302,7 +307,7 @@ pub(super) fn generate_sbom(
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::super::output::Output;
-    use super::super::tests::{glibc_id, mirror_libraries, NO_GLIBC_ID};
+    use super::super::tests::{fetched_by, glibc_id, mirror_libraries, NO_GLIBC_ID};
     use super::super::{pack, Sink};
     use super::*;
     use crate::packages::PackagesSelection;
@@ -987,8 +992,7 @@ mod tests {
         assert_eq!(value, Some(base.join("outside/var/lib")));
     }
 
-    // The names of the file components. syft 1.51.0 puts the staged root in front of the path of a file,
-    // and 1.57.2 does not.
+    // The names of the file components.
     fn file_names(sbom: &serde_json::Value) -> Vec<&str> {
         let all = sbom["components"].as_array().into_iter().flatten();
         let files = all.filter(|c| c["type"] == "file");
@@ -996,11 +1000,30 @@ mod tests {
     }
 
     // A library with a package note is a file component too, as on Ubuntu.
-    fn assert_one_record(sbom: &serde_json::Value, root: &str) {
+    fn assert_one_record(sbom: &serde_json::Value) {
         let mut files = file_names(sbom);
         files.retain(|name| name.ends_with(STATUS));
-        let staged = format!("{root}{STATUS}");
-        assert!(files == [STATUS] || files == [&staged], "{files:?}");
+        assert_eq!(files, [STATUS]);
+    }
+
+    // The subject is the program, and no text has a path of the host: each one here has a `.tmp` in it.
+    fn assert_names_no_host_path(sbom: &serde_json::Value, subject: &str) {
+        let spdx = sbom.get("spdxVersion").is_some();
+        let name = if spdx {
+            &sbom["name"]
+        } else {
+            &sbom["metadata"]["component"]["name"]
+        };
+        assert_eq!(name, subject);
+        let mut all = Vec::new();
+        strings(sbom, &mut all);
+        all.retain(|text| text.contains(".tmp"));
+        assert_eq!(all, [""; 0]);
+    }
+
+    fn packed_name() -> String {
+        let id = std::fs::canonicalize(glibc_id().unwrap()).unwrap();
+        id.file_name().unwrap().to_str().unwrap().into()
     }
 
     fn pack_named(base: &Path, link: bool, sink: Sink, sbom: SbomRequest) -> Result<PackReport> {
@@ -1043,17 +1066,12 @@ mod tests {
                 let [plain, viewed] = texts.map(|text| {
                     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
                     if format == SbomFormat::CyclonedxJson {
-                        assert_one_record(&json, base.join("out").to_str().unwrap());
+                        assert_one_record(&json);
                     }
+                    assert_names_no_host_path(&json, &packed_name());
                     let mut names = Vec::new();
                     strings(&json, &mut names);
-                    names.retain(|s| {
-                        s.contains(base.to_str().unwrap())
-                            || s.contains(".tmp")
-                            || s.ends_with(STATUS)
-                    });
-                    // The namespace of an SPDX document ends in a new id.
-                    names.retain(|s| !s.starts_with("https://"));
+                    names.retain(|s| s.ends_with(STATUS) || *s == packed_name());
                     names
                 });
                 assert!(plain.len() > 1, "{plain:?}");
@@ -1098,6 +1116,7 @@ mod tests {
             for (link, fails) in [(false, false), (true, false), (true, true)] {
                 let name = format!("out-{link}-{fails}");
                 let (out, file) = (base.join(&name), base.join("sbom.json"));
+                let out_dir = out.clone();
                 let _ = std::fs::remove_file(base.join("fail"));
                 if fails {
                     put(&base.join("fail"), "");
@@ -1109,18 +1128,18 @@ mod tests {
                 assert_eq!(packed.is_err(), fails, "{:?}", packed.err());
                 let args = std::fs::read_to_string(base.join("args")).unwrap();
                 let (dir, rest) = args.trim_end().split_once(' ').unwrap();
-                let (out, file) = (out.display(), file.display());
+                let (out, file, name) = (out.display(), file.display(), packed_name());
                 if link {
                     assert!(dir.starts_with(&format!("dir:{out}/.tmp")), "{args}");
                     assert!(dir.ends_with("/rootfs"), "{args}");
-                    assert_eq!(
-                        rest,
-                        format!("-o cyclonedx-json={file} --source-name {out} -vvv")
-                    );
                 } else {
-                    assert_eq!(args, format!("dir:{out} -o cyclonedx-json={file} -vvv\n"));
+                    assert_eq!(dir, format!("dir:{out}"));
                 }
-                let left = std::fs::read_dir(base.join(&name)).unwrap();
+                assert_eq!(
+                    rest,
+                    format!("-o cyclonedx-json={file} --source-name {name} -vvv")
+                );
+                let left = std::fs::read_dir(out_dir).unwrap();
                 let mut left = left.map(|e| e.unwrap().file_name().into_string().unwrap());
                 assert!(left.all(|name| !name.starts_with(".tmp")), "{name}");
             }
@@ -1150,7 +1169,7 @@ mod tests {
 
     // Where a pack in place finds no directory for the SBOM, syft writes to a file in memory.
     #[test]
-    fn an_sbom_in_memory_from_a_view_names_the_staged_tree() {
+    fn an_sbom_in_memory_from_a_view_names_the_program() {
         use std::os::fd::AsRawFd;
         required!(runs("syft"), "no syft");
         let (_tmp, base) = base();
@@ -1163,21 +1182,20 @@ mod tests {
             std::process::id(),
             memory.as_raw_fd()
         ));
-        generate_sbom(&tree, Some(&view), SbomFormat::CyclonedxJson, &file, None).unwrap();
+        let (format, source) = (SbomFormat::CyclonedxJson, Some(("app", None)));
+        let (_, text) = generate_sbom(&tree, Some(&view), format, &file, source, true).unwrap();
         let json = std::fs::read(&file).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
-        assert_eq!(
-            json["metadata"]["component"]["name"],
-            tree.to_str().unwrap()
-        );
+        assert_eq!(String::from_utf8(json).unwrap(), text);
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_names_no_host_path(&json, "app");
         // The id shows that the file got the changed text.
-        let id = <sha2::Sha256 as sha2::Digest>::digest(tree.as_os_str().as_encoded_bytes());
+        let id = <sha2::Sha256 as sha2::Digest>::digest(r#""app"@null"#);
         let id = &crate::image::hex(id)[..16];
         assert_eq!(json["metadata"]["component"]["bom-ref"], id);
     }
 
     #[test]
-    fn an_sbom_for_a_pipe_from_a_view_names_the_staged_tree() {
+    fn an_sbom_for_a_pipe_from_a_view_names_the_program() {
         let id = required!(glibc_id(), NO_GLIBC_ID);
         required!(runs("syft"), "no syft");
         let (_tmp, base) = base();
@@ -1206,15 +1224,50 @@ mod tests {
         opts.sbom = Some(sbom_at(base.join("named"), SbomFormat::CyclonedxJson));
         pack(id, &opts, Sink::OciArchive(base.join("image.tar"))).unwrap();
         let json: serde_json::Value = serde_json::from_str(&read.join().unwrap()).unwrap();
-        let name = json["metadata"]["component"]["name"].as_str().unwrap();
-        let staged = Path::new(name);
-        assert_eq!(staged.file_name(), Some("rootfs".as_ref()), "{name}");
-        assert_one_record(&json, name);
-        // One private folder, and not the one of the view in it.
-        let mut all = Vec::new();
-        strings(&json, &mut all);
-        all.retain(|text| text.contains("/.tmp"));
-        assert!(all.iter().all(|text| text.starts_with(name)), "{all:?}");
-        assert_eq!(name.matches("/.tmp").count(), 1, "{name}");
+        assert_one_record(&json);
+        assert_names_no_host_path(&json, &packed_name());
+    }
+
+    // TASK-1215: in each pack, the tree has a new path, and the SBOM can become public.
+    #[test]
+    fn two_packs_of_a_program_give_one_sbom_that_names_no_host_path() {
+        use crate::fetch::Ecosystem;
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        required!(runs("syft"), "no syft");
+        let (_tmp, base) = base();
+        put(&base.join("plain"), &record("named"));
+        // The name that the user typed is no part of it.
+        let link = base.join("other-name");
+        symlink(id, &link).unwrap();
+        for ecosystem in [None, Some(Ecosystem::Go), Some(Ecosystem::Github)] {
+            let source = ecosystem.map(|from| {
+                let mut source = fetched_by(from);
+                source.report.name = "example.com/app".into();
+                source.report.version = "v1.0.0".into();
+                source
+            });
+            for format in [SbomFormat::CyclonedxJson, SbomFormat::SpdxJson] {
+                let file = base.join("sbom.json");
+                let mut opts = options(vec![added(&base.join("plain"), STATUS)]);
+                opts.sbom = Some(sbom_at(file.clone(), format));
+                opts.source.clone_from(&source);
+                let sboms = [id, &link].map(|program| {
+                    let sink = Sink::OciArchive(base.join("image.tar"));
+                    pack(program, &opts, sink).unwrap();
+                    let json = std::fs::read(&file).unwrap();
+                    let mut json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+                    let name = source.as_ref().map(|s| s.report.name.clone());
+                    assert_names_no_host_path(&json, &name.unwrap_or_else(packed_name));
+                    // syft makes these new in each run.
+                    for key in ["serialNumber", "documentNamespace"] {
+                        json.as_object_mut().unwrap().remove(key);
+                    }
+                    json["metadata"]["timestamp"] = "".into();
+                    json["creationInfo"]["created"] = "".into();
+                    json
+                });
+                assert_eq!(sboms[0], sboms[1], "{ecosystem:?} {format:?}");
+            }
+        }
     }
 }

@@ -63,7 +63,7 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`; without it syft names the staging directory. Returns what syft could not write or read.
+/// version)`; without it syft takes its own setting, or else names `rootfs`. Returns what syft could not write or read.
 ///
 /// # Errors
 ///
@@ -74,9 +74,6 @@ pub fn generate_sbom(
     out: &Path,
     source: Option<(&str, Option<&str>)>,
 ) -> Result<Option<Loss>> {
-    // syft names the subject after the path that it gets, so a relative one keeps its name.
-    let given = rootfs.to_string_lossy();
-    let source = source.or_else(|| rootfs.is_relative().then_some((&*given, None)));
     let args = syft_args(&absolute(rootfs), format, &from_here(out), source);
     run_cataloger(Tool::Syft, &args).map(|(_, loss)| loss)
 }

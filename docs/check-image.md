@@ -52,6 +52,11 @@ it. A Go program is listed with its modules, but not with `--upx`. On a host wit
 dpkg or rpm database, or with `--packages report` or `none`, it names
 [almost none of the libraries](#name-the-packages-behind-the-bundled-files).
 
+The subject of the SBOM is the file name of the program in the image, such as `app`. For `pack go` and
+`pack github`, it is the module or repository with its version. If you set `SYFT_SOURCE_NAME`, that name
+takes the place of the file name. Files have their path in the image, so the SBOM does not show the
+directory where `pack` staged them.
+
 The default format is CycloneDX. For SPDX, pass `--sbom-format spdx-json`. If `--symlinks` keeps a link of an
 added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
@@ -556,9 +561,8 @@ The records depend on the package manager of the build host, or of the root with
 
 - With `sbom`, those files are in the staged tree only while the SBOM and the scan run. The
   image does not contain them.
-- An SBOM in CycloneDX can list these files as components, by their full path in the staged tree. For an image,
-  that tree is in a temporary directory with a random name, so two SBOMs of one program differ there. With
-  `--no-build`, it is the output directory.
+- An SBOM in CycloneDX can list these files as components, by the path that they have in the staged tree, such
+  as `/var/lib/dpkg/status.d/libc6`.
 - With `image`, they stay, and they count toward `--max-size`. Your image then has an
   `/etc/os-release` that names the build host's distribution. If you add your own
   `/etc/os-release` with `--add-file`, scratchsmith keeps yours. An SBOM of that image names

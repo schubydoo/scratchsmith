@@ -51,10 +51,11 @@ use std::time::Instant;
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
-// write or read. A rootfs that goes to `output` has an SBOM that names that directory, not the private
-// folder. syft reads `view` if there is one. With `sign`, the SBOM stays in the private folder too.
+// write or read. Its subject is the source of the program, or else the file name of the program in the
+// image. The path of the tree is new in each pack, and a signed SBOM makes it public. syft reads `view`
+// if there is one. With `sign`, the SBOM stays in the private folder too.
 fn maybe_sbom(
-    rootfs: &Path,
+    tree: &StagedTree,
     view: Option<&View>,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
@@ -64,14 +65,25 @@ fn maybe_sbom(
     let Some(req) = sbom else {
         return Ok((None, None));
     };
-    let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
+    let rootfs = &*tree.root;
+    let program = tree.entrypoint.file_name().unwrap_or_default();
+    let program = program.to_string_lossy();
+    // The flag would win over a name that the user set for syft.
+    let users = std::env::var_os("SYFT_SOURCE_NAME").is_some_and(|name| !name.is_empty());
+    let named = match source {
+        Some(s) => Some((s.report.name.as_str(), Some(s.report.version.as_str()))),
+        None => (!users).then_some((&*program, None)),
+    };
     let loss = match goes {
         Goes::To(output) => output.sbom(rootfs, view, req, named)?,
         Goes::Stays { within, .. } if req.default_path => {
             output::default_sbom(rootfs, view, req, named, within.is_some())?
         }
         Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, named)?,
-        Goes::Stays { .. } => view::generate_sbom(rootfs, view, req.format, &req.path, named)?,
+        Goes::Stays { within, .. } => {
+            let in_place = within.is_some();
+            view::generate_sbom(rootfs, view, req.format, &req.path, named, in_place)?.0
+        }
     };
     Ok((Some(req.path.clone()), loss))
 }
@@ -1461,16 +1473,16 @@ fn finish_staging(
     // Last, so it has the records and files that can be read.
     let view = View::for_tools(dest, opts, goes, warnings)?;
     let seen = view.as_ref();
-    let tree = seen.map_or(dest, View::root);
-    let databases = NixDatabases::of(tree);
+    let root = seen.map_or(dest, View::root);
+    let databases = NixDatabases::of(root);
     let ((sbom, loss), ms) = timed(|| {
         let (sbom, source) = (opts.sbom.as_ref(), opts.source.as_ref());
-        let (sbom, loss) = maybe_sbom(dest, seen, sbom, source, goes, opts.sign)?;
+        let (sbom, loss) = maybe_sbom(tree, seen, sbom, source, goes, opts.sign)?;
         Ok((sbom, databases.second_look(Tool::Syft, loss)))
     })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let (scan, ms) = timed(|| maybe_scan(tree, &databases, opts.scan.as_ref(), readers, warnings))?;
+    let (scan, ms) = timed(|| maybe_scan(root, &databases, opts.scan.as_ref(), readers, warnings))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(view.and_then(View::close));
     readable.map_or(Ok(()), Readable::restore)?;

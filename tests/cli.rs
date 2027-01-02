@@ -4521,10 +4521,10 @@ fn the_packages_default_records_the_report_and_feeds_sbom_and_scan() {
     assert_eq!(asked, "syft bare\n");
 }
 
-// TASK-396: syft reads the private folder that the pack stages in, and the SBOM still has the name
-// of the output directory and of the files in it.
+// TASK-1215: syft reads the private folder that the pack stages in, and the SBOM names the program and
+// the path of each file in the image.
 #[test]
-fn the_sbom_of_a_rootfs_names_the_output_directory() {
+fn the_sbom_of_a_rootfs_names_the_program_and_no_directory_of_the_host() {
     if small_fixture().is_none() {
         skip_required("no id binary to pack");
         return;
@@ -4535,11 +4535,12 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     let tools = fake_tools(tmp.path(), &[("syft", syft)]);
     let extra = ["--sbom", "--packages", "none"];
     let (_, said, asked) = pack_with_fakes(tmp.path(), &tools, "out", &extra);
-    let out = std::fs::canonicalize(tmp.path().join("out")).unwrap();
-    let named = format!("--source-name {} -vvv\n", tmp.path().join("out").display());
+    let real = std::fs::canonicalize(small_fixture().unwrap()).unwrap();
+    let program = real.file_name().unwrap().to_str().unwrap();
+    let named = format!("--source-name {program} -vvv\n");
     assert!(asked.ends_with(&named), "{asked}{said}");
     let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
-    assert_eq!(sbom, format!("{}/usr/bin/id\n", out.display()));
+    assert_eq!(sbom, "/usr/bin/id\n");
 
     // A pipe gets the same names.
     let pipe = tmp.path().join("piped.sbom.json");
@@ -4550,11 +4551,28 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
         .success());
     let reader = std::thread::spawn(move || std::fs::read_to_string(pipe).unwrap());
     pack_with_fakes(tmp.path(), &tools, "piped", &extra);
-    let out = std::fs::canonicalize(tmp.path().join("piped")).unwrap();
-    assert_eq!(
-        reader.join().unwrap(),
-        format!("{}/usr/bin/id\n", out.display())
-    );
+    assert_eq!(reader.join().unwrap(), "/usr/bin/id\n");
+
+    // A name that the user gave syft wins, as the flag would replace it.
+    for (set, flag) in [("mine", false), ("", true)] {
+        let asked = tmp.path().join("asked");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--sbom", "--packages", "none", "--sbom-file"])
+            .arg(tmp.path().join("named.json"))
+            .arg("--oci-archive")
+            .arg(tmp.path().join("image.tar"))
+            .arg(small_fixture().unwrap())
+            .env("PATH", &tools)
+            .env("ASKED", &asked)
+            .env("SYFT_SOURCE_NAME", set)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        let args = std::fs::read_to_string(&asked).unwrap();
+        let last = args.lines().last().unwrap();
+        assert_eq!(last.contains("--source-name"), flag, "{args}");
+    }
 }
 
 // Flags for a link that `--symlinks` keeps, so syft and grype read the view. Its files are in `base`.

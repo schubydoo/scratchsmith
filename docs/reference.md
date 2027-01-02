@@ -832,7 +832,7 @@ is 16 MiB.
 ## Temporary directories
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
-rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
+rootfs, the archive it hands the engine, the default `sbom.json` or the SBOM for a pipe until it is whole (beside its path, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, what syft and grype unpack or copy, the release file and its signature, or its attestations,
 while cosign checks them for `pack github`, and the program of `pack go` or `pack github`. Only your
@@ -866,7 +866,7 @@ rpm database of the records. It has 2 seconds for that, and up to 1 of them can 
 killed tool to end. What it cannot remove in that time stays, and all of them stay after
 another signal, such as SIGKILL. The other directories can stay behind after any signal, and so can an
 `--output` directory that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file
-or directory beside the default `sbom.json`. Remove the output directory before you pack again. A
+or directory beside the SBOM. Remove the output directory before you pack again. A
 `scratchsmith-github-*` that stayed holds up to 2 GB. A copy of a package
 database that stayed can also be in
 [one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the
