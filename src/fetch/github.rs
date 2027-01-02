@@ -370,9 +370,15 @@ pub fn parse_release(json: &[u8]) -> Result<Release> {
 }
 
 impl Release {
-    // The repository's name as GitHub writes it. GitHub ignores the case of the name in a request, and
-    // cosign does not when it compares the name in a certificate.
-    fn repository(&self, spec: &ReleaseSpec) -> Result<String> {
+    /// The repository's name as GitHub writes it. GitHub ignores the case of the name in a request, and
+    /// cosign does not when it compares the name in a certificate. Public for the `github_release` fuzz
+    /// target.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the release does not say that it is in the repository of `spec`.
+    #[doc(hidden)]
+    pub fn repository(&self, spec: &ReleaseSpec) -> Result<String> {
         let given = format!("{}/{}", spec.owner, spec.repo);
         self.html_url
             .as_deref()

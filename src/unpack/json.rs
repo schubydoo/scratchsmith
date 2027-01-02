@@ -8,9 +8,10 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 
-// Which document `checked_json` reads, for the keys it holds to Go's reading.
+/// Which document `checked_json` reads, for the keys it holds to Go's reading.
+#[doc(hidden)]
 #[derive(Clone, Copy)]
-pub(crate) enum Doc {
+pub enum Doc {
     // An index.json, or a manifest blob, which is an image manifest or an image index.
     Manifest,
     // An image config.
@@ -100,16 +101,22 @@ static DOCKER_MANIFEST: Keep = Keep::List(&Keep::Object {
     ],
 });
 
-// Parse image JSON, refusing an object, at a place `unpack` reads, that repeats a key or spells
-// a key it reads in another case. Go's encoding/json, which Docker, containerd and skopeo use,
-// matches a field name in any case, so `{"layers":[a],"Layers":[b]}` names layer b to them and
-// layer a to serde_json. Objects `unpack` never reads, such as labels, may hold any keys. So may
-// `annotations`, which it does read: Go puts them in a map, which matches case exactly and keeps the
-// last of a repeated key, as serde_json does.
-//
-// Returned is only what `Keep` names: whole trees of a 4 MiB file of tiny objects took over 500 MiB
-// (TASK-1139). Text that is no JSON is refused first, with the error of a parse into a `Value`.
-pub(crate) fn checked_json(bytes: &[u8], doc: Doc) -> Result<Value> {
+/// Parse image JSON, refusing an object, at a place `unpack` reads, that repeats a key or spells
+/// a key it reads in another case. Go's encoding/json, which Docker, containerd and skopeo use,
+/// matches a field name in any case, so `{"layers":[a],"Layers":[b]}` names layer b to them and
+/// layer a to `serde_json`. Objects `unpack` never reads, such as labels, may hold any keys. So may
+/// `annotations`, which it does read: Go puts them in a map, which matches case exactly and keeps the
+/// last of a repeated key, as `serde_json` does.
+///
+/// Returned is only what `Keep` names: whole trees of a 4 MiB file of tiny objects took over 500 MiB
+/// (TASK-1139). Text that is no JSON is refused first, with the error of a parse into a `Value`.
+/// Public for the `registry_parse` fuzz target.
+///
+/// # Errors
+///
+/// Fails for text that is no JSON, and for a key that Go reads in another way.
+#[doc(hidden)]
+pub fn checked_json(bytes: &[u8], doc: Doc) -> Result<Value> {
     #[cfg(test)]
     if matches!(doc, Doc::Config) {
         CONFIG_PARSES.set(CONFIG_PARSES.get() + 1);
