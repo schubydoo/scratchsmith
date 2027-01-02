@@ -1770,6 +1770,64 @@ fn a_link_does_not_take_the_place_of_the_rpm_database_of_the_records() {
     }
 }
 
+// The same for the record of an apk root, which has two places. A link takes the first from it only if
+// the second is free.
+#[test]
+fn a_link_does_not_take_the_place_of_the_apk_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
+    std::fs::create_dir(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/os-release"), "ID=alpine\n").unwrap();
+    std::fs::write(
+        root.join("lib/apk/db/installed"),
+        "P:a\nV:1\nF:\nR:program\n\n",
+    )
+    .unwrap();
+    let bin = root.join("program");
+    std::fs::write(&bin, common::tiny_static_elf()).unwrap();
+    std::fs::write(root.join("f"), "f").unwrap();
+    std::os::unix::fs::symlink("../opt/x", root.join("d")).unwrap();
+    std::os::unix::fs::symlink("/etc/d/../g", root.join("link")).unwrap();
+    let (lib, usr) = ("lib/apk/db", "usr/lib/apk/db");
+    // The places of the links, those that stay links, and where the record is.
+    let cases: [(&[&str], &[&str], &str); 5] = [
+        (&["lib/apk/db/installed"], &[], lib),
+        (&[lib], &[], lib),
+        (&[usr], &[], lib),
+        (&["lib"], &["lib"], usr),
+        (&["lib/apk", "usr"], &["lib/apk"], usr),
+    ];
+    for (links, kept, record) in cases {
+        for packages in ["image", "none"] {
+            let out = tempfile::tempdir_in(&base).unwrap();
+            let out = out.path().join("out");
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "--no-build", "--symlinks=skip-unsafe"])
+                .args(["--packages", packages, "--sysroot"])
+                .args([&root, Path::new("-o"), &out]);
+            let links_at = links.iter().map(|at| format!("link:/{at}"));
+            let files = ["f:/opt/x/y", "f:/opt/g/f", "d:/etc/d"].map(String::from);
+            for add in files.into_iter().chain(links_at) {
+                pack.arg("--add-file")
+                    .arg(format!("{}/{add}", root.display()));
+            }
+            let packed = pack.arg(&bin).output().unwrap();
+            let said = text(&packed);
+            assert!(packed.status.success(), "{links:?} {packages}: {said}");
+            for at in links {
+                let stays = packages == "none" || kept.contains(at);
+                assert_eq!(out.join(at).is_symlink(), stays, "{links:?} {at}: {said}");
+            }
+            if packages == "image" {
+                let record = std::fs::read(out.join(record).join("installed")).unwrap();
+                assert_eq!(record, b"P:a\nV:1\n\n", "{links:?}");
+            }
+        }
+    }
+}
+
 // TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages
 // are still named. A database that rpm fails on is no longer quiet, and one that reads as empty is.
 #[test]

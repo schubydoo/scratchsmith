@@ -23,12 +23,14 @@ fuzz_target!(|data: &[u8]| {
     let mut names = HashSet::new();
     let mut left = found.iter();
     for package in &plain {
-        let files: Vec<&[u8]> = package
+        let mut files: Vec<&[u8]> = package
             .files
             .iter()
             .map(Vec::as_slice)
             .filter(|file| asked.contains(file))
             .collect();
+        files.sort_unstable();
+        files.dedup();
         if files.is_empty() && package.name != b"a" {
             continue;
         }

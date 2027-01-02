@@ -4,7 +4,7 @@
 use super::{in_db, same_file, Owners, Package, Records};
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -34,12 +34,15 @@ pub struct Installed<'a> {
     /// Its lines up to the first directory. A scanner needs no more, and most of the files are not in
     /// the image.
     pub record: &'a [u8],
-    /// The asked files that it owns, each an absolute path.
-    pub files: Vec<Vec<u8>>,
+    /// The asked files that it owns, in order. Each is there once, however often the database has it.
+    pub files: Vec<&'a [u8]>,
 }
 
+// The asked paths in one directory, by file name.
+type Names<'a> = HashMap<&'a [u8], &'a [u8]>;
+
 #[derive(Default)]
-struct Block<'a> {
+struct Block<'a, 'n> {
     line: usize,
     start: usize,
     // Where its first directory starts.
@@ -48,8 +51,9 @@ struct Block<'a> {
     version: Option<&'a str>,
     arch: Option<&'a str>,
     origin: Option<&'a str>,
-    dir: Option<&'a [u8]>,
-    files: Vec<Vec<u8>>,
+    // The names asked for in the current directory. Looked up once, because its name can be long.
+    dir: Option<&'n Names<'a>>,
+    files: BTreeSet<&'a [u8]>,
 }
 
 /// The packages in `db`, the bytes of an installed database, that own one of the absolute paths `asked`
@@ -61,17 +65,17 @@ struct Block<'a> {
 /// as "no owner". The error names the line.
 pub fn parse_installed<'a>(
     db: &'a [u8],
-    asked: &[&[u8]],
+    asked: &[&'a [u8]],
     named: &[&str],
 ) -> Result<Vec<Installed<'a>>> {
-    // By directory, so a long directory is not read again for each of its files.
-    let mut by_dir: HashMap<&[u8], HashSet<&[u8]>> = HashMap::new();
+    let mut by_dir: HashMap<&[u8], Names> = HashMap::new();
     for path in asked {
         let Some(slash) = path.iter().rposition(|b| *b == b'/') else {
             continue;
         };
         let dir = path[..slash].strip_prefix(b"/").unwrap_or_default();
-        by_dir.entry(dir).or_default().insert(&path[slash + 1..]);
+        let in_dir = by_dir.entry(dir).or_default();
+        in_dir.insert(&path[slash + 1..], path);
     }
     if db.trim_ascii().is_empty() {
         bail!("it holds no package");
@@ -109,21 +113,18 @@ pub fn parse_installed<'a>(
             b'o' => &mut block.origin,
             b'F' => {
                 block.head.get_or_insert(start);
-                block.dir = Some(value);
+                block.dir = by_dir.get(value);
                 continue;
             }
             b'R' => {
-                let Some(dir) = block.dir else {
+                if block.head.is_none() {
                     bail!("line {n} names a file before its directory");
-                };
+                }
                 // It would be the path of a file in another directory.
                 if value.contains(&b'/') {
                     bail!("line {n} has a value that apk does not write");
                 }
-                if by_dir.get(dir).is_some_and(|names| names.contains(value)) {
-                    let root: &[u8] = if dir.is_empty() { b"" } else { b"/" };
-                    block.files.push([root, dir, b"/", value].concat());
-                }
+                block.files.extend(block.dir.and_then(|dir| dir.get(value)));
                 continue;
             }
             _ if key.is_ascii_alphabetic() => continue,
@@ -147,7 +148,7 @@ pub fn parse_installed<'a>(
 // The package of `block`, which ends at `end`, if it was asked for.
 fn close<'a>(
     db: &'a [u8],
-    block: Block<'a>,
+    block: Block<'a, '_>,
     end: usize,
     named: &[&str],
 ) -> Result<Option<Installed<'a>>> {
@@ -165,7 +166,7 @@ fn close<'a>(
         arch: block.arch.unwrap_or_default(),
         origin: given(block.origin),
         record: &db[block.start..block.head.unwrap_or(end)],
-        files: block.files,
+        files: block.files.into_iter().collect(),
     }))
 }
 
@@ -223,7 +224,7 @@ pub(crate) fn owners(
 
     let owned: HashSet<&[u8]> = found
         .iter()
-        .flat_map(|package| package.files.iter().map(Vec::as_slice))
+        .flat_map(|package| package.files.iter().copied())
         .collect();
     // As for dpkg, the short path counts only if no package has the file under its own.
     let places: Vec<(&[u8], &Path)> = known
@@ -276,10 +277,26 @@ pub(crate) fn owners(
     })
 }
 
-/// Where the record goes under `rootfs`. Scanners read both places, and a merged /usr can have a link at
-/// the first.
+fn record_dirs(rootfs: &Path) -> [PathBuf; 2] {
+    ["lib/apk/db", "usr/lib/apk/db"].map(|dir| rootfs.join(dir))
+}
+
+/// Whether a link at `at` in the image would take the place of the record of an apk database under
+/// `root`. One on the way to the first place does not while the second is free: a merged /usr has it.
+pub(crate) fn blocks_record(rootfs: &Path, root: &Path, at: &Path) -> bool {
+    if !has_database(root) {
+        return false;
+    }
+    let at = rootfs.join(at.strip_prefix("/").unwrap_or(at));
+    let dirs = record_dirs(rootfs);
+    let free = |dir: &PathBuf| !dir.starts_with(&at) && super::dirs_free(rootfs, dir).is_ok();
+    dirs.iter().any(|dir| at.starts_with(dir))
+        || dirs.iter().any(|dir| dir.starts_with(&at)) && !dirs.iter().any(free)
+}
+
+/// Where the record goes under `rootfs`. Scanners read both places.
 pub(super) fn record_path(rootfs: &Path) -> Result<PathBuf> {
-    let [lib, usr] = ["lib/apk/db", "usr/lib/apk/db"].map(|dir| rootfs.join(dir));
+    let [lib, usr] = record_dirs(rootfs);
     let dir = match super::dirs_free(rootfs, &lib) {
         Err(_) if super::dirs_free(rootfs, &usr).is_ok() => usr,
         free => free.map(|()| lib)?,
@@ -303,7 +320,7 @@ mod tests {
         R:libssl.so.3\n\n\
         P:.build-deps\nV:20270101.000000\n\n";
 
-    fn parse<'a>(db: &'a str, asked: &[&str], named: &[&str]) -> Result<Vec<Installed<'a>>> {
+    fn parse<'a>(db: &'a str, asked: &[&'a str], named: &[&str]) -> Result<Vec<Installed<'a>>> {
         let asked: Vec<&[u8]> = asked.iter().map(|path| path.as_bytes()).collect();
         parse_installed(db.as_bytes(), &asked, named)
     }
@@ -325,7 +342,7 @@ mod tests {
             (musl.name, musl.version, musl.arch, musl.origin),
             ("musl", "1.2.6-r7", "x86_64", Some("musl"))
         );
-        assert_eq!(musl.files, [b"/lib/ld-musl-x86_64.so.1"]);
+        assert_eq!(musl.files, [&b"/lib/ld-musl-x86_64.so.1"[..]]);
         let record = std::str::from_utf8(musl.record).unwrap();
         assert!(record.starts_with("C:Q1VPLh"), "{record}");
         assert!(
@@ -338,6 +355,19 @@ mod tests {
         assert_eq!((deps.arch, deps.origin, deps.files.len()), ("", None, 0));
         assert_eq!(deps.record, b"P:.build-deps\nV:20270101.000000\n");
         assert_eq!(parse(DB, &["/lib"], &[]).unwrap(), []);
+    }
+
+    // So a small database cannot make a large answer, or a slow one.
+    #[test]
+    fn a_repeated_file_counts_once() {
+        let asked = ["/lib/a", "/lib/b"];
+        let twice = "P:x\nV:1\nF:lib\nR:b\nR:a\nR:a\nF:usr\nR:a\nF:lib\nR:a\nR:b\n\n";
+        let found = parse(twice, &asked, &[]).unwrap();
+        assert_eq!(found[0].files, [&b"/lib/a"[..], b"/lib/b"]);
+        // Read for each file, this directory would take minutes.
+        let (dir, files) = ("d".repeat(MAX_LINE - 2), "R:a\n".repeat(200_000));
+        let db = format!("P:x\nV:1\nF:{dir}\n{files}\n");
+        assert_eq!(parse(&db, &asked, &[]).unwrap(), []);
     }
 
     // A cut or damaged database must never read as "no package owns it".

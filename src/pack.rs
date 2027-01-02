@@ -1576,7 +1576,11 @@ fn stage_requested_files(
     let records = opts.packages.image || opts.packages.sbom && reads_tree;
     // This can run the host's rpm.
     let dirs = std::cell::LazyCell::new(|| packages::record_dirs(dest, from.root));
-    let taken = |at: &Path| records && packages::blocks_records(dest, &dirs, at);
+    let taken = |at: &Path| {
+        records
+            && (packages::blocks_records(dest, &dirs, at)
+                || packages::apk::blocks_record(dest, from.root, at))
+    };
     warnings.extend(stager::correct_links(dest, mode, flag, &misjudged, taken));
     Ok((extras, warnings))
 }
