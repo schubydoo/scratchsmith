@@ -2115,8 +2115,8 @@ musl has no <code>LD_DEBUG</code>.</p>
 <p><strong><code>--smoke</code> passed, but the image does not work</strong></p>
 <p>A pass normally means that the program started. A program that starts and then stops with its own
 error usually still passes. Run the image and test what you need.</p>
-<p>If the smoke run printed a warning, read it. It says when the program may
-not have run or probably crashed. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
+<p>If the smoke run printed a warning, read it. It says when the program did
+not start, may not have run or probably crashed. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
 <p><strong>You want to know at pack time whether the image starts</strong></p>
 <p>Add <code>--smoke</code>. It runs the image once, and the pack fails if the program cannot start:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
