@@ -433,8 +433,8 @@ image.
 - **Before:** through 2.9.2, `graph` read the root's `/etc/ld-musl-<arch>.path` whole, whatever its size,
   so a very large file could use a lot of memory.
 - **Now:** for a musl program, `graph` exits `1` and names the file if it holds more than 1 MiB before its
-  first NUL byte, where musl stops reading. The host's own file has no limit. `pack` takes no dynamic
-  musl program with `--sysroot`.
+  first NUL byte, where musl stops reading. The host's own file has no limit. `pack --sysroot`, which takes
+  dynamic musl programs from 2.12, does the same.
 - **Also hits:** a valid file with more than 1 MiB of directories, which musl's loader reads. No normal
   root has one.
 - **What to do:** remove the directories that the program does not need, or repeats, from the file.

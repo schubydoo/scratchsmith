@@ -14,10 +14,10 @@ that you do not fix yourself, use the Bug Report template.
 ## Scope
 
 Scratchsmith deliberately targets prebuilt **dynamic** binaries: glibc, and musl/Alpine on
-x86_64 and arm64. With `--sysroot`, it packs an x86_64 or aarch64 glibc binary on a host of the other
+x86_64 and arm64. With `--sysroot`, it packs an x86_64 or aarch64 binary on a host of the other
 architecture, from a root of the binary's own. `pack go` also builds a Go program from its
 module, with cgo off (on with `--cgo`), and packs it, and `pack github` packs a GitHub
-release file. It does **not** pack dynamic musl binaries for other architectures or from a `--sysroot`,
+release file. It does **not** pack dynamic musl binaries for other architectures,
 or build programs from source beyond that one Go path. Please check a proposal against that scope.
 
 ## Development setup
@@ -182,9 +182,9 @@ they are ignored in the PR suite. `distro-image.yml` runs them weekly and on a P
 `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 
 `arm64.yml` packs and runs images on a native arm64 runner each week. It has the only run of a packed
-arm64 musl program, in Alpine. On a PR, arm64 glibc programs run under qemu, in `tests/cross_arch.rs`,
-and arm64 musl has only tests with crafted files. So if you change arm64 behavior, ask a maintainer for a
-run of `arm64.yml`.
+arm64 musl program, in Alpine. On a PR, arm64 glibc programs run under qemu, in `tests/cross_arch.rs`.
+For arm64 musl, a PR has only tests with crafted files, and a pack from an Alpine root that does not run
+the image. So if you change arm64 behavior, ask a maintainer for a run of `arm64.yml`.
 
 ## The invariants
 
@@ -340,7 +340,8 @@ also these:
 - `pack real tools`: packs and runs three real third-party tools, scans with the real `grype`, and runs
   the unit tests that need it
 - `pack on Alpine (musl)`: runs the static binary in Alpine, compares its graphs with musl's loader,
-  and packs and runs curl with `--ca-certs`
+  and packs and runs curl with `--ca-certs`. It also packs curl from Alpine roots with `--sysroot`, for
+  amd64 and arm64, and runs the amd64 image
 - the secret scan and CodeQL
 - `scripts/check_doc_lists.py`: compares lists in the docs with the code, such as the architecture
   map in `AGENTS.md`, and checks that each security case has its row and its line, and each
