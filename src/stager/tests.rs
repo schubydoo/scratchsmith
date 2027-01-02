@@ -1586,12 +1586,42 @@ fn what_a_musl_image_gets_since_2_12_yields_to_what_is_there() {
     let warnings = order(&dest);
     for (file, warning) in [copy, at].iter().zip(&warnings) {
         let start = format!(
-            "the image has no /{file}, so the program may not start, or can load another copy of a \
-             library than here: "
+            "the image has no /{file}, so a program that needs it may not start, or can load \
+             another copy of a library than here: "
         );
         assert!(warning.starts_with(&start), "{warnings:?}");
     }
     assert_eq!(warnings.len(), 2, "{warnings:?}");
+}
+
+// TASK-1225. Two late links with one name that open different files: the first one stays, and hides nothing.
+#[test]
+fn a_late_musl_link_counts_for_the_next_one_of_that_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    for lib in ["a", "b"] {
+        make_file(&dest.join("lib").join(lib), lib.as_bytes());
+    }
+    let link = |at: &str, to: &str| (PathBuf::from(at), PathBuf::from(to));
+    let late = MuslLate {
+        links: vec![
+            link("/opt/x/libg.so", "/lib/a"),
+            link("/opt/y/libg.so", "/lib/b"),
+            link("/opt/z/libg.so", "/lib/a"),
+        ],
+        ..MuslLate::default()
+    };
+    let warnings = late.stage(&dest, &mut Made::default());
+    let [warning] = &warnings[..] else {
+        panic!("{warnings:?}");
+    };
+    let start = "the image has no /opt/y/libg.so, so a program that needs it may not start";
+    assert!(warning.starts_with(start), "{warning}");
+    let end = "it has another file of that name, at /opt/x/libg.so";
+    assert!(warning.ends_with(end), "{warning}");
+    for at in ["opt/x/libg.so", "opt/z/libg.so"] {
+        assert_eq!(fs::read(dest.join(at)).unwrap(), b"a");
+    }
 }
 
 // musl opens a library by the path its search found. A path away from the staged file is

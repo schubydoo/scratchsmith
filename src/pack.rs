@@ -1439,10 +1439,10 @@ enum Goes<'a> {
 const WILL_FAIL: &str = "A pack that goes on like this is deprecated, and 3.0 will fail it";
 
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
-// added files, locales, the locale warning, what a dynamic tini loads, the package lookup, the
-// `--packages image` records, the check for dangling links, the max-size gate, then the SBOM and
-// the scan -- those two last because they read the staged tree, which is temporary for an image
-// sink.
+// added files, locales, the locale warning, what a dynamic tini loads, the late musl links
+// (`add_init_libs` stages them also with no tini), the package lookup, the `--packages image`
+// records, the check for dangling links, the max-size gate, then the SBOM and the scan -- those two
+// last because they read the staged tree, which is temporary for an image sink.
 //
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
 // one: `--locale` and `--symlinks` each had to be added to both, and a third addition that

@@ -8,9 +8,9 @@ use crate::resolver::{
     advice_on, forget_unread, meta_of, note_unread, root_option, tell_unread, DepEdge, MuslSearch,
     Pin, Resolution, ResolvedLib, StartFile, Unread,
 };
-use anyhow::{bail, Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::OsStr;
+use anyhow::{anyhow, bail, Context, Result};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -3111,7 +3111,7 @@ fn lines(dirs: &[PathBuf]) -> Vec<u8> {
 ///
 /// A link whose name another file of the image has is left out. The loader could open the link in place of
 /// that file, by a path file of the user, `LD_LIBRARY_PATH` or the search path of another program. So this
-/// comes after all other files, also those of tini.
+/// comes after the files of the user and those of tini.
 #[derive(Default)]
 pub(crate) struct MuslLate {
     links: Vec<(PathBuf, PathBuf)>,
@@ -3167,7 +3167,7 @@ impl MuslLate {
             let what = if is_own {
                 format!("{at} in the image does not list the directories of tini, so tini")
             } else {
-                format!("the image has no {at}, so the program")
+                format!("the image has no {at}, so a program that needs it")
             };
             format!(
                 "{what} may not start, or can load another copy of a library than here: {}",
@@ -3175,21 +3175,34 @@ impl MuslLate {
             )
         };
         let mut warnings = Vec::new();
+        // One walk of the image for all links, and none without one.
+        let mut named = None;
         for (at, to) in &self.links {
             if is_staged(dest, at) || !is_staged(dest, to) {
                 continue;
             }
-            let linked = other_of_that_name(dest, at, to).and_then(|other| {
-                if let Some(other) = other {
-                    bail!("it has another file of that name, at {}", printable(&other));
+            let mut link = || {
+                let named = named.get_or_insert_with(|| paths_by_name(dest));
+                let named = named.as_mut().map_err(|error| anyhow!("{error:#}"))?;
+                let name = at.file_name().context("a link has no file name")?;
+                let named = named.entry(name.into()).or_default();
+                let to_opened = opened_file(dest, to);
+                let is_other = |other: &&PathBuf| {
+                    let opened = opened_file(dest, other);
+                    opened.is_some() && opened != to_opened
+                };
+                if let Some(other) = named.iter().find(is_other) {
+                    bail!("it has another file of that name, at {}", printable(other));
                 }
                 let link = make_way(dest, at, made)?;
                 if link_found_path(dest, at, to)? {
                     made.note(link);
+                    // The next link can have the same name.
+                    named.push(at.clone());
                 }
                 Ok(())
-            });
-            if let Err(error) = linked {
+            };
+            if let Err(error) = link() {
                 warnings.push(lacks(at, false, &error));
             }
         }
@@ -3216,20 +3229,16 @@ impl MuslLate {
     }
 }
 
-// A path in the image with the file name of `at` that opens another file than `to` does.
-fn other_of_that_name(dest: &Path, at: &Path, to: &Path) -> Result<Option<PathBuf>> {
-    let to = opened_file(dest, to);
+/// Each path in the image by its file name. Sorted, so a warning names the same path each time.
+pub(crate) fn paths_by_name(dest: &Path) -> Result<HashMap<OsString, Vec<PathBuf>>> {
+    let mut named: HashMap<_, Vec<_>> = HashMap::new();
     for entry in crate::walk(dest).sort_by_file_name() {
         let entry = entry.map_err(crate::walk_error)?;
-        if Some(entry.file_name()) == at.file_name() {
-            let image = Path::new("/").join(entry.path().strip_prefix(dest)?);
-            let opened = opened_file(dest, &image);
-            if opened.is_some() && opened != to {
-                return Ok(Some(image));
-            }
-        }
+        let at = Path::new("/").join(entry.path().strip_prefix(dest)?);
+        let name = entry.file_name().to_os_string();
+        named.entry(name).or_default().push(at);
     }
-    Ok(None)
+    Ok(named)
 }
 
 // Write musl's search path file with `dirs`, one per line. A library found through the

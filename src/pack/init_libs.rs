@@ -15,7 +15,7 @@ use crate::display::{escape_if_line_breaking, printable};
 use crate::resolver::{self, ElfInfo, Resolution, ResolvedLib, StartFile};
 use crate::stager::{self, SizeEntry};
 use anyhow::{bail, Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -201,8 +201,8 @@ fn resolve_tini(
 }
 
 // The part of `walk` that the image lacks. Then the name and the path of something else in the image with
-// the name of a library: that stays, and tini or a program could load it in place of the right one. A link of
-// `pack` for a musl loader does not count: `MuslLate` adds it after this.
+// the name of a library: that stays, and tini or a program could load it in place of the right one. The
+// links of `MuslLate` do not count, because they come after this. Those of `MuslSearch::links` do.
 fn absent_from(
     dest: &Path,
     walk: &Resolution,
@@ -219,14 +219,7 @@ fn absent_from(
     if loader.is_some_and(|loader| is_copy(&loader.image_path, &loader.source)) {
         absent.interpreter = None;
     }
-    let mut entries: HashMap<_, Vec<_>> = HashMap::new();
-    // Sorted, so the warning names the same path each time.
-    for entry in crate::walk(dest).sort_by_file_name() {
-        let entry = entry.map_err(crate::walk_error)?;
-        let at = Path::new("/").join(entry.path().strip_prefix(dest)?);
-        let name = entry.file_name().to_os_string();
-        entries.entry(name).or_default().push(at);
-    }
+    let entries = stager::paths_by_name(dest)?;
     let (mut libs, mut other) = (Vec::new(), None);
     for lib in std::mem::take(&mut absent.libs) {
         if is_loader(walk, &lib) {
