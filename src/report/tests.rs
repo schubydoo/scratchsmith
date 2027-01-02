@@ -180,13 +180,21 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
             identity: evil("identity"),
             identity_is_regexp,
             issuer: evil("issuer"),
+            github_workflow_repository: Some(evil("repository")),
             signature: true,
             attestation: None,
             tag_digest: Some(evil("digest")),
         }
         .to_text()
     };
-    let verify_fields = ["requested", "image", "identity", "issuer", "digest"];
+    let verify_fields = [
+        "requested",
+        "image",
+        "identity",
+        "issuer",
+        "repository",
+        "digest",
+    ];
     let unpack = UnpackReport {
         source: evil("source"),
         dir: evil("dir"),
@@ -201,8 +209,8 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
     }
     .to_text();
     for (text, lines, fields) in [
-        (verify(false), 5, &verify_fields[..]),
-        (verify(true), 5, &verify_fields[..]),
+        (verify(false), 6, &verify_fields[..]),
+        (verify(true), 6, &verify_fields[..]),
         (unpack, 1, &["source", "dir"][..]),
     ] {
         assert_eq!(text.lines().count(), lines, "{text:?}");

@@ -119,6 +119,12 @@
     },
     "Signer": {
       "properties": {
+        "github_workflow_repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "identity": {
           "type": "string"
         },
@@ -130,6 +136,7 @@
         }
       },
       "required": [
+        "github_workflow_repository",
         "identity",
         "identity_is_regexp",
         "issuer"

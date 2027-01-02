@@ -368,7 +368,8 @@ pub struct Cli {
     /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
     /// check of a push, a stored registry login that is not used, a refused registry token that was
     /// replaced, the environment variables that a --cgo-confine build does not get, or gets with
-    /// another value, and why cosign did not confirm the repository of a signature (pack github).
+    /// another value, and why cosign did not confirm the repository of a signature or an attestation
+    /// (pack github and verify).
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]
@@ -750,6 +751,15 @@ pub enum Command {
         /// `https://token.actions.githubusercontent.com`.
         #[arg(long = "certificate-oidc-issuer", value_name = "URL")]
         certificate_oidc_issuer: String,
+        /// The GitHub repository whose workflow run must have made the signature, and with --sbom
+        /// the attestation, in the upper and lower case of GitHub. The identity of a reusable
+        /// workflow is the same for each repository that calls it. If the issuer is that of GitHub
+        /// Actions, 3.0 will check the repository that the identity names by default.
+        #[arg(
+            long = "certificate-github-workflow-repository",
+            value_name = "OWNER/REPO"
+        )]
+        certificate_github_workflow_repository: Option<String>,
         /// Also check the SBOM attestation that `pack --push --sign --sbom` attaches.
         #[arg(long)]
         sbom: bool,
@@ -878,6 +888,7 @@ fn run_command(command: Command) -> Result<()> {
             certificate_identity,
             certificate_identity_regexp,
             certificate_oidc_issuer,
+            certificate_github_workflow_repository,
             sbom,
             sbom_format,
             format,
@@ -892,6 +903,7 @@ fn run_command(command: Command) -> Result<()> {
                 image,
                 identity,
                 issuer: certificate_oidc_issuer,
+                repository: certificate_github_workflow_repository,
                 sbom: sbom.then(|| sbom_format.unwrap_or(SbomFormat::CyclonedxJson)),
             };
             let report = crate::verify::run(&request)?;

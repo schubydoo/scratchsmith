@@ -86,6 +86,7 @@ fn the_text_report_names_what_was_downloaded() {
         identity: "a\nb".into(),
         identity_is_regexp: false,
         issuer: "https://i\x1b[2J".into(),
+        github_workflow_repository: None,
     };
     for (identity_is_regexp, by) in [
         (false, "the identity a\\nb"),
@@ -101,8 +102,9 @@ fn the_text_report_names_what_was_downloaded() {
     }
     let source = r.source.as_mut().unwrap();
     source.verified.push("github-attestation".into());
-    let lines = "  attested by an identity that matches a\\nb\n  issued by https://i\\u{1b}[2J\nnote: this \
-                 proves which workflow attested the release file. It does not prove that the workflow \
+    source.signer.as_mut().unwrap().github_workflow_repository = Some("o/r\n".into());
+    let lines = "  attested by an identity that matches a\\nb\n  issued by https://i\\u{1b}[2J\n  from a \
+                 workflow run of o/r\\n\nnote: this proves which workflow attested the release file. It does not prove that the workflow \
                  built it, that it is from this tag, or that it is safe.\n";
     assert!(r.to_text().contains(lines), "{}", r.to_text());
 }

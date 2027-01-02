@@ -142,8 +142,8 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
 - `signer` has `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave them. If
   you gave no issuer with `--asset-attestation`, `issuer` is that of GitHub Actions,
   `https://token.actions.githubusercontent.com`. With `"github-attestation"`, `signer` names the
-  signer of the attestation, which is the workflow that attested the file. It does not have the repository of
-  `--asset-certificate-github-workflow-repository`.
+  signer of the attestation, which is the workflow that attested the file. From 2.12, `signer` also has
+  `github_workflow_repository`, with [the same meaning as in `verify`](verifying.md#the-verify-json-report).
 - `confinement` has `landlock`, the version of
   [the Landlock rules that confined the build](pack-go.md#what-the-kernel-adds), such as `6`, and `extra_read`, the
   real paths of the `--cgo-confine-read` folders.
@@ -283,9 +283,9 @@ says what the running tool gets.
 
 `verify` exits `1`, not `2`, if `--certificate-identity` or `--certificate-oidc-issuer` is empty, or if
 the `--certificate-identity-regexp` pattern is not a valid regular expression. A pattern that is empty
-or does not start with `^` exits `2`. So does a run that also has a bad image reference, or `--sbom` on
-an image index. In 3.0, an empty value and a pattern with an unmatched `)`
-[exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
+or does not start with `^` exits `2`. So does a run that also has a bad image reference, a
+`--certificate-github-workflow-repository` that is not `OWNER/REPO`, or `--sbom` on an image index. In 3.0,
+an empty value and a pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
 ## History of the exit codes
 
@@ -538,6 +538,8 @@ syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 
 ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
 error that names the tool and the limit. For `pack github` with `--asset-bundle`, cosign can run twice to check
 [the repository of the signature](pack-go.md#the-repository-of-a-signature), and each run has the whole limit.
+So can `verify` for [the repository of the signer](verifying.md#the-repository-of-the-signer), with up to three runs
+with `--sbom`.
 For the files of
 [a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
 For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,
