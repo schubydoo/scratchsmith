@@ -101,7 +101,7 @@ fn unnamed(kind: tar::EntryType) -> (tar::Header, Vec<u8>) {
     let mut h = tar::Header::new_ustar();
     h.set_entry_type(kind);
     h.set_size(0);
-    h.set_mode(0o700);
+    h.set_mode(0o711);
     (h, Vec::new())
 }
 
@@ -114,7 +114,7 @@ fn a_directory_entry_with_an_empty_name_is_the_image_root() {
     let mut gnu = tar::Header::new_gnu();
     gnu.set_entry_type(tar::EntryType::Directory);
     gnu.set_size(0);
-    gnu.set_mode(0o700);
+    gnu.set_mode(0o711);
     for (case, mut entries, count) in [
         ("first", vec![root(), file("d/f", b"x")], 3),
         ("last", vec![file("d/f", b"x"), root()], 3),
@@ -156,6 +156,7 @@ fn a_directory_entry_with_an_empty_name_is_the_image_root() {
 fn raw_dir(name: &[u8]) -> (tar::Header, Vec<u8>) {
     let (mut h, body) = raw_name(name, b"");
     h.set_entry_type(tar::EntryType::Directory);
+    h.set_mode(0o711);
     (h, body)
 }
 

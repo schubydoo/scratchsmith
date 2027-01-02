@@ -194,6 +194,8 @@ const FIRST: [&str; 8] = [
 const SECOND: [&str; 8] = ["", "a", "b", "d", "f", ".wh.a", ".wh..wh.plnk", ""];
 const THIRD: [&str; 4] = ["", "a", "b", ".wh.a"];
 const MODES: [u32; 8] = [0o755, 0o644, 0o500, 0o000, 0o4755, 0o2755, 0o6711, 0o1777];
+// For the image root. Some keep out a user of its group, or every other user.
+const ROOT_MODES: [u32; 8] = [0o755, 0o700, 0o750, 0o701, 0o711, 0o000, 0o1777, 0o2710];
 // The kernel's mknod cuts 4096 and 1048576 to 0.
 const MAJORS: [u32; 4] = [1, 0, 8, 4096];
 const MINORS: [u32; 4] = [3, 0, 1, 1 << 20];
@@ -297,6 +299,7 @@ struct Meant {
     // As in `Built`.
     refused_type: bool,
     root_file: bool,
+    root_mode: Option<u32>,
     placed: Option<(String, Node)>,
 }
 
@@ -342,11 +345,17 @@ impl Extra {
         }
     }
 
+    fn mode(self) -> u32 {
+        let root = self.what() == What::Dir && matches!(self.form(), 14 | 15);
+        one(if root { &ROOT_MODES } else { &MODES }, self.how >> 4)
+    }
+
     fn name(self, near: &Near) -> String {
         if self.what() != What::Marker {
             return match self.form() {
                 // The image root, as the AWS Lambda base images store it.
                 15 if self.what() == What::Dir => String::new(),
+                14 if self.what() == What::Dir => one(&["./", ".", "/"], self.at).into(),
                 // The root again, as an entry that is no folder.
                 13 if !matches!(self.what(), What::Dir | What::Global) => {
                     one(&[".", "./.", "/."], self.at).into()
@@ -413,7 +422,7 @@ impl Extra {
                 _ => tar::EntryType::Regular,
             },
         );
-        h.set_mode(one(&MODES, self.how >> 4));
+        h.set_mode(self.mode());
         if self.blank() {
             h.as_old_mut().mode = [0; 8];
         }
@@ -488,7 +497,9 @@ impl Extra {
             refused_type: extracted
                 && what == What::File
                 && self.file_type() != tar::EntryType::Regular,
-            root_file: matches!(&*name, "." | "./." | "/."),
+            root_file: what != What::Dir && matches!(&*name, "." | "./." | "/."),
+            root_mode: (what == What::Dir && matches!(&*name, "" | "./" | "." | "/"))
+                .then(|| self.mode()),
             placed: placed.map(|node| (name, node)),
         }
     }
@@ -515,6 +526,7 @@ impl Extra {
             attribute: false,
             refused_type: false,
             root_file: false,
+            root_mode: None,
             placed: None,
         }
     }
@@ -742,6 +754,8 @@ struct Built {
     refused_type: bool,
     // One of them stands for the image root and is no folder.
     root_file: bool,
+    // The mode of the last folder for the image root.
+    root_mode: Option<u32>,
     // What its whiteout or its file in `deep_dir` makes of that file.
     deep: Option<bool>,
     // Each entry and whiteout by its stored name, in the order of the tar. `None` if it holds an extra entry
@@ -982,6 +996,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
     let mut ar = tar::Builder::new(Vec::new());
     let (mut extracted, mut sparse, mut odd, mut attribute) = (0, false, false, false);
     let (mut refused_type, mut root_file, mut rooted) = (false, false, false);
+    let mut root_mode = None;
     let (mut placed, mut deep) = (Some(Vec::new()), None);
     let mut put_extras = |ar: &mut tar::Builder<Vec<u8>>,
                           lead: bool,
@@ -994,6 +1009,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
             attribute |= meant.attribute;
             refused_type |= meant.refused_type;
             root_file |= meant.root_file;
+            root_mode = meant.root_mode.or(root_mode);
             if matches!(&meant.placed, Some((name, _)) if name.is_empty()) {
                 // unpack must refuse a second one.
                 odd |= rooted;
@@ -1111,6 +1127,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         attribute,
         refused_type,
         root_file,
+        root_mode,
         deep,
         placed,
     }
@@ -1291,6 +1308,8 @@ struct Expect {
     refused_type: bool,
     // They hold one for the image root that is no folder, which only gets a warning too.
     root_file: bool,
+    // The mode of the last folder for the image root, which can get a warning.
+    root_mode: Option<u32>,
     // The layout itself does, so no image may unpack.
     layout_refused: bool,
     // The first image has layers, but its config names none.
@@ -1561,6 +1580,7 @@ fn put_layers(
         expect.attribute |= built.attribute;
         expect.refused_type |= built.refused_type;
         expect.root_file |= built.root_file;
+        expect.root_mode = built.root_mode.or(expect.root_mode);
         expect.refused |= built.sparse || built.dotdot || built.odd || layer.trail % 16 == 3;
         expect.deep = built.deep.or(expect.deep);
         let tree = expect.tree.take().zip(built.placed);
@@ -1780,6 +1800,7 @@ fn about_a_layer(warning: &str) -> bool {
         || warning.starts_with("overlay storage, ")
         || about_a_type(warning)
         || about_the_root(warning)
+        || about_the_root_mode(warning)
         || left_out(warning)
         || about_capabilities(warning)
 }
@@ -1789,7 +1810,11 @@ fn about_a_type(warning: &str) -> bool {
 }
 
 fn about_the_root(warning: &str) -> bool {
-    warning.starts_with("some container runtimes, such as podman ")
+    warning.starts_with("some container runtimes, such as podman 5.8.7 and 6.2, refuse a layer ")
+}
+
+fn about_the_root_mode(warning: &str) -> bool {
+    warning.contains(" give the root directory of a container the mode ")
 }
 
 // Whether a warning says that the list of file capabilities can be wrong or incomplete. No input here has as many as
@@ -2011,6 +2036,19 @@ fn assert_type_warning(expect: &Expect, warnings: &[String]) {
         usize::from(expect.root_file),
         "unpack warns once of the entries for the root that are no folder"
     );
+    let found: Vec<_> = warnings.iter().filter(|w| about_the_root_mode(w)).collect();
+    // A user who is not root is in the group of the root folder or not, and podman makes that group 0.
+    let closed = expect.root_mode;
+    let closed = closed.filter(|mode| mode & 0o010 == 0 || mode & 0o001 == 0);
+    assert_eq!(
+        found.len(),
+        usize::from(closed.is_some()),
+        "unpack warns once, and only of a root folder that keeps out a user: {found:?}"
+    );
+    for (mode, warning) in closed.iter().zip(found) {
+        let text = format!(" the mode {mode:04o} of the layer entry ");
+        assert!(warning.contains(&text), "{mode:o}: {warning}");
+    }
 }
 
 // Unpack into the first folder of `to`, and with a platform into the second.
@@ -2698,6 +2736,34 @@ fn layers_that_unpack() {
     capabilities_across_layers_match();
     a_root_with_no_name_unpacks();
     a_root_that_is_no_folder_unpacks();
+    closed_roots_unpack();
+}
+
+// The image root as a folder of each mode, by each name, and then another one in the next layer. `run`
+// checks the warning.
+fn closed_roots_unpack() {
+    let root = |layer: u8, at, mode: u8, form| Extra {
+        what: layer << 4 | 1,
+        at,
+        to: 0,
+        how: mode << 4 | form,
+    };
+    for (mode, bits) in (0..).zip(ROOT_MODES) {
+        for (at, form) in [(0, 14), (1, 14), (2, 14), (0, 15)] {
+            let (first, next) = (root(0, at, mode, form), root(1, at, 0, form));
+            let spec = only(vec![first]);
+            let expect = build_archive(&spec, "/host").1;
+            assert_eq!(expect.root_mode, Some(bits));
+            assert_eq!(run(&spec).expect("the target's own files"), Ok(1));
+            for both in [
+                [first, next],
+                [root(0, at, 0, form), root(1, at, mode, form)],
+            ] {
+                let spec = only(both.to_vec());
+                assert_eq!(run(&spec).expect("the target's own files"), Ok(2));
+            }
+        }
+    }
 }
 
 // A file, a symlink and a FIFO for the image root, each before a file. `run` checks the warning and the files.
