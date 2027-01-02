@@ -27,7 +27,7 @@ report. With exit `1`, it depends on the command:
 - Without `--exit-code`, `diff` exits `0` when the directories differ. With it, `diff` also exits `0`
   if only FIFOs, sockets or devices differ, [until 3.0](deprecations.md#diff-special-files).
 - `pack --sign` and `index --sign` can fail after the push. The image or index is then in the registry,
-  and no report is printed. The error says that it is not signed, or which attestation failed, that of
+  and no report is printed. The error says that this run did not sign it, or which attestation failed, that of
   the SBOM or of the [provenance record](provenance.md).
 - Each command also exits `1` if it cannot write its report to standard output. The report is then lost
   or cut off. See [When output cannot be written](#when-output-cannot-be-written).

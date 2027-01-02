@@ -530,6 +530,15 @@ fn a_path_file_in_a_root_over_its_limit_is_an_error() {
         );
         assert!(err.contains(&want), "{err}");
     }
+    let _held = crate::resolver::hold_root(root, Some("img@sha256:0"));
+    let err = format!("{:#}", run(&sized(PATH_FILE_MAX + 1)).unwrap_err());
+    assert_eq!(
+        err,
+        "/etc/ld-musl-x86_64.path in --sysroot-image img@sha256:0 holds more than 1 MiB before its first \
+         NUL byte. It is the search path file of musl's loader, and that is the limit for one under a \
+         --sysroot-image root. Remove the entries that the program does not need. To change or add a file \
+         of an image, unpack it once and name that root with --sysroot"
+    );
     // The image's own file, and the host's, have no limit.
     let dirs = musl_image_dirs(root, &bin(&[], &[], &[]));
     assert_eq!(dirs, ["/n", "/opt/l"].map(PathBuf::from));

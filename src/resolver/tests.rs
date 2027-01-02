@@ -1312,11 +1312,12 @@ fn an_unparsable_elf_library_fails_and_a_data_file_fails() {
     let err = resolve_with(&exe, &Sysroot::new(root), &[], &src).unwrap_err();
     assert!(err.is::<UnparsableElf>(), "{err:#}");
     let msg = format!("{err:#}");
+    let (start, advice) = msg.split_once(". Replace it").expect(&msg);
     assert!(
-        msg.contains(&canonical(&mid).display().to_string())
-            && msg.contains("cannot be parsed")
-            && msg.contains("Replace it"),
-        "the error must name the file and the fix: {msg}"
+        start.contains(&canonical(&mid).display().to_string())
+            && start.contains("cannot be parsed (truncated or corrupt): not a valid ELF binary: ")
+            && !advice.contains(": not a valid"),
+        "the error must name the file, the cause and then the fix: {msg}"
     );
 
     // Same graph, but the file makes no claim to be an ELF. The binary's DT_NEEDED picked
@@ -4090,9 +4091,9 @@ fn a_message_names_the_image_of_a_held_root() {
          --sysroot"
     );
     assert_eq!(
-        UnparsableElf(lib).to_string(),
+        UnparsableElf(lib, "not a valid ELF binary: cut.".into()).to_string(),
         "/lib/x.so in --sysroot-image debian@sha256:0 starts like an ELF and cannot be parsed \
-         (truncated or corrupt). Replace it with an intact copy: reinstall the package that owns \
+         (truncated or corrupt): not a valid ELF binary: cut. Replace it with an intact copy: reinstall the package that owns \
          it, or rebuild it. To change or add a file of an image, unpack it once and name that root \
          with --sysroot"
     );
@@ -4486,9 +4487,8 @@ fn read_elf_info_keeps_the_parse_cause_and_advises_a_rebuild_for_a_truncated_bin
     fs::write(&exe, b"\x7fELF and then the file ends").unwrap();
     let msg = format!("{:#}", read_elf_info(&exe).unwrap_err());
     assert!(
-        msg.contains("starts like an ELF and cannot be parsed")
-            && msg.contains("Rebuild the binary")
-            && msg.contains("not a valid ELF binary:")
+        msg.contains("cannot be parsed (truncated or corrupt): not a valid ELF binary: ")
+            && msg.ends_with(". Rebuild the binary or replace it with an intact copy")
             && !msg.contains("reinstall"),
         "{msg}"
     );
@@ -7915,7 +7915,15 @@ type Tree<'a> = &'a [TreeFile<'a>];
 // staged files, as paths in the root.
 fn staged_from(interp: &str, tree: Tree, includes: &[&str]) -> Result<(Vec<String>, Resolution)> {
     let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
+    staged_in(&canonical(tmp.path()), interp, tree, includes)
+}
+
+fn staged_in(
+    root: &Path,
+    interp: &str,
+    tree: Tree,
+    includes: &[&str],
+) -> Result<(Vec<String>, Resolution)> {
     let at = |path: &str| root.join(path.trim_start_matches('/'));
     touch(&at(interp));
     let mut infos = HashMap::from([(at(interp), elf(&[], &[], &[], None))]);
@@ -8049,6 +8057,41 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
             "A pack of a program that cannot start for this reason is deprecated, and 3.0 will refuse it",
         ] {
             assert!(refused[0].contains(part), "{interp} {part}: {refused:?}");
+        }
+    }
+}
+
+// A file of an image cannot be replaced there, but one beside the program can.
+#[test]
+fn a_file_refused_in_an_image_says_to_unpack_it_once() {
+    let tree: Tree = &[
+        ("/app/exe", Some(&["liba.so"]), &["/own"]),
+        ("/own/liba.so", Some(&["libb.so"]), &[]),
+        ("/own/libb.so", Some(&["libdep.so"]), &[]),
+        ("/own/libdep.so", Some(&["libx.so"]), &[]),
+        ("/own/libx.so", None, &[]),
+        ("/one/plugin.so", Some(&["libdep.so"]), &["/one:/own"]),
+        ("/one/libx.so", Some(&[]), &[]),
+    ];
+    for interp in BOTH_LOADERS {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &canonical(tmp.path());
+        let warning = || {
+            let (_, res) = staged_in(root, interp, tree, &["/one/plugin.so"]).unwrap();
+            assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
+            res.arch_warnings[0].to_string()
+        };
+        let plain = warning();
+        assert!(plain.ends_with("Replace or remove that file"), "{plain}");
+        let _held = hold_root(root, Some("img@sha256:0"));
+        let held = warning();
+        let end = format!("Replace or remove that file. {UNPACK_ONCE}");
+        assert!(held.ends_with(&end), "{held}");
+
+        let cut = |path: &Path| UnparsableElf(path.into(), "cut".into()).into();
+        for (path, times) in [(root.join("x.so"), 1), ("/host/x.so".into(), 0)] {
+            let said = refused_in_order(root, &cut(&path));
+            assert_eq!(said.matches(UNPACK_ONCE).count(), times, "{said}");
         }
     }
 }

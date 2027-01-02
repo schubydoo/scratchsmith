@@ -624,7 +624,11 @@ impl<'a> Output<'a> {
             let (again, named) = run(Subject::Source(name, None))?;
             (loss, sbom) = (again, named?);
         }
-        without_private_name(&sbom, rootfs)?;
+        without_private_name(&sbom, rootfs).map_err(|e| {
+            // Its folder alone: `named` shows the path of the tree as the output directory.
+            let folder = printable(rootfs.parent().unwrap_or(rootfs));
+            anyhow::Error::msg(e.to_string().replace(&printable(rootfs), &folder))
+        })?;
         let Some(image) = image_path else {
             if private {
                 self.pending.replace(Some(Pending {

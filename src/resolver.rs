@@ -30,6 +30,7 @@ pub use self::musl::{
 pub(crate) use self::musl::{
     musl_entry_dirs, musl_image_dirs, musl_lists, musl_reserved, other_token, MuslOpener,
 };
+use self::root::UNPACK_ONCE;
 pub(crate) use self::root::{
     advice_on, entry_under_root, forget_unread, held_image, hold_root, lstat_in, meta_of,
     not_in_root, note_unread, open_dir, open_in, own_meta_of, path_in_image, real_of, root_option,
@@ -1496,9 +1497,8 @@ fn object_of(path: &Path, bytes: &[u8], with_versions: bool) -> Result<Option<Ob
         Ok(read) => Ok(Some(read)),
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
         Err(e) if e.is::<TwoReadings>() => Err(two_readings(path, e)),
-        // Keep the parser's cause in the chain for the top-level binary's message.
         Err(e) if bytes.starts_with(b"\x7fELF") => {
-            Err(e.context(UnparsableElf(path.to_path_buf())))
+            Err(UnparsableElf(path.to_path_buf(), format!("{e:#}")).into())
         }
         Err(_) => Ok(None),
     }
@@ -1551,16 +1551,18 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 }
 
 /// The file starts with the ELF magic and does not parse: a truncated or corrupt ELF, not a
-/// data file. Its `DT_NEEDED` entries are unknown, so nothing below it can be resolved.
+/// data file. Its `DT_NEEDED` entries are unknown, so nothing below it can be resolved. Holds the path
+/// and the parser's cause, which stands before the advice.
 #[derive(Debug)]
-pub struct UnparsableElf(pub PathBuf);
+pub struct UnparsableElf(pub PathBuf, pub String);
 
 impl std::fmt::Display for UnparsableElf {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = format!(
-            "{} starts like an ELF and cannot be parsed (truncated or corrupt). Replace it with \
-             an intact copy: reinstall the package that owns it, or rebuild it.",
-            printable(&self.0)
+            "{} starts like an ELF and cannot be parsed (truncated or corrupt): {}. Replace it with \
+             an intact copy: reinstall the package that owns it, or rebuild it",
+            printable(&self.0),
+            self.1.trim_end_matches('.')
         );
         f.write_str(&advice_on(&self.0, text))
     }
@@ -1993,6 +1995,7 @@ enum Order {
 // without it. `cached` says whether the image's ld.so.cache leads the loader to a library of the
 // walk by a name.
 fn walk_in_order(
+    root: &Path,
     root_path: &Path,
     includes: bool,
     cached: impl Fn(&Resolution, &str) -> bool,
@@ -2017,7 +2020,7 @@ fn walk_in_order(
     };
     // Each with whether 3.0 refuses the pack.
     let warnings = match &resolution {
-        Err(e) => vec![(refused_in_order(e), true)],
+        Err(e) => vec![(refused_in_order(root, e), true)],
         Ok(r) if opens_only_files_of(r, &merged) => {
             missing_in_order(r, |name| cached(&merged, name), root_path)
         }
@@ -2047,15 +2050,21 @@ fn walk_in_order(
 
 // The warning for a file that the walk in the loader's order refused, and the old order never met.
 // The image can hold another copy that the loader finds, so the effect is only possible.
-fn refused_in_order(error: &anyhow::Error) -> String {
+fn refused_in_order(root: &Path, error: &anyhow::Error) -> String {
     let error = format!("{error:#}");
-    format!(
+    let text = format!(
         "only a search for the program and all --include libraries together leads past a file that \
          Scratchsmith refuses: {}. The program can load another copy of a library than the loader's \
          search leads to, or fail to start or to open an --include library. {NO_START} Replace or \
          remove that file",
         error.trim_end_matches('.')
-    )
+    );
+    // The file can be outside the image, and the error can end with this advice.
+    if error.contains(&root_option(root)) && !error.contains(UNPACK_ONCE) {
+        advice_on(root, text)
+    } else {
+        text
+    }
 }
 
 // For a warning that cannot tell whether the program starts.
@@ -2976,12 +2985,9 @@ fn read_program(
     let root_path = locate(root, binary)?;
     let (info, other_loads) = source
         .read_program_in(root, &root_path)
-        .map_err(|e| {
-            if !e.is::<UnparsableElf>() {
-                return e;
-            }
-            let cause: Vec<_> = e.chain().skip(1).map(ToString::to_string).collect();
-            damaged_binary(&root_path, &cause.join(": "))
+        .map_err(|e| match e.downcast_ref() {
+            Some(UnparsableElf(_, cause)) => damaged_binary(&root_path, cause),
+            None => e,
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
     let object = Object {
@@ -3092,7 +3098,8 @@ fn walk_from(
     let cached = |walk: &Resolution, name: &str| {
         !root_info.is_musl() && is_bare(name) && caches(walk, name, &root_info, source)
     };
-    let mut resolution = walk_in_order(root_path, has_includes, cached, |order| {
+    let sysroot_dir = sysroot.root().path();
+    let mut resolution = walk_in_order(sysroot_dir, root_path, has_includes, cached, |order| {
         let build_includes = includes.from_build.clone();
         // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
         // musl walk and none of the glibc one.

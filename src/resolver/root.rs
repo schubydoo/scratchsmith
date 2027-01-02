@@ -309,16 +309,16 @@ pub(crate) fn with_image_paths(text: String) -> String {
     })
 }
 
+pub(super) const UNPACK_ONCE: &str =
+    "To change or add a file of an image, unpack it once and name that root with --sysroot";
+
 /// `text`, which ends with advice on `path`. If that is in the root of an image, the user cannot
 /// follow the advice there.
 pub(crate) fn advice_on(path: &Path, text: String) -> String {
     if path_in_image(path).is_none() {
         return text;
     }
-    format!(
-        "{}. To change or add a file of an image, unpack it once and name that root with --sysroot",
-        text.trim_end_matches('.')
-    )
+    format!("{}. {UNPACK_ONCE}", text.trim_end_matches('.'))
 }
 
 /// `root`, which is not the host's, by its option alone, without the path or the image.
