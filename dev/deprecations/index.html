@@ -2256,7 +2256,7 @@ code.</p>
 <tr>
 <td>2.0.2</td>
 <td><code>unpack</code> refuses an image whose layers hold <a href="../security-changes/#an-image-whose-layers-decompress-past-16-gib-in-all">more than 16 GiB in all</a> once decompressed</td>
-<td><code>unpack</code> has no way around the limit</td>
+<td>Since 2.12.0, set a higher <a href="../inspect/#unpack-an-image"><code>--max-size</code></a> for an image that you trust</td>
 </tr>
 </tbody>
 </table>
