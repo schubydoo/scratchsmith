@@ -254,8 +254,8 @@ exits `1` if only one tree has it. 3.0 still exits `1`, but no longer lists it a
 
 </summary>
 
-`index` reads each source's digest from the registry once, and the index lists that digest. For a
-tag source, that is whatever image the tag named at that moment, so `index --sign` vouches for an
+`index` reads each source's digest from the registry once, and the index lists that digest, or for
+[an index of one image](platforms.md#multi-arch-images) what that index lists. For a tag source, that is whatever image the tag named at that moment, so `index --sign` vouches for an
 image that someone with push access to the tag may have swapped in after you pushed it. A source by
 digest names the image itself. The warning names the digest each tag resolved to, so you can
 compare it with the one your `pack --push` reported.

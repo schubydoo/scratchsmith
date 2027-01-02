@@ -425,11 +425,19 @@ this is typically the same repo with a different tag, as above. Add `--sign` to 
 index.
 
 If a source is in another registry or repository than the target, `index` exits `2` before it
-pushes anything. If a source is itself a multi-arch index, `index` exits `1`. If two sources have
-the same platform (os, architecture and variant), `index` exits `1` too.
+pushes anything. If two sources have the same platform (os, architecture and variant), `index` exits
+`1`.
+
+A source can also be an index of exactly one image and its attestation manifests (from 2.12).
+`docker buildx build --push` makes one for a single platform if it adds an SBOM (`--sbom=true`) or a
+build record, which are in those manifests. The new index lists them too, so
+`docker buildx imagetools inspect` still shows them. Name such a source by its tag or by the digest of
+its index: with the digest of the image alone, they are left out. Scratchsmith does not check what they
+say. For any other index as a source, `index` exits `1`.
 
 With `--sign`, name each source by digest. `index` lists the digest the registry serves for each
-source. A tag can move, so for a tag that is the image the tag names at that moment. Someone
+source, and for [an index of one image](#multi-arch-images) what that index lists. A tag can move, so
+for a tag that is the image the tag names at that moment. Someone
 with push access can swap in another image, and the signature then vouches for it. `pack --push`
 reports the digest it pushed in `--format json` only with one of two flags. With `--sign`, the
 `signed` field holds it. With `--push-untagged`, the `pushed` field holds it. A plain
@@ -491,7 +499,8 @@ that you release from, such as `@refs/heads/main$`.
 - `pushed`: the target reference, as you gave it.
 - `manifests`: one entry per source, in the order you gave them. Each entry has `source` (the
   reference as you gave it), `platform` (such as `linux/amd64`, read from the source's image
-  configuration) and `digest` (the child manifest's `sha256:` digest).
+  configuration) and `digest` (the `sha256:` digest of the image's manifest, also if the source is an
+  index of that image).
 - `signed`: the by-digest reference that `--sign` signed, or `null` without `--sign`.
 - `warnings`: a list of warnings about the push, such as a registry that answered with another
   digest. It is empty when there are none. With `--sign`, a digest mismatch fails the command

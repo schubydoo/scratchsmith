@@ -195,7 +195,7 @@ pub struct Blob {
 }
 
 impl Blob {
-    fn of(descriptor: &Value, limit: u64) -> Result<Self> {
+    pub(super) fn of(descriptor: &Value, limit: u64) -> Result<Self> {
         let digest = descriptor["digest"].as_str().unwrap_or_default();
         let sha256 = digest
             .strip_prefix("sha256:")

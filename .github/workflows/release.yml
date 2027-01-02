@@ -146,7 +146,7 @@ jobs:
           grep -q 'pulling the manifest' <<<"$out"
           # That registry is plain HTTP, so it proves the clients were built and not that the
           # bundled roots verify anything. This one completes a real TLS handshake with GHCR
-          # and pulls a public manifest. The source is itself an index, which `index` refuses,
+          # and pulls a public manifest. The source is an index of two images, which `index` refuses,
           # and that refusal is the proof: it can only be reached with the manifest in hand.
           out="$(docker run --rm scratchsmith:smoke \
             index ghcr.io/schubydoo/scratchsmith:zz-smoke-never-pushed \

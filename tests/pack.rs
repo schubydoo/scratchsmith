@@ -4032,13 +4032,13 @@ fn index_assembles_a_pushed_image_into_an_index() {
 
     index_signs_by_digest_and_reports_it(port, cli_target, child);
 
-    // Passing an index as a source is rejected — the pushed `:multi` is an index, so feeding
-    // it back in must fail with a clear message (covers the media-type guard).
+    // An index with no attestation manifest is rejected as a source — the pushed `:multi` is one,
+    // so feeding it back in must fail with a clear message (covers the media-type guard).
     let err = scratchsmith::registry::push_index(
         &format!("localhost:{port}/scratchsmith/idx:nested"),
         &[target.to_string()],
     )
-    .expect_err("an index passed as a source must be rejected");
+    .expect_err("an index with no attestation manifest must be rejected");
     assert!(
         format!("{err:#}").contains("multi-arch index"),
         "got: {err}"
