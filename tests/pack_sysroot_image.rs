@@ -247,7 +247,7 @@ fn a_message_about_the_root_names_the_image() {
         (
             &pack[..],
             &["--packages=report"][..],
-            format!("--packages: --sysroot-image {image} has no dpkg or rpm database"),
+            format!("--packages: --sysroot-image {image} has no dpkg, rpm or apk database"),
         ),
         (
             &pack,
