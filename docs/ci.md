@@ -391,8 +391,8 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   field.
 - The report file is removed when the `post-pack` hooks finish, so copy it to keep it. If
   scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
-- With the text report, the `packages` field of that file is `null`, unless `--packages` or the
-  `packages` key names `report`. The text report leaves `report` out unless you name it.
+- With the text report, the `packages` and `apk_packages` fields of that file are `null`, unless
+  `--packages` or the `packages` key names `report`. The text report leaves `report` out unless you name it.
 - A later minor release can add a variable. Its name starts with `SCRATCHSMITH_`.
 
 <a id="in-ci"></a>
@@ -552,11 +552,11 @@ The `:toolbox` image bundles the `pack` toolchain (ldconfig, strip, syft, grype,
 upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a container.
 Wolfi is glibc-based and has no musl loader, so without `--sysroot` or `--sysroot-image` the toolbox packs no
 dynamic musl program. From 2.12, it can with a [musl root](platforms.md#pack-against-a-sysroot) or a
-[musl image](platforms.md#a-root-from-a-distro-image). The toolbox
-has no dpkg and no rpm database, so `--packages` has no data there. The `packages` field is `null`.
-An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom` output that you set fails
-too. With a scan gate, the default warns about the apk database of
-the toolbox or of a `--sysroot`. For a `--sysroot` with a dpkg or rpm database, it gives a
+[musl image](platforms.md#a-root-from-a-distro-image). Also from 2.12, `--packages` reads the apk database of
+the toolbox, or of another root such as Alpine's, and the report lists the packages in
+[`apk_packages`](check-image.md#apk-packages). The toolbox has no tool for a root with a dpkg or rpm
+database, from either option. An `image` output that you set fails there. If `--sbom` or `--scan` is on, a
+`sbom` output that you set fails too. With a scan gate, the default gives a
 [deprecation](deprecations.md#gate-without-package-records). A `--sysroot` with no database stays quiet.
 The toolbox has no Go either, so `pack go` exits `1` there and names the missing `go`. Build the program
 on a host with Go and pack its path, or run `pack go` on that host.
@@ -585,8 +585,8 @@ docker run --rm -v "$PWD:/w" -w /w -v /:/host:ro ghcr.io/schubydoo/scratchsmith:
 ```
 
 The image then gets the host's loader and libraries. To pack a program that is on the host but
-not under `/w`, name it under the mount, such as `/host/usr/bin/curl`. `--packages` still names no
-packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. With a scan
+not under `/w`, name it under the mount, such as `/host/usr/bin/curl`. If the host has a dpkg or
+rpm database, `--packages` names no packages here, because the toolbox has no tool to read it. With a scan
 gate, that is [deprecated](deprecations.md#gate-without-package-records), so set `--packages report`. The
 mount lets the container read every file on the host, so run only an image that you trust this way, or
 mount less, as in [Run it with as few rights as possible](#run-it-with-as-few-rights-as-possible).
@@ -658,8 +658,8 @@ docker stop test-registry
   toolbox. If a library is a link through `/etc/alternatives`, mount that folder too.
   A static program needs no `/host` mount and no `--sysroot`.
 - `cache/` keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.
-- The toolbox has no `dpkg-query` or `rpm`, so the SBOM and the scan name only what syft and grype find in
-  the files themselves. For `id` that is nothing on Debian. Read
+- The toolbox has no `dpkg-query` or `rpm`, so on a dpkg or rpm host, the SBOM and the scan name only what
+  syft and grype find in the files themselves. For `id` that is nothing on Debian. Read
   [what the scan gate can miss](check-image.md#what-the-scan-gate-can-miss) before you trust the gate. If the
   host keeps an rpm database in `/usr/lib/sysimage/rpm`, as Fedora does, add `--packages report`, because
   such a gate is [deprecated](deprecations.md#gate-without-package-records).

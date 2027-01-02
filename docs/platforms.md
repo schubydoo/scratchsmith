@@ -41,8 +41,8 @@ What changes for a dynamic musl binary:
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
   no `--cacert` flag.
-- **`--packages`.** An Alpine host or root keeps an apk database, which `--packages` does not read yet.
-  The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the default warns.
+- **`--packages`.** From 2.12, it reads Alpine's apk database. The JSON report lists the packages in
+  [`apk_packages`](check-image.md#apk-packages), and `packages` is null.
 
 ## Pack against a sysroot
 
@@ -80,7 +80,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   in the end, and the two differ, `pack` warns and names both. The program can then fail to start.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
-- **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
+- **Packages.** `--packages` reads the dpkg, rpm or (from 2.12) apk database under `DIR`, and the os-release
   there names the distribution.
   [Packages from the database of the root](#packages-from-the-database-of-the-root) has the rules.
 - **Extras.** With any `--sysroot`, `--ca-certs`, `--tz`, `--locale` and `--init` take their files
@@ -116,6 +116,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     - the value of an `--add-file` link that `--symlinks` keeps
     - the os-release that `--packages` copies
     - the copy of the package database that `dpkg-query` and `rpm` read
+    - the apk database
 
     So a link swapped into `DIR` during the pack does not lead those reads out of it.
 
@@ -175,12 +176,14 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 </summary>
 
-- The database is read with this host's `dpkg-query` or `rpm`. If that tool is missing, the
+- A dpkg or rpm database is read with this host's `dpkg-query` or `rpm`. If that tool is missing, the
   message names the one to install.
+- An apk database, `/lib/apk/db/installed` under `DIR`, is read in place, up to 64 MiB. The rules below about
+  the tool and the copy are not for it.
 - An rpm database is read from the path that this host's `rpm` uses (in your home on Ubuntu), or
   else from `/var/lib/rpm` or `/usr/lib/sysimage/rpm` under `DIR`.
 - A root with no database names no packages. An explicit `report` warns, and an explicit
-  `sbom` or `image` fails the pack. With a scan gate, the default warns about an apk root.
+  `sbom` or `image` fails the pack.
 - The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
   to a private directory in `$TMPDIR`, and the tool reads that copy. So the lookup does not change
   `DIR`. The copy has no link that leads out of it and no `DB_CONFIG` file of Berkeley DB, so neither
@@ -205,8 +208,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       host and not in `DIR`. Put the real file or directory in its place. An rpm database directory behind
       such a link counts as no database, and so does a dpkg `status` or a main rpm file that gets to such
       a target only through another link in `DIR`, to which an absolute link leads. The warning or error
-      names the link, unless the root has an apk database, or another database whose tool this host does not
-      have. If the pack reads another database, it warns only about a link of the dpkg one. It also warns if
+      names the link, unless the root has another database whose tool this host does not
+      have. If the pack reads an rpm database, it warns only about a link of the dpkg one. If it reads an apk
+      database, the warning names the link in each case, and an explicit `sbom` or `image` fails for a link of
+      either. It also warns if
       another part of the dpkg database is behind such a chain. If only relative links lead to that other
       link, such as `status` to `../st` and that one to `/opt/st`, the database is refused.
       A link to a file in `DIR` is fine, also an absolute one since 2.8.0. If the database directory, or a
@@ -310,7 +315,7 @@ scratchsmith pack --sysroot ./debian-arm64 --oci-archive app-arm64.tar ./app
   index. Then name the image to extract with `unpack --platform linux/arm64`.
 - **The root's own programs.** A program inside the root packs at its path in the root, such
   as `scratchsmith pack --sysroot ./debian-arm64 ./debian-arm64/usr/bin/id`.
-- **Packages.** The image's dpkg or rpm database comes with it, so `--packages` reads it as
+- **Packages.** The image's package database comes with it, so `--packages` reads it as
   [Packages from the database of the root](#packages-from-the-database-of-the-root) says.
 
 ## Pack for another architecture

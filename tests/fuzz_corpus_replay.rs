@@ -134,6 +134,16 @@ fn replay_dpkg_output() {
 
 #[test]
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_apk_installed() {
+    for b in corpus("apk_installed") {
+        // Any path does: the target asks for files of the text itself.
+        let asked = [&b"/lib/a"[..]];
+        let _ = scratchsmith::packages::apk::parse_installed(&b, &asked, &["a"]);
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_glibc_versions() {
     for b in corpus("glibc_versions") {
         if let Ok(versions) = scratchsmith::resolver::symbol_versions(&b) {
