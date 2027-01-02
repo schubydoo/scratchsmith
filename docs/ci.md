@@ -390,7 +390,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   field.
 - The report file is removed when the `post-pack` hooks finish, so copy it to keep it. If
   scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
-- With the text report, the `packages` field of that file is `null`, unless `--packages` or the
+- With the text report, the `packages` and `apk_packages` fields of that file are `null`, unless `--packages` or the
   `packages` key names `report`. The text report leaves `report` out unless you name it.
 - A later minor release can add a variable. Its name starts with `SCRATCHSMITH_`.
 
@@ -549,11 +549,11 @@ variable.
 
 The `:toolbox` image bundles the `pack` toolchain (ldconfig, strip, syft, grype, cosign,
 upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a container.
-Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. That
-image has no dpkg and no rpm database, so `--packages` has no data there. The `packages` field
-is `null`. An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom` output
-that you set fails too. With a scan gate, the default warns about the apk database of
-the toolbox or of a `--sysroot`. For a `--sysroot` with a dpkg or rpm database, it gives a
+Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. From 2.12, `--packages` reads the
+apk database of the toolbox, or of an apk `--sysroot` such as Alpine's, and the report lists the packages
+in [`apk_packages`](check-image.md#apk-packages). The toolbox has no tool for a `--sysroot` with a dpkg or rpm
+database. An `image` output that you set fails there. If `--sbom` or `--scan` is on, a `sbom` output that
+you set fails too. With a scan gate, the default gives a
 [deprecation](deprecations.md#gate-without-package-records). A `--sysroot` with no database stays quiet.
 The toolbox has no Go either, so `pack go` exits `1` there and names the missing `go`. Build the program
 on a host with Go and pack its path, or run `pack go` on that host.

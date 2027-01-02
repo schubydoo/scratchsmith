@@ -58,7 +58,7 @@ updates it. Its `base` image has glibc, libssl, CA certificates and time zone da
 with [`--sysroot`](platforms.md#pack-against-a-sysroot). The image does not get updates on its own. To
 ship a fix for a library, update that host or root, pack again, and push the new image.
 [`--scan`](check-image.md#scan-for-vulnerabilities) reports the known vulnerabilities that grype finds in what
-you pack. On a host with a dpkg or rpm database and the tool that reads it, it also sees packages such as glibc
+you pack. On a host with a dpkg or rpm database and the tool that reads it, or (from 2.12) an apk database, it also sees packages such as glibc
 and OpenSSL. With rpm 4.11, as on CentOS 7 and Amazon Linux 2, [it does not](check-image.md#when-the-package-records-cannot-be-written).
 
 A scanner that reads only the finished image, such as one in your registry, does not see most of these packages,

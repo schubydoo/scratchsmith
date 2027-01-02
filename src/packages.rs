@@ -2,8 +2,8 @@
 //!
 //! A scratch image carries libraries copied from the build host and no package database, so
 //! an SBOM of it names almost none of them: syft finds what a binary classifier can guess and
-//! nothing else. The host does know. This module asks dpkg, or rpm through `crate::rpm`, which package owns each file, and
-//! hands that to three places the user can pick from: the JSON report, the SBOM, and the
+//! nothing else. The host does know. This module asks dpkg, or rpm through `crate::rpm`, which package owns each file, or
+//! reads the apk database in `apk`, and hands that to three places the user can pick from: the JSON report, the SBOM, and the
 //! image itself.
 //!
 //! The SBOM and image outputs use one mechanism: distroless-style records under
@@ -12,8 +12,8 @@
 //! format, so nothing here writes SBOM JSON. The os-release file is not optional: without it syft has no distribution, every
 //! package URL comes out empty, and a scanner has nothing to match on.
 //!
-//! dpkg and rpm. The rpm half is in `crate::rpm`: an rpm database is binary, so its records
-//! are a small database built by rpm itself, where dpkg's are text files.
+//! dpkg, rpm and apk. The rpm half is in `crate::rpm`: an rpm database is binary, so its records
+//! are a small database built by rpm itself, where dpkg's and apk's are text files.
 
 use self::tool::{Deadline, Source};
 use anyhow::{bail, Context, Result};
@@ -24,6 +24,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod apk;
 mod db_copy;
 pub(crate) mod tool;
 
@@ -69,9 +70,8 @@ pub struct PackagesSelection {
     pub report: bool,
     pub sbom: bool,
     pub image: bool,
-    /// The user named the outputs. A default selection stays quiet on a host with no dpkg or rpm,
-    /// except with an apk database and a scan gate or a limit of grype's own. An explicit one warns,
-    /// or fails when it asked for records (`requires_records`).
+    /// The user named the outputs. A default selection stays quiet on a host with no package database.
+    /// An explicit one warns, or fails when it asked for records (`requires_records`).
     pub explicit: bool,
 }
 
@@ -165,7 +165,8 @@ pub struct Package {
     pub arch: String,
     /// The source package it was built from, e.g. `glibc`. This is the name advisories use.
     pub source: String,
-    /// The package format: `deb` or `rpm`.
+    /// The package format: `deb` or `rpm` in `packages`, and `apk` in `apk_packages`, where a later
+    /// release can add values.
     #[serde(rename = "type")]
     pub kind: &'static str,
     /// The files in the image whose host path this package owns, by image path, sorted.
@@ -197,6 +198,15 @@ enum Records {
     Dpkg(Vec<(String, String)>),
     /// The owning packages' rpm headers, as one header list for `rpmdb --importdb`.
     Rpm(Vec<u8>),
+    /// The owning packages' entries of the installed database, without their files.
+    Apk(Vec<u8>),
+}
+
+impl Owners {
+    /// Whether an apk database named them.
+    pub(crate) fn is_apk(&self) -> bool {
+        matches!(self.records, Records::Apk(_))
+    }
 }
 
 impl Default for Records {
@@ -405,6 +415,11 @@ pub(crate) fn link_to_host(db: Option<&Database>, root: &Path) -> Option<(PathBu
         let host = crate::resolver::only_on_host(root, &path)?;
         Some((path, host))
     })
+}
+
+/// The dpkg or rpm database under `root`, beside the apk one that is read, that this host has no tool for.
+pub(crate) fn beside_apk(root: &Path) -> Option<(&'static str, &'static str)> {
+    unread_database_in(root).filter(|_| holds_database(root))
 }
 
 /// Whether `root` holds a dpkg or rpm database, and not only the directory of one.
@@ -1302,7 +1317,9 @@ impl Drop for StagedRecords {
 /// A `stage_records` error that is not a write to the output tree: a staged file on a
 /// record path or, for some `--sysroot` roots, on the way to it, no host os-release, or an rpm
 /// database that rpm could not build. The default selection packs on without the records for
-/// these. A write error still fails it, because the rest of the pack writes to the same tree.
+/// these, and for anything in the way of an apk record: before 2.12, no such host had records, so none of
+/// its packs failed for them. A write error still fails it, because the rest of the pack writes to the
+/// same tree.
 #[derive(Debug)]
 pub struct RecordsSkipped(anyhow::Error);
 
@@ -1365,7 +1382,7 @@ pub fn stage_records(
 /// # Errors
 ///
 /// As [`stage_records`]. A link or a file on the way to the rpm records or the os-release is a
-/// [`RecordsSkipped`] instead, if 2.7.6 did not write there.
+/// [`RecordsSkipped`] instead, if 2.7.6 did not write there, and so is one on the way of an apk pack.
 pub fn stage_records_in(
     rootfs: &Path,
     owners: &Owners,
@@ -1430,6 +1447,12 @@ pub fn stage_records_in(
                 staged.files.push(path);
             }
         }
+        Records::Apk(packages) => {
+            let path = apk::record_path(rootfs).map_err(skipped)?;
+            create_dirs(rootfs, path.parent().unwrap_or(rootfs), &mut staged.dirs)?;
+            write(&path, packages)?;
+            staged.files.push(path);
+        }
     }
 
     let os_release = rootfs.join("etc/os-release");
@@ -1459,7 +1482,11 @@ pub fn stage_records_in(
             .map_err(skipped)?;
         let etc = rootfs.join("etc");
         // As above: 2.7.6 found no database in such a root, so it wrote no os-release either.
-        let refused = if owners.elsewhere { skipped } else { blocked };
+        let refused = if owners.elsewhere || owners.is_apk() {
+            skipped
+        } else {
+            blocked
+        };
         dirs_free(rootfs, &etc).map_err(refused)?;
         create_dirs(rootfs, &etc, &mut staged.dirs)?;
         write(&os_release, &host)?;
@@ -2338,7 +2365,7 @@ mod tests {
         let db = database_in(&root, &[], false).unwrap();
         let records = |want| match owners_in(&db, &root, &files, &[], want).unwrap().records {
             Records::Dpkg(r) => r.len(),
-            Records::Rpm(_) => unreachable!(),
+            Records::Rpm(_) | Records::Apk(_) => unreachable!(),
         };
         assert_eq!(records(true), 1);
         assert_eq!(records(false), 0);

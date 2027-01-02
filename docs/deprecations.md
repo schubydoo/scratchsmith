@@ -43,6 +43,7 @@ If no row explains a failure, look for a rarer case:
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.12.0 | On a host or `--sysroot` root with an apk database, such as Alpine or the `:toolbox` image, [`--packages`](check-image.md#name-the-packages-behind-the-bundled-files) names the packages. The scan sees them by default, so `--scan-fail-on`, or a limit of grype's own, can find vulnerabilities in the libraries that it did not see before, and then the pack exits `1` | Update the packages on that host or in that root. To scan as before, set `--packages report` |
 | 2.11.0 | With `--sysroot` on an x86_64 or arm64 host, a glibc image for the host's own architecture has a new digest, because `pack` writes its `ld.so.cache` itself, [with one exception](platforms.md#pack-against-a-sysroot). The image can be a few KB larger, so a tight `--max-size` can fail | Update a digest that you pinned, or raise the limit |
 | 2.11.0 | The image of a program for 32-bit x86, 32-bit ARM, riscv64, ppc64le or s390x is marked with [its own architecture](platforms.md#the-architecture-of-the-image), such as `386`, and not with that of the host. So it has a new digest, and `docker run --platform linux/amd64` refuses a `386` image | Name the new platform, such as `linux/386`, or leave `--platform` out. If you compare the image with a pinned digest, update the digest |
 | 2.11.0 | On Linux 7.4 or later, [`pack go --cgo-confine`](pack-go.md#what-the-kernel-adds) and [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) also stop namespaces. A build now fails if its compiler needs one, such as a wrapper that runs `unshare`. The package lookup fails if your `rpm` or `dpkg-query` is a script that needs one | Set `CC` to the compiler itself. Leave `--cgo-confine` out only for code that you trust. For such a script, use `--packages-confine off` |
@@ -115,6 +116,7 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
+- **2.12:** `--packages` also names [the packages of an apk host](check-image.md#apk-packages), such as Alpine.
 - **2.11:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on arm64 too. `post-pack`
   [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run with `pack go` and `pack github`.
   [`--cgo-confine`](pack-go.md#confine-the-build) also confines a `pack go` build with cgo off.
@@ -512,7 +514,8 @@ for a dpkg or rpm database if:
   [Other damage](check-image.md#hosts-with-no-package-database) can give no such warning.
 - An I/O error, such as one of the disk, hides the database. Check the disk or the network share.
 - A link in a `--sysroot` root leads to the database on this host, and `pack` reads no other one. Put the real
-  file or directory in place of the link. If the root also has an apk database, this warning comes only if `pack`
+  file or directory in place of the link. If the root also has an apk database, `pack` reads that one. The
+  warning then comes only if `pack`
   [refuses the link](platforms.md#packages-from-the-database-of-the-root), such as `var/lib/dpkg`, a directory
   above it, or `status` in it.
 - `pack` reads an rpm database and leaves out a dpkg one, which needs `dpkg-query` or is behind such a link,

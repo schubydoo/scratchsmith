@@ -119,6 +119,7 @@ fn json_report_has_stable_fields() {
     assert_eq!(json["smoke_ok"], true);
 }
 
+#[allow(clippy::too_many_lines)] // One assert for each object of the report.
 #[test]
 fn json_report_schema_is_stable() {
     // The `--format json` output is a SemVer-covered contract as of v1.0: CI gates
@@ -139,6 +140,7 @@ fn json_report_schema_is_stable() {
     assert_eq!(
         sorted_keys(&json),
         [
+            "apk_packages",
             "archive",
             "entrypoint",
             "interpreter",

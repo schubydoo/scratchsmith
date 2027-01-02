@@ -23,6 +23,7 @@ use self::output::Output;
 pub(crate) use self::package_lookup::check_packages_confine;
 use self::package_lookup::{
     database_root, drop_unread_sbom, limits_tool_writes, lookup_owners, report_packages, Readers,
+    Reported,
 };
 use self::readable::Readable;
 use self::tag::image_tag;
@@ -31,7 +32,7 @@ use self::unfound::{Image, Loads};
 use self::view::View;
 use crate::display;
 use crate::image::{self, ImageConfig};
-use crate::packages::{self, Owners, Package, PackagesSelection};
+use crate::packages::{self, Owners, PackagesSelection};
 use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::smoke;
@@ -153,7 +154,7 @@ fn maybe_scan(
     }
     // Not for a grype that does not report its limit: most users of one have none.
     if own_limit == OwnLimit::Set {
-        readers.warn_of_own_limit(warnings);
+        readers.warn_of_own_limit();
         // What fails `--scan-fail-on` above (decision-294).
         let missed = missed.or_else(|| databases.without_copy().map(|database| no_copy(&database)));
         for why in unread.into_iter().chain(missed) {
@@ -1259,7 +1260,7 @@ struct Common {
     warnings: Vec<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
-    packages: Option<Vec<Package>>,
+    packages: Reported,
     clock: Clock,
 }
 
@@ -1319,7 +1320,8 @@ fn report(
             }
             timings
         },
-        packages: c.packages,
+        packages: c.packages.packages,
+        apk_packages: c.packages.apk,
         source: source.map(|s| s.report.clone()),
     }
 }
@@ -1443,7 +1445,8 @@ fn finish_staging(
     // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
     let _records = match owners {
         Some(owners) if selection.sbom && !selection.image => {
-            let (records, warning) = sbom_records(stage_records(owners), selection, &mut readers)?;
+            let staged = stage_records(owners);
+            let (records, warning) = sbom_records(staged, selection, owners, &mut readers)?;
             warnings.extend(warning);
             records
         }
@@ -1731,6 +1734,7 @@ fn keep_image_records(
 fn sbom_records(
     staged: Result<packages::StagedRecords>,
     selection: PackagesSelection,
+    owners: &Owners,
     readers: &mut Readers,
 ) -> Result<(Option<packages::StagedRecords>, Option<String>)> {
     match staged {
@@ -1741,7 +1745,10 @@ fn sbom_records(
         Err(err) if !selection.explicit && is_without_records(&err) => {
             let cause = display::escape_for_display(&format!("{err:#}"));
             if !err.is::<packages::RecordsBlocked>() {
-                readers.warn_of_blind_gate(&cause);
+                // Whether 3.0 fails a gate without the apk records is open (decision-243).
+                if !owners.is_apk() {
+                    readers.warn_of_blind_gate(&cause);
+                }
             } else if readers.gate {
                 bail!(
                     "--scan-fail-on cannot pass this pack: the scan would not see the packages. \
@@ -1923,8 +1930,8 @@ struct StagedImage {
     /// The loader's image path, carried through to every image sink's report.
     interpreter: Option<String>,
     libc: Option<Libc>,
-    /// The report's `packages` field, ready to move into it.
-    packages: Option<Vec<Package>>,
+    /// The report's `packages` and `apk_packages` fields, ready to move into it.
+    packages: Reported,
     clock: Clock,
 }
 
@@ -2994,7 +3001,7 @@ mod tests {
             warnings: Vec::new(),
             sbom: None,
             scan: None,
-            packages: None,
+            packages: Reported::default(),
             clock: Clock {
                 started: Instant::now(),
                 timings: Timings::default(),

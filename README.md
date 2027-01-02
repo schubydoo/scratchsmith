@@ -152,7 +152,7 @@ Open the table for each capability and its flag.
 | Scan for vulnerabilities (with grype), and fail on a severity | `--scan`, `--scan-fail-on` |
 | Check the ELF hardening (PIE, RELRO, NX, canary, FORTIFY; no FORTIFY for musl, no canary or FORTIFY for a static program) | `lint`, `--fail-on` |
 | Forbid or require a library | `--deny`, `--require` |
-| Name the dpkg or rpm package behind each library | `--packages` |
+| Name the dpkg, rpm or apk package behind each library | `--packages` |
 | Run the image once to check that it starts | `--smoke` |
 | Sign the pushed image, and check a signature (with cosign) | `--push --sign`, `verify` |
 | Show the dependency tree | `graph` |

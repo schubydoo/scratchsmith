@@ -8664,74 +8664,192 @@ echo "{\"matches\":[],\"descriptor\":{\"configuration\":{$REPORTED}}}""#;
     }
 }
 
-// TASK-1050. The scan cannot see the packages of an apk database, and that is no deprecation.
-fn check_apk_gate(whose: &str, pack: impl Fn() -> Command, args: &[&str]) {
-    let gate = format!(
-        "--packages: {whose} uses apk, which `--packages` does not read yet, so the scan gate does \
-         not see the packages. Set --packages none to pack without this warning"
+// Finds one high vulnerability if the tree has an apk record of `tool`, and has no limit of its own or
+// the one that the variable sets.
+const GRYPE_ON_APK: &str = r#"found=
+while read -r line; do
+  [ "$line" != P:tool ] || found='{"vulnerability":{"id":"CVE-1","severity":"High"}}'
+done < "${1#dir:}/lib/apk/db/installed"
+echo "{\"matches\":[$found],\"descriptor\":{\"configuration\":{\"fail-on-severity\":\"$LIMIT\"}}}""#;
+
+// TASK-265. `installed` is where the test writes the database, which the messages name as `shown`. `args`
+// ends with the program, which the database knows as `in_db`.
+#[allow(clippy::too_many_lines)] // One table for each state of the database.
+fn check_apk_packages(
+    shown: &str,
+    installed: &std::path::Path,
+    pack: impl Fn() -> Command,
+    args: &[&str],
+    in_db: &str,
+) {
+    let program = *args.last().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let dest = out.path().join("out");
+    let run = |flags: &[&str], limit: &str| {
+        let _ = std::fs::remove_dir_all(&dest);
+        let packed = pack()
+            .args(["pack", "--no-build", "--format", "json", "-o"])
+            .arg(&dest)
+            .args(flags)
+            .args(args)
+            .current_dir(out.path())
+            .env("HOME", out.path())
+            .env("LIMIT", limit)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr).into_owned();
+        // A failure to see the packages is no deprecation here.
+        assert!(!stderr.contains(BLIND_GATE), "{flags:?}: {stderr}");
+        assert!(!stderr.contains("3.0"), "{flags:?}: {stderr}");
+        let report = serde_json::from_slice(&packed.stdout).unwrap_or(serde_json::Value::Null);
+        (packed.status.code(), report, stderr)
+    };
+    let warnings = |report: &serde_json::Value| {
+        let all = report["warnings"].as_array().unwrap().iter();
+        // A dpkg build host has that database too, and this `PATH` has no tool for it.
+        all.map(|w| w.as_str().unwrap().to_string())
+            .filter(|w| w.contains("apk") && !w.contains("database beside the apk one"))
+            .collect::<Vec<_>>()
+    };
+    let (dir, name) = in_db.rsplit_once('/').unwrap();
+    let dir = dir.trim_start_matches('/');
+    let entry = "P:tool\nV:1.2-r3\nA:x86_64\no:tool-src\nT:a tool\n";
+    let good = format!("P:other\nV:9\nF:usr\nR:x\n\n{entry}F:{dir}\nR:{name}\na:0:0:755\n\n");
+    let gate = ["--scan-fail-on", "high"];
+
+    std::fs::write(installed, &good).unwrap();
+    for (flags, listed, seen) in [
+        (&["--scan"][..], true, 1),
+        (&["--scan", "--packages", "sbom"], false, 1),
+        (&["--scan", "--packages", "report"], true, 0),
+        (&["--scan", "--packages", "none"], false, 0),
+        (&["--packages", "report,image"], true, 0),
+    ] {
+        let (code, report, stderr) = run(flags, "");
+        assert_eq!(code, Some(0), "{flags:?}: {stderr}");
+        assert!(report["packages"].is_null(), "{flags:?}: {report}");
+        let list = serde_json::json!([{
+            "name": "tool", "version": "1.2-r3", "arch": "x86_64", "source": "tool-src",
+            "type": "apk", "files": [report["entrypoint"]],
+        }]);
+        let want = if listed {
+            list
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(report["apk_packages"], want, "{flags:?}");
+        if flags.contains(&"--scan") {
+            assert_eq!(report["scan"]["high"], seen, "{flags:?}: {report}");
+        }
+        assert_eq!(warnings(&report), [""; 0], "{flags:?}");
+        let record = dest.join("lib/apk/db/installed");
+        if flags.contains(&"report,image") {
+            assert_eq!(
+                std::fs::read_to_string(record).unwrap(),
+                format!("{entry}\n")
+            );
+            assert!(dest.join("etc/os-release").exists());
+        } else {
+            assert!(!dest.join("lib/apk").exists(), "{flags:?}");
+        }
+    }
+    // The gate now sees the package, and its way out is as for dpkg and rpm.
+    let (code, _, stderr) = run(&gate, "");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("vulnerability scan failed: 1 finding(s)"),
+        "{stderr}"
     );
-    let report = format!(
-        "--packages: {whose} uses apk, which `--packages` does not read yet, so the report names \
-         no packages"
-    );
-    for (flags, own_limit, want) in [
-        (&["--scan-fail-on", "high"][..], "", vec![&gate]),
-        (&["--scan-fail-on", "high"], "high", vec![&gate]),
-        (&["--scan"], "", vec![]),
-        (&["--scan"], "high", vec![&gate]),
+    let (code, _, stderr) = run(&[&gate[..], &["--packages", "report"]].concat(), "");
+    assert_eq!(code, Some(0), "{stderr}");
+
+    // Something in the way of the records.
+    let taken = format!("{program}:/lib/apk/db/installed");
+    let file = |at: &str| format!("{program}:{at}");
+    let (lib, usr) = (file("/lib/apk"), file("/usr/lib/apk"));
+    for (extra, why) in [
         (
-            &["--scan-fail-on", "high", "--packages", "report"],
-            "",
-            vec![&report],
+            &["--add-file", &*taken][..],
+            "/lib/apk/db/installed is a file you added with --add-file",
         ),
         (
-            &["--scan-fail-on", "high", "--packages", "none"],
-            "",
-            vec![],
+            &["--add-file", &*lib, "--add-file", &*usr],
+            "/lib/apk is a file in the image, and the package records need a directory there",
         ),
     ] {
-        let mut pack = pack();
-        pack.env("GRYPE_FAIL_ON_SEVERITY", own_limit);
-        let (stderr, said) = scan_warnings(pack, &[flags, args].concat(), "apk");
-        assert_eq!(
-            said.iter().collect::<Vec<_>>(),
-            want,
-            "{flags:?} {own_limit}"
-        );
-        assert!(
-            !stderr.contains("3.0") && !stderr.contains(BLIND_GATE),
-            "{stderr}"
-        );
+        for (flags, limit) in [(&gate[..], ""), (&["--scan"], "high")] {
+            let (code, report, stderr) = run(&[flags, extra].concat(), limit);
+            assert_eq!(code, Some(0), "{extra:?}: {stderr}");
+            let want = format!("--packages: the SBOM and the scan see no package records. cannot record packages: {why}");
+            let said = warnings(&report);
+            assert!(said.len() == 1 && said[0].starts_with(&want), "{said:?}");
+        }
+        for output in ["sbom", "image"] {
+            let (code, _, stderr) = run(&[&["--scan", "--packages", output], extra].concat(), "");
+            assert_eq!(code, Some(1), "{output}: {stderr}");
+            assert!(stderr.contains(why), "{stderr}");
+        }
+    }
+
+    // A database that cannot be used.
+    for (db, why) in [
+        ("", "it holds no package"),
+        (&good[..good.len() - 3], "it ends in the middle of a line"),
+    ] {
+        std::fs::write(installed, db).unwrap();
+        let why = format!("cannot read the apk database {shown}: {why}");
+        for (flags, limit, so) in [
+            (&gate[..], "", ", so the scan did not see the packages"),
+            (
+                &["--scan"],
+                "high",
+                ", so the scan did not see the packages",
+            ),
+            (&["--scan", "--packages", "report"], "", ""),
+        ] {
+            let (code, report, stderr) = run(flags, limit);
+            assert_eq!(code, Some(0), "{flags:?}: {stderr}");
+            assert!(report["apk_packages"].is_null() && report["packages"].is_null());
+            assert_eq!(
+                warnings(&report),
+                [format!("package lookup failed{so}: {why}")]
+            );
+        }
+        for output in ["sbom", "image"] {
+            let (code, _, stderr) = run(&["--scan", "--packages", output], "");
+            assert_eq!(code, Some(1), "{output}: {stderr}");
+            let want = format!("--packages {output}: the package lookup failed: {why}");
+            assert!(stderr.contains(&want), "{stderr}");
+        }
     }
 }
 
 #[test]
-fn a_scan_gate_on_a_root_with_an_apk_database_warns() {
+fn the_apk_packages_of_a_root_are_named() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let root = base.join("root");
     std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
-    std::fs::write(root.join("lib/apk/db/installed"), "P:musl\n").unwrap();
+    std::fs::create_dir(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/os-release"), "ID=alpine\n").unwrap();
     let program = root.join("program");
     std::fs::write(&program, tiny_static_elf()).unwrap();
-    let tools = fake_tools_dir(&base, &[("grype", GRYPE_WITH_LIMIT)]);
+    let tools = fake_tools_dir(&base, &[("grype", GRYPE_ON_APK)]);
     let pack = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
         command.env("PATH", &tools);
         command
     };
-    let whose = format!("--sysroot {}", root.display());
-    let args = [
-        "--sysroot",
-        root.to_str().unwrap(),
-        program.to_str().unwrap(),
-    ];
-    check_apk_gate(&whose, pack, &args);
+    let program = program.to_str().unwrap();
+    let args = ["--sysroot", root.to_str().unwrap(), program];
+    let installed = root.join("lib/apk/db/installed");
+    let shown = installed.to_str().unwrap();
+    check_apk_packages(shown, &installed, pack, &args, "/program");
 }
 
 // The host's own `/lib`, with an apk database laid over it in a mount namespace.
 #[test]
-fn a_scan_gate_on_a_host_with_an_apk_database_warns() {
+fn the_apk_packages_of_a_host_are_named() {
     let mut can = Command::new("unshare");
     if !can
         .args(["-rm", "true"])
@@ -8745,10 +8863,9 @@ fn a_scan_gate_on_a_host_with_an_apk_database_warns() {
     let base = tmp.path().canonicalize().unwrap();
     let over = base.join("over");
     std::fs::create_dir_all(over.join("apk/db")).unwrap();
-    std::fs::write(over.join("apk/db/installed"), "P:musl\n").unwrap();
     let program = base.join("program");
     std::fs::write(&program, tiny_static_elf()).unwrap();
-    let tools = fake_tools_dir(&base, &[("grype", GRYPE_WITH_LIMIT)]);
+    let tools = fake_tools_dir(&base, &[("grype", GRYPE_ON_APK)]);
     let lib = std::fs::canonicalize("/lib").unwrap();
     let script = format!(
         "mount -t overlay overlay -o 'lowerdir={}:{lib}' '{lib}' && PATH='{}' && exec \"$0\" \"$@\"",
@@ -8767,7 +8884,10 @@ fn a_scan_gate_on_a_host_with_an_apk_database_warns() {
         return;
     }
     let pack = || mounted(env!("CARGO_BIN_EXE_scratchsmith"));
-    check_apk_gate("this host", pack, &[program.to_str().unwrap()]);
+    let program = program.to_str().unwrap();
+    let installed = over.join("apk/db/installed");
+    let shown = "/lib/apk/db/installed";
+    check_apk_packages(shown, &installed, pack, &[program], program);
 }
 
 #[test]

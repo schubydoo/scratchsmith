@@ -163,6 +163,10 @@ printf 'diversion by dash from: /bin/sh\ndiversion by dash to: /bin/sh.distrib\n
 printf 'libc6:amd64\tlibc6\t2.41-12\tamd64\tglibc\nlibc6:amd64\tinstalled\n' > "$dpkg_seed/show.txt"
 printf 'Package: libc6\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.41-12\n\nPackage: libc6\nArchitecture: i386\n' > "$dpkg_seed/status.txt"
 
+# Text seed for apk_installed: two packages as apk writes them, one with no file.
+apk_seed="$(mktemp -d)"
+printf 'C:Q1VPLhJlEs16glt3PVwsn8AmZb1OI=\nP:musl\nV:1.2.6-r7\nA:x86_64\nT:the musl c library\no:musl\np:so:libc.musl-x86_64.so.1=1\nF:lib\nM:0:0:755\nR:ld-musl-x86_64.so.1\na:0:0:755\nZ:Q1tmzMaXvIXZYwekoH7SBdBqOeLdQ=\n\nP:a\nV:1\nA:noarch\n\n' > "$apk_seed/installed.txt"
+
 # Text seeds for source_spec: a module root at a tag, a major-version package at a pre-release,
 # and a pseudo-version, so the engine starts past the package checks and into the version rule.
 spec_seed="$(mktemp -d)"
@@ -239,6 +243,7 @@ seed_dir_for() {
   rpm_headers) printf '%s' "$rpm_seed" ;;
   rpm_rows) printf '%s' "$rows_seed" ;;
   dpkg_output) printf '%s' "$dpkg_seed" ;;
+  apk_installed) printf '%s' "$apk_seed" ;;
   source_spec) printf '%s' "$spec_seed" ;;
   go_build_info) printf '%s' "$go_seed" ;;
   bearer_realm) printf '%s' "$auth_seed" ;;

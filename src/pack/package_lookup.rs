@@ -8,23 +8,14 @@ use crate::resolver;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
-// On an Alpine host the database is apk's, which `--packages` cannot read yet. Saying so
-// beats "this host has neither", which reads as a host with no package manager.
-fn no_records_error(asked: &str, apk: bool, whose: &str) -> String {
+fn no_records_error(asked: &str, whose: &str) -> String {
     let needs = needs_database(asked);
-    if apk {
-        format!(
-            "{needs} {whose} uses apk, which `--packages` does not read yet. Remove {asked} from \
-             --packages to pack without it"
-        )
-    } else {
-        format!("{needs} {whose} has neither. Remove {asked} from --packages to pack without it")
-    }
+    format!("{needs} {whose} has none. Remove {asked} from --packages to pack without it")
 }
 
 // The opening clause of every error for a selection that needs records it cannot get.
 fn needs_database(asked: &str) -> String {
-    format!("--packages {asked} needs a dpkg or rpm database to name the packages, and")
+    format!("--packages {asked} needs a dpkg, rpm or apk database to name the packages, and")
 }
 
 // The database is there, but the tool that reads it is not.
@@ -70,10 +61,8 @@ pub(super) struct Readers {
     pub(super) gate: bool,
     /// Why the package records have no place in the image, if no `gate` failed the pack for that.
     pub(super) blocked: Option<String>,
-    // What to say if grype turns out to have a limit of its own, which only its report tells: the
-    // deprecations, and the warning for the report.
+    // The deprecations to print if grype turns out to have a limit of its own, which only its report tells.
     blind: Vec<String>,
-    apk: Option<String>,
 }
 
 impl Readers {
@@ -84,7 +73,6 @@ impl Readers {
             gate: opts.scan.is_some_and(|scan| scan.gate().is_some()),
             blocked: None,
             blind: Vec::new(),
-            apk: None,
         }
     }
 
@@ -111,11 +99,10 @@ impl Readers {
     }
 
     /// Say what waited, for a scan whose grype has a limit of its own (decision-256).
-    pub(super) fn warn_of_own_limit(self, warnings: &mut Vec<String>) {
+    pub(super) fn warn_of_own_limit(self) {
         for line in self.blind {
             crate::stderr::once(format_args!("{line}"));
         }
-        warnings.extend(self.apk);
     }
 
     // The same for a damaged rpm database. rpm can still name the owner of a file there, and then the
@@ -152,31 +139,6 @@ impl Readers {
             "this host has no working `{tool}` to read the {db} database{of}"
         ));
     }
-
-    // The warning when neither dpkg nor rpm has a database. An apk one is no deprecation (decision-243).
-    // It waits for the limit of grype's own too.
-    fn no_database(
-        &mut self,
-        selection: PackagesSelection,
-        apk: bool,
-        whose: &str,
-    ) -> Option<String> {
-        if selection.explicit {
-            return Some(no_database_warning(apk, whose));
-        }
-        if !apk || !selection.sbom {
-            return None;
-        }
-        let warning = format!(
-            "--packages: {whose} uses apk, which `--packages` does not read yet, so the scan gate \
-             does not see the packages. Set --packages none to pack without this warning"
-        );
-        if self.gate {
-            return Some(warning);
-        }
-        self.apk = Some(warning);
-        None
-    }
 }
 
 // Whether the scan needs the packages and gets none with a name.
@@ -201,17 +163,16 @@ fn link_to_host(db: Option<&packages::Database>, root: &Path) -> Option<String> 
     ))
 }
 
-// The warning, or the error of an explicit `sbom` or `image`, when neither dpkg nor rpm has a database.
+// The warning, or the error of an explicit `sbom` or `image`, when the root has no database.
 // `link` says why, if the one database of a root is behind a link.
 fn nothing_to_read(
     selection: PackagesSelection,
-    apk: bool,
     whose: &str,
     link: Option<String>,
     readers: &mut Readers,
 ) -> Result<Option<String>> {
     let asked = selection.records_label();
-    match link.filter(|_| !apk) {
+    match link {
         Some(why) if selection.requires_records() => bail!(
             "{} {why}. Put the real file or directory in its place, or remove {asked} from \
              --packages to pack without it",
@@ -228,15 +189,10 @@ fn nothing_to_read(
             )))
         }
         None if selection.requires_records() => {
-            bail!("{}", no_records_error(asked, apk, whose))
+            bail!("{}", no_records_error(asked, whose))
         }
-        None => Ok(readers.no_database(selection, apk, whose)),
+        None => Ok(selection.explicit.then(|| no_database_warning(whose))),
     }
-}
-
-fn has_apk(root: &Path) -> bool {
-    resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
-        .is_some_and(|db| resolver::meta_of(&db).is_some())
 }
 
 // A database that this host has no tool for, with the tool.
@@ -255,7 +211,7 @@ struct Probed {
 fn probe(database: impl FnOnce() -> Option<packages::Database>, root: &Path) -> Probed {
     let (database, unread) = resolver::note_unread(database);
     let none = database.is_none();
-    let (apk, unread_apk) = resolver::note_unread(|| none && has_apk(root));
+    let (apk, unread_apk) = resolver::note_unread(|| none && packages::apk::has_database(root));
     let (no_tool, unread_other) = resolver::note_unread(|| {
         let ask = none && !apk;
         ask.then(|| packages::unread_database_in(root)).flatten()
@@ -290,22 +246,22 @@ fn hidden(
     Ok(format!("--packages: {why}"))
 }
 
-// The warning, or the error of an explicit `sbom` or `image`, when there is no database to read: `apk`,
-// the database that this host has no tool for, and `link` say why. `unread` got its own warning.
+// The warning, or the error of an explicit `sbom` or `image`, when there is no database to read: the
+// database that this host has no tool for, and `link` say why. `unread` got its own warning.
 fn no_database(
     selection: PackagesSelection,
     root: &Path,
-    (apk, no_tool, link): (bool, Option<(&str, &str)>, Option<String>),
+    (no_tool, link): (NoTool, Option<String>),
     unread: bool,
     readers: &mut Readers,
 ) -> Result<Option<String>> {
     let whose = database_owner(root);
     let Some((db, tool)) = no_tool else {
         // With one that cannot be read, "no database" can be wrong.
-        if unread && !apk && link.is_none() {
+        if unread && link.is_none() {
             return Ok(None);
         }
-        return nothing_to_read(selection, apk, &whose, link, readers);
+        return nothing_to_read(selection, &whose, link, readers);
     };
     let why = format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
     if selection.requires_records() {
@@ -353,14 +309,36 @@ fn left_out(dpkg: Option<&str>, link: Option<&str>) -> Vec<String> {
     dpkg.into_iter().chain(link).collect()
 }
 
-fn no_database_warning(apk: bool, whose: &str) -> String {
-    if apk {
+fn no_database_warning(whose: &str) -> String {
+    format!("--packages: {whose} has no dpkg, rpm or apk database, so the report names no packages")
+}
+
+// The owners from an apk database. A failure only warns unless the user asked for records: through 2.11,
+// each of these packs went on without the packages, and whether 3.0 fails one is open (decision-243).
+fn lookup_apk(
+    files: &[(PathBuf, PathBuf)],
+    conventions: &[(&str, PathBuf)],
+    selection: PackagesSelection,
+    root: &Path,
+    readers: &Readers,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Owners>> {
+    warnings.extend(packages::beside_apk(root).map(|(db, tool)| {
         format!(
-            "--packages: {whose} uses apk, which `--packages` does not read yet, so the report \
-             names no packages"
+            "--packages: {} has a {db} database beside the apk one, but no `{tool}` here reads it, so \
+             the report, the SBOM and the scan can miss its packages. With {tool}, scratchsmith reads \
+             the {db} database in place of the apk one",
+            database_owner(root)
         )
-    } else {
-        format!("--packages: {whose} has no dpkg or rpm database, so the report names no packages")
+    }));
+    match packages::apk::owners(root, files, conventions) {
+        Ok(owners) => Ok(Some(owners)),
+        Err(err) if selection.requires_records() => Err(lookup_failed(selection, &err)),
+        Err(err) => {
+            let missed = selection.sbom.then(|| without_records(readers));
+            warnings.push(failed_lookup(&err, missed));
+            Ok(None)
+        }
     }
 }
 
@@ -370,15 +348,15 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // How a host that cannot answer is treated depends on what was asked:
 // - the default selection stays quiet. It is on for every pack with a JSON report, `--sbom` or
 //   `--scan`, so it must not turn a pack that worked into one that fails, or nag on a host with
-//   neither dpkg nor rpm. With a scan gate, or after the scan if grype has a limit of its own, a
+//   no package database. With a scan gate, or after the scan if grype has a limit of its own, a
 //   missing tool, a failed lookup, failed records, a file at their path or, for some `--sysroot`
 //   roots, on the way to it, no package from a damaged rpm database, and a database that an I/O error
-//   hides print a deprecation. An apk database gives a plain warning, because no tool here can read it,
-//   so 3.0 does not fail it (decision-243). A dpkg database that is not read beside an rpm one gives a
+//   hides print a deprecation. A failure of an apk lookup, or of its records, gives a plain warning
+//   (decision-243). A dpkg database that is not read beside an rpm one gives a
 //   plain warning for each selection, and so does a database path that a link leads out of the root. A
 //   gate gets the deprecation too if no database is read, or if rpm names no package, not even for the
 //   C library (decision-293). With no database to read, an explicit `sbom` or `image` fails as below,
-//   and without an apk database the error names the link;
+//   and the error names the link;
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside. That
@@ -415,7 +393,6 @@ pub(super) fn lookup_owners(
     if !selection.any() {
         return Ok((selection, None));
     }
-    let asked = selection.records_label();
     let Probed {
         database,
         apk,
@@ -427,7 +404,12 @@ pub(super) fn lookup_owners(
     }
     let link = link_to_host(database.as_ref(), root);
     let Some(database) = database else {
-        let why_none = (apk, no_tool, link);
+        if apk {
+            warnings.extend(left_out(None, link.as_deref()));
+            let owners = lookup_apk(files, conventions, selection, root, readers, warnings)?;
+            return Ok((selection, owners));
+        }
+        let why_none = (no_tool, link);
         warnings.extend(no_database(
             selection,
             root,
@@ -505,10 +487,7 @@ pub(super) fn lookup_owners(
             Some(owners)
         }
         Err(err) if selection.requires_records() => {
-            bail!(
-                "--packages {asked}: the package lookup failed: {}",
-                lookup_cause(&err, "\n  | ")
-            );
+            return Err(lookup_failed(selection, &err));
         }
         Err(err) => {
             if wanted_records {
@@ -519,6 +498,15 @@ pub(super) fn lookup_owners(
         }
     };
     Ok((selection, owners))
+}
+
+// The error of an explicit `sbom` or `image`.
+fn lookup_failed(selection: PackagesSelection, err: &anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "--packages {}: the package lookup failed: {}",
+        selection.records_label(),
+        lookup_cause(err, "\n  | ")
+    )
 }
 
 // What a pack misses without the package records.
@@ -600,14 +588,34 @@ pub(super) fn limits_tool_writes(opts: &PackOptions, selection: PackagesSelectio
     packages::tool::limits_writes(opts.packages_confine)
 }
 
-// The report's `packages` field. `None` (JSON `null`) is "not reported": the output is off,
-// or the host could not answer. An empty list is a real answer: dpkg was asked, and no
-// package owns any bundled file. A gate must be able to tell the two apart.
-pub(super) fn report_packages(
-    selection: PackagesSelection,
-    owners: Option<Owners>,
-) -> Option<Vec<Package>> {
-    owners.filter(|_| selection.report).map(|o| o.packages)
+/// The report's `packages` and `apk_packages` fields. At most one is set.
+#[derive(Debug, Default)]
+pub(super) struct Reported {
+    pub(super) packages: Option<Vec<Package>>,
+    pub(super) apk: Option<Vec<Package>>,
+}
+
+// `None` (JSON `null`) is "not reported": the output is off, or the host could not answer. An empty
+// list is a real answer: the database was asked, and no package owns any bundled file. A gate must be
+// able to tell the two apart. `type` in `packages` has a fixed set of words (COMPATIBILITY.md), so apk
+// packages have a field of their own.
+pub(super) fn report_packages(selection: PackagesSelection, owners: Option<Owners>) -> Reported {
+    let Some(owners) = owners.filter(|_| selection.report) else {
+        return Reported::default();
+    };
+    let apk = owners.is_apk();
+    let list = Some(owners.packages);
+    if apk {
+        Reported {
+            packages: None,
+            apk: list,
+        }
+    } else {
+        Reported {
+            packages: list,
+            apk: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -623,7 +631,6 @@ mod tests {
             gate: false,
             blocked: None,
             blind: Vec::new(),
-            apk: None,
         }
     }
 
@@ -871,9 +878,12 @@ esac"#;
         let installed = root.join("lib/apk/db/installed");
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         std::fs::write(&installed, "x").unwrap();
-        assert_eq!(resolver::note_unread(|| has_apk(&root)), (true, None));
+        assert_eq!(
+            resolver::note_unread(|| packages::apk::has_database(&root)),
+            (true, None)
+        );
         resolver::META_FAILS_AT.set(Some(installed));
-        let (_, unread) = resolver::note_unread(|| has_apk(&root));
+        let (_, unread) = resolver::note_unread(|| packages::apk::has_database(&root));
         resolver::META_FAILS_AT.set(None);
         let told = unread.unwrap().to_string();
         assert!(told.contains("installed cannot be read ("), "{told}");
@@ -920,8 +930,8 @@ esac"#;
         assert_eq!(
             warnings,
             [
-                "--packages: --sysroot /srv/root has no dpkg or rpm database, so the report names \
-              no packages"
+                "--packages: --sysroot /srv/root has no dpkg, rpm or apk database, so the \
+                 report names no packages"
             ]
         );
         let image = PackagesSelection::from_outputs(&[Image]).unwrap();
@@ -936,26 +946,13 @@ esac"#;
         )
         .unwrap_err();
         assert!(
-            err.to_string()
-                .contains("and --sysroot /srv/root has neither"),
+            err.to_string().contains("and --sysroot /srv/root has none"),
             "{err}"
         );
     }
 
     #[test]
-    fn an_apk_host_is_named_when_packages_cannot_be_read() {
-        let apk = no_records_error("sbom", true, "this host");
-        assert!(
-            apk.contains("this host uses apk, which `--packages` does not read yet"),
-            "{apk}"
-        );
-        assert!(
-            apk.ends_with("Remove sbom from --packages to pack without it"),
-            "{apk}"
-        );
-        assert!(no_records_error("sbom", false, "this host").contains("this host has neither"));
-        assert!(no_database_warning(true, "this host").contains("uses apk"));
-        assert!(no_database_warning(false, "this host").contains("no dpkg or rpm database"));
+    fn the_owner_of_a_database_is_named() {
         assert_eq!(database_owner(Path::new("/")), "this host");
         assert_eq!(database_owner(Path::new("/srv/r")), "--sysroot /srv/r");
     }
@@ -963,15 +960,14 @@ esac"#;
     #[test]
     fn the_no_database_errors_keep_their_full_text() {
         assert_eq!(
-            no_records_error("sbom", true, "this host"),
-            "--packages sbom needs a dpkg or rpm database to name the packages, and this host \
-             uses apk, which `--packages` does not read yet. Remove sbom from --packages to pack \
-             without it"
+            no_records_error("sbom", "this host"),
+            "--packages sbom needs a dpkg, rpm or apk database to name the packages, and this host \
+             has none. Remove sbom from --packages to pack without it"
         );
         assert_eq!(
-            no_records_error("image", false, "--sysroot /srv/r"),
-            "--packages image needs a dpkg or rpm database to name the packages, and --sysroot \
-             /srv/r has neither. Remove image from --packages to pack without it"
+            no_records_error("image", "--sysroot /srv/r"),
+            "--packages image needs a dpkg, rpm or apk database to name the packages, and --sysroot \
+             /srv/r has none. Remove image from --packages to pack without it"
         );
         assert_eq!(
             missing_tool_error(
@@ -979,7 +975,7 @@ esac"#;
                 "this host has a rpm database, but this host has no `rpm` to read it",
                 "rpm"
             ),
-            "--packages sbom needs a dpkg or rpm database to name the packages, and this host has \
+            "--packages sbom needs a dpkg, rpm or apk database to name the packages, and this host has \
              a rpm database, but this host has no `rpm` to read it. Install rpm on this host, or \
              remove sbom from --packages to pack without it"
         );
@@ -1040,17 +1036,18 @@ esac"#;
         ] {
             let (result, _) = lookup(&select(outputs));
             let err = format!("{:#}", result.expect_err("records were asked for"));
-            assert!(err.contains(named) && err.contains("dpkg or rpm"), "{err}");
+            assert!(
+                err.contains(named) && err.contains("dpkg, rpm or apk"),
+                "{err}"
+            );
         }
 
         // "Not known" and "known to be none" must stay apart in the report.
         let on = PackagesSelection::default();
-        assert_eq!(report_packages(on, None), None);
-        assert_eq!(report_packages(on, Some(Owners::default())), Some(vec![]));
-        assert_eq!(
-            report_packages(select(&[Image]), Some(Owners::default())),
-            None
-        );
+        let reported = |selection, owners| report_packages(selection, owners).packages;
+        assert_eq!(reported(on, None), None);
+        assert_eq!(reported(on, Some(Owners::default())), Some(vec![]));
+        assert_eq!(reported(select(&[Image]), Some(Owners::default())), None);
     }
 
     #[test]
@@ -1121,7 +1118,7 @@ esac"#;
         .unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            warnings[0].contains("no dpkg or rpm database"),
+            warnings[0].contains("no dpkg, rpm or apk database"),
             "{warnings:?}"
         );
         // The control: the same database really in the root is found.
@@ -1140,6 +1137,6 @@ esac"#;
         )
         .unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("uses apk"), "{warnings:?}");
+        assert!(warnings[0].contains("holds no package"), "{warnings:?}");
     }
 }
