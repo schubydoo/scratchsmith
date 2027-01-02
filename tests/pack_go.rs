@@ -1980,7 +1980,7 @@ fn a_confined_cgo_build_cannot_lead_the_pack_to_another_file() {
     };
     let (out, other) = pack_cgo_with(change, tmp.path(), package, &[], "other");
     assert!(out.status.success(), "{}", stderr(&out));
-    // Only in the confined build: `go env` runs the compiler too.
+    // Only in the confined build, whose `TMPDIR` is `work`.
     let wrapper = format!(
         r#"if [ "${{TMPDIR##*/}}" = work ] && mkdir "$TMPDIR/../once" 2>/dev/null; then
     ln -s '{}' "$TMPDIR/../link"
