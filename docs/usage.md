@@ -616,8 +616,8 @@ it does not, list the files that the program opens on the host, as in
 - any other file with [`--add-file`](configure-image.md#add-a-host-file)
 - a `/tmp` with [`--tmp`](configure-image.md#add-a-writable-tmp)
 
-If `pack` warned that a program, or a library that it opens, loads another library than the one it found,
-follow the fix in that warning.
+If `pack` warned that a program, or a library that it opens, loads another library than the one it found, or
+that the name of an `--include` library is another file in the image, follow the fix in that warning.
 
 If the program uses glibc and opens the library by its name, the loader can also show which library it looks
 for in the image:
