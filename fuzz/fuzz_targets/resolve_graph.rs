@@ -231,7 +231,21 @@ struct Scenario {
     loader_names: Vec<LoaderName>,
     // Only for the second spelling of the search paths. Last, as `loader_names` was.
     pads: Vec<Pad>,
+    // Last, as `pads` was. Only the first eight count.
+    more: Vec<More>,
 }
+
+#[derive(Arbitrary, Debug)]
+enum More {
+    // musl reads the file with this index in another way: the program, and then the placed libraries.
+    MuslFault(u8),
+    // The program lies beside the root, as `graph --sysroot` takes one, and so do the libraries of the
+    // folders in `/app`. One whose bit is set lies in the root instead, at that same path.
+    Beside(u32),
+}
+
+// In the warning on a search of 2.9.4 beside a program outside the root.
+const OLD_ORDER: &str = "directories of a file outside the --sysroot root last";
 
 // A second path of the one directory in a search path of the binary, so long that a file name in it can be
 // too long to open.
@@ -480,10 +494,22 @@ fn check(scn: Scenario) -> Vec<String> {
     let Ok(tmp) = tmp else {
         return Vec::new();
     };
-    let root = tmp.path();
+    let more = || scn.more.iter().take(8);
+    let beside = more().find_map(|more| match more {
+        More::Beside(stay) => Some(*stay),
+        More::MuslFault(_) => None,
+    });
+    let (root, tree) = match beside {
+        Some(_) => (tmp.path().join("root"), tmp.path().join("beside")),
+        None => (tmp.path().into(), tmp.path().into()),
+    };
+    let root = &*root;
+    if std::fs::create_dir_all(root).is_err() {
+        return Vec::new();
+    }
 
     // The binary under resolution, at one of two fixed $ORIGINs.
-    let exe = root.join(if scn.at_top { "exe" } else { "app/exe" });
+    let exe = tree.join(if scn.at_top { "exe" } else { "app/exe" });
     if touch(&exe).is_err() {
         return Vec::new();
     }
@@ -563,12 +589,22 @@ fn check(scn: Scenario) -> Vec<String> {
 
     // Materialise a bounded number of libraries as real files, each mapped to its facts.
     let mut placed = Vec::new();
-    for lib in scn.libs.into_iter().take(24) {
+    for (i, lib) in scn.libs.into_iter().take(24).enumerate() {
         let Some(name) = safe_name(&lib.name) else {
             continue;
         };
         let sub = lib.dir.abs().trim_start_matches('/');
-        let path = root.join(sub).join(&name);
+        let path = match beside {
+            Some(stay) if sub.starts_with("app/") => {
+                if stay >> i & 1 == 1 {
+                    root.join(tree.strip_prefix("/").unwrap_or(&tree))
+                } else {
+                    tree.clone()
+                }
+            }
+            _ => root.to_path_buf(),
+        };
+        let path = path.join(sub).join(&name);
         let magic: &[u8] = if lib.non_elf { b"data" } else { b"\x7fELF" };
         if write(&path, magic).is_err() {
             continue;
@@ -667,6 +703,17 @@ fn check(scn: Scenario) -> Vec<String> {
         }
         info.loader_name.clone().or(interp)
     });
+    let mut faulted = HashSet::new();
+    for more in more() {
+        if let More::MuslFault(i) = more {
+            let file = usize::from(*i) % (placed.len() + 1);
+            let file = canonical(file.checked_sub(1).map_or(&exe, |i| &placed[i]));
+            if let Some(info) = infos.get_mut(&file) {
+                info.musl_fault = Some("another reading".into());
+                faulted.insert(file);
+            }
+        }
+    }
     let mut source = MapSource { infos, unreadable };
     // The walk of the program, and with `musl` that of an added library.
     let walk = |source: &MapSource| {
@@ -696,6 +743,18 @@ fn check(scn: Scenario) -> Vec<String> {
         };
         assert_eq!(each.map(found), listed.map(found), "listed names");
         assert_eq!(each.map(texts), listed.map(texts), "listed names");
+    }
+    // Only for the arm64 loader.
+    if scn.musl && musl_machine == 183 {
+        for walk in [Some(&resolved), added.as_ref()]
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let mut files = walk.libs.iter().map(|lib| &lib.path).chain([&exe]);
+            let file = files.find(|file| faulted.contains(&canonical(file)));
+            assert!(file.is_none(), "musl reads {file:?} in another way");
+        }
     }
     if let Some(Ok(added)) = &added {
         check_own_name(added, own.as_deref(), musl_arch);
@@ -766,6 +825,10 @@ fn check(scn: Scenario) -> Vec<String> {
         assert!(
             !warning.chars().any(breaks_a_line),
             "a warning carries a character that breaks a line: {warning:?}"
+        );
+        assert!(
+            !warning.contains(OLD_ORDER) || beside.is_some(),
+            "no file lies outside the root: {warning:?}"
         );
         assert!(
             !warning.contains("through `$ORIGIN`") || has_token,
@@ -926,8 +989,68 @@ fn check_slashes(musl: bool, dir: u8, end: &str) {
     assert!(warning.contains(&text), "{warning}");
 }
 
+// The program needs `liba.so`, which each file of `libs` is, in a folder that it searches through `$ORIGIN`.
+// With `machine` in the facts of the library, and what it needs.
+fn beside(machine: u16, libs: &[(u16, &[&str])], more: Vec<More>) -> Vec<String> {
+    let lib = |(machine, needed): &(u16, &[&str])| Lib {
+        name: "liba.so".into(),
+        dir: LibDir::AppLibs,
+        facts: Facts {
+            needed: needed.iter().map(ToString::to_string).collect(),
+            is_64: true,
+            machine: *machine,
+            ..Facts::default()
+        },
+        unreadable: false,
+        non_elf: false,
+        no_facts: false,
+    };
+    check(Scenario {
+        root: Facts {
+            needed: vec!["liba.so".into()],
+            runpath_lists: vec![vec![Entry::OriginLibs]],
+            is_64: true,
+            machine,
+            ..Facts::default()
+        },
+        libs: libs.iter().map(lib).collect(),
+        musl: true,
+        place_interp: true,
+        interp_core: Some(false),
+        more,
+        ..Scenario::default()
+    })
+}
+
+// A library of another machine gives a warning that names its place, so it shows which file the walk took.
+fn check_beside() {
+    let taken = |libs: &[(u16, &[&str])], stay| {
+        let warnings = beside(62, libs, vec![More::Beside(stay)]);
+        <[String; 1]>::try_from(warnings).expect("one warning")
+    };
+    // Beside the program, then under the root, where only the older releases looked first.
+    for stay in [0, 1] {
+        let [misfit] = taken(&[(183, &[])], stay);
+        assert_eq!(misfit.contains("/root/"), stay == 1, "{misfit}");
+    }
+    // Only the copy under the root has all that it needs.
+    let [old] = taken(&[(62, &["libgone.so"]), (62, &[])], 2);
+    assert!(old.contains(OLD_ORDER), "{old}");
+}
+
+// `check` compares the walk with the files. Only the arm64 loader refuses the library.
+fn check_musl_fault() {
+    for file in [0, 1] {
+        beside(183, &[(183, &[])], vec![More::MuslFault(file)]);
+    }
+    let warnings = beside(62, &[(183, &[])], vec![More::MuslFault(1)]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
 // Random input rarely gets to these warnings, so check that a plain case does.
 fn before_the_first_run() {
+    check_beside();
+    check_musl_fault();
     // `$ORIGIN/libs/`, which only glibc's loader expands, and the library's own path.
     for (musl, dir) in [(false, 129), (false, 192), (true, 192)] {
         check_slashes(musl, dir, "/");
