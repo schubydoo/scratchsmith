@@ -382,7 +382,7 @@ fn run_container(
     timeout_secs: u32,
 ) -> Result<SmokeOutcome> {
     let container = Container::new(runtime);
-    // Not `--rm`: `started` needs the container.
+    // Not `--rm`: `state` needs the container.
     let mut cmd = container.engine(&["run"]);
     cmd.args(pull).args(["--name", &container.name]);
     if runtime != Runtime::Nerdctl {
