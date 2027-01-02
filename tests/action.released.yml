@@ -129,7 +129,15 @@ inputs:
       `/usr/aarch64-linux-gnu` to pack an arm64 binary on an amd64 runner (or the other way
       round). In 3.0, an `add-file` or `add-binary` source under it with no `DST` loses the root's
       prefix in the image. A path may hold spaces, which the `args` input cannot pass. Needs
-      scratchsmith v2.4.0 or later.
+      scratchsmith v2.4.0 or later, and v2.12.0 or later for a dynamic musl program.
+    required: false
+    default: ""
+  sysroot-image:
+    description: >-
+      Read them from the root of this image instead, named with its digest, such as
+      `docker.io/library/debian@sha256:...`. The pack pulls the image for the architecture of the
+      binary into `$TMPDIR` and removes it after. Not with `sysroot`. Needs scratchsmith v2.12.0 or
+      later.
     required: false
     default: ""
   nss:
@@ -152,10 +160,10 @@ inputs:
     default: ""
   packages-confine:
     description: >-
-      With `sysroot`, let the tools that read the root's package database write only in a private
-      directory (`off`, `auto`, or `on`). If the runner cannot do that, `on` fails the pack, and
-      `auto` warns and goes on without the limit. Both fail the pack without a `sysroot` other than
-      `/`. Empty keeps the default (`off`). Needs scratchsmith v2.8.0 or later.
+      With `sysroot` or `sysroot-image`, let the tools that read the root's package database write
+      only in a private directory (`off`, `auto`, or `on`). If the runner cannot do that, `on` fails
+      the pack, and `auto` warns and goes on without the limit. Both fail the pack without a
+      `sysroot-image` or a `sysroot` other than `/`. Empty keeps the default (`off`). Needs scratchsmith v2.8.0 or later.
     required: false
     default: ""
   entrypoint:
@@ -348,6 +356,7 @@ runs:
         IN_SYMLINKS: ${{ inputs.symlinks }}
         IN_INCLUDE: ${{ inputs.include }}
         IN_SYSROOT: ${{ inputs.sysroot }}
+        IN_SYSROOT_IMAGE: ${{ inputs.sysroot-image }}
         IN_ARGS: ${{ inputs.args }}
         IN_PUSH: ${{ inputs.push }}
         IN_ENTRYPOINT: ${{ inputs.entrypoint }}
@@ -411,6 +420,7 @@ runs:
         [ -n "$IN_WORKDIR" ] && args+=("--workdir" "$IN_WORKDIR")
         # One token, so a root path with spaces reaches the CLI whole.
         [ -n "$IN_SYSROOT" ] && args+=("--sysroot" "$IN_SYSROOT")
+        [ -n "$IN_SYSROOT_IMAGE" ] && args+=("--sysroot-image" "$IN_SYSROOT_IMAGE")
         [ -n "$IN_MAX_SIZE" ] && args+=("--max-size" "$IN_MAX_SIZE")
         # --nss takes a comma-separated value; pass it through as one token.
         [ -n "$IN_NSS" ] && args+=("--nss" "$IN_NSS")
