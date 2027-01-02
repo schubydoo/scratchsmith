@@ -147,6 +147,7 @@ The command then prints one line on standard error for each decision, each start
   new one
 - for `pack github --asset-bundle`: why cosign did not confirm
   [the repository of the signature](pack-go.md#the-repository-of-a-signature)
+- for `verify`: the same for [the signature or the attestation](verifying.md#the-repository-of-the-signer)
 - for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
   with another value
 

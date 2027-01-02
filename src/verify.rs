@@ -1,11 +1,12 @@
 //! `verify`: check the keyless cosign signature on a registry image, and with `--sbom` its
-//! SBOM attestation, against the identity and issuer the user names.
+//! SBOM attestation, against the identity, issuer and GitHub repository the user names.
 
 use crate::error::UsageError;
 use crate::registry::ManifestKind;
 use crate::report::VerifyReport;
-use crate::supplychain::{CertificateIdentity, SbomFormat};
+use crate::supplychain::{CertificateIdentity, SbomFormat, GITHUB_ISSUER, WORKFLOW_REPOSITORY};
 use anyhow::{bail, Context, Result};
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 
 /// What `verify` checks.
 #[derive(Debug)]
@@ -14,6 +15,8 @@ pub struct Request {
     pub image: String,
     pub identity: CertificateIdentity,
     pub issuer: String,
+    /// The GitHub repository whose workflow run must have signed the image, as `OWNER/REPO`.
+    pub repository: Option<String>,
     /// With `--sbom`: the attestation format to check.
     pub sbom: Option<SbomFormat>,
 }
@@ -26,11 +29,17 @@ pub struct Request {
 /// # Errors
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
-/// with no leading `^`, or an SBOM check of an image index. Any other error means that a check
-/// failed or could not run, that the identity or the issuer is empty, or that the pattern is not a
-/// valid regular expression.
+/// with no leading `^`, a repository that is not `OWNER/REPO`, or an SBOM check of an image index.
+/// Any other error means that a check failed or could not run, that the identity or the issuer is
+/// empty, or that the pattern is not a valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
     check_anchored(&req.identity, "--certificate-identity-regexp")?;
+    let named = req.repository.as_deref();
+    if let Some(repository) = named {
+        // cosign takes an empty value as no check.
+        crate::fetch::github::check_repository(repository, WORKFLOW_REPOSITORY)
+            .map_err(UsageError)?;
+    }
     let reference = crate::registry::parse_image_reference(&req.image)?;
     // With `--sbom`, the refusal of an index (exit 2) comes before an empty value or a bad pattern
     // (exit 1).
@@ -50,25 +59,66 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
     // make the checked digest differ from the reported one.
     let image = &resolved.digest_ref;
     // cosign's messages quote the anchored pattern, so a failure names the user's own too.
-    let given = match &req.identity {
+    let mut given = match &req.identity {
         CertificateIdentity::Exact(_) => String::new(),
         CertificateIdentity::Regexp(pattern) => format!(
             " with the pattern {}",
             crate::display::escape_if_line_breaking(pattern)
         ),
     };
+    if let Some(repository) = named {
+        let _ = write!(given, ", from a workflow run of {repository}");
+    }
     let identity = signer_to_match(req)?;
-    crate::supplychain::cosign_verify(image, &identity, &req.issuer)
-        .with_context(|| format!("signature check failed for {image}{given}"))?;
+    let issuer = &req.issuer;
+    // The identity of a reusable workflow is the same for each repository that calls it. 2.x only
+    // warns if the signature is not from the repository that the identity names.
+    let mut expected = if named.is_none()
+        && issuer == GITHUB_ISSUER
+        && !crate::supplychain::environment_names_a_repository()
+    {
+        repository_of(&req.identity)
+    } else {
+        None
+    };
+    let mut warning = None;
+    let mut check = |what: &str, cosign: &dyn Fn(Option<&str>) -> Result<()>| {
+        let Some(repository) = &expected else {
+            return cosign(named);
+        };
+        let limit = crate::supplychain::cosign_limit();
+        if !crate::supplychain::confirms_repository(what, repository, limit, cosign)? {
+            warning = Some(format!(
+                "cosign did not confirm that the {what} of {image} is from a workflow run of \
+                 {repository}, the repository that the identity names. This is deprecated, and 3.0 \
+                 will refuse the image. If another repository signs it, name that one with \
+                 {WORKFLOW_REPOSITORY}"
+            ));
+            // One warning is enough, so the attestation needs no run for it.
+            expected = None;
+        }
+        Ok(())
+    };
+    check("signature", &|repository| {
+        crate::supplychain::cosign_verify(image, &identity, issuer, repository)
+    })
+    .with_context(|| format!("signature check failed for {image}{given}"))?;
     let attestation = match req.sbom {
         Some(format) => {
             let kind = format.cosign_predicate_type();
-            crate::supplychain::cosign_verify_attestation(image, kind, &identity, &req.issuer)
-                .with_context(|| format!("attestation check failed for {image}{given}"))?;
+            check("attestation", &|repository| {
+                crate::supplychain::cosign_verify_attestation(
+                    image, kind, &identity, issuer, repository,
+                )
+            })
+            .with_context(|| format!("attestation check failed for {image}{given}"))?;
             Some(kind.to_string())
         }
         None => None,
     };
+    if let Some(warning) = warning {
+        crate::stderr::line(format_args!("warning: {warning}"));
+    }
     Ok(VerifyReport {
         requested: req.image.clone(),
         image: resolved.digest_ref.clone(),
@@ -76,10 +126,53 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
         identity: req.identity.value().to_string(),
         identity_is_regexp: matches!(req.identity, CertificateIdentity::Regexp(_)),
         issuer: req.issuer.clone(),
+        github_workflow_repository: req.repository.clone().or(expected),
         signature: true,
         attestation,
         tag_digest: resolved.by_tag.then(|| resolved.digest.clone()),
     })
+}
+
+// The repository in `https://github.com/OWNER/REPO/...`, the identity of a GitHub workflow. For a
+// pattern, only if each identity that it matches starts with that one repository.
+fn repository_of(identity: &CertificateIdentity) -> Option<String> {
+    let start = match identity {
+        CertificateIdentity::Exact(identity) => identity.clone(),
+        CertificateIdentity::Regexp(pattern) => literal_start(pattern)?,
+    };
+    let mut parts = start.strip_prefix("https://github.com/")?.splitn(3, '/');
+    let (owner, repo, _workflow) = (parts.next()?, parts.next()?, parts.next()?);
+    let repository = format!("{owner}/{repo}");
+    crate::fetch::github::repository_parts(&repository)?;
+    Some(repository)
+}
+
+// The plain text that each match of a pattern starts with, or less of it.
+fn literal_start(pattern: &str) -> Option<String> {
+    const HOST: &str = "https://github";
+    if scan_groups(pattern)?.alternatives {
+        return None;
+    }
+    let mut rest = pattern.strip_prefix('^')?.chars();
+    let mut text = String::new();
+    while let Some(c) = rest.next() {
+        match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '/' | ':' | '-' | '_' => text.push(c),
+            // Often not escaped in the name of the host, and GitHub's issuer knows no other host.
+            '.' if text == HOST => text.push(c),
+            '\\' => match rest.next() {
+                Some(c) if c.is_ascii_punctuation() => text.push(c),
+                _ => break,
+            },
+            // The character before it can be missing in a match.
+            '?' | '*' | '+' | '{' => {
+                text.pop();
+                break;
+            }
+            _ => break,
+        }
+    }
+    Some(text)
 }
 
 // The identity as cosign gets it. An empty value is refused here, whatever cosign does with it. That is
@@ -140,7 +233,7 @@ pub(crate) fn anchor_whole(identity: &CertificateIdentity) -> Result<Certificate
     let CertificateIdentity::Regexp(pattern) = identity else {
         return Ok(identity.clone());
     };
-    let Some(open_quote) = scan_groups(pattern) else {
+    let Some(Groups { open_quote, .. }) = scan_groups(pattern) else {
         let pattern = crate::display::escape_if_line_breaking(pattern);
         bail!(
             "the pattern {pattern} is not a valid regular expression. Check its groups and escapes. \
@@ -152,23 +245,35 @@ pub(crate) fn anchor_whole(identity: &CertificateIdentity) -> Result<Certificate
     Ok(CertificateIdentity::Regexp(format!("^(?:{pattern}{end})")))
 }
 
+struct Groups {
+    /// A `\Q` is still open at the end.
+    open_quote: bool,
+    /// A `|` stands outside every group.
+    alternatives: bool,
+}
+
 // Read the groups of a pattern as Go's regexp/syntax does, which cosign uses. `None` means a `)`
 // that closes no group: invalid on its own, but `^a)|(b` would close the group of `anchor_whole`
-// and leave `b` with no anchor. Else, whether a `\Q` is still open at the end. Any other invalid
-// pattern stays invalid in the group, so cosign refuses it.
-fn scan_groups(pattern: &str) -> Option<bool> {
+// and leave `b` with no anchor. Any other invalid pattern stays invalid in the group, so cosign
+// refuses it.
+fn scan_groups(pattern: &str) -> Option<Groups> {
     let mut depth = 0usize;
+    let mut alternatives = false;
     let mut rest = pattern;
     while let Some(c) = rest.chars().next() {
         rest = &rest[c.len_utf8()..];
         match c {
             '(' => depth += 1,
             ')' => depth = depth.checked_sub(1)?,
+            '|' if depth == 0 => alternatives = true,
             '[' => rest = after_class(rest),
             '\\' => {
                 if let Some(quoted) = rest.strip_prefix('Q') {
                     let Some((_, after)) = quoted.split_once(r"\E") else {
-                        return Some(true);
+                        return Some(Groups {
+                            open_quote: true,
+                            alternatives,
+                        });
                     };
                     rest = after;
                 } else {
@@ -178,7 +283,10 @@ fn scan_groups(pattern: &str) -> Option<bool> {
             _ => {}
         }
     }
-    Some(false)
+    Some(Groups {
+        open_quote: false,
+        alternatives,
+    })
 }
 
 // What follows a character class, given the text after its `[`. Empty if the class has no end.
@@ -333,6 +441,56 @@ mod tests {
         }
         let err = anchored("^a)\nerror: forged").unwrap_err().to_string();
         assert!(!err.contains('\n'), "{err}");
+    }
+
+    #[test]
+    fn only_an_identity_in_one_repository_names_it() {
+        let of = repository_of;
+        let workflow = ".github/workflows/w.yml@refs/heads/main";
+        for (identity, want) in [
+            (
+                format!("https://github.com/o/r.x/{workflow}"),
+                Some("o/r.x"),
+            ),
+            ("https://github.com/o/r".into(), None),
+            (format!("https://github.com//r/{workflow}"), None),
+            (format!("https://gitlab.com/o/r/{workflow}"), None),
+            ("me@example.com".into(), None),
+        ] {
+            let got = of(&CertificateIdentity::Exact(identity.clone()));
+            assert_eq!(got.as_deref(), want, "{identity}");
+        }
+        for pattern in [
+            r"^https://github\.com/o/r/\.github/workflows/w\.yml@",
+            "^https://github.com/o/r/",
+            r"^https:\/\/github\.com\/o\/r\/.*",
+            r"^https://github\.com/o/r/(a|b)[|]\|\Q|\E$",
+        ] {
+            let got = of(&CertificateIdentity::Regexp(pattern.into()));
+            assert_eq!(got.as_deref(), Some("o/r"), "{pattern}");
+        }
+        let escaped = CertificateIdentity::Regexp(r"^https://github\.com/o\-o/r\.x/".into());
+        assert_eq!(of(&escaped).as_deref(), Some("o-o/r.x"));
+        for pattern in [
+            // Another repository can match too.
+            r"^https://github\.com/o/r",
+            r"^https://github\.com/o/r/?",
+            r"^https://github\.com/o/r/*x",
+            r"^https://github\.com/o/r/{0,1}x",
+            r"^https://github\.com/o/rs?/",
+            r"^https://github\.com/o/r.x/",
+            r"^https://github\.com/o/[rs]/",
+            r"^https://github\.com/o/.+/",
+            r"^https://github\.com/(o|p)/r/",
+            r"^https://github\.com/o/r/a|^https://github\.com/p/r/",
+            r"^https://github\.com/o/r/|",
+            r"^https://github\.com/o/\w/",
+            r"^(?i)https://github\.com/o/r/",
+            "^.*",
+        ] {
+            let got = of(&CertificateIdentity::Regexp(pattern.into()));
+            assert_eq!(got, None, "{pattern}");
+        }
     }
 
     #[test]
