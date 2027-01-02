@@ -24,9 +24,9 @@ pub struct Request {
 }
 
 /// Run the checks in order and stop at the first that fails. Usage refusals come before
-/// cosign or the registry is touched, except `--sbom` or `--provenance` on an index, which needs the read. Without
-/// `--sbom`, so does the refusal of an empty identity or issuer, and of a pattern with an unmatched
-/// `)`. With it, that waits for the read. cosign refuses any other invalid pattern.
+/// cosign or the registry is touched, except `--sbom` or `--provenance` on an index, which needs the
+/// read. Without these two, so does the refusal of an empty identity or issuer, and of a pattern with
+/// an unmatched `)`. With one, that waits for the read. cosign refuses any other invalid pattern.
 ///
 /// # Errors
 ///
@@ -44,9 +44,9 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
             .map_err(UsageError)?;
     }
     let reference = crate::registry::parse_image_reference(&req.image)?;
-    // With `--sbom`, the refusal of an index (exit 2) comes before an empty value or a bad pattern
-    // (exit 1).
-    if req.sbom.is_none() {
+    // With `--sbom` or `--provenance`, the refusal of an index (exit 2) comes before an empty value or a
+    // bad pattern (exit 1).
+    if req.sbom.is_none() && !req.provenance {
         signer_to_match(req)?;
     }
     crate::supplychain::check_cosign_to_verify()?;

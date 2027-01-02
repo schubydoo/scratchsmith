@@ -478,6 +478,19 @@ fn provenance_is_checked_only_on_an_index_with_the_mark() {
         let says = "index --sign attaches no provenance record, so --provenance does not apply";
         assert_eq!(stderr.contains(says), code == 2, "{tag}: {stderr}");
     }
+    // The index is refused before a bad signer, as with `--sbom`.
+    for (tag, code) in [("marked", 1), ("unmarked", 2)] {
+        for signer in [
+            "--certificate-identity=",
+            "--certificate-identity-regexp=^a)",
+        ] {
+            let image = format!("{}/app:{tag}", server.address());
+            let args = [&image, signer, "--provenance"];
+            let args = [&args[..], &["--certificate-oidc-issuer", "https://i"]].concat();
+            let out = verify(tmp.path(), &args, &[]);
+            assert_eq!(out.status.code(), Some(code), "{tag} {signer}");
+        }
+    }
 }
 
 // decision-315. The mark leads only to the checks of an image: cosign still decides.

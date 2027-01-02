@@ -496,7 +496,7 @@ pub struct Resolved {
     /// What the manifest at that digest is.
     pub kind: ManifestKind,
     /// It is an index of one image with the mark of `pack --push-docker-sbom`, which `--sign` attests
-    /// the SBOM on.
+    /// the SBOM and the provenance record on.
     pub docker_sbom: bool,
     /// Whether the reference named a tag and no digest, so the digest came from the registry.
     pub by_tag: bool,
