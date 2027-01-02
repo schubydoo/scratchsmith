@@ -157,7 +157,7 @@ Open the table for each capability and its flag.
 | Sign the pushed image, and check a signature (with cosign) | `--push --sign`, `verify` |
 | Show the dependency tree | `graph` |
 | Compare two staged directories | `diff`, `--exit-code` |
-| Extract an OCI archive, or a `docker save` archive from Docker 25 or later | `unpack`, `--platform` |
+| Extract an OCI archive, or a `docker save` archive from Docker 25 or later | `unpack`, `--platform`, `--max-size` |
 | Pack again when the program changes (not with `pack go` or `pack github`) | `pack --watch` |
 | Run your own commands before and after a pack (not with `--watch`; with `pack go` or `pack github`, only after) | `[hooks]`, `--no-hooks` |
 | Keep settings in a file, with profiles | `--config`, `--profile` |

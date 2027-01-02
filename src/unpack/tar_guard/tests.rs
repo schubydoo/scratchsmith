@@ -1,5 +1,5 @@
 use super::*;
-use crate::unpack::fixtures::{ended, raw_entry, tar_of};
+use crate::unpack::fixtures::{ended, raw_entry, tar_of, DEFAULT_MAX};
 
 // A PAX record of `key` whose whole record, length prefix included, is `len` bytes long.
 fn pax_record(key: &str, len: usize) -> Vec<u8> {
@@ -14,7 +14,11 @@ fn pax_record(key: &str, len: usize) -> Vec<u8> {
 fn guarded_names(bytes: &mut &[u8], left: u64, source: Source) -> std::io::Result<Vec<String>> {
     let mut ar = tar::Archive::new(TarGuard::new(
         bytes,
-        &Budget { left, source },
+        &Budget {
+            left,
+            source,
+            max: DEFAULT_MAX,
+        },
         "the archive",
     ));
     let mut names = Vec::new();
@@ -198,6 +202,7 @@ fn guard_reads(bytes: &[u8], chunks: &[usize]) -> std::io::Result<()> {
             &Budget {
                 left: u64::MAX,
                 source: Source::File,
+                max: DEFAULT_MAX,
             },
             "the archive",
         ),
@@ -506,7 +511,15 @@ fn the_tar_guard_budget_ends_at_its_last_byte() {
     let bytes = tar_of(&[("a", b"x")]);
     let len = bytes.len() as u64;
     for source in [Source::Pipe, Source::File] {
-        let mut guard = TarGuard::new(&bytes[..], &Budget { left: len, source }, "the archive");
+        let mut guard = TarGuard::new(
+            &bytes[..],
+            &Budget {
+                left: len,
+                source,
+                max: DEFAULT_MAX,
+            },
+            "the archive",
+        );
         std::io::copy(&mut guard, &mut std::io::sink()).unwrap();
     }
     for (source, said) in [
@@ -518,6 +531,7 @@ fn the_tar_guard_budget_ends_at_its_last_byte() {
             &Budget {
                 left: len - 1,
                 source,
+                max: DEFAULT_MAX,
             },
             "the archive",
         );
@@ -526,18 +540,20 @@ fn the_tar_guard_budget_ends_at_its_last_byte() {
     }
 }
 
-// TASK-515: the limit in the message is built from MAX_PIPE_BYTES, and reads as before.
+// TASK-515, TASK-1203: the message names the limit of the whole pipe, not what is left, and the flag.
 #[test]
 fn the_tar_guard_pipe_message_names_the_limit() {
     let bytes = tar_of(&[("a", b"x")]);
     let budget = Budget {
         left: 1,
         source: Source::Pipe,
+        max: DEFAULT_MAX,
     };
     let mut guard = TarGuard::new(&bytes[..], &budget, "the archive");
     let err = std::io::copy(&mut guard, &mut std::io::sink()).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "the piped OCI archive runs past 17179869184 bytes (16 GiB); refusing"
+        "the piped OCI archive runs past 17179869184 bytes (16 GiB); refusing. \
+         If you trust the archive, set a higher --max-size"
     );
 }

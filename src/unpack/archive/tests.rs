@@ -2,8 +2,8 @@ use super::*;
 use crate::unpack::blobs::{blob, spool_file};
 use crate::unpack::fixtures::{
     append_sparse, assert_escaped, blob_path, digest_of, ended, file, hex_of, loads, padded, pax,
-    piped, raw_entry, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw, test_image,
-    TestImage, EVIL,
+    piped, raw_entry, raw_name, read_archive, tar_entries, tar_of, tar_of_raw_names, tar_raw,
+    test_image, TestImage, DEFAULT_MAX, EVIL,
 };
 use crate::unpack::layer::{apply_layer, Applied};
 use crate::unpack::limits::META_MAX;
@@ -254,6 +254,7 @@ fn an_entry_reading_past_the_archive_size_fails() {
     let mut budget = Budget {
         left: 16,
         source: Source::File,
+        max: DEFAULT_MAX,
     };
     let mut buf = Vec::new();
     read_bounded(
@@ -262,6 +263,7 @@ fn an_entry_reading_past_the_archive_size_fails() {
         EntryLimit {
             name: "index.json",
             cap: 16,
+            advice: "",
         },
         &mut buf,
     )
@@ -275,6 +277,7 @@ fn an_entry_reading_past_the_archive_size_fails() {
     let mut budget = Budget {
         left: 16,
         source: Source::File,
+        max: DEFAULT_MAX,
     };
     let err = read_bounded(
         std::io::repeat(0),
@@ -282,6 +285,7 @@ fn an_entry_reading_past_the_archive_size_fails() {
         EntryLimit {
             name: "index.json\u{1b}[2J",
             cap: 64,
+            advice: "",
         },
         &mut std::io::sink(),
     )
@@ -297,6 +301,7 @@ fn an_entry_reading_past_the_archive_size_fails() {
     let mut budget = Budget {
         left: 16,
         source: Source::Pipe,
+        max: DEFAULT_MAX,
     };
     let err = read_bounded(
         std::io::repeat(0),
@@ -304,6 +309,7 @@ fn an_entry_reading_past_the_archive_size_fails() {
         EntryLimit {
             name: "index.json",
             cap: 64,
+            advice: "",
         },
         &mut std::io::sink(),
     )
@@ -319,6 +325,7 @@ fn an_entry_past_its_own_cap_fails_whatever_the_budget() {
     let mut budget = Budget {
         left: u64::MAX,
         source: Source::Pipe,
+        max: DEFAULT_MAX,
     };
     let mut buf = Vec::new();
     read_bounded(
@@ -327,6 +334,7 @@ fn an_entry_past_its_own_cap_fails_whatever_the_budget() {
         EntryLimit {
             name: "index.json",
             cap: 8,
+            advice: "",
         },
         &mut buf,
     )
@@ -336,6 +344,7 @@ fn an_entry_past_its_own_cap_fails_whatever_the_budget() {
     let mut budget = Budget {
         left: u64::MAX,
         source: Source::Pipe,
+        max: DEFAULT_MAX,
     };
     let err = read_bounded(
         std::io::repeat(0),
@@ -343,6 +352,7 @@ fn an_entry_past_its_own_cap_fails_whatever_the_budget() {
         EntryLimit {
             name: "blobs/sha256/x\u{1b}[2J",
             cap: 8,
+            advice: "",
         },
         &mut std::io::sink(),
     )
@@ -384,8 +394,11 @@ fn a_pipe_archive_has_a_total_budget() {
     });
     // `metadata` does not open the FIFO, so the writer still meets the read below.
     let meta = std::fs::metadata(&fifo).unwrap();
-    let budget = archive_budget(&meta);
-    assert_eq!((budget.left, budget.source), (MAX_PIPE_BYTES, Source::Pipe));
+    let budget = archive_budget(&meta, DEFAULT_MAX);
+    assert_eq!(
+        (budget.left, budget.source),
+        (DEFAULT_MAX.bytes, Source::Pipe)
+    );
     let Layout { blobs, .. } =
         read_archive(&fifo, spool_file(tmp.path()).unwrap()).expect("an honest pipe still unpacks");
     assert!(blobs.contains_key(&digest));
@@ -515,11 +528,19 @@ fn read_bounded_bounds_a_huge_name_in_each_refusal() {
         (16, 64, Source::Pipe, "takes the piped archive past"),
         (16, 64, Source::File, "more bytes than the archive itself"),
     ] {
-        let mut budget = Budget { left, source };
+        let mut budget = Budget {
+            left,
+            source,
+            max: DEFAULT_MAX,
+        };
         let err = read_bounded(
             std::io::repeat(0),
             &mut budget,
-            EntryLimit { name: &huge, cap },
+            EntryLimit {
+                name: &huge,
+                cap,
+                advice: "",
+            },
             &mut std::io::sink(),
         )
         .unwrap_err();
@@ -550,6 +571,7 @@ fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
     let mut budget = Budget {
         left: u64::MAX,
         source: Source::Pipe,
+        max: DEFAULT_MAX,
     };
     let err = read_bounded(
         std::io::repeat(0),
@@ -557,6 +579,7 @@ fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
         EntryLimit {
             name: forged,
             cap: 8,
+            advice: "",
         },
         &mut std::io::sink(),
     )
@@ -583,6 +606,7 @@ fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
     let mut budget = Budget {
         left: u64::MAX,
         source: Source::Pipe,
+        max: DEFAULT_MAX,
     };
     let err = read_bounded(
         std::io::repeat(0),
@@ -590,6 +614,7 @@ fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
         EntryLimit {
             name: quoted,
             cap: 8,
+            advice: "",
         },
         &mut std::io::sink(),
     )
@@ -920,18 +945,24 @@ fn a_manifest_json_over_the_json_limit_is_refused() {
     }
 }
 
-// TASK-515: the limit in the message is built from MAX_PIPE_BYTES, and reads as before.
+// TASK-515, TASK-1203: the message names the limit of the whole pipe, not what is left, and the flag.
 #[test]
 fn the_read_bounded_pipe_message_names_the_limit() {
     let mut budget = Budget {
         left: 1,
         source: Source::Pipe,
+        max: DEFAULT_MAX,
     };
-    let limit = EntryLimit { name: "a", cap: 8 };
+    let limit = EntryLimit {
+        name: "a",
+        cap: 8,
+        advice: "",
+    };
     let err = read_bounded(&b"xy"[..], &mut budget, limit, &mut std::io::sink()).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "OCI archive entry \"a\" takes the piped archive past 17179869184 bytes (16 GiB); refusing"
+        "OCI archive entry \"a\" takes the piped archive past 17179869184 bytes (16 GiB); refusing. \
+         If you trust the archive, set a higher --max-size"
     );
 }
 

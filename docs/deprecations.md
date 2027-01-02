@@ -106,7 +106,7 @@ If no row explains a failure, look for a rarer case:
 | 2.4.0 | `podman load` of an `--oci-archive` file names the image `docker.io/scratchsmith/<name>:packed`, not `localhost/scratchsmith/<name>:packed` | Use the short name, `scratchsmith/<name>:packed` |
 | 2.1.0 | [`diff --exit-code`](inspect.md#diff-two-builds) also compares modes and empty directories. Two staged trees from builders with different umasks now differ | Stage both builds on one builder, or `unpack` both images and compare those trees |
 | 2.0.3 | With a login that is an identity token, `--push` and `index` fail if the token server [has only `http`, or redirects](security-changes.md#an-identity-token-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http` | Give the token server an `https` address that does not redirect |
-| 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | `unpack` has no way around the limit |
+| 2.0.2 | `unpack` refuses an image whose layers hold [more than 16 GiB in all](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all) once decompressed | Since 2.12.0, set a higher [`--max-size`](inspect.md#unpack-an-image) for an image that you trust |
 
 To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 
