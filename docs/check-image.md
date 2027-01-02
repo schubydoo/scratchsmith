@@ -698,7 +698,7 @@ Scratchsmith reads a loader failure from standard error, at any exit code. So th
 starts but prints a message such as `cannot open shared object file` there. A missing optional plugin can
 cause this.
 
-If the run prints no such message, these runs pass:
+If the run prints no such message, or only at the 15 second limit as described below, these runs pass:
 
 - an app that starts and exits with an error code other than 126 or 127. Exit codes `132` to `136`, `139` and
   `159` usually mean that the program crashed. The loader can crash too, before the program's own code runs.
@@ -706,6 +706,9 @@ If the run prints no such message, these runs pass:
   not say `smoke-run ok`.
 - a binary still running after 15 seconds, which counts as started. The engine then kills it with
   SIGKILL, so it cannot clean up.
+  If the kernel refused the program, but the engine's command has not ended after the 15 seconds, as on a
+  busy host, the pack passes too. A warning then says that the program did not start, and for another
+  architecture that the emulator is missing. The text report does not say `smoke-run ok`.
 - a run after which the engine gives no clear answer whether the container started, for example
   because its daemon stopped, or whose container had not started after the 15 seconds. The program may
   not have run, so a warning on standard error quotes the engine's messages, and the text report does

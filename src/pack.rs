@@ -2126,7 +2126,7 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
-        start_unproven = outcome.start_unproven();
+        start_unproven = outcome.start_unproven(&entrypoint);
     }
     let tag = s.tag.clone();
     let delivered = Delivered::EngineLoad {
@@ -2154,15 +2154,18 @@ fn smoke_verdict(
 ) -> Result<Vec<String>> {
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
     let emulated = platform.filter(|platform| !smoke::host_cpu_runs(platform));
-    if let (Some(platform), true) = (emulated, outcome.exec_format_failed()) {
-        bail!(
-            "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
+    let no_emulator = |platform: &str| {
+        format!(
+            "{} cannot run a {platform} image on this host: it has no \
              emulator registered for that architecture. Register a static qemu-user \
              emulator for it with binfmt_misc, such as the qemu-user-static package \
              installs, or drop --smoke. Its messages:{}",
             runtime.binary(),
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
-        );
+        )
+    };
+    if let (Some(platform), true) = (emulated, outcome.exec_format_failed()) {
+        bail!("smoke-run failed: {}", no_emulator(platform));
     }
     if outcome.loader_failed() || outcome.exec_refused(entrypoint) {
         // Only the end of the messages is quoted, so say what an earlier one was.
@@ -2184,7 +2187,22 @@ fn smoke_verdict(
         );
     }
     let mut warnings = Vec::new();
-    if outcome.runtime_failed() {
+    let refused_at_limit = outcome.refused_at_limit(entrypoint);
+    if refused_at_limit {
+        // At the limit, the contract has only a warning (decision-222).
+        let why = emulated.map_or_else(
+            || {
+                format!(
+                    "the kernel refused it. Its messages:{}",
+                    crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+                )
+            },
+            no_emulator,
+        );
+        warnings.push(format!(
+            "the smoke-run did not end within its time limit, but the program did not start: {why}"
+        ));
+    } else if outcome.runtime_failed() {
         warnings.push(format!(
             "the smoke-run exited 125, and {} does not say that the container started, so the \
              program probably did not run. --smoke passing such a run is deprecated, and 3.0 \
@@ -2207,7 +2225,10 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
     }
-    if outcome.timed_out && outcome.engine_says_started == Some(smoke::Started::Never) {
+    if !refused_at_limit
+        && outcome.timed_out
+        && outcome.engine_says_started == Some(smoke::Started::Never)
+    {
         warnings.push(format!(
             "{} had not started the smoke-run's container at the time limit, so the program did \
              not run. Its messages:{}",
@@ -2220,7 +2241,7 @@ fn smoke_verdict(
     // binary and the libraries it loads, which the check above caught, so what is left is an object
     // the program did not load.
     if !will_not_start.is_empty() {
-        let what = if outcome.start_unproven() {
+        let what = if outcome.start_unproven(entrypoint) {
             "This will not start"
         } else {
             "The program started, but this will not"
@@ -2719,6 +2740,28 @@ mod tests {
             std::fs::read(&staged).unwrap() == original,
             "the added library was not staged from what the resolver read"
         );
+    }
+
+    // TASK-1206: the runtime's refusal came, but its CLI had not ended at the limit.
+    #[test]
+    fn a_refusal_at_the_time_limit_only_warns_and_names_a_missing_emulator() {
+        let refused = "exec /app: exec format error";
+        for (platform, hint) in [
+            (None, "the kernel refused it"),
+            (Some("linux/arm64"), "cannot run a linux/arm64 image"),
+        ] {
+            for says in [smoke::Started::Never, smoke::Started::Unclear] {
+                let mut slow = smoke::SmokeOutcome::of(None, refused);
+                slow.timed_out = true;
+                slow.engine_says_started = Some(says);
+                let lines =
+                    smoke_verdict(&slow, platform, "/app", &[], image::Runtime::Docker).unwrap();
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                assert!(lines[0].contains("the program did not start"), "{lines:?}");
+                assert!(lines[0].contains(hint), "{lines:?}");
+                assert!(lines[0].contains(refused), "{lines:?}");
+            }
+        }
     }
 
     #[test]

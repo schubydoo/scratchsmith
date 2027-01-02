@@ -70,6 +70,8 @@ pub struct SmokeOutcome {
     pub timed_out: bool,
     /// `None`: not asked, because the exit code settles it (0, 126 or 127).
     pub engine_says_started: Option<Started>,
+    /// The engine says that the container had ended, although its CLI had not at the time limit.
+    pub(crate) ended_at_limit: bool,
 }
 
 impl SmokeOutcome {
@@ -85,6 +87,7 @@ impl SmokeOutcome {
             versions,
             timed_out: false,
             engine_says_started: None,
+            ended_at_limit: false,
         }
     }
 
@@ -107,11 +110,23 @@ impl SmokeOutcome {
     /// so only the runtime's own line counts, and only after a non-zero exit code.
     #[must_use]
     pub fn exec_refused(&self, entrypoint: &str) -> bool {
-        self.code.is_some_and(|code| code != 0)
-            && self
-                .stderr
-                .lines()
-                .any(|line| exec_format_line(line.trim_end(), entrypoint))
+        self.code.is_some_and(|code| code != 0) && self.says_exec_refused(entrypoint)
+    }
+
+    /// As `exec_refused`, for a run stopped at the time limit: on a busy host, the engine's CLI can
+    /// still run long after the kernel refused the program. Not if the engine says that the
+    /// container runs, because then the program printed the line.
+    #[must_use]
+    pub fn refused_at_limit(&self, entrypoint: &str) -> bool {
+        self.timed_out
+            && (self.ended_at_limit || self.engine_says_started != Some(Started::Yes))
+            && self.says_exec_refused(entrypoint)
+    }
+
+    fn says_exec_refused(&self, entrypoint: &str) -> bool {
+        self.stderr
+            .lines()
+            .any(|line| exec_format_line(line.trim_end(), entrypoint))
     }
 
     /// True when the dynamic loader failed to start the binary — a missing library,
@@ -167,8 +182,9 @@ impl SmokeOutcome {
 
     /// For a run that passes: it has a warning that the program may not have started or probably crashed.
     #[must_use]
-    pub fn start_unproven(&self) -> bool {
+    pub fn start_unproven(&self, entrypoint: &str) -> bool {
         self.runtime_failed()
+            || self.refused_at_limit(entrypoint)
             || self.crash_signal().is_some()
             || matches!(
                 self.engine_says_started,
@@ -339,17 +355,20 @@ fn run_container(
     // Ask first: after the removal there is no answer.
     let mut at_limit = None;
     let stop = || {
-        at_limit = Some(container.started(""));
+        at_limit = Some(container.state(""));
         container.stop();
     };
     let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, true, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
     // nerdctl exits 1 for its own failure, where docker and podman mostly exit 125, 126 or 127.
     // `loader_failed` takes the last two. Docker also exits 1 when its daemon does not answer.
-    outcome.engine_says_started = match outcome.code {
-        _ if at_limit.is_some() => at_limit,
-        Some(0 | 126 | 127) => None,
-        _ => Some(container.started(&outcome.stderr)),
+    outcome.engine_says_started = match (at_limit, outcome.code) {
+        (Some((started, ended)), _) => {
+            outcome.ended_at_limit = ended;
+            Some(started)
+        }
+        (None, Some(0 | 126 | 127)) => None,
+        _ => Some(container.state(&outcome.stderr).0),
     };
     Ok(outcome)
 }
@@ -383,13 +402,14 @@ impl Container {
         cmd
     }
 
-    // Ask the engine whether the container started. `run_stderr` is what its `run` printed.
-    fn started(&self, run_stderr: &str) -> Started {
+    // Ask the engine whether the container started, and whether it has ended. `run_stderr` is what
+    // its `run` printed.
+    fn state(&self, run_stderr: &str) -> (Started, bool) {
         let nerdctl = self.runtime == Runtime::Nerdctl;
         let format = if nerdctl {
             "{{.State.Status}}|{{.State.Error}}"
         } else {
-            "{{.State.StartedAt}}"
+            "{{.State.StartedAt}}|{{.State.Status}}"
         };
         let cmd = self.engine(&[
             "inspect",
@@ -400,9 +420,17 @@ impl Container {
             &self.name,
         ]);
         match ask_engine(cmd) {
-            Ok(got) if nerdctl => nerdctl_started(&got, run_stderr),
-            Ok(got) if got.code == Some(0) => start_time(&got.stdout),
-            _ => Started::Unclear,
+            Ok(got) if nerdctl => {
+                let ended = got.code == Some(0) && got.stdout.trim_start().starts_with("exited|");
+                (nerdctl_started(&got, run_stderr), ended)
+            }
+            Ok(got) if got.code == Some(0) => {
+                let (time, status) = got.stdout.split_once('|').unwrap_or((&got.stdout, ""));
+                // podman says `stopped` until it has cleaned up.
+                let ended = matches!(status.trim(), "exited" | "stopped");
+                (start_time(time), ended)
+            }
+            _ => (Started::Unclear, false),
         }
     }
 
@@ -635,6 +663,7 @@ fn run_bounded(
         versions,
         timed_out,
         engine_says_started: None,
+        ended_at_limit: false,
     })
 }
 
@@ -736,7 +765,7 @@ mod tests {
             (failed.code, failed.timed_out) = (code, timed_out);
             failed.engine_says_started = says;
             let case = format!("{code:?} {timed_out} {says:?}");
-            assert_eq!(failed.start_unproven(), unproven, "{case}");
+            assert_eq!(failed.start_unproven("/app"), unproven, "{case}");
         }
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
@@ -846,6 +875,26 @@ mod tests {
             "OSError: [Errno 8] Exec format error: '/helper'",
         ] {
             assert!(!outcome(Some(1), line).exec_refused("/app"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_at_the_time_limit_counts_unless_the_container_runs() {
+        // TASK-1206. Docker gives a start time for a refused program too.
+        let line = "exec /app: exec format error\n";
+        for (says, ended, refused) in [
+            (Started::Unclear, false, true),
+            (Started::Never, false, true),
+            (Started::Yes, true, true),
+            (Started::Yes, false, false),
+        ] {
+            let mut slow = outcome(None, line);
+            slow.engine_says_started = Some(says);
+            slow.ended_at_limit = ended;
+            assert!(!slow.refused_at_limit("/app"), "no time limit: {says:?}");
+            slow.timed_out = true;
+            assert_eq!(slow.refused_at_limit("/app"), refused, "{says:?} {ended}");
+            assert!(!slow.refused_at_limit("/other"), "{says:?} {ended}");
         }
     }
 

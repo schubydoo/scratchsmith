@@ -273,7 +273,7 @@ says what the running tool gets.
 <a id="a-smoke-run-that-nerdctl-ends-with-exit-code-1"></a>
 `pack --smoke` exits `1` if the engine says that the container never started. nerdctl has this rule from
 2.7.0, docker and podman from 2.7.7. Two cases only warn: a run that ends with exit code `125`,
-[until 3.0](deprecations.md#smoke-exit-125), and a container that has not started after 15 seconds.
+[until 3.0](deprecations.md#smoke-exit-125), and a container whose program has not started after 15 seconds.
 [Smoke-run the image](check-image.md#smoke-run-the-image) has the other results of a smoke run.
 
 ### An empty or invalid signer in `verify`

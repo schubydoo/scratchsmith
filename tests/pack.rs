@@ -2734,6 +2734,67 @@ esac"#;
     }
 }
 
+// TASK-1206. On a busy host, docker prints the kernel's refusal, but its command has not ended at the
+// time limit. Here it ends when the container is removed.
+#[test]
+fn a_refused_program_at_the_time_limit_warns_and_is_not_reported_as_started() {
+    const DOCKER: &str = r#"case "$1 $CASE" in
+"run other-file") echo "exec /helper: exec format error" >&2; echo $$ > "$PID"; exec sleep 60 ;;
+run*) echo "exec /app: exec format error" >&2; echo $$ > "$PID"; exec sleep 60 ;;
+"inspect unclear") echo "the daemon is busy" >&2; exit 1 ;;
+"inspect never") echo "0001-01-01T00:00:00Z|created" ;;
+"inspect running") echo "2026-12-22T09:13:10.379108087Z|running" ;;
+inspect*) echo "2026-12-22T09:13:10.379108087Z|exited" ;;
+rm*) kill "$(cat "$PID")"; echo "$3" ;;
+esac"#;
+    let Some(bin) = small_fixture() else {
+        return skip_required("no id binary to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools_dir(tmp.path(), &[("docker", DOCKER)]);
+    let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    let cases = [
+        ("unclear", true),
+        ("never", true),
+        ("exited", true),
+        ("running", false),
+        ("other-file", false),
+    ];
+    // Side by side, because each one waits for the limit.
+    let packs = cases.map(|(case, refused)| {
+        let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--smoke", "--entrypoint", "/app"])
+            .arg(bin)
+            .env("PATH", &path)
+            .env("PID", tmp.path().join(case))
+            .env("CASE", case)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        (case, refused, pack)
+    });
+    for (case, refused, pack) in packs {
+        let out = pack.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{case}: {stderr}");
+        let warned =
+            stderr.contains("did not start: the kernel refused it. Its messages: exec /app");
+        assert_eq!(warned, refused, "{case}: {stderr}");
+        assert_eq!(
+            stderr.matches("smoke-run").count(),
+            usize::from(refused),
+            "{case}: {stderr}"
+        );
+        assert_eq!(
+            stdout.contains("smoke-run ok"),
+            !refused,
+            "{case}: {stdout}"
+        );
+    }
+}
+
 // A fake docker logs what it is asked to do, so this test needs no daemon.
 #[test]
 fn a_killed_test_leaves_no_image() {
