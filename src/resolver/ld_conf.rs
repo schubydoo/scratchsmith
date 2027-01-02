@@ -976,7 +976,7 @@ fn is_absent(kind: ErrorKind) -> bool {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::resolver::tests::WALKED;
+    use crate::resolver::tests::{with_both_opens, WALKED};
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -1267,12 +1267,16 @@ mod tests {
             ("/d/c\ninclude /x/*/*\n", &["/d/c"]),
         ] {
             fs::write(tree.at(CONF), text).unwrap();
-            WALKED.set(0);
-            let (folders, said) = tree.read();
-            assert!(WALKED.get() <= PARTS_MAX, "{}", WALKED.get());
-            assert_eq!(folders, found, "{text:.20}");
-            assert_eq!(said.len(), 1, "{said:?}");
-            assert!(said[0].contains(TOO_LONG), "{said:?}");
+            // The limit has no part of the opens. A rename anywhere on the host can make one of them go
+            // through `walk_in_root`.
+            with_both_opens(|how| {
+                WALKED.set(0);
+                let (folders, said) = tree.read();
+                assert!(WALKED.get() <= PARTS_MAX, "{how} {}", WALKED.get());
+                assert_eq!(folders, found, "{how} {text:.20}");
+                assert_eq!(said.len(), 1, "{how} {said:?}");
+                assert!(said[0].contains(TOO_LONG), "{how} {said:?}");
+            });
         }
         // Each of these parts needs no lookup.
         for i in 0..40 {
