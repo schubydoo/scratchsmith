@@ -76,7 +76,7 @@ under its payload sizes (`size.entries` in `--format json`). With glibc before 2
 - From 2.10: a loader path that leads to a file that names a loader itself, so that is probably no loader.
 - For a musl program: a library that its loader can miss. The loader reads `$ORIGIN` as another directory, cannot
   read it because the path of the program is too long, or skips an entry that is too long.
-- For a musl program outside the `--sysroot` root: that `graph` searched
+- For a musl program outside the `--sysroot` root: that `pack` or `graph` searched
   [beside the program last](platforms.md#how-scratchsmith-reads-paths-under-the-root). This comes only if a
   library of the program is missing or refused in the order in which the loader searches.
 
@@ -121,7 +121,7 @@ The command then prints one line on standard error for each decision, each start
 - the loader that the program names, and the default directories that it searches
 - the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes. For a musl program outside the `--sysroot` root, also the paths under the
-  root that `graph` searches last for its `$ORIGIN` entries, or those beside the program if the search
+  root that the search tries last for its `$ORIGIN` entries, or those beside the program if the search
   starts again, again at most 64
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded

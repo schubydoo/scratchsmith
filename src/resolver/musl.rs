@@ -5,13 +5,14 @@
 use super::elf_info::{two_readings, TwoReadings};
 use super::glibc::not_all_found;
 use super::{
-    arch_label, build_include_hint, canonical_in, dirs_for_display, exists_in, find_lib,
-    from_build, host_machine, is_bare, is_host, is_kept, keep_new, last_list, leads_with_origin,
-    load_interpreter, loaded_at_start, locate, lookups_max, mismatch, names_of, names_token,
-    note_slashes, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
-    refuse_unless_regular, reroot, started, surely_lacks, walk_real, with_start, DepEdge, ElfInfo,
-    Folders, GoblinSource, Hit, Libc, Line, LinkInfoSource, OnceSource, Order, RealDir, Resolution,
-    ResolvedLib, RpathView, StartFile, Sysroot, WalkItem, Way, REFUSED_LIBRARY,
+    arch_label, build_include_hint, canonical_in, dirs_for_display, exists_in, expand_tokens_as,
+    find_lib, from_build, host_machine, is_bare, is_host, is_kept, keep_new, last_list,
+    leads_with_origin, load_interpreter, loaded_at_start, locate, lookups_max, mismatch, names_of,
+    names_token, note_slashes, open_dir, open_flags_in, open_in, push_unique,
+    refuse_unless_library, refuse_unless_regular, reroot, started, surely_lacks, walk_real,
+    with_start, DepEdge, ElfInfo, Folders, GoblinSource, Hit, Libc, Line, LinkInfoSource,
+    OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
+    Way, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -211,7 +212,7 @@ pub(crate) fn musl_image_dirs(dest: &Path, info: &ElfInfo) -> Vec<PathBuf> {
 // A `DT_NEEDED` name that musl's loader answers itself, with no search: `lib` and then `c.`,
 // `pthread.`, `rt.`, `m.`, `dl.`, `util.` or `xnet.` (`load_library`, its reserved list).
 // `libcrypt.so.1` is not one.
-fn musl_reserved(name: &str) -> bool {
+pub(crate) fn musl_reserved(name: &str) -> bool {
     const RESERVED: [&str; 7] = ["c.", "pthread.", "rt.", "m.", "dl.", "util.", "xnet."];
     name.strip_prefix("lib")
         .is_some_and(|rest| RESERVED.iter().any(|r| rest.starts_with(r)))
@@ -561,7 +562,7 @@ struct OwnPath {
     // chroot's name of it.
     searched: Origin,
     // Under a root, the host's directory too. Up to 2.7.0 this was the only reading. It stays as the
-    // last one, so that `graph` still finds a library there when no entry that musl reads has one.
+    // last one, so that `pack` and `graph` still find a library there when no entry that musl reads has one.
     kept: Option<Origin>,
     // With `kept`, the entries that start with the root's own path as they are written.
     literal: HashSet<PathBuf>,
@@ -829,6 +830,16 @@ fn follows_origin(text: &str) -> bool {
     text.ends_with("$ORIGIN") || text.ends_with("${ORIGIN}")
 }
 
+/// The directories that musl reads `entry` as, a search path entry with no token but `$ORIGIN`, for an
+/// object that the image holds at `at`. Unlike glibc, it expands `$ORIGINx` too, and it splits after it
+/// expands. None for an entry that no path can be as long as.
+pub(crate) fn musl_entry_dirs(entry: &str, at: &Path) -> Vec<PathBuf> {
+    let dir = at.parent().unwrap_or(Path::new("/"));
+    let text = expand_tokens_as(entry, dir, "", "", ENTRY_MAX).unwrap_or_default();
+    let dirs = text.split([':', '\n']).filter(|dir| !dir.is_empty());
+    dirs.map(PathBuf::from).collect()
+}
+
 /// The first `$` token of a search path other than `$ORIGIN`.
 pub(crate) fn other_token(raw: &str) -> Option<&str> {
     let mut tokens = raw.match_indices('$');
@@ -935,13 +946,13 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
     Ok(arch)
 }
 
-// Why the host has no loader for a program of another architecture. `pack --sysroot` is no way out.
+// Why the host has no loader for a program of another architecture.
 fn other_host_hint(path: &Path, info: &ElfInfo) -> Option<Line> {
     let host = host_machine();
     (info.machine != host).then(|| {
         let hint = format!(
             "{} is a {} musl program, and this host is {}. Pack it on a host of its own \
-             architecture, because `pack --sysroot` takes no musl program.",
+             architecture, or name a root of that architecture with --sysroot.",
             printable(path),
             arch_label(info.is_64, info.machine),
             arch_label(true, host)

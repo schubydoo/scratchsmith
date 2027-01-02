@@ -1869,7 +1869,7 @@ fn a_program_of_another_architecture_than_the_host_says_where_to_pack_it() {
     };
     let want = format!(
         "/app is a {} musl program, and this host is {}. Pack it on a host of its own \
-         architecture, because `pack --sysroot` takes no musl program.",
+         architecture, or name a root of that architecture with --sysroot.",
         arch_label(true, other),
         arch_label(true, host)
     );
