@@ -3104,8 +3104,8 @@ fn lines(dirs: &[PathBuf]) -> Vec<u8> {
         .collect()
 }
 
-/// What comes after the files of the user: `MuslSearch::late_links`, and each path file of
-/// `MuslSearch::image_lists`. A file of the user stays. A path file that `pack` wrote, also an early one that
+/// What comes after the files of the user: `MuslSearch::late_links`, each link to the loader that the image
+/// still lacks, and each path file of `MuslSearch::image_lists`. A file of the user stays. A path file that `pack` wrote, also an early one that
 /// `image_lists` flags, is replaced if tini adds directories: the loader reads that one file for the program
 /// and for tini. A failure is only a warning, so that no pack fails that did not with 2.11.0.
 ///
@@ -3132,9 +3132,12 @@ impl MuslLate {
             Some(interp) if is_loader(real) => Path::new("/").join(&interp.image_path),
             _ => resolution.image_path(real),
         };
-        // A link to the loader comes here too if the image does not have it where its real file is.
-        let early = search.links.iter().filter(|(_, real)| is_loader(real));
-        let links = search.late_links.iter().chain(early);
+        // A link to the loader comes here too if the image does not have it where its real file is, or tini
+        // needs it.
+        let opened = resolution.opened_paths();
+        let opened: Vec<_> = opened.map(|(_, at, real)| (at, real.into())).collect();
+        let early = search.links.iter().chain(&opened);
+        let links = (search.late_links.iter()).chain(early.filter(|(_, real)| is_loader(real)));
         let own = search.image_lists().filter(|(.., before)| *before);
         Self {
             links: links
@@ -3203,7 +3206,11 @@ impl MuslLate {
                 Ok(())
             };
             if let Err(error) = link() {
-                warnings.push(lacks(at, false, &error));
+                // Two programs can need one link.
+                let warning = lacks(at, false, &error);
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
             }
         }
         let lists = self.search.iter().flat_map(MuslSearch::image_lists);
