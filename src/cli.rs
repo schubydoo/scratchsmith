@@ -368,7 +368,8 @@ pub struct Cli {
     /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
     /// check of a push, a stored registry login that is not used, a refused registry token that was
     /// replaced, the environment variables that a --cgo-confine build does not get, or gets with
-    /// another value, and why cosign did not confirm the repository of a signature (pack github).
+    /// another value, and why cosign did not confirm the repository of a signature or an attestation
+    /// (pack github and verify).
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]

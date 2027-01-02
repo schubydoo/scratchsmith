@@ -702,18 +702,13 @@ A signature with another issuer, such as Google's, gives no warning, and 3.0 doe
 
 </summary>
 
-`verify` checks the identity and the issuer of the signer. In GitHub Actions, the identity is the file of the
-workflow. If repositories share a reusable workflow, it is the same for all of them, so
-[it does not say which repository](verifying.md#the-repository-of-the-signer) the signature comes from.
+`verify` warns if cosign does not confirm
+[the repository that the identity names](verifying.md#the-repository-of-the-signer). With `--sbom`, it also checks the
+attestation for it, if the signature passed that check. The image can still be good, if its repository calls a
+signing workflow of another one.
 
-Since 2.12.0, `verify` warns if the issuer is that of GitHub Actions and cosign does not confirm the repository that
-the identity names. With `--sbom`, this is also checked for the attestation. 3.0 refuses such an image. That can also
-be a good image, if its repository calls a signing workflow of another one.
-
-Find out which repository signs the image. If you trust it, name it with
-`--certificate-github-workflow-repository`. Then cosign checks that one, and the warning is gone. A signature with
-another issuer gives no warning, and 3.0 does not change it. The same holds for
-[a pattern that names no single repository](verifying.md#the-repository-of-the-signer).
+If you trust the repository that signs the image, name it with the option or cosign's variable. Then the warning is
+gone. 3.0 changes nothing for another issuer, or for a pattern that names no single repository.
 
 </details>
 

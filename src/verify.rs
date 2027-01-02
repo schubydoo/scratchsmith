@@ -29,9 +29,9 @@ pub struct Request {
 /// # Errors
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
-/// with no leading `^`, a repository that is not `OWNER/REPO`, or an SBOM check of an image index. Any other error means that a check
-/// failed or could not run, that the identity or the issuer is empty, or that the pattern is not a
-/// valid regular expression.
+/// with no leading `^`, a repository that is not `OWNER/REPO`, or an SBOM check of an image index.
+/// Any other error means that a check failed or could not run, that the identity or the issuer is
+/// empty, or that the pattern is not a valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
     check_anchored(&req.identity, "--certificate-identity-regexp")?;
     let named = req.repository.as_deref();

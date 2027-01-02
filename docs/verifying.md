@@ -218,9 +218,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   does, under the same rules (see [Reference](reference.md#registry-connections)).
 
 It exits `0` when every check passed. It exits `1` when a check failed or could not run (for example
-the image is not found), when the signature comes from another repository than the one that
-`--certificate-github-workflow-repository` names, when the identity or issuer is empty, or when the pattern is
-not a valid regular expression. It exits `2` when the command line is refused for another reason. In 3.0, an empty
+the image is not found), when the identity or issuer is empty, or when the pattern is not a valid
+regular expression. It exits `2` when the command line is refused for another reason. In 3.0, an empty
 value and a pattern with an unmatched `)` [exit `2` too](deprecations.md#an-exit-code-that-changes-in-30).
 
 A pass proves who signed that image digest. It does not prove that the image is safe, or that
@@ -245,41 +244,21 @@ the check itself, still use [a version from the top of this page](#verifying-rel
 
 #### The repository of the signer
 
-In GitHub Actions, the identity is the file of the workflow. A reusable workflow can be shared: other repositories
-call it. The identity then has the file of the shared workflow, whichever repository calls it. So it proves that
-this workflow signed the image, but not for which repository.
+If repositories share a reusable workflow, the identity
+[does not say which one](pack-go.md#the-repository-of-a-signature) the signature comes from.
 
-From 2.12, add the repository whose workflow run must have signed the image. Here `you/app` calls a workflow of
-`you/workflows`:
+From 2.12, `--certificate-github-workflow-repository you/app` has cosign check that a workflow run of `you/app`
+signed the image and, with `--sbom`, the attestation. Another repository, or none, exits `1`. A value that is not
+`OWNER/REPO` exits `2`. Use GitHub's upper and lower case, and the name that the repository had when it signed.
+Before 2.12, set `COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY`, which 2.12 reads too if you do not pass the option.
 
-```sh
-scratchsmith verify ghcr.io/you/app@sha256:... \
-  --certificate-identity-regexp '^https://github\.com/you/workflows/\.github/workflows/sign\.yml@' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-github-workflow-repository you/app
-```
-
-- A signature from another repository, or one that names no repository, exits `1`. With `--sbom`, this is also
-  checked for the attestation.
-- Write the name as GitHub shows it, because cosign compares upper and lower case. An image that was signed before
-  its repository got a new name needs the old one.
-- A value that is not `OWNER/REPO` exits `2`.
-
-Without the option, if the issuer is that of GitHub Actions, cosign first checks the repository that the identity
-itself names, such as `you/workflows` above. If it cannot confirm that one but the rest of the check passes,
-`verify` prints a warning and still exits `0`, and `--verbose` shows why.
+Without both, if the issuer is that of GitHub Actions, cosign first checks the repository that the identity names.
+If only that fails, `verify` warns and exits `0`, and `--verbose` shows why.
 [3.0 refuses the image](deprecations.md#verify-other-repository).
 
-A pattern names a repository only if it starts with `^https://github\.com/OWNER/REPO/`, with no other special
-character in the name than an escaped one such as `\.`, and has no `|` outside a group. With any other pattern, such
-as `^https://github\.com/you/.+`, `verify` checks no repository and does not warn, so add the option.
-
-2.3 to 2.11 do not have the option. There, set cosign's own variable for the same check. 2.12 reads it too, if you do
-not pass the option:
-
-```sh
-export COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY=you/app
-```
+A pattern names a repository only if it starts with `^https://github\.com/OWNER/REPO/`, has each `.` in the name
+as `\.`, and has no `|` outside a group. The `\` in `github\.com` is optional, also before a `/`. Any other pattern
+gets no such check and no warning, so add the option.
 
 #### The `verify` JSON report
 
@@ -293,7 +272,7 @@ export COSIGN_CERTIFICATE_GITHUB_WORKFLOW_REPOSITORY=you/app
 | `identity` | the identity or the pattern that you gave |
 | `identity_is_regexp` | `true` if `identity` is a pattern, otherwise `false` |
 | `issuer` | the issuer that you gave |
-| `github_workflow_repository` (from 2.12) | [the GitHub repository](#the-repository-of-the-signer) that scratchsmith had cosign check, and that cosign confirmed, else null. It is also null if only the `COSIGN_*` variable named one |
+| `github_workflow_repository` (from 2.12) | [the GitHub repository](#the-repository-of-the-signer) that scratchsmith had cosign check and that cosign confirmed, else null, also if only the `COSIGN_*` variable named one |
 | `signature` | `true`: the signature check passed |
 | `attestation` | the type of the attestation that `--sbom` checked, `"cyclonedx"` or `"spdxjson"`, or null without `--sbom` |
 
