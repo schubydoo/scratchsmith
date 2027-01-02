@@ -1245,7 +1245,8 @@ To check an image that you made, see
 <a href="#verifying-an-image-you-signed-with-pack">Verifying an image you signed with <code>pack</code></a>.</p>
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
 <p>You need <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 2.6.3 or newer, and <code>gh</code>
-2.68.0 or newer, signed in (<code>gh auth login</code>). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit <code>0</code> for
+2.68.0 or newer, signed in (<code>gh auth login</code>). The cosign package of a Linux distribution can be too old, such as
+2.5.0 on Debian 13. If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit <code>0</code> for
 an image that has an attestation and no signature. Unset the <code>COSIGN_*</code> variables that you
 do not need: cosign reads them as options, and <code>COSIGN_KEY</code>, for example, can replace the check of the
 identity.</p>

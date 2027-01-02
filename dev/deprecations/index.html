@@ -2992,7 +2992,7 @@ default.</p>
 <tr>
 <td><code>--packages</code> (the <code>packages</code> key) with no value</td>
 <td>1.9.0, only when <code>--sbom</code> or <code>--scan</code> ran on a host with a dpkg or rpm database</td>
-<td>The default is <code>report,sbom</code>, so <code>--sbom</code> and <code>--scan</code> see the packages and a <code>--scan-fail-on</code> gate can find more</td>
+<td>The default is <code>report,sbom</code>, so <code>--sbom</code> and <code>--scan</code> see the packages and a <code>--scan-fail-on</code> gate can find more. With rpm 4.11, as on CentOS 7 and Amazon Linux 2, <a href="../check-image/#when-the-package-records-cannot-be-written">they do not</a></td>
 <td><code>--packages report</code> (or <code>packages = ["report"]</code>) for the 1.x result</td>
 </tr>
 <tr>

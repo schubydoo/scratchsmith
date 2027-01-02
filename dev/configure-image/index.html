@@ -1898,11 +1898,17 @@ locale costs about 3 MB, and most of that is the collation table <code>LC_COLLAT
 <p>Staging the data does not select it. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category entry such as
 <code>LC_TIME</code> with <code>--env</code>, because the environment is what glibc reads at startup. If you stage a
 locale and set none of them, the pack warns and the program runs in the C locale. With
-<code>--locale</code>, the pack also warns if a selector names a locale that it did not stage, except for <code>C</code> and
-<code>POSIX</code>. glibc falls back to the C locale for that category. Without <code>--locale</code>, the pack warns only for
-<code>C.UTF-8</code>, only if the program uses glibc's loader, and only for an entry that glibc reads: <code>LC_ALL</code>
-overrides the others. It gives no warning for <code>C.UTF-8</code> if its data is in the image another way, such as
-by <code>--add-file</code>, or if you set <code>LOCPATH</code>.</p>
+<code>--locale</code>, the pack also warns if an entry names a locale that it did not stage, except for <code>C</code> and
+<code>POSIX</code>. <code>setlocale(LC_ALL, "")</code> then fails, and every category stays in the C locale. A program that sets
+each category by itself gets the C locale only for that one. Without <code>--locale</code>, the pack warns only for
+<code>C.UTF-8</code>, and only if the program uses glibc's loader. Only an entry that glibc reads counts: <code>LC_ALL</code>
+overrides the others. The pack gives no warning for <code>LANG=C.UTF-8</code> if its data is in the image another way,
+such as by <code>--add-file</code>, at <code>/usr/lib/locale/C.utf8</code> or <code>/usr/lib/locale/C.UTF-8</code>. For <code>LANG=C.utf8</code>, only
+the first of these counts. It also gives none if you set <code>LOCPATH</code>.</p>
+<p>It is best to select the locale by the name that you staged. For another name, glibc also tries the name with a
+short codeset, and with no modifier, territory or codeset. So it reads <code>C.utf8</code> for <code>LANG=C.UTF-8</code>, but not
+<code>C.UTF-8</code> for <code>LANG=C.utf8</code>. It reads <code>en_US</code> for <code>LANG=en_US.UTF-8</code> only if the data is in UTF-8. The
+pack checks that too, and warns if it cannot read the character map from the staged data.</p>
 <p>The flag repeats, and the <code>locale</code> key in <code>scratchsmith.toml</code> takes the same list. Locale data counts
 toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> exits <code>2</code> for a dynamic
 musl binary. A static one has no use for it, but <code>pack</code> does not refuse it.</p>
