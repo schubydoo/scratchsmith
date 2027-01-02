@@ -598,8 +598,8 @@ pub fn blessing() -> bool {
 }
 
 /// Compare the JSON Schema of each contract surface (a `--format json` report or
-/// `scratchsmith.toml`), or of the record of `pack --provenance`, with its golden `tests/<golden>`, and fail once with every change.
-/// `BLESS=1` rewrites the goldens. `normalize` first drops what is not part of the contract
+/// `scratchsmith.toml`), or of the record of `pack --provenance`, with its golden
+/// `tests/<golden>`, and fail once with every change. `BLESS=1` rewrites the goldens. `normalize` first drops what is not part of the contract
 /// (doc comments, field order, the Rust type names in `title`), so such an edit needs no
 /// regen. A renamed type still changes its `$defs` key and needs one.
 pub fn check_schema_goldens(schemas: Vec<(&str, serde_json::Value)>) {

@@ -687,8 +687,8 @@ pub fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock:
 }
 
 /// A fake cosign that copies the record of `attest --predicate` to `$SEEN/record`, and logs each call in
-/// `$SEEN/asked`. An attestation of type `$FAILS` fails, and with
-/// `old` there, it is cosign 2.2.0.
+/// `$SEEN/asked`. An attestation of type `$FAILS` fails. With `FAILS=old`, it says that it is cosign
+/// 2.2.0.
 pub const KEEP_RECORD: &str = r#"echo "$*" >> "$SEEN/asked"
 [ "$FAILS" != old ] || echo '{"gitVersion":"v2.2.0"}'
 [ "$1" = attest ] || exit 0

@@ -26,10 +26,10 @@ scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --push ghcr.io/you/to
 **Who can read a record.** Whoever can read the image in its registry. So with a public image, the path and version
 of a private module, or the name of a private repository and its release file, become public.
 
-By default, cosign also makes an entry in Sigstore's public transparency log, which stays there for good. The entry
-holds the identity of the signer, the signature and hashes, but not the record. Someone who guesses the whole record can
-confirm it with the hash. Do not set `COSIGN_REKOR_ENTRY_TYPE=intoto`: some versions of cosign, from 2.2.3 on, then
-send the whole record to the log.
+By default, cosign also sends the record to Sigstore's public transparency log. The log keeps and shows only the
+identity of the signer, the signature and hashes, for good. Someone who guesses the whole record can confirm it with
+the hash. Do not set `COSIGN_REKOR_ENTRY_TYPE=intoto`: with some versions of cosign, from 2.2.3 on, the log can then
+store and show the whole record.
 
 ## What a record holds
 
@@ -109,8 +109,9 @@ scratchsmith, on the machine of the one who signed. Nothing but the signature vo
 ## What a record does not say
 
 - **What was checked.** scratchsmith checked the hash of the release file, the digest of the `--sysroot-image` image
-  and, if the record has one, the hash of the module. With `GOSUMDB=off` or for a module that `GOPRIVATE` matches, it
-  has none. scratchsmith only reports the rest, such as the version of Go.
+  and, if the record has one, the hash of the module. It has none if
+  [Go's checksum database did not check the module](pack-go.md#fetch-and-pack-a-go-module), such as with
+  `GOSUMDB=off`. scratchsmith only reports the rest, such as the version of Go.
 - **Other files in the image.** The record is about the program. The [SBOM](check-image.md#write-an-sbom) lists the
   libraries.
 - **Who made the release file.** With [`--asset-bundle`](pack-go.md#check-who-signed-the-file) or

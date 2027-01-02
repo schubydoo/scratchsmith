@@ -239,8 +239,8 @@ pub struct Records {
     pub claims: BTreeSet<ProvenanceClaim>,
     /// How many are of another kind, such as those of buildx, GitHub or a later scratchsmith.
     pub foreign: usize,
-    /// How many cannot be read: one of scratchsmith that lacks a value, and of any kind, one that is no
-    /// statement or has a key that readers can take in two ways.
+    /// How many cannot be read: one of scratchsmith that lacks a value or has a wrong one, and of any
+    /// kind, one that is no statement or has a key that readers can take in two ways.
     pub unreadable: usize,
 }
 

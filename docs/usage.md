@@ -336,7 +336,7 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 
 `--sign` signs the digest of the manifest that scratchsmith sent:
 
-- Before anything is pushed, `--sign` checks that cosign runs.
+- Before anything is pushed, `--sign` checks that cosign runs, and with `--provenance` that it is 2.2.1 or later.
 - If the registry reports no digest, scratchsmith still signs the digest it sent.
 - If the registry reports a different `sha256:` digest, in the `Location` or the
   `Docker-Content-Digest` header of its answer, `--sign` refuses to sign. Without `--sign`, a

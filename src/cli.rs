@@ -438,8 +438,8 @@ pub struct PackArgs {
     pub sign: bool,
     /// Attach a signed SLSA provenance record of the module or release file to the pushed image. Needs
     /// --push, --sign, and `pack go`, `pack github` or `[fetch]`. Whoever can read the image can read
-    /// the record, also the path of a private module or repository. By default, cosign's public log
-    /// gets the signer's identity and hashes, not the record.
+    /// the record, also the path of a private module or repository. By default, cosign also sends
+    /// it to a public log, which shows only the signer's identity and hashes.
     #[arg(long)]
     pub provenance: bool,
     /// Push the image by its digest only, creating or moving no image tag. The push
