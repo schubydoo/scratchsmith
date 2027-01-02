@@ -1819,10 +1819,14 @@ fn an_env_that_selects_c_utf8_without_its_data_warns() {
             .unwrap();
         let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
         assert_eq!(out.status.code(), Some(0), "{said}");
-        let told =
-            "the image selects C.UTF-8, which the pack did not stage, so glibc falls back to \
-                    the C locale there. Add --locale C.UTF-8";
-        assert_eq!(said.contains(told), warns, "{said}");
+        // The name that `--locale` finds the data of this host by.
+        let short = Path::new("/usr/lib/locale/C.utf8").exists();
+        let told = format!(
+            "the image selects C.UTF-8, which the pack did not stage, so glibc falls back to the C \
+             locale there. Add --locale {}",
+            if short { "C.utf8" } else { "C.UTF-8" }
+        );
+        assert_eq!(said.contains(&told), warns, "{said}");
     }
 }
 

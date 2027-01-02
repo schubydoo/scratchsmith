@@ -3225,6 +3225,73 @@ fn an_entry_for_the_root_that_is_no_directory_gets_a_warning() {
     }
 }
 
+// TASK-1194. Which users each kind of mode keeps out is as measured with podman 6.2.1, on overlay and vfs storage.
+#[test]
+fn a_root_mode_that_keeps_out_a_user_gets_a_warning() {
+    let warning = |mode: &str, name: &str| {
+        format!(
+            "some container runtimes, such as podman 5.8.9 and 6.2, give the root directory of a container \
+             the mode {mode} of the layer entry \"{name}\", so a user who is not root can get \"Permission \
+             denied\" for every file"
+        )
+    };
+    let a = || file("a", b"");
+    let root = |mode| directory("./", mode);
+    let warnings = |layers| report_of(layers).warnings;
+    // The user can be in the group of the root directory or not, and each needs its own search bit.
+    for (mode, shown) in [
+        (0o700, "0700"),
+        (0o000, "0000"),
+        (0o750, "0750"),
+        (0o754, "0754"),
+        (0o710, "0710"),
+        (0o701, "0701"),
+        (0o705, "0705"),
+        (0o745, "0745"),
+        (0o1700, "1700"),
+    ] {
+        assert_eq!(
+            warnings(vec![vec![root(mode), a()]]),
+            [warning(shown, "./")]
+        );
+    }
+    for mode in [0o755, 0o711, 0o751, 0o555, 0o011, 0o1777, 0o2755] {
+        assert_eq!(warnings(vec![vec![root(mode), a()]]), [""; 0], "{mode:o}");
+    }
+    // Podman ignores the owner of the entry.
+    let (mut owned, _) = root(0o700);
+    owned.set_uid(1000);
+    owned.set_gid(1000);
+    let owned = vec![vec![(owned, Vec::new()), a()]];
+    assert_eq!(warnings(owned), [warning("0700", "./")]);
+    for name in ["", ".", "./.", "/"] {
+        let layer = vec![a(), directory(name, 0o700)];
+        assert_eq!(warnings(vec![layer]), [warning("0700", name)], "{name}");
+    }
+    // The last entry wins, in a later layer or in the same one. A layer without one changes nothing.
+    let closed = || vec![root(0o700), a()];
+    let open = || vec![root(0o755), a()];
+    assert_eq!(warnings(vec![open(), closed()]), [warning("0700", "./")]);
+    assert_eq!(warnings(vec![closed(), vec![a()]]), [warning("0700", "./")]);
+    assert_eq!(
+        warnings(vec![closed(), vec![root(0o750)]]),
+        [warning("0750", "./")]
+    );
+    assert_eq!(warnings(vec![closed(), open()]), [""; 0]);
+    let both = |first, last| vec![vec![directory("/", first), root(last)]];
+    assert_eq!(warnings(both(0o755, 0o700)), [warning("0700", "./")]);
+    assert_eq!(warnings(both(0o700, 0o755)), [""; 0]);
+    // An entry that is no directory gives no mode, and neither does another directory.
+    let mut link = raw_name(b".", b"");
+    link.0.set_entry_type(tar::EntryType::Symlink);
+    link.0.set_link_name("a").unwrap();
+    link.0.set_mode(0o700);
+    let report = warnings(vec![open(), vec![link, a()]]);
+    assert_eq!(report.len(), 1);
+    assert!(report[0].contains("is not a directory"), "{report:?}");
+    assert_eq!(warnings(vec![vec![directory("p/", 0o700), a()]]), [""; 0]);
+}
+
 // TASK-1098. Overlay storage of Docker and podman unpacks each layer on its own, so it finds no target that
 // only a lower layer holds. Rootless Docker 29 and storage without overlay load these with the files that
 // unpack shows.

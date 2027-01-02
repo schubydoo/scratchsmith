@@ -235,6 +235,8 @@ pub(super) struct Applied {
     lower_target: Option<String>,
     // The warning about the first entry for the image root that is no directory.
     root_file: Option<String>,
+    // What the last entry for the image root says (`RootEntries::mode`).
+    root_mode: Option<(u32, String)>,
     // The warning about the first layer that holds one path twice.
     repeated: Option<String>,
 }
@@ -634,6 +636,20 @@ impl Applied {
         Ok(())
     }
 
+    // TASK-1194. Podman gives the root that mode, with root as the owner and group whatever the entry says.
+    // So the group bits are for a user of group 0, such as `USER 1001` with no passwd entry. Docker 29 and
+    // containerd ignore the entry.
+    fn root_mode_warning(&self) -> Option<String> {
+        let (mode, entry) = self.root_mode.as_ref()?;
+        (mode & 0o011 != 0o011).then(|| {
+            format!(
+                "some container runtimes, such as podman 5.8.9 and 6.2, give the root directory of a \
+                 container the mode {mode:04o} of the layer entry {entry}, so a user who is not root can \
+                 get \"Permission denied\" for every file"
+            )
+        })
+    }
+
     // The warnings for what the image holds and its final tree at `dest` does not.
     pub(super) fn warnings(&self, dest: &Path) -> Result<impl Iterator<Item = String> + '_> {
         let nodes = self.nodes.iter().map(|(path, node)| node.warning(path));
@@ -669,6 +685,7 @@ impl Applied {
             .chain(refused)
             .chain(self.refused_type.clone())
             .chain(self.root_file.clone())
+            .chain(self.root_mode_warning())
             .chain(self.lower_target.clone())
             .chain(self.repeated.clone())
             .chain(self.mode_warning())
@@ -808,7 +825,9 @@ pub(super) fn apply_layer<R: Read + Seek>(
     apply_whiteouts(dest, &plain, whiteouts, applied)?;
     applied.differs = applied.differs.take().or(differs);
     applied.refused_type = applied.refused_type.take().or(scan.refused_type);
-    applied.root_file = applied.root_file.take().or(scan.root_file);
+    applied.root_file = applied.root_file.take().or(scan.root.file);
+    // The last layer that has such an entry wins, as in podman.
+    applied.root_mode = scan.root.mode.or(applied.root_mode.take());
     if applied.repeated.is_none() {
         let same = by_path.windows(2).filter(|two| two[0].0 == two[1].0);
         let marker = same

@@ -260,6 +260,8 @@ through Go's own resolver.
       and its own temporary directory.
     - It writes only `/dev/null` and that directory. It compiles everything again, without your
       build cache.
+    - From 2.12, scratchsmith takes the program from there only if it is a regular file, and follows no
+      link to it. Otherwise the pack exits `1`.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
       nothing, downloads the modules with your logins.
     - [A newer kernel stops more](#what-the-kernel-adds), such as Unix sockets and UDP.
