@@ -1,7 +1,7 @@
 //! Bound what the tar crate reads of an untrusted archive before its reader sees an entry.
 
 use super::headers::{pax_records, refuse_misread_pax, tar_records};
-use super::limits::{gib, shown, Budget, Refusal, Source, MAX_PIPE_BYTES, META_MAX, SHOWN_MAX};
+use super::limits::{limit_shown, shown, Budget, MaxSize, Refusal, Source, META_MAX, SHOWN_MAX};
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
@@ -22,7 +22,7 @@ pub(super) struct Described {
     pub(super) odd_sparse: bool,
 }
 
-// An archive as tar reads it, charging every byte tar takes to `max` (the archive budget),
+// An archive as tar reads it, charging every byte tar takes to `left` (the archive budget),
 // headers and skipped entries too, and following the tar structure as it passes, so a meta entry
 // over `META_MAX` fails before tar reads its body (TASK-363). It walks the archive as tar 0.4
 // does: a PAX header's `size` sets the length of the next entry that is not an extension header,
@@ -32,8 +32,9 @@ pub(super) struct Described {
 pub(super) struct TarGuard<R> {
     inner: R,
     read: u64,
-    max: u64,
+    left: u64,
     source: Source,
+    max: MaxSize,
     // What it reads, for an error: "the archive" or "a layer".
     place: &'static str,
     // Refuse a PAX header that `refuse_misread_pax` refuses.
@@ -78,8 +79,9 @@ impl<R: Read> TarGuard<R> {
         TarGuard {
             inner,
             read: 0,
-            max: budget.left,
+            left: budget.left,
             source: budget.source,
+            max: budget.max,
             place,
             check_pax: false,
             next: Some(0),
@@ -315,11 +317,12 @@ impl<R: Read> Read for TarGuard<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
         self.read += n as u64;
-        if self.read > self.max {
+        if self.read > self.left {
             return Err(std::io::Error::other(match self.source {
                 Source::Pipe => format!(
-                    "the piped OCI archive runs past {MAX_PIPE_BYTES} bytes ({}); refusing",
-                    gib(MAX_PIPE_BYTES)
+                    "the piped OCI archive runs past {}; refusing{}",
+                    limit_shown(self.max.bytes),
+                    self.max.advice()
                 ),
                 Source::File => "the OCI archive grew while unpack read it; refusing".to_string(),
             }));

@@ -245,6 +245,9 @@ cmd unpack display_order=8 args_override_self=#false unknown_flags=error {
     flag --platform {
         arg "<OS/ARCH[/VARIANT]>"
     }
+    flag --max-size default="16GiB" {
+        arg <SIZE>
+    }
     flag --format default=text {
         arg <FORMAT> {
             choices text json

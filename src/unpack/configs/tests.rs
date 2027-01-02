@@ -1,6 +1,6 @@
 use super::*;
-use crate::unpack::archive::{read_archive, Layout};
-use crate::unpack::fixtures::{blob_path, hex_of, rewrite_in_place, tar_of};
+use crate::unpack::archive::Layout;
+use crate::unpack::fixtures::{blob_path, hex_of, read_archive, rewrite_in_place, tar_of};
 use crate::unpack::json::CONFIG_PARSES;
 
 // The blobs of an archive at `path` that holds `config`.
