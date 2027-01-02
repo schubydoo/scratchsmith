@@ -981,8 +981,9 @@ fn a_confined_build_gets_no_file_from_outside_into_the_image() {
     }
 }
 
-// What is checked is what is packed: the fake `go version` gives the build time to change the program
-// after the check.
+// What is checked is what is packed. If scratchsmith reads the program in the folder of the build, as
+// 2.11.0 did for this platform, the fake `go version` waits until the build has changed it. A program
+// for another platform was copied out before that in 2.11.0 too.
 #[test]
 fn a_confined_build_cannot_change_the_program_after_the_check() {
     if !landlock_available() {
