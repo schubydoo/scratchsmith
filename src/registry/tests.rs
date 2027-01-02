@@ -757,6 +757,211 @@ fn push_index_from(server: &MockServer, archs: &[&str]) -> Result<IndexOutcome> 
     push_index(&format!("{host}/app:multi"), &sources)
 }
 
+// A mock registry with images and indexes, as `index` reads them.
+#[derive(Default)]
+struct Shelf(Vec<Mock>);
+
+impl Shelf {
+    // Serve `manifest` under its digest and `tag`, and return the digest.
+    fn manifest(&mut self, tag: &str, manifest: &serde_json::Value) -> String {
+        let raw = manifest.to_string().into_bytes();
+        let digest = sha256_of(&raw);
+        let media_type = manifest["mediaType"].as_str().unwrap();
+        for name in [tag, &digest] {
+            self.0.push(
+                Mock::given(method("GET"))
+                    .and(path(format!("/v2/app/manifests/{name}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_raw(raw.clone(), media_type)),
+            );
+        }
+        digest
+    }
+
+    // An image with the config `config`.
+    fn image(&mut self, tag: &str, config: &str) -> String {
+        let digest = sha256_of(config.as_bytes());
+        self.0.push(
+            Mock::given(method("GET"))
+                .and(path(format!("/v2/app/blobs/{digest}")))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(config.as_bytes())),
+        );
+        let config = serde_json::json!({ "digest": digest });
+        let image = serde_json::json!({ "mediaType": image::OCI_MANIFEST, "config": config });
+        self.manifest(tag, &image)
+    }
+
+    // An index as buildx pushes it, of `image` and these attestation manifests. Each annotation that
+    // `index` must not copy has the value `smuggled`.
+    fn index(&mut self, tag: &str, image: &str, attestations: &[&str]) -> String {
+        let mut manifests = vec![serde_json::json!({
+            "mediaType": image::OCI_MANIFEST,
+            "digest": image,
+            // Neither a size nor a platform that is a lie gets into the new index.
+            "size": 1,
+            "platform": { "os": "linux", "architecture": "smuggled" },
+            "annotations": { "x": "smuggled" },
+            "urls": ["smuggled"],
+        })];
+        manifests.extend(attestations.iter().map(|digest| {
+            serde_json::json!({
+                "mediaType": image::OCI_MANIFEST,
+                "digest": digest,
+                "size": 831,
+                "platform": { "os": "unknown", "architecture": "unknown", "variant": "smuggled" },
+                "annotations": {
+                    "vnd.docker.reference.type": "attestation-manifest",
+                    "vnd.docker.reference.digest": image,
+                    "x": "smuggled",
+                },
+                "urls": ["smuggled"],
+                "artifactType": "smuggled",
+            })
+        }));
+        let index = serde_json::json!({
+            "mediaType": image::OCI_INDEX,
+            "manifests": manifests,
+            "annotations": { (docker_sbom::MARK): "smuggled" },
+        });
+        self.manifest(tag, &index)
+    }
+
+    fn serve(self) -> MockServer {
+        mock_registry(ManifestAnswer::Honest, self.0)
+    }
+}
+
+// The one manifest that the mock registry received.
+fn received_manifest(server: &MockServer) -> String {
+    let requests = block_on(server.received_requests()).unwrap();
+    let mut puts = requests.iter().filter(|r| r.method.as_str() == "PUT");
+    let put = puts.next().expect("a manifest PUT");
+    assert!(puts.next().is_none(), "one manifest PUT");
+    String::from_utf8(put.body.clone()).unwrap()
+}
+
+const AMD64: &str = r#"{"architecture":"amd64","os":"linux"}"#;
+const ARM64: &str = r#"{"architecture":"arm64","os":"linux","variant":"v8"}"#;
+
+// TASK-988: an image that buildx pushed with an SBOM keeps it in the new index.
+#[test]
+fn an_index_push_carries_the_attestation_manifests_of_its_sources() {
+    let mut shelf = Shelf::default();
+    let attestations = ["1", "2", "3"].map(|n| format!("sha256:{}", n.repeat(64)));
+    let [first, second, third] = attestations.each_ref().map(String::as_str);
+    let arm = shelf.image("arm", ARM64);
+    let arm_index = shelf.index("arm64", &arm, &[second, first]);
+    let riscv = shelf.image("riscv64", r#"{"architecture":"riscv64","os":"linux"}"#);
+    let amd = shelf.image("amd", AMD64);
+    let amd_index = shelf.index("amd64", &amd, &[third]);
+    let server = shelf.serve();
+    let outcome = push_index_from(&server, &["arm64", "riscv64", "amd64"]).unwrap();
+
+    let entry = |digest: &str, platform: serde_json::Value| {
+        // All three are this long.
+        let size = 152;
+        serde_json::json!({
+            "mediaType": image::OCI_MANIFEST, "digest": digest, "size": size, "platform": platform,
+        })
+    };
+    let attestation = |digest: &str, image: &str| {
+        serde_json::json!({
+            "mediaType": image::OCI_MANIFEST,
+            "digest": digest,
+            "size": 831,
+            "platform": { "os": "unknown", "architecture": "unknown" },
+            "annotations": {
+                "vnd.docker.reference.type": "attestation-manifest",
+                "vnd.docker.reference.digest": image,
+            },
+        })
+    };
+    let pushed: serde_json::Value = serde_json::from_str(&received_manifest(&server)).unwrap();
+    let want = serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": image::OCI_INDEX,
+        "manifests": [
+            entry(&arm, serde_json::json!({"os": "linux", "architecture": "arm64", "variant": "v8"})),
+            entry(&riscv, serde_json::json!({"os": "linux", "architecture": "riscv64"})),
+            entry(&amd, serde_json::json!({"os": "linux", "architecture": "amd64"})),
+            attestation(second, &arm),
+            attestation(first, &arm),
+            attestation(third, &amd),
+        ],
+    });
+    assert_eq!(pushed, want, "{pushed:#}");
+
+    // The report names the images, and the advice for --sign what the source names.
+    let digests: Vec<_> = outcome
+        .entries
+        .iter()
+        .map(|e| (&e.digest, &e.named))
+        .collect();
+    assert_eq!(
+        digests,
+        [(&arm, &arm_index), (&riscv, &riscv), (&amd, &amd_index)]
+    );
+}
+
+#[test]
+fn two_sources_with_attestations_for_one_platform_are_refused() {
+    let mut shelf = Shelf::default();
+    let image = shelf.image("image", AMD64);
+    shelf.index("one", &image, &[EVIL]);
+    let server = shelf.serve();
+    let err = push_index_from(&server, &["one", "image"]).unwrap_err();
+    assert!(
+        err.to_string().contains("same platform linux/amd64"),
+        "{err:#}"
+    );
+}
+
+// The index of one image says so of what is none. `release.yml` greps for the words.
+#[test]
+fn an_index_whose_image_is_none_is_refused_as_any_other_index() {
+    let mut shelf = Shelf::default();
+    let image = shelf.image("image", AMD64);
+    let nested = shelf.index("nested", &image, &[EVIL]);
+    let artifact = shelf.image("artifact", "{}");
+    let no_config = shelf.manifest(
+        "no-config",
+        &serde_json::json!({ "mediaType": image::OCI_MANIFEST }),
+    );
+    shelf.index("of-index", &nested, &[EVIL]);
+    shelf.index("of-artifact", &artifact, &[EVIL]);
+    shelf.index("of-no-config", &no_config, &[EVIL]);
+    let server = shelf.serve();
+    for source in ["of-index", "of-artifact", "of-no-config"] {
+        let err = format!("{:#}", push_index_from(&server, &[source]).unwrap_err());
+        let words = format!(
+            "app:{source} is itself a multi-arch index ({})",
+            image::OCI_INDEX
+        );
+        assert!(err.contains(&words), "{err}");
+    }
+    // An image that the registry has lost is not that.
+    let mut shelf = Shelf::default();
+    shelf.index("lost", EVIL, &[&image]);
+    let err = push_index_from(&shelf.serve(), &["lost"]).unwrap_err();
+    let err = format!("{err:#}");
+    assert!(
+        err.contains(&format!("pulling the manifest {EVIL} for ")),
+        "{err}"
+    );
+    assert!(!err.contains("multi-arch"), "{err}");
+}
+
+#[test]
+fn an_index_push_of_plain_images_has_the_bytes_of_2_11() {
+    let mut shelf = Shelf::default();
+    let (amd, arm) = (shelf.image("amd64", AMD64), shelf.image("arm64", ARM64));
+    let server = shelf.serve();
+    push_index_from(&server, &["amd64", "arm64"]).unwrap();
+    let want = format!(
+        r#"{{"manifests":[{{"digest":"{amd}","mediaType":"application/vnd.oci.image.manifest.v1+json","platform":{{"architecture":"amd64","os":"linux"}},"size":152}},{{"digest":"{arm}","mediaType":"application/vnd.oci.image.manifest.v1+json","platform":{{"architecture":"arm64","os":"linux","variant":"v8"}},"size":152}}],"mediaType":"application/vnd.oci.image.index.v1+json","schemaVersion":2}}"#
+    );
+    assert_eq!(received_manifest(&server), want);
+}
+
 // TASK-463: the children are fetched in parallel, but a slow first source keeps its place,
 // so neither the entries nor the pushed index's digest depend on which answer came first.
 #[test]
@@ -1045,6 +1250,8 @@ fn child_v(arch: &str, os: &str, variant: Option<&str>, digest: &str) -> Child {
         architecture: arch.into(),
         os: os.into(),
         variant: variant.map(str::to_string),
+        named: digest.into(),
+        attestations: Vec::new(),
     }
 }
 
