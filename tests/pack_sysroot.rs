@@ -4562,9 +4562,9 @@ fn conf_cases_without_one() -> [ConfCase; 2] {
 }
 
 // If 2.11.0 found each library, the image stays the same, also with one of another machine. Only the
-// warnings about the loader of the root are new.
+// warnings about the loader of the root are new. In the case `lacks`, 2.11.0 did not find each one.
 #[test]
-fn a_sysroot_pack_that_misses_no_library_ignores_ld_so_conf() {
+fn a_sysroot_pack_uses_ld_so_conf_only_if_a_library_is_missing() {
     let Some((bin, _)) = glibc_fixture() else {
         return skip_required("no glibc /usr/bin/id to pack");
     };
@@ -4662,6 +4662,69 @@ fn a_second_search_for_ld_so_conf_reads_an_included_fifo_once() {
         "{said}"
     );
     assert!(ended, "the second read blocks: {said}");
+}
+
+// A library from there can need a file that the walk refuses. Then the result without it stays.
+#[test]
+fn a_second_search_for_ld_so_conf_that_fails_changes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    for dir in ["etc", "app", "usr/local/lib/dir.so"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    let bad = small_library(false, &["/usr/local/lib/dir.so"], "");
+    std::fs::write(root.join(CONF_M1), bad).unwrap();
+    std::fs::write(root.join("app/p"), small_library(false, &["libm1.so"], "")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["graph", "--verbose", "--sysroot"])
+        .args([&root, &root.join("app/p")])
+        .output()
+        .unwrap();
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    let why = "that search failed (";
+    let line = said.lines().find(|line| line.contains(why));
+    assert!(line.is_some_and(|l| l.contains("dir.so")), "{said}");
+    assert!(said.contains("libm1.so (missing)"), "{said}");
+}
+
+// Nor the FIFO that is the program of `graph`.
+#[test]
+fn a_second_search_for_ld_so_conf_reads_a_fifo_program_once() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    for dir in ["etc", "app", "usr/local/lib"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    std::fs::write(root.join(CONF_M1), small_library(false, &[], "")).unwrap();
+    let fifo = root.join("app/p");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let program = small_library(false, &["libm1.so"], "");
+    let at = fifo.clone();
+    std::thread::spawn(move || std::fs::write(at, program));
+    let mut graph = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["graph", "--sysroot"])
+        .args([&root, &fifo])
+        .stdout(std::fs::File::create(base.join("tree")).unwrap())
+        .spawn()
+        .unwrap();
+    let ended = settles(
+        || graph.try_wait().unwrap().is_some(),
+        std::time::Duration::from_secs(60),
+    );
+    let _ = graph.kill();
+    let status = graph.wait().unwrap();
+    assert!(ended, "the second read blocks");
+    let tree = std::fs::read_to_string(base.join("tree")).unwrap();
+    assert!(status.success() && tree.contains(CONF_M1), "{tree}");
 }
 
 // The programs of the next test, each of which exits with 7.
@@ -5782,6 +5845,36 @@ fn init_adds_a_glibc_loader_from_a_folder_named_for_musl() {
     std::fs::create_dir(staged.join("proc")).unwrap();
     let mut run = in_rootfs(&staged, Path::new("/tini"));
     let run = run.args(["--", "/app/prog"]).output().unwrap();
+    assert_eq!(run.status.code(), Some(7), "{}", text(&run));
+}
+
+// TASK-1111. With a library that only ld.so.conf leads to, tini starts if the program brought it. If
+// not, the image stays as 2.11.0 made it.
+#[test]
+fn a_tini_uses_a_library_of_ld_so_conf_that_the_program_brought() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    for dir in ["etc", "usr/local/lib"] {
+        std::fs::create_dir_all(root.at(dir)).unwrap();
+    }
+    std::fs::write(root.at("etc/ld.so.conf"), "/usr/local/lib\n").unwrap();
+    root.tini("cc", &[]);
+    let code = "int own(void);int main(void){return own()+7;}";
+    let (main, own) = (root.source("needs.c", code), root.at("opt/own/libown.so"));
+    cc(&["-o", &root.at("app/needs"), &main, &own]);
+    let to = root.at("usr/local/lib/libown.so");
+    std::fs::rename(root.at("opt/own/libown.so.1"), to).unwrap();
+    root.adds_nothing("has", "app/needs", &[], "");
+    root.adds_nothing("lacks", "app/dynamic", &[], "\"libown.so\" not found");
+    root.adds_nothing("static", "app/prog", &[], "\"libown.so\" not found");
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let image = root.base.join("has");
+    std::fs::create_dir(image.join("proc")).unwrap();
+    let mut run = in_rootfs(&image, Path::new("/tini"));
+    let run = run.args(["--", "/app/needs"]).output().unwrap();
     assert_eq!(run.status.code(), Some(7), "{}", text(&run));
 }
 

@@ -134,7 +134,7 @@ The command then prints one line on standard error for each decision, each start
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the `--include` libraries together with the program
 - for a glibc program with `--sysroot`: that a library is missing, so that the search starts again, and last
-  in the folders of `ld.so.conf`
+  in the folders of `ld.so.conf`, and why that second search failed, if it did
 - for a glibc program: that a library is missing or refused, so that the search starts again with
   [the copies that an older release took](architecture.md#resolve)
 - for a musl program outside the `--sysroot` root: that a library is missing or refused, so that the search

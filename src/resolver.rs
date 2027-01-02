@@ -240,7 +240,12 @@ impl Sysroot {
             in_ld_conf: true,
             ..self.clone()
         };
-        Ok(find(&again).unwrap_or(found))
+        Ok(find(&again).unwrap_or_else(|e| {
+            crate::verbose::line(|| {
+                format!("that search failed ({e:#}), so the result of the first one stays")
+            });
+            found
+        }))
     }
 
     fn ld_conf(&self) -> &LdConf {
@@ -1526,8 +1531,16 @@ pub fn resolve_with(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let once = OnceSource::new(source);
-    let find = |sysroot: &Sysroot| walk(binary, sysroot, includes, &once);
+    let root = sysroot.root.path();
+    // One read for both searches: a FIFO gives its bytes once.
+    let (path, program) = read_program(binary, root, &once)?;
+    let find = |sysroot: &Sysroot| {
+        let includes = Includes::new(includes, None, root);
+        let info = program.info.clone();
+        walk_from(&path, info, (false, false), sysroot, includes, &once)
+    };
     let mut resolution = sysroot.complete(find, |found| found)?;
+    resolution.objects.insert(path, program);
     once.keep_objects(&mut resolution);
     Ok(resolution)
 }
@@ -1689,7 +1702,8 @@ fn with_start(mut resolution: Resolution, start: &StartFile, once: &OnceSource) 
 // of another arch it skipped for another copy, of a glibc-hwcaps copy that is not the picked file,
 // and of a whole-string-dir copy ldconfig would not cache, so each pin closes then. Any other pin of a
 // file the walk did not take, such as the libc.so.6 read for `$LIB` when no object loads it,
-// closes when the walk ends.
+// closes with this source: after both searches of `Sysroot::complete`, and in `pack` also after the
+// walks of the `--add-binary` files. Until then it takes a slot under `MAX_PINS`.
 pub(crate) struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
     // Each read by real path, with whether it was regular-only. Shared, so a hit clones no read.
@@ -2876,15 +2890,15 @@ fn load_interpreter(
     Ok(Some((loader, info)))
 }
 
-fn walk(
+// The real path of the program `binary`, and what was read of it.
+fn read_program(
     binary: &Path,
-    sysroot: &Sysroot,
-    includes: &[String],
+    root: &Path,
     source: &dyn LinkInfoSource,
-) -> Result<Resolution> {
-    let root_path = locate(sysroot.root.path(), binary)?;
-    let (root_info, other_loads) = source
-        .read_program_in(sysroot.root.path(), &root_path)
+) -> Result<(PathBuf, Object)> {
+    let root_path = locate(root, binary)?;
+    let (info, other_loads) = source
+        .read_program_in(root, &root_path)
         .map_err(|e| {
             if !e.is::<UnparsableElf>() {
                 return e;
@@ -2894,20 +2908,11 @@ fn walk(
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
     let object = Object {
-        info: root_info.clone(),
+        info,
         versions: SymbolVersions::default(),
         other_loads,
     };
-    let mut resolution = walk_from(
-        &root_path,
-        root_info,
-        (false, false),
-        sysroot,
-        Includes::new(includes, None, sysroot.root.path()),
-        source,
-    )?;
-    resolution.objects.insert(root_path, object);
-    Ok(resolution)
+    Ok((root_path, object))
 }
 
 // The `--include` names for a walk.
