@@ -2037,8 +2037,8 @@ for an empty result <a href="../check-image/#hosts-with-no-package-database">Hos
 <h3 id="the-container-does-not-start-or-stops">The container does not start, or stops<a class="headerlink" href="#the-container-does-not-start-or-stops" title="Permanent link">&para;</a></h3>
 <p><strong><code>version `GLIBC_2.38' not found</code> or <code>version `GLIBCXX_3.4.32' not found</code></strong></p>
 <p>The program was built against a newer library than the one in the image. The libraries in the image
-come from the host that ran <code>pack</code>. Pack on a host whose libraries are as new as the ones that the
-program was built with. Or pack against a newer root, with
+come from the host that ran <code>pack</code>, or from the root that you named. Pack on a host whose libraries
+are as new as the ones that the program was built with. Or pack against a newer root, with
 <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> or, from 2.12,
 <a href="../platforms/#a-root-from-a-distro-image"><code>--sysroot-image</code></a>.</p>
 <p>The pack already warned about this. The text report prints it on standard output as <code>warning: …</code>, and

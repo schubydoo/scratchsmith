@@ -1453,7 +1453,7 @@ is not a directory, the command exits <code>2</code>.</p>
   names the link, unless the root has another database whose tool this host does not
   have. If the pack reads an rpm database, it warns only about a link of the dpkg one. If it reads an apk
   database, the warning names the link in each case, and an explicit <code>sbom</code> or <code>image</code> fails for a link of
-  either. It also warns if
+  either. With no other database, it names such a link of the apk database too. It also warns if
   another part of the dpkg database is behind such a chain. If only relative links lead to that other
   link, such as <code>status</code> to <code>../st</code> and that one to <code>/opt/st</code>, the database is refused.
   A link to a file in <code>DIR</code> is fine, also an absolute one since 2.8.0. If the database directory, or a
@@ -1537,7 +1537,8 @@ hold here too.</p>
 <li><strong>The pull.</strong> It comes after the read of the binary and the <code>pre-pack</code> hook, and uses the
   <a href="../usage/#push-to-a-registry">login for a push</a>. If it fails, the command exits <code>1</code>.</li>
 <li><strong>Disk use.</strong> <code>$TMPDIR</code> holds the packed layers and the unpacked image: about 112 MiB for <code>debian:13-slim</code>,
-  about 1.2 GiB for <code>rust:1-slim-trixie</code>, and never more than about 48 GiB.</li>
+  about 1.2 GiB for <code>rust:1-slim-trixie</code>, and never more than about 48 GiB. With <code>--no-build</code>, it cannot be the
+  output directory.</li>
 <li><strong>Refused images.</strong> An image with a zstd layer, or of more than 16 GiB. For a larger one,
   <a href="#unpack-the-image-once">unpack it once</a>, with <a href="../inspect/#unpack-an-image"><code>unpack --max-size</code></a>.</li>
 <li><strong>Files of the image.</strong> <code>--add-file</code> and <code>--add-binary</code> cannot name one. A program copied out of the

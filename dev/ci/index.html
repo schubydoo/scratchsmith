@@ -1804,7 +1804,7 @@ the toolbox, or of another root such as Alpine's, and the report lists the packa
 <a href="../check-image/#apk-packages"><code>apk_packages</code></a>. The toolbox has no tool for a root with a dpkg or rpm
 database, from either option. An <code>image</code> output that you set fails there. If <code>--sbom</code> or <code>--scan</code> is on, a
 <code>sbom</code> output that you set fails too. With a scan gate, the default gives a
-<a href="../deprecations/#gate-without-package-records">deprecation</a>. A <code>--sysroot</code> with no database stays quiet.
+<a href="../deprecations/#gate-without-package-records">deprecation</a>. A root with no database stays quiet.
 The toolbox has no Go either, so <code>pack go</code> exits <code>1</code> there and names the missing <code>go</code>. Build the program
 on a host with Go and pack its path, or run <code>pack go</code> on that host.</p>
 <p>The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini

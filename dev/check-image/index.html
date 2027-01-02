@@ -1471,8 +1471,8 @@ or on the size:</p>
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--max-size<span class="w"> </span>8MB<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail the build if the staged image exceeds 8 MB</span>
 </code></pre></div>
 <p>To set up all gates for a CI job, see <a href="#security-gates-in-ci">Security gates in CI</a>. In the scan recipe,
-<code>--packages sbom</code> needs a <a href="#hosts-with-no-package-database">package database</a> on the host or in the
-<code>--sysroot</code> root. Without this flag, the gate can pass
+<code>--packages sbom</code> needs a <a href="#hosts-with-no-package-database">package database</a> on the host, in the
+<code>--sysroot</code> root or in the image of <code>--sysroot-image</code>. Without this flag, the gate can pass
 <a href="#what-the-scan-gate-can-miss">without a check of the libc</a>.
 <a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a> has the units of <code>--max-size</code>.</p>
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
