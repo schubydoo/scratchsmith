@@ -70,7 +70,7 @@ struct Watched {
     image: PathBuf,
     // The file on the host that it is from, or that the link leads to.
     source: PathBuf,
-    // The digest of `source`, before any strip. If `watch` does not read it, `take` sets it when the first
+    // The digest of `source`, before any strip (`watch` names an exception). If `watch` does not read it, `take` sets it when the first
     // other file comes.
     digest: Option<[u8; 32]>,
     // The last file that took the path, as a warning names it, and its digest.
@@ -89,8 +89,9 @@ enum Start {
 impl Starts {
     // Call it right after the copy of `source` to `image`, or the link there.
     fn watch(&mut self, dest: &Path, what: Start, source: &Path, image: &Path) {
-        // The extras come after the strip, and another file can replace the program that a link leads to. So
-        // only here the image surely has the source at these paths.
+        // The extras come after the strip, and another file can replace the program that a link leads to, so
+        // read these paths now. One case stays wrong: a library link here whose library another file
+        // replaced before gets the digest of that file. It matters only if the extra equals one of the two.
         let is_place = [TINI, LOCALTIME, CA_BUNDLE].map(Path::new).contains(&image);
         let reads_now = is_place || what == Start::ProgramLink;
         self.places.insert(image.to_path_buf());

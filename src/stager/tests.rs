@@ -4784,7 +4784,8 @@ fn a_library_that_replaces_the_soname_link_of_another_is_named() {
     }
 }
 
-// TASK-1175. The link counts as its own library, also if another file replaced that one before.
+// TASK-1175. The link counts as its own library, also if another file replaced that one before. The paths
+// of the extras are an exception, see `Starts::watch`.
 #[test]
 fn a_replaced_soname_link_is_compared_with_its_own_library() {
     for has_own in [true, false] {
