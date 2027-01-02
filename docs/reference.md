@@ -483,6 +483,8 @@ Such a run still exits `0` in 2.x in these cases, each with a warning:
 - The engine gives no clear answer whether the container started, or says after the 15 seconds that it has not.
 - The run exits `125`, and the engine does not say that the container started.
 
+If the engine still reports the container as running after the 15 seconds, the run passes as `smoke-run ok`,
+with no warning, because a program that runs can print such a line itself.
 With any other exit code, a container that never started exits `1`.
 This shipped as a fix under the wrong-exit-`0` rule.
 
